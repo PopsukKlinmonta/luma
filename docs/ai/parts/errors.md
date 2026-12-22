@@ -31,4 +31,4 @@ There is no runtime error handling yet. If a compiled program crashes, `luma fil
 | Signal | Exit code | Typical cause |
 | :--- | :--- | :--- |
 | `SIGFPE` (8) | 136 | integer division or modulo by zero |
-| `SIGSEGV` (11) | 139 | invalid `mem_read`/`mem_write` address or stack overflow |
+| `SIGSEGV` (11) | 139 | invalid `memRead`/`memWrite` address or stack overflow |

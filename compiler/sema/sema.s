@@ -153,13 +153,20 @@ process_directive:
     add rax, qword ptr [rip + g_toks]
     mov r12, rax            # directive name tok
 
-    # @single_core
+    # @singleCore (the older spelling @single_core is still accepted)
     mov rdi, qword ptr [r12 + TOK_OFF_PTR]
     mov esi, dword ptr [r12 + TOK_OFF_LEN]
     lea rdx, [rip + .Ldir_single_core]
     call slice_eq_cstr
     test eax, eax
+    jnz .Lpd_set_single
+    mov rdi, qword ptr [r12 + TOK_OFF_PTR]
+    mov esi, dword ptr [r12 + TOK_OFF_LEN]
+    lea rdx, [rip + .Ldir_single_core_old]
+    call slice_eq_cstr
+    test eax, eax
     jz .Lpd_chk_target
+.Lpd_set_single:
     mov qword ptr [rip + g_single_core], 1
     jmp .Lpd_done
 
@@ -558,13 +565,11 @@ sema_stmt:
     jmp .Lss_let_dup
 
 .Lss_let_chk_ty:
-    cmp r14d, r13d
-    je .Lss_let_dup
-    # Allow ptr <-> i64 for unsafe bindings / inside unsafe blocks
-    cmp r14d, TY_PTR
-    jne .Lss_let_ty_err
-    cmp r13d, TY_I64
-    je .Lss_let_dup
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov esi, r14d
+    call sema_coerce
+    cmp eax, -1
+    jne .Lss_let_dup
 .Lss_let_ty_err:
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
     lea rsi, [rip + .Le_ty_code]
@@ -688,9 +693,11 @@ sema_stmt:
     add rsp, 8
 
 .Lss_as_type:
-    mov eax, dword ptr [rbx + VAR_OFF_TYPE]
-    cmp eax, r13d
-    je .Lss_ret
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov esi, dword ptr [rbx + VAR_OFF_TYPE]
+    call sema_coerce
+    cmp eax, -1
+    jne .Lss_ret
     mov r9d, dword ptr [rbx + VAR_OFF_DEF_TOK]
     inc r9
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
@@ -710,14 +717,13 @@ sema_stmt:
     call sema_expr
     mov r13d, eax
     mov rax, qword ptr [rip + s_cur_ret_type]
-    cmp eax, r13d
-    je .Lss_ret
     cmp eax, TY_VOID
     je .Lss_ret_ty_err
-    cmp eax, TY_PTR
-    jne .Lss_ret_ty_err
-    cmp r13d, TY_I64
-    je .Lss_ret
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov esi, eax
+    call sema_coerce
+    cmp eax, -1
+    jne .Lss_ret
 .Lss_ret_ty_err:
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
     lea rsi, [rip + .Le_ty_code]
@@ -782,16 +788,26 @@ sema_stmt:
     jmp .Lss_ret
 
 .Lss_for_range:
-    # Evaluate start & end bounds in enclosing scope
+    # Evaluate start & end bounds in enclosing scope; the loop variable gets their common type
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call sema_expr
-    cmp eax, TY_STR
-    je .Lss_fr_tyerr
+    mov r13d, eax
     mov rdi, qword ptr [r12 + NODE_OFF_B]
     call sema_expr
-    cmp eax, TY_STR
-    jne .Lss_fr_scope
+    mov ecx, eax
+    mov edx, r13d
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov rsi, qword ptr [r12 + NODE_OFF_B]
+    call sema_unify
+    mov r13d, eax
+    cmp eax, -1
+    je .Lss_fr_tyerr
+    mov edi, eax
+    call ty_is_int
+    test eax, eax
+    jnz .Lss_fr_scope
 .Lss_fr_tyerr:
+    mov r13d, TY_I64
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
     lea rsi, [rip + .Le_ty_code]
     lea rdx, [rip + .Le_ty_range_title]
@@ -821,7 +837,7 @@ sema_stmt:
 
     # Register safe immutable-by-default loop variable
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
-    mov esi, TY_I64
+    mov esi, r13d
     mov edx, dword ptr [r12 + NODE_OFF_FLAGS]
     call add_var
     shl rax, VAR_SHIFT
@@ -866,6 +882,246 @@ sema_stmt:
     leave
     ret
 
+# ty_is_int(edi=type) -> eax (1 for i8..u64)
+.global ty_is_int
+ty_is_int:
+    cmp edi, TY_I64
+    je .Ltii_yes
+    cmp edi, TY_I8
+    jb .Ltii_no
+    cmp edi, TY_U64
+    ja .Ltii_no
+.Ltii_yes:
+    mov eax, 1
+    ret
+.Ltii_no:
+    xor eax, eax
+    ret
+
+# ty_can_widen(edi=from, esi=to) -> eax (1 if every `from` value fits in `to`)
+.global ty_can_widen
+ty_can_widen:
+    cmp edi, esi
+    je .Ltcw_yes
+    cmp edi, TY_U64
+    ja .Ltcw_no
+    cmp esi, TY_U64
+    ja .Ltcw_no
+    cmp edi, TY_PTR
+    je .Ltcw_no
+    cmp esi, TY_PTR
+    je .Ltcw_no
+    lea rcx, [rip + g_ty_width]
+    movzx eax, byte ptr [rcx + rdi]
+    movzx edx, byte ptr [rcx + rsi]
+    test eax, eax
+    jz .Ltcw_no
+    test edx, edx
+    jz .Ltcw_no
+    cmp eax, edx
+    jae .Ltcw_no
+    lea rcx, [rip + g_ty_unsigned]
+    cmp byte ptr [rcx + rdi], 0
+    jne .Ltcw_yes                   # unsigned -> any wider integer
+    cmp byte ptr [rcx + rsi], 0
+    jne .Ltcw_no                    # signed -> unsigned loses negatives
+.Ltcw_yes:
+    mov eax, 1
+    ret
+.Ltcw_no:
+    xor eax, eax
+    ret
+
+# ty_fits(rdi=value, esi=type, edx=literal flags) -> eax (1 if the value is in range)
+.global ty_fits
+ty_fits:
+    test edx, FLAG_LIT_NEGBIG
+    jnz .Ltf_no
+    test edx, FLAG_LIT_BIG
+    jz .Ltf_small
+    cmp esi, TY_U64
+    je .Ltf_yes
+    jmp .Ltf_no
+.Ltf_small:
+    cmp esi, TY_U64
+    jne .Ltf_signed
+    test rdi, rdi
+    jns .Ltf_yes
+    jmp .Ltf_no
+.Ltf_signed:
+    cmp esi, TY_I64
+    je .Ltf_yes
+    cmp esi, TY_I8
+    jb .Ltf_no
+    cmp esi, TY_U32
+    ja .Ltf_no
+    lea rcx, [rip + g_ty_min]
+    cmp rdi, qword ptr [rcx + rsi * 8]
+    jl .Ltf_no
+    lea rcx, [rip + g_ty_max]
+    cmp rdi, qword ptr [rcx + rsi * 8]
+    jg .Ltf_no
+.Ltf_yes:
+    mov eax, 1
+    ret
+.Ltf_no:
+    xor eax, eax
+    ret
+
+# is_lit_node(rdi=node_idx) -> eax (1 if an integer literal)
+is_lit_node:
+    xor eax, eax
+    cmp rdi, -1
+    je .Lisl_ret
+    shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    cmp dword ptr [rdi + NODE_OFF_KIND], NODE_INT
+    jne .Lisl_ret
+    test dword ptr [rdi + NODE_OFF_FLAGS], FLAG_LIT
+    setnz al
+.Lisl_ret:
+    ret
+
+# sema_coerce(rdi=expr_idx, esi=target_type) -> eax
+#   0 = ok (literals are retyped to the target), -1 = type mismatch (caller reports),
+#   -2 = literal out of range (already reported as E0402)
+sema_coerce:
+    push rbx
+    push r12
+    cmp rdi, -1
+    je .Lco_ok
+    mov rbx, rdi
+    shl rbx, NODE_SHIFT
+    add rbx, qword ptr [rip + g_nodes]
+    mov r12d, esi
+    cmp dword ptr [rbx + NODE_OFF_TYPE], r12d
+    je .Lco_ok
+    cmp dword ptr [rbx + NODE_OFF_KIND], NODE_INT
+    jne .Lco_widen
+    test dword ptr [rbx + NODE_OFF_FLAGS], FLAG_LIT
+    jz .Lco_widen
+    mov edi, r12d
+    call ty_is_int
+    test eax, eax
+    jz .Lco_bad
+    mov rdi, qword ptr [rbx + NODE_OFF_A]
+    mov esi, r12d
+    mov edx, dword ptr [rbx + NODE_OFF_FLAGS]
+    call ty_fits
+    test eax, eax
+    jz .Lco_range
+    mov dword ptr [rbx + NODE_OFF_TYPE], r12d
+    jmp .Lco_ok
+.Lco_range:
+    mov edi, dword ptr [rbx + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_lit_code]
+    lea rdx, [rip + .Le_lit_title]
+    lea rcx, [rip + .Le_lit_cause]
+    lea r8, [rip + .Le_lit_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov eax, -2
+    jmp .Lco_ret
+.Lco_widen:
+    mov edi, dword ptr [rbx + NODE_OFF_TYPE]
+    mov esi, r12d
+    call ty_can_widen
+    test eax, eax
+    jnz .Lco_ok
+.Lco_bad:
+    mov eax, -1
+    jmp .Lco_ret
+.Lco_ok:
+    xor eax, eax
+.Lco_ret:
+    pop r12
+    pop rbx
+    ret
+
+# sema_unify(rdi=a_idx, rsi=b_idx, edx=a_type, ecx=b_type) -> eax (common type or -1)
+sema_unify:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdi
+    mov r13, rsi
+    mov r14d, edx
+    mov r15d, ecx
+    mov rdi, r12
+    call is_lit_node
+    mov ebx, eax
+    mov rdi, r13
+    call is_lit_node
+    test ebx, ebx
+    jz .Lsu_a_typed
+    test eax, eax
+    jnz .Lsu_both_lit
+    # literal op typed -> literal takes the other side's type
+    mov rdi, r12
+    mov esi, r15d
+    call sema_coerce
+    cmp eax, -1
+    je .Lsu_fail
+    mov eax, r15d
+    jmp .Lsu_ret
+.Lsu_a_typed:
+    test eax, eax
+    jz .Lsu_no_lit
+    mov rdi, r13
+    mov esi, r14d
+    call sema_coerce
+    cmp eax, -1
+    je .Lsu_fail
+    mov eax, r14d
+    jmp .Lsu_ret
+.Lsu_both_lit:
+    mov eax, TY_I64
+    cmp r14d, TY_U64
+    je .Lsu_bl_u64
+    cmp r15d, TY_U64
+    jne .Lsu_ret
+.Lsu_bl_u64:
+    mov rdi, r12
+    mov esi, TY_U64
+    call sema_coerce
+    mov rdi, r13
+    mov esi, TY_U64
+    call sema_coerce
+    mov eax, TY_U64
+    jmp .Lsu_ret
+.Lsu_no_lit:
+    mov eax, r14d
+    cmp r14d, r15d
+    je .Lsu_ret
+    mov edi, r14d
+    mov esi, r15d
+    call ty_can_widen
+    test eax, eax
+    jz .Lsu_try_rev
+    mov eax, r15d
+    jmp .Lsu_ret
+.Lsu_try_rev:
+    mov edi, r15d
+    mov esi, r14d
+    call ty_can_widen
+    test eax, eax
+    jz .Lsu_fail
+    mov eax, r14d
+    jmp .Lsu_ret
+.Lsu_fail:
+    mov eax, -1
+.Lsu_ret:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 # sema_expr(rdi=expr_node_idx) -> eax (type_id)
 sema_expr:
     push rbp
@@ -885,7 +1141,9 @@ sema_expr:
     mov eax, dword ptr [r12 + NODE_OFF_KIND]
 
     cmp eax, NODE_INT
-    je .Lse_i64
+    je .Lse_int
+    cmp eax, NODE_CAST
+    je .Lse_cast
     cmp eax, NODE_STR
     je .Lse_str
     cmp eax, NODE_BOOL
@@ -901,6 +1159,65 @@ sema_expr:
     jmp .Lse_i64
 
 .Lse_i64:  mov eax, TY_I64;  jmp .Lse_ret
+
+# Literals start as i64 (or u64 when >= 2^63) and adapt to context via sema_coerce;
+# typed constants such as i32.MAX keep their preset type.
+.Lse_int:
+    test dword ptr [r12 + NODE_OFF_FLAGS], FLAG_LIT
+    jz .Lse_int_typed
+    test dword ptr [r12 + NODE_OFF_FLAGS], FLAG_LIT_NEGBIG
+    jz .Lse_int_nb
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_lit_code]
+    lea rdx, [rip + .Le_lit_title]
+    lea rcx, [rip + .Le_lit_cause]
+    lea r8, [rip + .Le_lit_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+.Lse_int_nb:
+    mov eax, TY_I64
+    test dword ptr [r12 + NODE_OFF_FLAGS], FLAG_LIT_BIG
+    jz .Lse_int_set
+    mov eax, TY_U64
+.Lse_int_set:
+    mov dword ptr [r12 + NODE_OFF_TYPE], eax
+    jmp .Lse_ret
+.Lse_int_typed:
+    mov eax, dword ptr [r12 + NODE_OFF_TYPE]
+    jmp .Lse_ret
+
+.Lse_cast:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call sema_expr
+    mov r13d, eax
+    mov r14d, dword ptr [r12 + NODE_OFF_EXTRA]
+    mov edi, r14d
+    call ty_is_int
+    test eax, eax
+    jz .Lse_cast_err
+    cmp r13d, TY_BOOL
+    je .Lse_cast_ok
+    mov edi, r13d
+    call ty_is_int
+    test eax, eax
+    jnz .Lse_cast_ok
+.Lse_cast_err:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_cast_title]
+    lea rcx, [rip + .Le_cast_cause]
+    lea r8, [rip + .Le_cast_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov r14d, TY_I64
+.Lse_cast_ok:
+    mov dword ptr [r12 + NODE_OFF_TYPE], r14d
+    mov eax, r14d
+    jmp .Lse_ret
 .Lse_str:  mov eax, TY_STR;  jmp .Lse_ret
 .Lse_bool: mov eax, TY_BOOL; jmp .Lse_ret
 
@@ -959,11 +1276,31 @@ sema_expr:
 .Lse_unary:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call sema_expr
+    mov r13d, eax
     mov ecx, dword ptr [r12 + NODE_OFF_EXTRA]
     cmp ecx, TOK_BANG
     je .Lse_un_bool
-    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
-    mov eax, TY_I64
+    mov edi, r13d
+    call ty_is_int
+    test eax, eax
+    jz .Lse_bin_tyerr
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], TOK_MINUS
+    jne .Lse_un_typed
+    lea rcx, [rip + g_ty_unsigned]
+    cmp byte ptr [rcx + r13], 0
+    je .Lse_un_typed
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_neg_title]
+    lea rcx, [rip + .Le_neg_cause]
+    lea r8, [rip + .Le_neg_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+.Lse_un_typed:
+    mov dword ptr [r12 + NODE_OFF_TYPE], r13d
+    mov eax, r13d
     jmp .Lse_ret
 .Lse_un_bool:
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_BOOL
@@ -971,6 +1308,11 @@ sema_expr:
     jmp .Lse_ret
 
 .Lse_binary:
+    mov ecx, dword ptr [r12 + NODE_OFF_EXTRA]
+    cmp ecx, TOK_AND
+    je .Lse_bin_logic
+    cmp ecx, TOK_OR
+    je .Lse_bin_logic
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call sema_expr
     mov r13d, eax           # lhs type
@@ -979,16 +1321,78 @@ sema_expr:
     mov r14d, eax           # rhs type
 
     mov ecx, dword ptr [r12 + NODE_OFF_EXTRA]
+    cmp ecx, TOK_SHL
+    je .Lse_bin_shift
+    cmp ecx, TOK_SHR
+    je .Lse_bin_shift
+
+    # Both operands must share a type: literals adapt, smaller types widen losslessly
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov rsi, qword ptr [r12 + NODE_OFF_B]
+    mov edx, r13d
+    mov ecx, r14d
+    call sema_unify
+    mov r15d, eax
+    cmp eax, -1
+    jne .Lse_bin_typed
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_ty_mix_title]
+    lea rcx, [rip + .Le_ty_mix_cause]
+    lea r8, [rip + .Le_ty_mix_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov r15d, r13d
+.Lse_bin_typed:
+    mov dword ptr [r12 + NODE_OFF_AUX], r15d     # operand type (drives signed/unsigned codegen)
+    mov ecx, dword ptr [r12 + NODE_OFF_EXTRA]
     cmp ecx, TOK_EQ
-    jae .Lse_bin_cmp
-    # Arithmetic (+ - * / %): reject str operands
-    cmp r13d, TY_STR
-    je .Lse_bin_tyerr
-    cmp r14d, TY_STR
-    je .Lse_bin_tyerr
-    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
-    mov eax, TY_I64
+    jb .Lse_bin_arith
+    cmp ecx, TOK_GE
+    ja .Lse_bin_arith
+    # Comparison
+    cmp r15d, TY_STR
+    je .Lse_bin_strerr
+    cmp r15d, TY_BOOL
+    jne .Lse_bin_bool
+    cmp ecx, TOK_EQ
+    je .Lse_bin_bool
+    cmp ecx, TOK_NEQ
+    je .Lse_bin_bool
+    jmp .Lse_bin_tyerr
+.Lse_bin_arith:
+    mov edi, r15d
+    call ty_is_int
+    test eax, eax
+    jz .Lse_bin_tyerr
+    mov dword ptr [r12 + NODE_OFF_TYPE], r15d
+    mov eax, r15d
     jmp .Lse_ret
+
+.Lse_bin_shift:
+    mov edi, r13d
+    call ty_is_int
+    test eax, eax
+    jz .Lse_bin_tyerr
+    mov edi, r14d
+    call ty_is_int
+    test eax, eax
+    jz .Lse_bin_tyerr
+    mov dword ptr [r12 + NODE_OFF_AUX], r13d
+    mov dword ptr [r12 + NODE_OFF_TYPE], r13d
+    mov eax, r13d
+    jmp .Lse_ret
+
+.Lse_bin_logic:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call sema_expr
+    mov r13d, eax
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    call sema_expr
+    mov r14d, eax
+    jmp .Lse_bin_cmp
 .Lse_bin_tyerr:
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
     lea rsi, [rip + .Le_ty_code]
@@ -1192,13 +1596,15 @@ sema_expr:
 .Lse_pt_loop:
     cmp r13, -1
     je .Lse_cu_ret
+    mov rdi, r13
+    movzx esi, byte ptr [rbx + FN_OFF_PTYPES + r14]
+    call sema_coerce
+    mov rcx, rax
     mov rax, r13
     shl rax, NODE_SHIFT
     add rax, qword ptr [rip + g_nodes]
-    mov ecx, dword ptr [rax + NODE_OFF_TYPE]
-    movzx edx, byte ptr [rbx + FN_OFF_PTYPES + r14]
-    cmp ecx, edx
-    je .Lse_pt_next
+    cmp ecx, -1
+    jne .Lse_pt_next
     # Type mismatch in arg -> E0401
     mov r9d, dword ptr [rbx + FN_OFF_DEF_TOK]
     inc r9
@@ -1231,13 +1637,25 @@ sema_expr:
     ret
 
 .section .rodata
-.Ldir_single_core:  .asciz "single_core"
+.align 8
+# Per-type limits and properties, indexed by type id (TY_*)
+.global g_ty_min
+g_ty_min:   .quad 0, 0x8000000000000000, 0, 0, 0, -128, -32768, -2147483648, 0, 0, 0, 0
+.global g_ty_max
+g_ty_max:   .quad 0, 0x7FFFFFFFFFFFFFFF, 0, 0, 0, 127, 32767, 2147483647, 255, 65535, 4294967295, 0xFFFFFFFFFFFFFFFF
+.global g_ty_width
+g_ty_width: .byte 0, 64, 0, 0, 64, 8, 16, 32, 8, 16, 32, 64
+.global g_ty_unsigned
+g_ty_unsigned: .byte 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1
+
+.Ldir_single_core:  .asciz "singleCore"
+.Ldir_single_core_old: .asciz "single_core"
 .Ldir_target:       .asciz "target"
 .Ldir_luma:         .asciz "luma"
 .Lbi_print:         .asciz "print"
 .Lbi_println:       .asciz "println"
-.Lbi_mem_read:      .asciz "mem_read"
-.Lbi_mem_write:     .asciz "mem_write"
+.Lbi_mem_read:      .asciz "memRead"
+.Lbi_mem_write:     .asciz "memWrite"
 
 .Le_unsafe_code:     .asciz "E0101"
 .Le_unsafe_op_title: .asciz "memory safety violation: unsafe operation in safe context"
@@ -1270,7 +1688,7 @@ sema_expr:
 .Le_undef_fn_code:   .asciz "E0302"
 .Le_undef_fn_title:  .asciz "call to undeclared function"
 .Le_undef_fn_cause:  .asciz "no function or builtin with this name exists in this compilation unit"
-.Le_undef_fn_help:   .asciz "define 'fn <name>(...) { ... }' or check built-in names (print, println, mem_read, mem_write)"
+.Le_undef_fn_help:   .asciz "define 'fn <name>(...) { ... }' or check built-in names (print, println, memRead, memWrite)"
 
 .Le_arity_code:      .asciz "E0303"
 .Le_arity_title:     .asciz "wrong number of arguments in function call"
@@ -1287,9 +1705,22 @@ sema_expr:
 .Le_ty_ret_title:    .asciz "return expression type does not match function return type"
 .Le_ty_ret_cause:    .asciz "this function declares a different return type than the expression returned here"
 .Le_ty_ret_help:     .asciz "return a value of the declared type or update the function's ': <type>' signature"
-.Le_ty_op_title:     .asciz "invalid operand type for arithmetic operator"
-.Le_ty_op_cause:     .asciz "arithmetic operators (+, -, *, /, %) require integer operands, not strings"
-.Le_ty_op_help:      .asciz "use numeric i64 operands for arithmetic expressions"
+.Le_ty_op_title:     .asciz "invalid operand type for this operator"
+.Le_ty_op_cause:     .asciz "arithmetic, bitwise, shift and ordering operators require integer operands"
+.Le_ty_op_help:      .asciz "use integer operands; bool values only support ==, !=, &&, || and !"
+.Le_ty_mix_title:    .asciz "mismatched operand types"
+.Le_ty_mix_cause:    .asciz "the operands have different types and neither converts to the other without losing information"
+.Le_ty_mix_help:     .asciz "convert one side explicitly with `as`, e.g. `x as i64`"
+.Le_neg_title:       .asciz "cannot negate an unsigned value"
+.Le_neg_cause:       .asciz "unsigned integer types (u8, u16, u32, u64) cannot hold negative values"
+.Le_neg_help:        .asciz "cast to a signed type first, e.g. `-(x as i64)`"
+.Le_cast_title:      .asciz "invalid cast"
+.Le_cast_cause:      .asciz "`as` converts integer or bool values to integer types only"
+.Le_cast_help:       .asciz "check the source and target types of this conversion"
+.Le_lit_code:        .asciz "E0402"
+.Le_lit_title:       .asciz "integer literal does not fit in the expected type"
+.Le_lit_cause:       .asciz "the value is outside the range of the integer type required here"
+.Le_lit_help:        .asciz "use a wider type, or check the limits with constants like u8.MAX and i32.MIN"
 .Le_ty_arg_title:    .asciz "argument type mismatch in function call"
 .Le_ty_strcmp_title: .asciz "comparison and logical operators are not supported on 'str' values yet"
 .Le_ty_strcmp_cause: .asciz "str values are string-literal pointers in v0.1; comparing them would compare addresses, not contents"

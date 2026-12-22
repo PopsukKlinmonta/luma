@@ -6,7 +6,7 @@ Luma emits tiny, freestanding machine code with zero runtime bloat — making it
 
 ```ts
 @target("mbr")
-@single_core
+@singleCore
 
 fn main() {
     println("Luma MBR booted!");

@@ -38,8 +38,8 @@
   <script>
     const presets = {
       hello: `fn fib(n: i64): i64 {\n    if (n <= 1) { return n; }\n    return fib(n - 1) + fib(n - 2);\n}\n\nfn main() {\n    let answer = fib(10);\n    println("fib(10) =");\n    println(answer);\n}`,
-      safety: `fn main() {\n    let num = 1;\n    num = 2; // E0201: immutable by default\n    mem_write(0xB8000, 65); // E0101: requires unsafe { ... }\n}`,
-      mbr: `@target("mbr")\n@single_core\n\nfn main() {\n    println("Hello from Luma 512-byte MBR!");\n}`
+      safety: `fn main() {\n    let num = 1;\n    num = 2; // E0201: immutable by default\n    memWrite(0xB8000, 65); // E0101: requires unsafe { ... }\n}`,
+      mbr: `@target("mbr")\n@singleCore\n\nfn main() {\n    println("Hello from Luma 512-byte MBR!");\n}`
     };
     const codeEl = document.getElementById('code');
     const outEl = document.getElementById('out');
@@ -58,7 +58,7 @@
         const ln = idx + 1;
         const t = line.replace(/\/\/.*$/, '').trim();
         if (t.includes('@target("mbr")')) target = 'mbr (512-byte 16-bit Real Mode)';
-        if (t.includes('@single_core')) cores = 'single-core (@single_core)';
+        if (t.includes('@singleCore')) cores = 'single-core (@singleCore)';
         if (t.startsWith('unsafe {')) inUnsafe++;
         if (t === '}' && inUnsafe > 0) inUnsafe--;
         const lm = t.match(/^let\s+([a-zA-Z_]\w*)\s*=/);
@@ -67,7 +67,7 @@
         if (am && immut.has(am[1])) {
           issues.push(`error[E0201]: cannot assign to immutable binding '${am[1]}'\n  --> playground.lm:${ln}\n  caused by: bindings declared with 'let' are memory-safe & immutable by default\n  defined at: playground.lm:${immut.get(am[1])}\n  help: change declaration to 'let mut ${am[1]} = ...'`);
         }
-        if ((t.includes('mem_read(') || t.includes('mem_write(')) && inUnsafe === 0) {
+        if ((t.includes('memRead(') || t.includes('memWrite(')) && inUnsafe === 0) {
           issues.push(`error[E0101]: memory safety violation — unsafe operation outside unsafe block\n  --> playground.lm:${ln}\n  caused by: Luma is memory-safe by default; raw memory access requires explicit opt-in\n  help: wrap this call in 'unsafe { ... }'`);
         }
       });

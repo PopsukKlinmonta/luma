@@ -1,5 +1,5 @@
 @target("uefi")
-@single_core
+@singleCore
 
 // UEFI PE32+ (.efi) target skeleton
 fn main() {

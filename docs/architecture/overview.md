@@ -20,7 +20,7 @@ Source (.lm)
 
 ## 2. Multi-Core by Default
 
-- **Compiled programs (implemented)**: on hosted `x86_64` targets, pure `for .. of` reductions and pure binary recursion are split across CPU cores using Linux `clone` + `futex` with a work-stealing counter. Each worker thread gets an 8 MiB stack with a guard page. Functions that run repeatedly (called from loops or recursion) stay sequential to avoid nested or repeated thread creation. Opt out with `@single_core` or `--single-core`. MBR and other bare-metal targets are always single-core.
+- **Compiled programs (implemented)**: on hosted `x86_64` targets, pure `for .. of` reductions and pure binary recursion are split across CPU cores using Linux `clone` + `futex` with a work-stealing counter. Each worker thread gets an 8 MiB stack with a guard page. Functions that run repeatedly (called from loops or recursion) stay sequential to avoid nested or repeated thread creation. Opt out with `@singleCore` or `--single-core`. MBR and other bare-metal targets are always single-core.
 - **Compiler (not yet parallel)**: the compiler detects the CPU count but runs its stages sequentially. `--single-core` / `-j 1` are accepted for forward compatibility.
 
 ## 3. Universal Targets & Tiny Binaries

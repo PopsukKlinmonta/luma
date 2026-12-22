@@ -12,7 +12,7 @@ Luma is a low-level systems programming language with TypeScript-inspired syntax
 - **Readable syntax**: TypeScript-like, intended to be straightforward for both humans and LLMs.
 - **Memory-safe by default**: bindings are immutable unless declared `let mut`; raw memory and hardware access require explicit `unsafe`.
 - **Two CLI workflows**: run a file directly (`luma file.lm`) or use a Cargo-style project (`luma new`, `build`, `run`, `check`).
-- **Multi-core by default**: pure loops and recursions are parallelized automatically on multi-core hosts; opt out with `--single-core` or `@single_core`.
+- **Multi-core by default**: pure loops and recursions are parallelized automatically on multi-core hosts; opt out with `--single-core` or `@singleCore`.
 - **Small, freestanding output**: native ELF64 and 512-byte MBR boot sectors today; UEFI, Linux kernel, ARM Cortex-M, RISC-V, and Xtensa are planned.
 - **Detailed diagnostics**: file, line, column, source highlight, cause, declaration site, enclosing function, and a suggested fix.
 
@@ -27,7 +27,7 @@ Luma is a low-level systems programming language with TypeScript-inspired syntax
 | Operators | `+ - * / %`, `== != < <= > >=`, `&& \|\|` (short-circuit), `!`, unary `-`, `= += -= *= /= ++ --` |
 | Functions | typed params (max 6) and return types, recursion, `unsafe fn`, implicit `main` for top-level scripts |
 | Control flow | `if / else if / else`, `while`, C-style `for`, `for (let i of a..b)` and `a..=b`, `break`, `continue`, `return` |
-| Safety | immutable-by-default bindings, `let mut`, `unsafe { }` / `unsafe let` / `unsafe fn` gates for `mem_read`/`mem_write` |
+| Safety | immutable-by-default bindings, `let mut`, `unsafe { }` / `unsafe let` / `unsafe fn` gates for `memRead`/`memWrite` |
 | Errors | compile-time diagnostics with codes `E0001`–`E0502`; runtime crashes are reported with the signal and exit code `128 + signal` |
 | Targets | Linux `x86_64` ELF64, 16-bit real-mode 512-byte MBR (`print`/`println` of string literals only) |
 | Optimizer | register allocation, constant folding/propagation, strength reduction, constant div/mod via multiply, tail-recursion elimination, automatic parallelization of pure `for .. of` reductions and pure binary recursion |

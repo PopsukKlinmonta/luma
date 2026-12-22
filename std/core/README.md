@@ -4,5 +4,5 @@
 
 Includes:
 - Scalar primitives (`i8`..`i64`, `u8`..`u64`, `bool`, `str`, `void`, `ptr`)
-- Explicit `unsafe` hardware primitives (`mem_read`, `mem_write`, planned `port_in`, `port_out`, `asm`)
+- Explicit `unsafe` hardware primitives (`memRead`, `memWrite`, planned `port_in`, `port_out`, `asm`)
 - Zero-cost bounds & result primitives

@@ -85,14 +85,14 @@ for (let mut i = 0; i < 10; i += 2) {
 
 ## Directives
 - `@luma("0.1.0")` — minimum compiler version (`E0502` if the compiler is older).
-- `@single_core` — disable automatic parallelization for this file.
+- `@singleCore` — disable automatic parallelization for this file.
 - `@target("x86_64")` — Linux x86_64 ELF64 (default).
 - `@target("mbr")` — 512-byte 16-bit real-mode boot sector (only `print`/`println` of string literals are compiled).
 
 ## Builtins
 - `print(expr)`, `println(expr)` — write a `str` or integer to stdout.
-- `mem_read(addr)` — **unsafe**: read 64 bits at `addr`.
-- `mem_write(addr, val)` — **unsafe**: write 64 bits to `addr`.
+- `memRead(addr)` — **unsafe**: read 64 bits at `addr`.
+- `memWrite(addr, val)` — **unsafe**: write 64 bits to `addr`.
 
 ## Error Handling
 - Compile-time errors only (see `errors.md`).

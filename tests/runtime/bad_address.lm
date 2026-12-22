@@ -1,0 +1,6 @@
+// expect-signal: SIGSEGV
+fn main() {
+    unsafe {
+        println(memRead(0));
+    }
+}

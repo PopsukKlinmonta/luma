@@ -50,7 +50,7 @@ for (let mut i = 0; i < 10; i += 2) {
 ## 5. Multi-Core by Default
 When it can prove it is safe, Luma automatically runs pure loops (a `for .. of` that only adds into one accumulator) and pure divide-and-conquer recursion on several CPU cores. Results are identical either way. To disable it:
 - **CLI**: `luma build --single-core` or `luma script.lm --single-core`
-- **In code**: add `@single_core` at the top of your `.lm` file.
+- **In code**: add `@singleCore` at the top of your `.lm` file.
 
 ## 6. When a Program Crashes
 There is no runtime error handling yet. If your program divides by zero or accesses invalid memory, `luma` prints the signal (for example `SIGFPE`) and exits with `128 + signal`.

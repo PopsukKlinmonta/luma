@@ -47,10 +47,10 @@ else
     fail "fib.lm mismatch: $OUT"
 fi
 
-# 5. Safe + explicit unsafe block + @single_core — safety_demo.lm
+# 5. Safe + explicit unsafe block + @singleCore — safety_demo.lm
 OUT="$("$LUMA" "$ROOT/examples/scripts/safety_demo.lm")"
 if echo "$OUT" | grep -q "Safe computation result = 42" && echo "$OUT" | grep -q "4096"; then
-    ok "Safe-by-default + explicit unsafe { ... } + @single_core (safety_demo.lm)"
+    ok "Safe-by-default + explicit unsafe { ... } + @singleCore (safety_demo.lm)"
 else
     fail "safety_demo.lm mismatch: $OUT"
 fi
@@ -58,9 +58,9 @@ fi
 # 5b. For loops: safe range `..` / `..=`, classic TS `for`, `++`, `+=`, nested, `break`/`continue`
 OUT="$("$LUMA" "$ROOT/examples/scripts/loops.lm")"
 if echo "$OUT" | grep -q "sum(0..10) = 45" \
-   && echo "$OUT" | grep -q "sum_odd(1..=9) = 25" \
+   && echo "$OUT" | grep -q "sumOdd(1..=9) = 25" \
    && echo "$OUT" | grep -q "nested(3x4) = 12" \
-   && echo "$OUT" | grep -q "evens_skip_4 = 16"; then
+   && echo "$OUT" | grep -q "evensSkip4 = 16"; then
     ok "For loops (range ../..=, classic TS for, ++/+=, nested, break/continue)"
 else
     fail "loops.lm mismatch:\n$OUT"
@@ -108,9 +108,9 @@ fi
 # 9. Memory Safety: unsafe operation outside unsafe block (E0101)
 ERR_OUT="$("$LUMA" check "$ROOT/tests/safety/unsafe_op_fail.lm" 2>&1 || true)"
 if echo "$ERR_OUT" | grep -q "error\[E0101\]" && echo "$ERR_OUT" | grep -q "memory-safe by default"; then
-    ok "Safety E0101 (mem_write outside unsafe block rejected)"
+    ok "Safety E0101 (memWrite outside unsafe block rejected)"
 else
-    fail "Safety E0101 (mem_write) failed:\n$ERR_OUT"
+    fail "Safety E0101 (memWrite) failed:\n$ERR_OUT"
 fi
 
 # 10. Memory Safety: unsafe let accessed outside unsafe block (E0101)
@@ -165,21 +165,37 @@ for SRC in "$ROOT"/tests/run/*.lm; do
     fi
 done
 
-# 11e. Runtime crashes must produce a non-zero exit code and a message
-CRASH_RC=0; CRASH_OUT="$("$LUMA" "$ROOT/tests/runtime/div_zero_crash.lm" 2>&1)" || CRASH_RC=$?
-if [ "$CRASH_RC" -eq 136 ] && echo "$CRASH_OUT" | grep -q "SIGFPE"; then
-    ok "Runtime crash reported (SIGFPE -> exit 136)"
-else
-    fail "Runtime crash not reported (rc=$CRASH_RC, out=$CRASH_OUT)"
-fi
+# 11e. Runtime errors stop the program with a message and a non-zero exit code
+for SRC in "$ROOT"/tests/runtime/*.lm; do
+    NAME="$(basename "$SRC" .lm)"
+    WANT_ERR="$(sed -n 's|^// expect-error: ||p' "$SRC")"
+    WANT_SIG="$(sed -n 's|^// expect-signal: ||p' "$SRC")"
+    RT_RC=0; RT_OUT="$("$LUMA" "$SRC" 2>&1)" || RT_RC=$?
+    if [ -n "$WANT_ERR" ] && [ "$RT_RC" -eq 101 ] && echo "$RT_OUT" | grep -qF "$WANT_ERR"; then
+        ok "runtime/$NAME: stops with '$WANT_ERR' (exit 101)"
+    elif [ -n "$WANT_SIG" ] && [ "$RT_RC" -gt 128 ] && echo "$RT_OUT" | grep -qF "$WANT_SIG"; then
+        ok "runtime/$NAME: crash reported as $WANT_SIG (exit $RT_RC)"
+    else
+        fail "runtime/$NAME unexpected result (rc=$RT_RC, out=$RT_OUT)"
+    fi
+done
 
-# 11f. E0304 (more than 6 params) and E0401 (str comparison)
+# 11f. E0304 (more than 6 params), E0401 (str comparison), integer type errors
 ERR_NP="$("$LUMA" check "$ROOT/tests/diagnostics/too_many_params_fail.lm" 2>&1 || true)"
 ERR_STR="$("$LUMA" check "$ROOT/tests/diagnostics/str_compare_fail.lm" 2>&1 || true)"
 if echo "$ERR_NP" | grep -q "error\[E0304\]" && echo "$ERR_STR" | grep -q "error\[E0401\]"; then
     ok "Diagnostics E0304 (parameter limit) and E0401 (str comparison)"
 else
     fail "Parameter-limit / str-comparison diagnostics failed: $ERR_NP $ERR_STR"
+fi
+ERR_INT="$("$LUMA" check "$ROOT/tests/diagnostics/int_type_errors_fail.lm" 2>&1 || true)"
+if echo "$ERR_INT" | grep -q "error\[E0402\]: integer literal does not fit" \
+   && echo "$ERR_INT" | grep -q "mismatched operand types" \
+   && echo "$ERR_INT" | grep -q "cannot negate an unsigned value" \
+   && echo "$ERR_INT" | grep -q "invalid cast"; then
+    ok "Integer type diagnostics (E0402 literal range, mixed types, unsigned negation, invalid cast)"
+else
+    fail "Integer type diagnostics failed: $ERR_INT"
 fi
 
 # 12. 16-bit Real Mode 512-byte MBR boot sector build, signature, and QEMU boot test

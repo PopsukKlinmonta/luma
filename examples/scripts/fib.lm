@@ -8,7 +8,7 @@ fn fib(n: i64): i64 {
     return fib(n - 1) + fib(n - 2);
 }
 
-fn sum_to(limit: i64): i64 {
+fn sumTo(limit: i64): i64 {
     let mut i = 1;
     let mut total = 0;
     while (i <= limit) {
@@ -20,7 +20,7 @@ fn sum_to(limit: i64): i64 {
 
 fn main() {
     let f10 = fib(10);
-    let s100 = sum_to(100);
+    let s100 = sumTo(100);
     print("fib(10) = ");
     println(f10);
     print("sum(1..100) = ");

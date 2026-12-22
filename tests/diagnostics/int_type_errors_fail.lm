@@ -1,0 +1,10 @@
+// Expected compile failures: E0402 (literal range), E0401 (mixed types, negating unsigned, invalid cast)
+fn main() {
+    let a: u8 = 300;
+    let b: i32 = 5;
+    let c: u32 = 7;
+    let d = b + c;
+    let e: u8 = 3;
+    let f = -e;
+    let g = "x" as i64;
+}

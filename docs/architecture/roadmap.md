@@ -161,5 +161,5 @@ I don't need to clone the repositories. I know these languages' designs and will
 | :--- | :--- |
 | Default integer for `let x = 1` | `i64` |
 | Errors | `Result` + `?` + `try/catch` syntax, no hidden exceptions |
-| Naming | `camelCase` functions and variables, `PascalCase` types. Existing names such as `mem_read`, `mem_write`, and the snake_case example functions will be renamed (`memRead`, `memWrite`, ...) in v0.2. |
+| Naming | `camelCase` functions and variables, `PascalCase` types. Existing names such as `memRead`, `memWrite`, and the snake_case example functions will be renamed (`memRead`, `memWrite`, ...) in v0.2. |
 | Overflow | always traps; `+%` wraps and `+\|` saturates on purpose |

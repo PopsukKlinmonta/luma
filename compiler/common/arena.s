@@ -77,7 +77,7 @@ g_release:      .quad 0
 .global g_used_helpers
 g_used_helpers: .quad 0
 .global g_helper_offs
-g_helper_offs:  .space 64   # 8 x qword code offsets for emitted helpers
+g_helper_offs:  .space 128  # 16 x qword code offsets for emitted helpers
 .global g_cur_fn_tok
 g_cur_fn_tok:   .quad 0     # token idx of current enclosing function (for 'used by:' diagnostics)
 

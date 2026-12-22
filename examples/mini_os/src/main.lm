@@ -1,10 +1,10 @@
 @target("linux-kernel")
-@single_core
+@singleCore
 
 // Freestanding OS / Linux kernel module target skeleton
-unsafe fn write_vga_cell(offset: i64, entry: i64) {
+unsafe fn writeVgaCell(offset: i64, entry: i64) {
     let base = 0xB8000;
-    mem_write(base + offset, entry);
+    memWrite(base + offset, entry);
 }
 
 fn main() {

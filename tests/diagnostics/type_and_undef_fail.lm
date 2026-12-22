@@ -4,7 +4,7 @@ fn add(a: i64, b: i64): i64 {
 }
 
 fn main() {
-    let bad: i64 = "not_an_int";
-    let x = missing_var + 1;
+    let bad: i64 = "notAnInt";
+    let x = missingVar + 1;
     let y = add(1);
 }

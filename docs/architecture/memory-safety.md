@@ -2,7 +2,7 @@
 
 Luma aims to enforce memory safety at compile time with no garbage collector and no runtime overhead.
 
-> **Implementation status (v0.1.0):** Rules 1 and 2 are implemented (immutable-by-default bindings and the `unsafe` gate for `mem_read`, `mem_write`, `unsafe let`, and `unsafe fn`). Port I/O, inline assembly, pointers, FFI, and everything in rule 3 are design only. v0.1.0 has no heap, arrays, or references, so there is nothing yet for ownership rules to check.
+> **Implementation status (v0.1.0):** Rules 1 and 2 are implemented (immutable-by-default bindings and the `unsafe` gate for `memRead`, `memWrite`, `unsafe let`, and `unsafe fn`). Port I/O, inline assembly, pointers, FFI, and everything in rule 3 are design only. v0.1.0 has no heap, arrays, or references, so there is nothing yet for ownership rules to check.
 
 ## Core Rules
 
@@ -19,8 +19,8 @@ Low-level hardware and raw-memory operations are **forbidden in safe code** and 
 - An `unsafe let` binding (which can only be read/written inside `unsafe { ... }`)
 - An `unsafe fn` declaration (which can only be called inside `unsafe { ... }`)
 
-Operations requiring `unsafe` (implemented: `mem_read`, `mem_write`, `unsafe let` access, `unsafe fn` calls; the rest are planned):
-- Raw memory reads and writes (`mem_read(addr)`, `mem_write(addr, val)`)
+Operations requiring `unsafe` (implemented: `memRead`, `memWrite`, `unsafe let` access, `unsafe fn` calls; the rest are planned):
+- Raw memory reads and writes (`memRead(addr)`, `memWrite(addr, val)`)
 - Hardware port I/O (`port_in`, `port_out`) and MMIO registers
 - Inline assembly (`asm("...")`)
 - Calling foreign C/Rust `.so`/`.dll` functions declared `extern`

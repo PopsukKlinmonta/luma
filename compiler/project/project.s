@@ -433,11 +433,11 @@ project_prepare_outpath:
 .Ltest_body:    .asciz "fn main() {\n    let expected = 42;\n    println(expected);\n}\n"
 
 .Lsrc_app:      .asciz "// Safe & fast Luma application (multi-core enabled by default)\nfn add(a: i64, b: i64): i64 {\n    return a + b;\n}\n\nfn main() {\n    let result = add(20, 22);\n    println(\"Hello from Luma!\");\n    println(result);\n}\n"
-.Lsrc_lib:      .asciz "// Luma library template (C ABI exportable)\nexport fn luma_add(a: i64, b: i64): i64 {\n    return a + b;\n}\n\nfn main() {\n    println(luma_add(10, 32));\n}\n"
-.Lsrc_mbr:      .asciz "@target(\"mbr\")\n@single_core\n\n// 512-byte 16-bit Real Mode BIOS Master Boot Record\nfn main() {\n    println(\"Booted Luma MBR!\");\n}\n"
-.Lsrc_uefi:     .asciz "@target(\"uefi\")\n@single_core\n\n// UEFI PE32+ Application Skeleton\nfn main() {\n    println(\"Hello UEFI from Luma!\");\n}\n"
-.Lsrc_kernel:   .asciz "@target(\"linux-kernel\")\n@single_core\n\n// Freestanding OS / Linux Kernel Module Skeleton\nfn main() {\n    let ok = 1;\n}\n"
-.Lsrc_emb:      .asciz "@target(\"arm-cortex-m\")\n@single_core\n\n// Embedded MCU Skeleton (Pi Pico RP2040 / ESP32)\nfn main() {\n    let led_pin = 25;\n}\n"
+.Lsrc_lib:      .asciz "// Luma library template (C ABI exportable)\nexport fn lumaAdd(a: i64, b: i64): i64 {\n    return a + b;\n}\n\nfn main() {\n    println(lumaAdd(10, 32));\n}\n"
+.Lsrc_mbr:      .asciz "@target(\"mbr\")\n@singleCore\n\n// 512-byte 16-bit Real Mode BIOS Master Boot Record\nfn main() {\n    println(\"Booted Luma MBR!\");\n}\n"
+.Lsrc_uefi:     .asciz "@target(\"uefi\")\n@singleCore\n\n// UEFI PE32+ Application Skeleton\nfn main() {\n    println(\"Hello UEFI from Luma!\");\n}\n"
+.Lsrc_kernel:   .asciz "@target(\"linux-kernel\")\n@singleCore\n\n// Freestanding OS / Linux Kernel Module Skeleton\nfn main() {\n    let ok = 1;\n}\n"
+.Lsrc_emb:      .asciz "@target(\"arm-cortex-m\")\n@singleCore\n\n// Embedded MCU Skeleton (Pi Pico RP2040 / ESP32)\nfn main() {\n    let ledPin = 25;\n}\n"
 
 .Lpn_ok1:       .asciz "Created Luma project '"
 .Lpn_ok2:       .asciz "' (template: "

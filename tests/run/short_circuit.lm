@@ -4,7 +4,7 @@ fn side(): bool {
     return true;
 }
 
-fn safe_div_check(a: i64, b: i64): bool {
+fn safeDivCheck(a: i64, b: i64): bool {
     return b != 0 && a / b > 1;
 }
 
@@ -14,6 +14,6 @@ fn main() {
     if (f && side()) { println("wrong"); }
     if (t || side()) { println("or ok"); }
     if (f || side()) { println("or rhs ok"); }
-    println(safe_div_check(10, 0));
-    println(safe_div_check(10, 2));
+    println(safeDivCheck(10, 0));
+    println(safeDivCheck(10, 2));
 }

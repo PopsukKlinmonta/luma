@@ -1,11 +1,11 @@
 @target("arm-cortex-m")
-@single_core
+@singleCore
 
 // Raspberry Pi Pico (RP2040) / ESP32 bare-metal GPIO skeleton
-unsafe fn mmio_write32(addr: i64, val: i64) {
-    mem_write(addr, val);
+unsafe fn mmioWrite32(addr: i64, val: i64) {
+    memWrite(addr, val);
 }
 
 fn main() {
-    let led_pin = 25;
+    let ledPin = 25;
 }

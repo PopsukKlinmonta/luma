@@ -7,8 +7,8 @@
 - **Syntax family**: TypeScript-inspired (`let`, `let mut`, `fn name(a: i64): i64 { ... }`, `if (...)`, `while (...)`, `for (let i of 0..n)`).
 - **Compiler**: x86_64 assembly (`build/luma`), no C/Rust/libc.
 - **Types**: effectively `i64`, `bool`, `str` (literals only), `ptr`, `void`. No floats, arrays, or structs yet.
-- **Memory safety**: bindings are immutable by default; mutation requires `let mut`. `mem_read`/`mem_write`, `unsafe let` bindings, and `unsafe fn` calls require `unsafe { ... }`.
-- **Concurrency**: pure `for .. of` reductions and pure binary recursion are parallelized automatically. Opt out with `@single_core` or `--single-core`. Output is identical either way.
+- **Memory safety**: bindings are immutable by default; mutation requires `let mut`. `memRead`/`memWrite`, `unsafe let` bindings, and `unsafe fn` calls require `unsafe { ... }`.
+- **Concurrency**: pure `for .. of` reductions and pure binary recursion are parallelized automatically. Opt out with `@singleCore` or `--single-core`. Output is identical either way.
 - **Targets that work**: `x86_64` (Linux ELF64), `mbr` (512-byte boot sector). Other target names are accepted but report `E0501`.
 - **Not available yet**: FFI (`extern`, `export "C"`), modules, bitwise operators, `match`, runtime error handling.
 

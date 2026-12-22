@@ -252,6 +252,7 @@ opt_fold_prop:
     cmp eax, NODE_FOR_RANGE; je .Lofp_for_range
     cmp eax, NODE_IDENT;     je .Lofp_ident
     cmp eax, NODE_UNARY;     je .Lofp_unary
+    cmp eax, NODE_CAST;      je .Lofp_child_a
     cmp eax, NODE_BINARY;    je .Lofp_binary
     jmp .Lofp_ret
 
@@ -300,8 +301,7 @@ opt_fold_prop:
     jne .Lofp_ret
     lea r9, [rip + opt_vconst_val]
     mov rdx, qword ptr [r9 + rcx * 8]
-    mov dword ptr [r12 + NODE_OFF_KIND], NODE_INT
-    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    mov dword ptr [r12 + NODE_OFF_KIND], NODE_INT    # keeps the variable's type
     mov qword ptr [r12 + NODE_OFF_A], rdx
     jmp .Lofp_ret
 
@@ -344,11 +344,20 @@ opt_fold_prop:
     jne .Lofp_ret
     cmp dword ptr [r12 + NODE_OFF_EXTRA], TOK_MINUS
     jne .Lofp_ret
-    mov rcx, qword ptr [rax + NODE_OFF_A]
-    neg rcx
+    mov rdi, qword ptr [rax + NODE_OFF_A]
+    neg rdi
+    jo .Lofp_ret                    # -(i64.MIN): leave for the runtime overflow check
+    mov rbx, rdi
+    mov esi, dword ptr [r12 + NODE_OFF_TYPE]
+    cmp esi, TY_U64
+    je .Lofp_ret
+    xor edx, edx
+    call ty_fits
+    test eax, eax
+    jz .Lofp_ret
     mov dword ptr [r12 + NODE_OFF_KIND], NODE_INT
-    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
-    mov qword ptr [r12 + NODE_OFF_A], rcx
+    mov dword ptr [r12 + NODE_OFF_FLAGS], 0
+    mov qword ptr [r12 + NODE_OFF_A], rbx
     jmp .Lofp_ret
 
 .Lofp_binary:
@@ -384,6 +393,10 @@ opt_fold_prop:
     jmp .Lofp_ret
 
 .Lofp_fold_ints:
+    # Fold only when the exact result is representable in the expression's type;
+    # anything that would overflow is left for the runtime check.
+    cmp dword ptr [r12 + NODE_OFF_TYPE], TY_U64
+    je .Lofp_ret
     mov rax, qword ptr [r13 + NODE_OFF_A]
     mov rcx, qword ptr [r14 + NODE_OFF_A]
     mov edx, dword ptr [r12 + NODE_OFF_EXTRA]
@@ -394,19 +407,28 @@ opt_fold_prop:
     cmp edx, TOK_SLASH;   je .Lfb_div
     cmp edx, TOK_PERCENT; je .Lfb_mod
     jmp .Lofp_ret
-.Lfb_add: add rax, rcx; jmp .Lfb_store
-.Lfb_sub: sub rax, rcx; jmp .Lfb_store
-.Lfb_mul: imul rax, rcx; jmp .Lfb_store
+.Lfb_add: add rax, rcx; jo .Lofp_ret; jmp .Lfb_store
+.Lfb_sub: sub rax, rcx; jo .Lofp_ret; jmp .Lfb_store
+.Lfb_mul: imul rax, rcx; jo .Lofp_ret; jmp .Lfb_store
 .Lfb_div:
     test rcx, rcx; jz .Lofp_ret
+    cmp rcx, -1; je .Lofp_ret
     cqo; idiv rcx; jmp .Lfb_store
 .Lfb_mod:
     test rcx, rcx; jz .Lofp_ret
+    cmp rcx, -1; je .Lofp_ret
     cqo; idiv rcx; mov rax, rdx
 .Lfb_store:
+    mov rbx, rax
+    mov rdi, rax
+    mov esi, dword ptr [r12 + NODE_OFF_TYPE]
+    xor edx, edx
+    call ty_fits
+    test eax, eax
+    jz .Lofp_ret
     mov dword ptr [r12 + NODE_OFF_KIND], NODE_INT
-    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
-    mov qword ptr [r12 + NODE_OFF_A], rax
+    mov dword ptr [r12 + NODE_OFF_FLAGS], 0
+    mov qword ptr [r12 + NODE_OFF_A], rbx
 
 .Lofp_ret:
     pop r14
@@ -439,6 +461,7 @@ opt_collect_call_args:
     cmp eax, NODE_RETURN;    je .Loca_a
     cmp eax, NODE_EXPR_STMT; je .Loca_a
     cmp eax, NODE_UNARY;     je .Loca_a
+    cmp eax, NODE_CAST;      je .Loca_a
     cmp eax, NODE_BINARY;    je .Loca_ab
     cmp eax, NODE_WHILE;     je .Loca_ab
     cmp eax, NODE_IF;        je .Loca_abc
@@ -552,6 +575,7 @@ opt_analyze_fn:
     cmp eax, NODE_ASSIGN;    je .Loaf_a
     cmp eax, NODE_EXPR_STMT; je .Loaf_a
     cmp eax, NODE_UNARY;     je .Loaf_a
+    cmp eax, NODE_CAST;      je .Loaf_a
     cmp eax, NODE_BINARY;    je .Loaf_ab
     cmp eax, NODE_WHILE;     je .Loaf_ab
     cmp eax, NODE_IF;        je .Loaf_abc
@@ -909,6 +933,7 @@ opt_check_fn_pure:
     cmp eax, NODE_RETURN;    je .Lcfp_a
     cmp eax, NODE_EXPR_STMT; je .Lcfp_a
     cmp eax, NODE_UNARY;     je .Lcfp_a
+    cmp eax, NODE_CAST;      je .Lcfp_a
     cmp eax, NODE_BINARY;    je .Lcfp_ab
     cmp eax, NODE_WHILE;     je .Lcfp_ab
     cmp eax, NODE_IF;        je .Lcfp_abc
@@ -1036,6 +1061,7 @@ opt_ctx_walk:
     cmp eax, NODE_RETURN;    je .Lcw_a
     cmp eax, NODE_EXPR_STMT; je .Lcw_a
     cmp eax, NODE_UNARY;     je .Lcw_a
+    cmp eax, NODE_CAST;      je .Lcw_a
     cmp eax, NODE_BINARY;    je .Lcw_ab
     cmp eax, NODE_IF;        je .Lcw_abc
     cmp eax, NODE_WHILE;     je .Lcw_while
@@ -1286,6 +1312,9 @@ opt_check_par_body:
 
 .Lcpb_as_outer:
     # Outer variable mutation: MUST be the single accumulator `acc = acc + e` or `acc = (acc + e) % C`!
+    # The runtime combines partial results as i64, so other accumulator types stay sequential.
+    cmp dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    jne .Lcpb_bad
     mov rax, qword ptr [rip + opt_par_acc_id]
     cmp rax, -1
     je .Lcpb_as_set_acc
@@ -1371,6 +1400,7 @@ opt_check_par_expr:
 
     cmp eax, NODE_IDENT;  je .Lcpe_ident
     cmp eax, NODE_UNARY;  je .Lcpe_a
+    cmp eax, NODE_CAST;   je .Lcpe_a
     cmp eax, NODE_BINARY; je .Lcpe_ab
     cmp eax, NODE_CALL;   je .Lcpe_call
     jmp .Lcpe_ret

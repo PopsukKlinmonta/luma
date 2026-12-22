@@ -69,7 +69,38 @@ expect:
     pop rbx
     ret
 
-# parse_type_name() -> eax (TY_I64, TY_BOOL, TY_STR, TY_VOID, TY_PTR)
+# type_from_slice(rdi=ptr, rsi=len) -> eax (type id, or -1 if not a type name)
+.global type_from_slice
+type_from_slice:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13, rsi
+    lea rbx, [rip + .Lty_tab]
+.Ltfs_loop:
+    mov rdx, qword ptr [rbx]
+    test rdx, rdx
+    jz .Ltfs_none
+    mov rdi, r12
+    mov rsi, r13
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Ltfs_found
+    add rbx, 16
+    jmp .Ltfs_loop
+.Ltfs_found:
+    mov eax, dword ptr [rbx + 8]
+    jmp .Ltfs_ret
+.Ltfs_none:
+    mov eax, -1
+.Ltfs_ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# parse_type_name() -> eax (type id)
 parse_type_name:
     push rbx
     push r12
@@ -77,43 +108,14 @@ parse_type_name:
     cmp eax, TOK_IDENT
     jne .Lpt_err
     call advance
-    mov rbx, rax
-    shl rbx, TOK_SHIFT
-    add rbx, qword ptr [rip + g_toks]
-    mov r12, qword ptr [rbx + TOK_OFF_PTR]
-    mov esi, dword ptr [rbx + TOK_OFF_LEN]
-
-    mov rdi, r12
-    lea rdx, [rip + .Lty_i64]; call slice_eq_cstr; test eax, eax; jnz .Lpt_i64
-    mov rdi, r12; mov esi, dword ptr [rbx + TOK_OFF_LEN]
-    lea rdx, [rip + .Lty_i32]; call slice_eq_cstr; test eax, eax; jnz .Lpt_i64
-    mov rdi, r12; mov esi, dword ptr [rbx + TOK_OFF_LEN]
-    lea rdx, [rip + .Lty_i16]; call slice_eq_cstr; test eax, eax; jnz .Lpt_i64
-    mov rdi, r12; mov esi, dword ptr [rbx + TOK_OFF_LEN]
-    lea rdx, [rip + .Lty_i8];  call slice_eq_cstr; test eax, eax; jnz .Lpt_i64
-    mov rdi, r12; mov esi, dword ptr [rbx + TOK_OFF_LEN]
-    lea rdx, [rip + .Lty_u64]; call slice_eq_cstr; test eax, eax; jnz .Lpt_i64
-    mov rdi, r12; mov esi, dword ptr [rbx + TOK_OFF_LEN]
-    lea rdx, [rip + .Lty_u32]; call slice_eq_cstr; test eax, eax; jnz .Lpt_i64
-    mov rdi, r12; mov esi, dword ptr [rbx + TOK_OFF_LEN]
-    lea rdx, [rip + .Lty_u16]; call slice_eq_cstr; test eax, eax; jnz .Lpt_i64
-    mov rdi, r12; mov esi, dword ptr [rbx + TOK_OFF_LEN]
-    lea rdx, [rip + .Lty_u8];  call slice_eq_cstr; test eax, eax; jnz .Lpt_i64
-    mov rdi, r12; mov esi, dword ptr [rbx + TOK_OFF_LEN]
-    lea rdx, [rip + .Lty_bool]; call slice_eq_cstr; test eax, eax; jnz .Lpt_bool
-    mov rdi, r12; mov esi, dword ptr [rbx + TOK_OFF_LEN]
-    lea rdx, [rip + .Lty_str]; call slice_eq_cstr; test eax, eax; jnz .Lpt_str
-    mov rdi, r12; mov esi, dword ptr [rbx + TOK_OFF_LEN]
-    lea rdx, [rip + .Lty_void]; call slice_eq_cstr; test eax, eax; jnz .Lpt_void
-    mov rdi, r12; mov esi, dword ptr [rbx + TOK_OFF_LEN]
-    lea rdx, [rip + .Lty_ptr]; call slice_eq_cstr; test eax, eax; jnz .Lpt_ptr
-    jmp .Lpt_err
-
-.Lpt_i64:  mov eax, TY_I64;  jmp .Lpt_ret
-.Lpt_bool: mov eax, TY_BOOL; jmp .Lpt_ret
-.Lpt_str:  mov eax, TY_STR;  jmp .Lpt_ret
-.Lpt_void: mov eax, TY_VOID; jmp .Lpt_ret
-.Lpt_ptr:  mov eax, TY_PTR;  jmp .Lpt_ret
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call type_from_slice
+    cmp eax, -1
+    jne .Lpt_ret
+    dec qword ptr [rip + p_pos]     # point the diagnostic at the bad name
 .Lpt_err:
     mov rdi, qword ptr [rip + p_pos]
     lea rsi, [rip + .Lerr_p_code]
@@ -608,19 +610,37 @@ peek_tok_is_of:
     xor eax, eax
     ret
 
-# is_assign_op(edi=tok_kind) -> eax (1 if =, +=, -=, *=, /=, ++, --)
+# is_assign_op(edi=tok_kind) -> eax (1 if `=`, a compound assignment, `++`, or `--`)
 is_assign_op:
     cmp edi, TOK_ASSIGN;     je .Liao_yes
-    cmp edi, TOK_PLUSEQ;     je .Liao_yes
-    cmp edi, TOK_MINUSEQ;    je .Liao_yes
-    cmp edi, TOK_STAREQ;     je .Liao_yes
-    cmp edi, TOK_SLASHEQ;    je .Liao_yes
     cmp edi, TOK_PLUSPLUS;   je .Liao_yes
     cmp edi, TOK_MINUSMINUS; je .Liao_yes
-    xor eax, eax
-    ret
+    call compound_to_binop
+    test eax, eax
+    jz .Liao_no
 .Liao_yes:
     mov eax, 1
+    ret
+.Liao_no:
+    xor eax, eax
+    ret
+
+# compound_to_binop(edi=tok_kind) -> eax (binary operator token, or 0)
+compound_to_binop:
+    lea rcx, [rip + .Lcompound_tab]
+.Lctb_loop:
+    movzx eax, byte ptr [rcx]
+    test eax, eax
+    jz .Lctb_none
+    cmp eax, edi
+    je .Lctb_found
+    add rcx, 2
+    jmp .Lctb_loop
+.Lctb_found:
+    movzx eax, byte ptr [rcx + 1]
+    ret
+.Lctb_none:
+    xor eax, eax
     ret
 
 # parse_assign_or_update(edi=expect_semi) -> rax (NODE_ASSIGN idx)
@@ -648,7 +668,10 @@ parse_assign_or_update:
     cmp r13d, TOK_MINUSMINUS
     je .Lpau_mm
 
-    # Compound assignment (+=, -=, *=, /=): desugar to ident = ident <op> rhs
+    # Compound assignment (+=, -=, ..., <<=): desugar to ident = ident <op> rhs
+    mov edi, r13d
+    call compound_to_binop
+    mov r13d, eax           # binary operator for the desugared expression
     call parse_expr
     cmp rax, -1
     je .Lpau_err
@@ -658,13 +681,7 @@ parse_assign_or_update:
     call node_alloc
     mov rcx, rax            # lhs NODE_IDENT
     pop r8                  # rhs node
-
-    mov r9d, TOK_PLUS
-    cmp r13d, TOK_MINUSEQ; jne .Lpau_c2; mov r9d, TOK_MINUS; jmp .Lpau_mkbin
-.Lpau_c2:
-    cmp r13d, TOK_STAREQ;  jne .Lpau_c3; mov r9d, TOK_STAR;  jmp .Lpau_mkbin
-.Lpau_c3:
-    cmp r13d, TOK_SLASHEQ; jne .Lpau_mkbin; mov r9d, TOK_SLASH
+    mov r9d, r13d
 .Lpau_mkbin:
     push rcx
     push r8
@@ -695,6 +712,7 @@ parse_assign_or_update:
     mov esi, r12d
     call node_alloc
     mov dword ptr [rdx + NODE_OFF_TYPE], TY_I64
+    mov dword ptr [rdx + NODE_OFF_FLAGS], FLAG_LIT
     mov qword ptr [rdx + NODE_OFF_A], 1
     push rax                # rhs 1 node
     mov edi, NODE_BINARY
@@ -1165,214 +1183,133 @@ parse_stmt:
     leave
     ret
 
-# Expression Precedence Hierarchy
+# Expression precedence (low -> high), Rust-style:
+#   ||  &&  == !=  < <= > >=  |  ^  &  << >>  + - +% -% +| -|  * / % *% *|  as  unary
 parse_expr:
     jmp parse_or
 
 parse_or:
-    push rbx
-    push r12
-    push r13
-    call parse_and
-    mov r12, rax
-.Lpo_loop:
-    call peek_kind
-    cmp eax, TOK_OR
-    jne .Lpo_done
-    call advance
-    mov rbx, rax            # op tok
-    call parse_and
-    mov r13, rax
-    mov edi, NODE_BINARY
-    mov esi, ebx
-    call node_alloc
-    mov dword ptr [rdx + NODE_OFF_EXTRA], TOK_OR
-    mov qword ptr [rdx + NODE_OFF_A], r12
-    mov qword ptr [rdx + NODE_OFF_B], r13
-    mov r12, rax
-    jmp .Lpo_loop
-.Lpo_done:
-    mov rax, r12
-    pop r13
-    pop r12
-    pop rbx
-    ret
-
+    lea rdi, [rip + parse_and]
+    lea rsi, [rip + .Lops_or]
+    jmp parse_level
 parse_and:
-    push rbx
-    push r12
-    push r13
-    call parse_equality
-    mov r12, rax
-.Lpa_loop:
-    call peek_kind
-    cmp eax, TOK_AND
-    jne .Lpa_done
-    call advance
-    mov rbx, rax
-    call parse_equality
-    mov r13, rax
-    mov edi, NODE_BINARY
-    mov esi, ebx
-    call node_alloc
-    mov dword ptr [rdx + NODE_OFF_EXTRA], TOK_AND
-    mov qword ptr [rdx + NODE_OFF_A], r12
-    mov qword ptr [rdx + NODE_OFF_B], r13
-    mov r12, rax
-    jmp .Lpa_loop
-.Lpa_done:
-    mov rax, r12
-    pop r13
-    pop r12
-    pop rbx
-    ret
-
+    lea rdi, [rip + parse_equality]
+    lea rsi, [rip + .Lops_and]
+    jmp parse_level
 parse_equality:
-    push rbx
-    push r12
-    push r13
-    push r14
-    call parse_comparison
-    mov r12, rax
-.Lpeq_loop:
-    call peek_kind
-    cmp eax, TOK_EQ
-    je .Lpeq_op
-    cmp eax, TOK_NEQ
-    jne .Lpeq_done
-.Lpeq_op:
-    mov r14d, eax
-    call advance
-    mov rbx, rax
-    call parse_comparison
-    mov r13, rax
-    mov edi, NODE_BINARY
-    mov esi, ebx
-    call node_alloc
-    mov dword ptr [rdx + NODE_OFF_EXTRA], r14d
-    mov qword ptr [rdx + NODE_OFF_A], r12
-    mov qword ptr [rdx + NODE_OFF_B], r13
-    mov r12, rax
-    jmp .Lpeq_loop
-.Lpeq_done:
-    mov rax, r12
-    pop r14
-    pop r13
-    pop r12
-    pop rbx
-    ret
-
+    lea rdi, [rip + parse_comparison]
+    lea rsi, [rip + .Lops_eq]
+    jmp parse_level
 parse_comparison:
-    push rbx
-    push r12
-    push r13
-    push r14
-    call parse_term
-    mov r12, rax
-.Lpcmp_loop:
-    call peek_kind
-    cmp eax, TOK_LT
-    je .Lpcmp_op
-    cmp eax, TOK_LE
-    je .Lpcmp_op
-    cmp eax, TOK_GT
-    je .Lpcmp_op
-    cmp eax, TOK_GE
-    jne .Lpcmp_done
-.Lpcmp_op:
-    mov r14d, eax
-    call advance
-    mov rbx, rax
-    call parse_term
-    mov r13, rax
-    mov edi, NODE_BINARY
-    mov esi, ebx
-    call node_alloc
-    mov dword ptr [rdx + NODE_OFF_EXTRA], r14d
-    mov qword ptr [rdx + NODE_OFF_A], r12
-    mov qword ptr [rdx + NODE_OFF_B], r13
-    mov r12, rax
-    jmp .Lpcmp_loop
-.Lpcmp_done:
-    mov rax, r12
-    pop r14
-    pop r13
-    pop r12
-    pop rbx
-    ret
-
+    lea rdi, [rip + parse_bitor]
+    lea rsi, [rip + .Lops_cmp]
+    jmp parse_level
+parse_bitor:
+    lea rdi, [rip + parse_bitxor]
+    lea rsi, [rip + .Lops_bitor]
+    jmp parse_level
+parse_bitxor:
+    lea rdi, [rip + parse_bitand]
+    lea rsi, [rip + .Lops_bitxor]
+    jmp parse_level
+parse_bitand:
+    lea rdi, [rip + parse_shift]
+    lea rsi, [rip + .Lops_bitand]
+    jmp parse_level
+parse_shift:
+    lea rdi, [rip + parse_term]
+    lea rsi, [rip + .Lops_shift]
+    jmp parse_level
 parse_term:
-    push rbx
-    push r12
-    push r13
-    push r14
-    call parse_factor
-    mov r12, rax
-.Lptm_loop:
-    call peek_kind
-    cmp eax, TOK_PLUS
-    je .Lptm_op
-    cmp eax, TOK_MINUS
-    jne .Lptm_done
-.Lptm_op:
-    mov r14d, eax
-    call advance
-    mov rbx, rax
-    call parse_factor
-    mov r13, rax
-    mov edi, NODE_BINARY
-    mov esi, ebx
-    call node_alloc
-    mov dword ptr [rdx + NODE_OFF_EXTRA], r14d
-    mov qword ptr [rdx + NODE_OFF_A], r12
-    mov qword ptr [rdx + NODE_OFF_B], r13
-    mov r12, rax
-    jmp .Lptm_loop
-.Lptm_done:
-    mov rax, r12
-    pop r14
-    pop r13
-    pop r12
-    pop rbx
-    ret
-
+    lea rdi, [rip + parse_factor]
+    lea rsi, [rip + .Lops_term]
+    jmp parse_level
 parse_factor:
+    lea rdi, [rip + parse_cast]
+    lea rsi, [rip + .Lops_factor]
+    jmp parse_level
+
+# parse_level(rdi=operand_parser, rsi=zero-terminated byte list of operator tokens)
+# Left-associative binary level.
+parse_level:
+    push rbp
+    mov rbp, rsp
     push rbx
     push r12
     push r13
     push r14
-    call parse_unary
+    push r15
+    mov r14, rdi
+    mov r15, rsi
+    call r14
     mov r12, rax
-.Lpf_loop:
+.Lpl_loop:
     call peek_kind
-    cmp eax, TOK_STAR
-    je .Lpf_op
-    cmp eax, TOK_SLASH
-    je .Lpf_op
-    cmp eax, TOK_PERCENT
-    jne .Lpf_done
-.Lpf_op:
-    mov r14d, eax
+    mov rcx, r15
+.Lpl_scan:
+    movzx edx, byte ptr [rcx]
+    test edx, edx
+    jz .Lpl_done
+    cmp eax, edx
+    je .Lpl_match
+    inc rcx
+    jmp .Lpl_scan
+.Lpl_match:
+    mov r13d, eax
     call advance
-    mov rbx, rax
-    call parse_unary
-    mov r13, rax
+    mov rbx, rax                # operator token
+    call r14
+    push rax
     mov edi, NODE_BINARY
     mov esi, ebx
     call node_alloc
-    mov dword ptr [rdx + NODE_OFF_EXTRA], r14d
+    pop rcx
+    mov dword ptr [rdx + NODE_OFF_EXTRA], r13d
     mov qword ptr [rdx + NODE_OFF_A], r12
-    mov qword ptr [rdx + NODE_OFF_B], r13
+    mov qword ptr [rdx + NODE_OFF_B], rcx
     mov r12, rax
-    jmp .Lpf_loop
-.Lpf_done:
+    jmp .Lpl_loop
+.Lpl_done:
     mov rax, r12
+    pop r15
     pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
+# parse_cast: unary { `as` type }
+parse_cast:
+    push rbx
+    push r12
+    push r13
+    call parse_unary
+    mov r12, rax
+.Lpc_loop:
+    call peek_kind
+    cmp eax, TOK_AS
+    jne .Lpc_done
+    call advance
+    mov rbx, rax
+    call parse_type_name
+    mov r13d, eax
+    mov edi, NODE_CAST
+    mov esi, ebx
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], r12
+    mov dword ptr [rdx + NODE_OFF_EXTRA], r13d
+    mov r12, rax
+    jmp .Lpc_loop
+.Lpc_done:
+    mov rax, r12
     pop r13
     pop r12
     pop rbx
     ret
 
+# parse_unary: (- | ! | ~) unary | primary. `-` applied to an integer literal is folded
+# into the literal so that e.g. `-128` is a valid i8 literal.
 parse_unary:
     push rbx
     push r12
@@ -1380,12 +1317,42 @@ parse_unary:
     cmp eax, TOK_MINUS
     je .Lpu_op
     cmp eax, TOK_BANG
-    jne .Lpu_prim
+    je .Lpu_op
+    cmp eax, TOK_TILDE
+    je .Lpu_op
+    pop r12
+    pop rbx
+    jmp parse_primary
 .Lpu_op:
     mov r12d, eax
     call advance
     mov rbx, rax
     call parse_unary
+    cmp rax, -1
+    je .Lpu_ret
+    cmp r12d, TOK_MINUS
+    jne .Lpu_make
+    mov rcx, rax
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rcx + NODE_OFF_KIND], NODE_INT
+    jne .Lpu_make
+    test dword ptr [rcx + NODE_OFF_FLAGS], FLAG_LIT
+    jz .Lpu_make
+    test dword ptr [rcx + NODE_OFF_FLAGS], FLAG_LIT_BIG
+    jz .Lpu_neg_plain
+    mov rdx, 0x8000000000000000
+    cmp qword ptr [rcx + NODE_OFF_A], rdx
+    jne .Lpu_negbig
+    and dword ptr [rcx + NODE_OFF_FLAGS], ~FLAG_LIT_BIG     # -9223372036854775808 == i64.MIN
+    jmp .Lpu_ret
+.Lpu_negbig:
+    or dword ptr [rcx + NODE_OFF_FLAGS], FLAG_LIT_NEGBIG
+    jmp .Lpu_ret
+.Lpu_neg_plain:
+    neg qword ptr [rcx + NODE_OFF_A]
+    jmp .Lpu_ret
+.Lpu_make:
     push rax
     mov edi, NODE_UNARY
     mov esi, ebx
@@ -1393,13 +1360,10 @@ parse_unary:
     pop rcx
     mov dword ptr [rdx + NODE_OFF_EXTRA], r12d
     mov qword ptr [rdx + NODE_OFF_A], rcx
+.Lpu_ret:
     pop r12
     pop rbx
     ret
-.Lpu_prim:
-    pop r12
-    pop rbx
-    jmp parse_primary
 
 parse_primary:
     push rbp
@@ -1448,6 +1412,12 @@ parse_primary:
     call node_alloc
     mov dword ptr [rdx + NODE_OFF_TYPE], TY_I64
     mov qword ptr [rdx + NODE_OFF_A], r13
+    mov ecx, FLAG_LIT
+    test r13, r13
+    jns .Lpp_int_flags
+    or ecx, FLAG_LIT_BIG        # >= 2^63: only fits u64
+.Lpp_int_flags:
+    mov dword ptr [rdx + NODE_OFF_FLAGS], ecx
     jmp .Lpp_ret
 
 .Lpp_str:
@@ -1489,6 +1459,68 @@ parse_primary:
     call peek_kind
     cmp eax, TOK_LPAREN
     je .Lpp_call
+    cmp eax, TOK_DOT
+    jne .Lpp_plain_ident
+    # `T.MIN` / `T.MAX` for integer type names
+    mov rax, rbx
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call type_from_slice
+    cmp eax, TY_I64
+    je .Lpp_limit
+    cmp eax, TY_I8
+    jb .Lpp_plain_ident
+    cmp eax, TY_U64
+    ja .Lpp_plain_ident
+.Lpp_limit:
+    mov r14d, eax           # type
+    call advance            # consume '.'
+    call peek_kind
+    cmp eax, TOK_IDENT
+    jne .Lpp_limit_err
+    call advance
+    mov r12, rax
+    shl r12, TOK_SHIFT
+    add r12, qword ptr [rip + g_toks]
+    lea rcx, [rip + g_ty_max]
+    mov rdi, qword ptr [r12 + TOK_OFF_PTR]
+    mov esi, dword ptr [r12 + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_max]
+    call slice_eq_cstr
+    lea r13, [rip + g_ty_max]
+    test eax, eax
+    jnz .Lpp_limit_make
+    mov rdi, qword ptr [r12 + TOK_OFF_PTR]
+    mov esi, dword ptr [r12 + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_min]
+    call slice_eq_cstr
+    lea r13, [rip + g_ty_min]
+    test eax, eax
+    jnz .Lpp_limit_make
+    dec qword ptr [rip + p_pos]
+.Lpp_limit_err:
+    mov rdi, qword ptr [rip + p_pos]
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_exp_limit]
+    lea rcx, [rip + .Lerr_p_cause]
+    lea r8, [rip + .Lerr_limit_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+    mov rax, -1
+    jmp .Lpp_ret
+.Lpp_limit_make:
+    mov r13, qword ptr [r13 + r14 * 8]
+    mov edi, NODE_INT
+    mov esi, ebx
+    call node_alloc
+    mov dword ptr [rdx + NODE_OFF_TYPE], r14d
+    mov qword ptr [rdx + NODE_OFF_A], r13
+    jmp .Lpp_ret
+.Lpp_plain_ident:
     mov edi, NODE_IDENT
     mov esi, ebx
     call node_alloc
@@ -1554,6 +1586,44 @@ parse_primary:
 
 .section .rodata
 .Lstr_main:     .asciz "main"
+.Lstr_max:      .asciz "MAX"
+.Lstr_min:      .asciz "MIN"
+.Lty_isize:     .asciz "isize"
+.Lty_usize:     .asciz "usize"
+
+.align 8
+.Lty_tab:
+    .quad .Lty_i64,   TY_I64
+    .quad .Lty_i32,   TY_I32
+    .quad .Lty_i16,   TY_I16
+    .quad .Lty_i8,    TY_I8
+    .quad .Lty_u64,   TY_U64
+    .quad .Lty_u32,   TY_U32
+    .quad .Lty_u16,   TY_U16
+    .quad .Lty_u8,    TY_U8
+    .quad .Lty_isize, TY_I64
+    .quad .Lty_usize, TY_U64
+    .quad .Lty_ptr,   TY_I64
+    .quad .Lty_bool,  TY_BOOL
+    .quad .Lty_str,   TY_STR
+    .quad .Lty_void,  TY_VOID
+    .quad 0, 0
+
+.Lops_or:     .byte TOK_OR, 0
+.Lops_and:    .byte TOK_AND, 0
+.Lops_eq:     .byte TOK_EQ, TOK_NEQ, 0
+.Lops_cmp:    .byte TOK_LT, TOK_LE, TOK_GT, TOK_GE, 0
+.Lops_bitor:  .byte TOK_PIPE, 0
+.Lops_bitxor: .byte TOK_CARET, 0
+.Lops_bitand: .byte TOK_AMP, 0
+.Lops_shift:  .byte TOK_SHL, TOK_SHR, 0
+.Lops_term:   .byte TOK_PLUS, TOK_MINUS, TOK_PLUS_WRAP, TOK_MINUS_WRAP, TOK_PLUS_SAT, TOK_MINUS_SAT, 0
+.Lops_factor: .byte TOK_STAR, TOK_SLASH, TOK_PERCENT, TOK_STAR_WRAP, TOK_STAR_SAT, 0
+
+.Lcompound_tab:
+    .byte TOK_PLUSEQ, TOK_PLUS, TOK_MINUSEQ, TOK_MINUS, TOK_STAREQ, TOK_STAR, TOK_SLASHEQ, TOK_SLASH
+    .byte TOK_PERCENTEQ, TOK_PERCENT, TOK_AMPEQ, TOK_AMP, TOK_PIPEEQ, TOK_PIPE, TOK_CARETEQ, TOK_CARET
+    .byte TOK_SHLEQ, TOK_SHL, TOK_SHREQ, TOK_SHR, 0, 0
 .Lkw_of:        .asciz "of"
 .Lty_i64:       .asciz "i64"
 .Lty_i32:       .asciz "i32"
@@ -1580,8 +1650,10 @@ parse_primary:
 .Lerr_exp_colon:        .asciz "expected ':' before type annotation"
 .Lerr_exp_assign:       .asciz "expected '=' in variable declaration"
 .Lerr_exp_semi:         .asciz "expected ';' at end of statement"
-.Lerr_exp_type:         .asciz "expected a valid type name (i64, u64, bool, str, void, ptr)"
-.Lerr_type_help:        .asciz "use a built-in Luma type such as i64, i32, u64, bool, str, ptr, or void"
+.Lerr_exp_type:         .asciz "expected a valid type name"
+.Lerr_type_help:        .asciz "use a built-in type: i8, i16, i32, i64, u8, u16, u32, u64, isize, usize, bool, str, or void"
+.Lerr_exp_limit:        .asciz "expected MIN or MAX after an integer type name"
+.Lerr_limit_help:       .asciz "write e.g. i32.MAX or u8.MIN"
 .Lerr_exp_unsafe_body:  .asciz "expected '{' or 'let' after 'unsafe'"
 .Lerr_unsafe_help:      .asciz "write 'unsafe { ... }' for an unsafe block or 'unsafe let x = ...;' for an unsafe binding"
 .Lerr_exp_expr:         .asciz "expected an expression"

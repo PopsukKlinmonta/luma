@@ -1,0 +1,5 @@
+// expect-error: integer overflow at
+fn main() {
+    let n: u64 = 3;
+    println(n - 4);
+}

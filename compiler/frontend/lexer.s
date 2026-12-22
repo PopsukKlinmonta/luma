@@ -2,6 +2,19 @@
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
+# PEEK n: al = source byte at pos + n, or 0 past the end (uses rax, r11)
+.macro PEEK n
+    xor eax, eax
+    lea r11, [r14 + \n]
+    cmp r11, r13
+    jae 77f
+    movzx eax, byte ptr [r12 + r11]
+77:
+.endm
+
+.section .bss
+lx_num_ovf:     .byte 0
+
 .section .text
 
 # emit_tok(edi=kind, esi=line, edx=col, rcx=ptr, r8d=len, r9=ival)
@@ -137,6 +150,13 @@ lex_keyword:
     test eax, eax
     jnz .Lret_continue
 
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_as]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_as
+
     mov eax, TOK_IDENT
     jmp .Lkw_done
 .Lret_let:      mov eax, TOK_LET;      jmp .Lkw_done
@@ -154,7 +174,8 @@ lex_keyword:
 .Lret_export:   mov eax, TOK_EXPORT;   jmp .Lkw_done
 .Lret_for:      mov eax, TOK_FOR;      jmp .Lkw_done
 .Lret_break:    mov eax, TOK_BREAK;    jmp .Lkw_done
-.Lret_continue: mov eax, TOK_CONTINUE
+.Lret_continue: mov eax, TOK_CONTINUE; jmp .Lkw_done
+.Lret_as:       mov eax, TOK_AS
 .Lkw_done:
     pop r12
     pop rbx
@@ -315,6 +336,8 @@ lexer_run:
     cmp al, '>'; je .Lp_ge_or_gt
     cmp al, '&'; je .Lp_and
     cmp al, '|'; je .Lp_or
+    cmp al, '^'; je .Lp_caret
+    cmp al, '~'; je .Lp_tilde
 
     # Unknown character -> E0001
     mov edi, r15d
@@ -384,6 +407,7 @@ lexer_run:
     mov r8, r14             # start pos
     mov r9d, ebx            # start col
     xor r10d, r10d          # accumulator
+    mov byte ptr [rip + lx_num_ovf], 0
 
     # Check 0x / 0X prefix
     cmp byte ptr [r12 + r14], '0'
@@ -429,6 +453,11 @@ lexer_run:
 .Lnum_h_dig:
     sub eax, '0'
 .Lnum_h_acc:
+    mov r11, r10
+    shr r11, 60
+    jz .Lnum_h_shift
+    mov byte ptr [rip + lx_num_ovf], 1
+.Lnum_h_shift:
     shl r10, 4
     add r10, rax
 .Lnum_hex_skip:
@@ -447,15 +476,46 @@ lexer_run:
     jb .Lnum_done
     cmp al, '9'
     ja .Lnum_done
-    imul r10, r10, 10
     sub eax, '0'
-    add r10, rax
+    mov r11, rax            # digit
+    mov rax, r10
+    mov edx, 10
+    mul rdx                 # rdx:rax = acc * 10
+    jc .Lnum_dec_ovf
+    add rax, r11
+    jnc .Lnum_dec_store
+.Lnum_dec_ovf:
+    mov byte ptr [rip + lx_num_ovf], 1
+.Lnum_dec_store:
+    mov r10, rax
 .Lnum_dec_skip:
     inc r14
     inc ebx
     jmp .Lnum_dec_loop
 
 .Lnum_done:
+    cmp byte ptr [rip + lx_num_ovf], 0
+    je .Lnum_emit
+    # Literal does not fit in 64 bits -> E0001
+    push r8
+    push r9
+    mov edi, r15d
+    mov esi, r9d
+    mov edx, r14d
+    sub edx, r8d
+    lea rcx, [rip + .Lerr_lex_code]
+    lea r8, [rip + .Lerr_big_title]
+    lea r9, [rip + .Lerr_big_cause]
+    push 0
+    push 0
+    lea rax, [rip + .Lerr_big_help]
+    push rax
+    call diag_report_loc
+    add rsp, 24
+    pop r9
+    pop r8
+    xor r10d, r10d
+.Lnum_emit:
     mov edi, TOK_INT
     mov esi, r15d
     mov edx, r9d
@@ -559,15 +619,11 @@ lexer_run:
     jmp .Lp_emit1
 .Lp_at:      mov edi, TOK_AT;       jmp .Lp_emit1
 .Lp_plus:
-    lea rax, [r14 + 1]
-    cmp rax, r13
-    jae .Lp_is_plus
-    movzx eax, byte ptr [r12 + rax]
-    cmp al, '+'
-    je .Lp_is_pp
-    cmp al, '='
-    je .Lp_is_peq
-.Lp_is_plus:
+    PEEK 1
+    cmp al, '+'; je .Lp_is_pp
+    cmp al, '='; je .Lp_is_peq
+    cmp al, '%'; je .Lp_is_pwrap
+    cmp al, '|'; je .Lp_is_psat
     mov edi, TOK_PLUS
     jmp .Lp_emit1
 .Lp_is_pp:
@@ -576,16 +632,18 @@ lexer_run:
 .Lp_is_peq:
     mov edi, TOK_PLUSEQ
     jmp .Lp_emit2
+.Lp_is_pwrap:
+    mov edi, TOK_PLUS_WRAP
+    jmp .Lp_emit2
+.Lp_is_psat:
+    mov edi, TOK_PLUS_SAT
+    jmp .Lp_emit2
 .Lp_minus:
-    lea rax, [r14 + 1]
-    cmp rax, r13
-    jae .Lp_is_minus
-    movzx eax, byte ptr [r12 + rax]
-    cmp al, '-'
-    je .Lp_is_mm
-    cmp al, '='
-    je .Lp_is_meq
-.Lp_is_minus:
+    PEEK 1
+    cmp al, '-'; je .Lp_is_mm
+    cmp al, '='; je .Lp_is_meq
+    cmp al, '%'; je .Lp_is_mwrap
+    cmp al, '|'; je .Lp_is_msat
     mov edi, TOK_MINUS
     jmp .Lp_emit1
 .Lp_is_mm:
@@ -594,29 +652,66 @@ lexer_run:
 .Lp_is_meq:
     mov edi, TOK_MINUSEQ
     jmp .Lp_emit2
-.Lp_star:
-    lea rax, [r14 + 1]
-    cmp rax, r13
-    jae .Lp_is_star
-    cmp byte ptr [r12 + rax], '='
-    jne .Lp_is_star
-    mov edi, TOK_STAREQ
+.Lp_is_mwrap:
+    mov edi, TOK_MINUS_WRAP
     jmp .Lp_emit2
-.Lp_is_star:
+.Lp_is_msat:
+    mov edi, TOK_MINUS_SAT
+    jmp .Lp_emit2
+.Lp_star:
+    PEEK 1
+    cmp al, '='; je .Lp_is_steq
+    cmp al, '%'; je .Lp_is_swrap
+    cmp al, '|'; je .Lp_is_ssat
     mov edi, TOK_STAR
     jmp .Lp_emit1
+.Lp_is_steq:
+    mov edi, TOK_STAREQ
+    jmp .Lp_emit2
+.Lp_is_swrap:
+    mov edi, TOK_STAR_WRAP
+    jmp .Lp_emit2
+.Lp_is_ssat:
+    mov edi, TOK_STAR_SAT
+    jmp .Lp_emit2
 .Lp_slash:
-    lea rax, [r14 + 1]
-    cmp rax, r13
-    jae .Lp_is_slash
-    cmp byte ptr [r12 + rax], '='
+    PEEK 1
+    cmp al, '='
     jne .Lp_is_slash
     mov edi, TOK_SLASHEQ
     jmp .Lp_emit2
 .Lp_is_slash:
     mov edi, TOK_SLASH
     jmp .Lp_emit1
-.Lp_percent: mov edi, TOK_PERCENT;  jmp .Lp_emit1
+.Lp_percent:
+    PEEK 1
+    cmp al, '='
+    jne .Lp_is_pct
+    mov edi, TOK_PERCENTEQ
+    jmp .Lp_emit2
+.Lp_is_pct:
+    mov edi, TOK_PERCENT
+    jmp .Lp_emit1
+.Lp_caret:
+    PEEK 1
+    cmp al, '='
+    jne .Lp_is_caret
+    mov edi, TOK_CARETEQ
+    jmp .Lp_emit2
+.Lp_is_caret:
+    mov edi, TOK_CARET
+    jmp .Lp_emit1
+.Lp_tilde:
+    mov edi, TOK_TILDE
+    jmp .Lp_emit1
+
+.Lp_emit3:
+    mov r8d, 3
+    xor r9d, r9d
+    call emit_tok
+    add r14, 3
+    add ebx, 3
+    jmp .Llex_loop
 
 .Lp_emit1:
     mov r8d, 1
@@ -659,45 +754,67 @@ lexer_run:
     jmp .Lp_emit1
 
 .Lp_le_or_lt:
-    lea rax, [r14 + 1]
-    cmp rax, r13
-    jae .Lp_is_lt
-    cmp byte ptr [r12 + rax], '='
-    jne .Lp_is_lt
-    mov edi, TOK_LE
-    jmp .Lp_emit2
-.Lp_is_lt:
+    PEEK 1
+    cmp al, '<'; je .Lp_is_shl
+    cmp al, '='; je .Lp_is_le
     mov edi, TOK_LT
     jmp .Lp_emit1
+.Lp_is_le:
+    mov edi, TOK_LE
+    jmp .Lp_emit2
+.Lp_is_shl:
+    PEEK 2
+    cmp al, '='
+    jne .Lp_is_shl2
+    mov edi, TOK_SHLEQ
+    jmp .Lp_emit3
+.Lp_is_shl2:
+    mov edi, TOK_SHL
+    jmp .Lp_emit2
 
 .Lp_ge_or_gt:
-    lea rax, [r14 + 1]
-    cmp rax, r13
-    jae .Lp_is_gt
-    cmp byte ptr [r12 + rax], '='
-    jne .Lp_is_gt
-    mov edi, TOK_GE
-    jmp .Lp_emit2
-.Lp_is_gt:
+    PEEK 1
+    cmp al, '>'; je .Lp_is_shr
+    cmp al, '='; je .Lp_is_ge
     mov edi, TOK_GT
     jmp .Lp_emit1
+.Lp_is_ge:
+    mov edi, TOK_GE
+    jmp .Lp_emit2
+.Lp_is_shr:
+    PEEK 2
+    cmp al, '='
+    jne .Lp_is_shr2
+    mov edi, TOK_SHREQ
+    jmp .Lp_emit3
+.Lp_is_shr2:
+    mov edi, TOK_SHR
+    jmp .Lp_emit2
 
 .Lp_and:
-    lea rax, [r14 + 1]
-    cmp rax, r13
-    jae .Lp_bad_op
-    cmp byte ptr [r12 + rax], '&'
-    jne .Lp_bad_op
+    PEEK 1
+    cmp al, '&'; je .Lp_is_land
+    cmp al, '='; je .Lp_is_ampeq
+    mov edi, TOK_AMP
+    jmp .Lp_emit1
+.Lp_is_land:
     mov edi, TOK_AND
+    jmp .Lp_emit2
+.Lp_is_ampeq:
+    mov edi, TOK_AMPEQ
     jmp .Lp_emit2
 
 .Lp_or:
-    lea rax, [r14 + 1]
-    cmp rax, r13
-    jae .Lp_bad_op
-    cmp byte ptr [r12 + rax], '|'
-    jne .Lp_bad_op
+    PEEK 1
+    cmp al, '|'; je .Lp_is_lor
+    cmp al, '='; je .Lp_is_pipeeq
+    mov edi, TOK_PIPE
+    jmp .Lp_emit1
+.Lp_is_lor:
     mov edi, TOK_OR
+    jmp .Lp_emit2
+.Lp_is_pipeeq:
+    mov edi, TOK_PIPEEQ
     jmp .Lp_emit2
 
 .Lp_bad_op:
@@ -758,6 +875,10 @@ lexer_run:
 .Lkw_for:      .asciz "for"
 .Lkw_break:    .asciz "break"
 .Lkw_continue: .asciz "continue"
+.Lkw_as:       .asciz "as"
+.Lerr_big_title: .asciz "integer literal is too large"
+.Lerr_big_cause: .asciz "the literal does not fit in 64 bits (largest is u64.MAX = 18446744073709551615)"
+.Lerr_big_help:  .asciz "use a smaller value"
 
 .Lerr_lex_code:  .asciz "E0001"
 .Lerr_lex_title: .asciz "unexpected character in source file"

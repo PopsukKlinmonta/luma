@@ -1,4 +1,4 @@
 // Expected compile failure: E0101 (unsafe operation in safe context)
 fn main() {
-    mem_write(0xB8000, 65);
+    memWrite(0xB8000, 65);
 }

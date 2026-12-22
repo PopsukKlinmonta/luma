@@ -1,5 +1,5 @@
 // Expected compile failure: E0101 (unsafe binding accessed outside unsafe block)
 fn main() {
-    unsafe let raw_ptr = 0xB8000;
-    println(raw_ptr);
+    unsafe let rawPtr = 0xB8000;
+    println(rawPtr);
 }

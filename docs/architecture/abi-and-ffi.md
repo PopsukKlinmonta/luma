@@ -35,7 +35,7 @@ fn compute_checksum(addr: u64, size: u64): u64 {
 Mark public ABI functions with `export "C"`:
 
 ```ts
-export "C" fn luma_add(a: i64, b: i64): i64 {
+export "C" fn lumaAdd(a: i64, b: i64): i64 {
     return a + b;
 }
 ```

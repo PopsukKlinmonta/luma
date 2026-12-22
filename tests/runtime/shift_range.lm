@@ -1,0 +1,5 @@
+// expect-error: shift amount out of range at
+fn main() {
+    let count = 64;
+    println(1 << count);
+}

@@ -16,7 +16,7 @@ When talking directly to hardware registers, VGA video memory, kernel pointers, 
 ```ts
 fn write_hardware(addr: i64, val: i64) {
     unsafe {
-        mem_write(addr, val);
+        memWrite(addr, val);
     }
 }
 ```
@@ -25,7 +25,7 @@ You can also mark variables explicitly as `unsafe let` when storing raw addresse
 ```ts
 unsafe let vga = 0xB8000;
 unsafe {
-    mem_write(vga, 0x0F48);
+    memWrite(vga, 0x0F48);
 }
 ```
-Attempting to touch `vga` or call `mem_read`/`mem_write` outside `unsafe { ... }` is rejected immediately at compile time.
+Attempting to touch `vga` or call `memRead`/`memWrite` outside `unsafe { ... }` is rejected immediately at compile time.

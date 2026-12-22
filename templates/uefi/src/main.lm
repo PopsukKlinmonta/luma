@@ -1,5 +1,5 @@
 @target("uefi")
-@single_core
+@singleCore
 
 fn main() {
     println("Luma UEFI Template");

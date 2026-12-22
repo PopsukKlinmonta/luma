@@ -1,5 +1,5 @@
 @target("linux-kernel")
-@single_core
+@singleCore
 
 fn main() {
     let ready = 1;

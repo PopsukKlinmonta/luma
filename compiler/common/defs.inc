@@ -83,6 +83,7 @@
 .equ TOK_FOR,               23
 .equ TOK_BREAK,             24
 .equ TOK_CONTINUE,          25
+.equ TOK_AS,                26
 
 .equ TOK_LPAREN,            30
 .equ TOK_RPAREN,            31
@@ -118,6 +119,24 @@
 .equ TOK_MINUSEQ,           61
 .equ TOK_STAREQ,            62
 .equ TOK_SLASHEQ,           63
+.equ TOK_AMP,               64
+.equ TOK_PIPE,              65
+.equ TOK_CARET,             66
+.equ TOK_TILDE,             67
+.equ TOK_SHL,               68
+.equ TOK_SHR,               69
+.equ TOK_PERCENTEQ,         70
+.equ TOK_AMPEQ,             71
+.equ TOK_PIPEEQ,            72
+.equ TOK_CARETEQ,           73
+.equ TOK_SHLEQ,             74
+.equ TOK_SHREQ,             75
+.equ TOK_PLUS_WRAP,         76   # +%
+.equ TOK_MINUS_WRAP,        77   # -%
+.equ TOK_STAR_WRAP,         78   # *%
+.equ TOK_PLUS_SAT,          79   # +|
+.equ TOK_MINUS_SAT,         80   # -|
+.equ TOK_STAR_SAT,          81   # *|
 
 # --- Token Struct (32 bytes = 1 << 5) ---
 .equ TOK_OFF_KIND,          0
@@ -134,7 +153,14 @@
 .equ TY_I64,                1
 .equ TY_BOOL,               2
 .equ TY_STR,                3
-.equ TY_PTR,                4
+.equ TY_PTR,                4    # legacy id; `ptr` now parses as i64
+.equ TY_I8,                 5
+.equ TY_I16,                6
+.equ TY_I32,                7
+.equ TY_U8,                 8
+.equ TY_U16,                9
+.equ TY_U32,                10
+.equ TY_U64,                11
 .equ TY_UNKNOWN,            255
 
 # --- Node Flags ---
@@ -146,6 +172,9 @@
 .equ FLAG_TRE_RET,          32   # return stmt converted to tail-recursion loop jump
 .equ FLAG_PAR_LOOP,         64   # provably pure parallel for..of reduction loop
 .equ FLAG_PAR_MOD,          128  # parallel reduction uses `(acc + x) % C`
+.equ FLAG_LIT,              512  # NODE_INT written as a literal in source (adapts to context type)
+.equ FLAG_LIT_BIG,          1024 # literal value >= 2^63 (only fits u64)
+.equ FLAG_LIT_NEGBIG,       2048 # negated literal below i64.MIN (always out of range)
 
 # --- AST Node Kinds ---
 .equ NODE_PROGRAM,          1
@@ -170,6 +199,7 @@
 .equ NODE_UNARY,            24
 .equ NODE_BINARY,           25
 .equ NODE_CALL,             26
+.equ NODE_CAST,             27   # A = expr, EXTRA = target type
 
 # --- Node Struct (64 bytes = 1 << 6) ---
 .equ NODE_OFF_KIND,         0
@@ -243,6 +273,9 @@
 .equ HELPER_MEM_WRITE,      4
 .equ HELPER_PAR_FOR,        5
 .equ HELPER_PAR_BINREC,     6
+.equ HELPER_PRINT_BOOL,     7
+.equ HELPER_PRINT_U64,      8
+.equ HELPER_TRAP,           9
 
 .equ HBIT_PRINT_STR,        1
 .equ HBIT_PRINT_NL,         2
@@ -251,6 +284,16 @@
 .equ HBIT_MEM_WRITE,        16
 .equ HBIT_PAR_FOR,          32
 .equ HBIT_PAR_BINREC,       64
+.equ HBIT_PRINT_BOOL,       128
+.equ HBIT_PRINT_U64,        256
+.equ HBIT_TRAP,             512
+
+# --- Runtime trap kinds (passed to the trap helper in esi) ---
+.equ TRAP_OVERFLOW,         1
+.equ TRAP_INDEX,            2
+.equ TRAP_DIV0,             3
+.equ TRAP_SHIFT,            4
+.equ TRAP_STUB_LEN,         15   # bytes emitted by cg_emit_trap
 
 # --- Targets ---
 .equ TARGET_X86_64,         0

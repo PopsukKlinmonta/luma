@@ -18,7 +18,7 @@ Use this guide whenever writing, compiling, or debugging Luma (`.lm`) code.
 
 ## 2. Writing Valid, Idiomatic Luma
 1. Always start bindings as immutable (`let x = 1;`). Only add `mut` (`let mut x = 1;`) when reassignment is actually needed.
-2. Never put `mem_read`, `mem_write`, `unsafe let` accesses, or `unsafe fn` calls outside an `unsafe { ... }` block.
+2. Never put `memRead`, `memWrite`, `unsafe let` accesses, or `unsafe fn` calls outside an `unsafe { ... }` block.
 3. Keep `unsafe { ... }` blocks as small as possible and wrap them inside safe functions.
 4. Annotate function parameters and return types explicitly, and use at most 6 parameters:
    ```ts
@@ -26,7 +26,7 @@ Use this guide whenever writing, compiling, or debugging Luma (`.lm`) code.
        return a + b;
    }
    ```
-5. Use `@single_core` when writing deterministic single-core code (e.g., boot sectors, single-core MCUs, or simple sequential tools).
+5. Use `@singleCore` when writing deterministic single-core code (e.g., boot sectors, single-core MCUs, or simple sequential tools).
 6. Use `@target("mbr")` when writing a 16-bit 512-byte Master Boot Record sector.
 7. `print(...)` / `println(...)` accept string literals (`str`) and integer expressions.
 8. Do not compare or concatenate `str` values, and do not use bitwise operators, `%=`, `match`, arrays, structs, `extern`, or `export "C"`: none of these exist in v0.1.0.

@@ -11,6 +11,16 @@
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
+# BIN_CHECK opclass: runtime overflow check for the binary node in r12 whose operand type is r15d
+# (opclass 0 = add/sub, 1 = mul, 2 = value-range only)
+.macro BIN_CHECK opclass
+    mov rdi, r12
+    call cg_set_loc
+    mov edi, r15d
+    mov esi, \opclass
+    call cg_emit_arith_check
+.endm
+
 .equ CG_MAX_VARS,   256
 .equ TRE_ACC_REG,   8       # r15 (canonical reg_id 8)
 
@@ -33,6 +43,7 @@ cg_pad_rsp:          .quad 0        # 1 if extra `sub rsp, 8` needed for 16B ali
 cg_cur_tre_kind:     .quad 0        # 0=none, 1=direct, 2=additive
 cg_fn_tre_top:       .quad 0        # code offset of TRE loop header
 cg_cur_nparams:      .quad 0
+cg_trap_loc:         .quad 0        # packed (line << 12 | col) of the expression being emitted
 cg_cur_fn_idx:       .quad 0
 cg_cur_seq_off:      .quad 0        # -1 unless parallel binary-rec fn has separate seq entry
 
@@ -595,6 +606,158 @@ cg_patch_loop_jumps:
     pop rbx
     ret
 
+# cg_set_loc(rdi=node_ptr) / cg_set_loc_tok(edi=tok_idx): remember a source position for runtime errors
+cg_set_loc:
+    mov edi, dword ptr [rdi + NODE_OFF_TOK]
+cg_set_loc_tok:
+    mov eax, edi
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov ecx, dword ptr [rax + TOK_OFF_LINE]
+    mov edx, dword ptr [rax + TOK_OFF_COL]
+    cmp edx, 4095
+    jbe 1f
+    mov edx, 4095
+1:  shl ecx, 12
+    or ecx, edx
+    mov dword ptr [rip + cg_trap_loc], ecx
+    ret
+
+# cg_emit_trap(edi=kind): mov edi, loc; mov esi, kind; call __rt_trap   (TRAP_STUB_LEN bytes)
+cg_emit_trap:
+    push rbx
+    mov ebx, edi
+    mov edi, 0xBF; call emit_u8
+    mov edi, dword ptr [rip + cg_trap_loc]; call emit_u32
+    mov edi, 0xBE; call emit_u8
+    mov edi, ebx; call emit_u32
+    mov edi, HELPER_TRAP
+    mov esi, HBIT_TRAP
+    call emit_call_helper
+    pop rbx
+    ret
+
+# cg_emit_skip_trap(edi=short jcc opcode taken when everything is fine, esi=trap kind)
+cg_emit_skip_trap:
+    push rbx
+    mov ebx, esi
+    call emit_u8
+    mov edi, TRAP_STUB_LEN
+    call emit_u8
+    mov edi, ebx
+    call cg_emit_trap
+    pop rbx
+    ret
+
+# cg_emit_norm_check(edi=type): for narrow types, trap unless rax is already in range
+cg_emit_norm_check:
+    cmp edi, TY_I8
+    jb 9f
+    cmp edi, TY_U32
+    ja 9f
+    push rbx
+    mov ebx, edi
+    lea rax, [rip + .Lnorm_rcx]
+    lea rdi, [rax + rbx * 4 - TY_I8 * 4]
+    lea rax, [rip + .Lnorm_len]
+    movzx esi, byte ptr [rax + rbx - TY_I8]
+    call emit_bytes
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x39; call emit_u8
+    mov edi, 0xC1; call emit_u8
+    mov edi, 0x74
+    mov esi, TRAP_OVERFLOW
+    call cg_emit_skip_trap
+    pop rbx
+9:  ret
+
+# cg_emit_wrap(edi=type): truncate rax to a narrow type (sign- or zero-extend)
+cg_emit_wrap:
+    cmp edi, TY_I8
+    jb 9f
+    cmp edi, TY_U32
+    ja 9f
+    mov ecx, edi
+    lea rax, [rip + .Lnorm_rax]
+    lea rdi, [rax + rcx * 4 - TY_I8 * 4]
+    lea rax, [rip + .Lnorm_len]
+    movzx esi, byte ptr [rax + rcx - TY_I8]
+    jmp emit_bytes
+9:  ret
+
+# cg_emit_arith_check(edi=type, esi=opclass) right after an add/sub (0), mul (1) or other op (2)
+cg_emit_arith_check:
+    cmp edi, TY_I64
+    jne 1f
+    cmp esi, 2
+    je 9f
+    mov edi, 0x71               # jno
+    mov esi, TRAP_OVERFLOW
+    jmp cg_emit_skip_trap
+1:  cmp edi, TY_U64
+    jne 2f
+    cmp esi, 2
+    je 9f
+    mov edi, 0x73               # jnc
+    mov esi, TRAP_OVERFLOW
+    jmp cg_emit_skip_trap
+2:  jmp cg_emit_norm_check
+9:  ret
+
+# cg_emit_clamp(edi=type): clamp rax to [MIN, MAX] of a narrow type
+cg_emit_clamp:
+    push rbx
+    mov ebx, edi
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xBA; call emit_u8
+    lea rax, [rip + g_ty_max]
+    mov rdi, qword ptr [rax + rbx * 8]
+    call emit_u64
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x39; call emit_u8
+    mov edi, 0xD0; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x0F; call emit_u8
+    mov edi, 0x4F; call emit_u8
+    mov edi, 0xC2; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xBA; call emit_u8
+    lea rax, [rip + g_ty_min]
+    mov rdi, qword ptr [rax + rbx * 8]
+    call emit_u64
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x39; call emit_u8
+    mov edi, 0xD0; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x0F; call emit_u8
+    mov edi, 0x4C; call emit_u8
+    mov edi, 0xC2; call emit_u8
+    pop rbx
+    ret
+
+# emit_test_rr(edi=reg_id): test reg, reg
+emit_test_rr:
+    push rbx
+    mov ebx, edi
+    lea rcx, [rip + .Lreg_hi]
+    movzx edx, byte ptr [rcx + rbx]
+    mov edi, edx
+    shl edi, 2
+    or edi, edx
+    or edi, 0x48
+    call emit_u8
+    mov edi, 0x85
+    call emit_u8
+    lea rcx, [rip + .Lreg_r3]
+    movzx edx, byte ptr [rcx + rbx]
+    mov edi, edx
+    shl edi, 3
+    or edi, edx
+    or edi, 0xC0
+    call emit_u8
+    pop rbx
+    ret
+
 # x86_64_codegen() -> rax (0 ok, -1 err)
 .global x86_64_codegen
 x86_64_codegen:
@@ -719,12 +882,48 @@ x86_64_codegen:
     call emit_bytes
 .Lcg_h6:
     test rbx, HBIT_PAR_BINREC
-    jz .Lcg_patch
+    jz .Lcg_h7
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_PAR_BINREC * 8], rax
     lea rdi, [rip + .Lrt_par_binrec_start]
     mov esi, (.Lrt_par_binrec_end - .Lrt_par_binrec_start)
     call emit_bytes
+.Lcg_h7:
+    test rbx, HBIT_PRINT_BOOL
+    jz .Lcg_h8
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_BOOL * 8], rax
+    lea rdi, [rip + .Lrt_print_bool_start]
+    mov esi, (.Lrt_print_bool_end - .Lrt_print_bool_start)
+    call emit_bytes
+.Lcg_h8:
+    test rbx, HBIT_PRINT_U64
+    jz .Lcg_h9
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_U64 * 8], rax
+    lea rdi, [rip + .Lrt_print_u64_start]
+    mov esi, (.Lrt_print_u64_end - .Lrt_print_u64_start)
+    call emit_bytes
+.Lcg_h9:
+    test rbx, HBIT_TRAP
+    jz .Lcg_patch
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_TRAP * 8], rax
+    mov r13, rax
+    lea rdi, [rip + .Lrt_trap_start]
+    mov esi, (.Lrt_trap_end - .Lrt_trap_start)
+    call emit_bytes
+    # The trap helper prints the source path: store it in rodata and patch its `lea`
+    mov rdi, qword ptr [rip + g_src_path]
+    call cstr_len
+    mov rsi, rax
+    mov rdi, qword ptr [rip + g_src_path]
+    call add_rodata_cstr
+    lea rdi, [r13 + (.Ltr_path - .Lrt_trap_start + 3)]
+    mov esi, PATCH_RODATA
+    mov edx, eax
+    xor ecx, ecx
+    call patch_add
 
 .Lcg_patch:
     xor r12d, r12d
@@ -1286,6 +1485,19 @@ cg_emit_branch_if_false:
 .Lbif_jcc_op:
     # Emit inverted jcc rel32
     mov edi, 0x0F; call emit_u8
+    cmp dword ptr [r12 + NODE_OFF_AUX], TY_U64
+    jne .Lbif_jcc_signed
+    cmp ebx, TOK_EQ;  je .Lj_ne
+    cmp ebx, TOK_NEQ; je .Lj_e
+    mov edi, 0x83                           # <  -> jae
+    cmp ebx, TOK_LT;  je .Lbif_emit_jcc_end
+    mov edi, 0x87                           # <= -> ja
+    cmp ebx, TOK_LE;  je .Lbif_emit_jcc_end
+    mov edi, 0x86                           # >  -> jbe
+    cmp ebx, TOK_GT;  je .Lbif_emit_jcc_end
+    mov edi, 0x82                           # >= -> jb
+    jmp .Lbif_emit_jcc_end
+.Lbif_jcc_signed:
     cmp ebx, TOK_EQ;  je .Lj_ne
     cmp ebx, TOK_NEQ; je .Lj_e
     cmp ebx, TOK_LT;  je .Lj_ge
@@ -1396,8 +1608,10 @@ cg_emit_stmt:
     jmp .Lcs_ret
 
 .Lcs_as_chk_bin:
-    # Fast path 3: `dst = dst + imm` / `dst = dst - imm` / `dst = dst + expr`
+    # Fast path 3: `dst = dst + imm` / `dst = dst - imm` / `dst = dst + expr` (i64 only)
     cmp ecx, NODE_BINARY
+    jne .Lcs_as_generic
+    cmp dword ptr [rax + NODE_OFF_AUX], TY_I64
     jne .Lcs_as_generic
     mov edx, dword ptr [rax + NODE_OFF_EXTRA]
     cmp edx, TOK_PLUS;  je .Lcs_as_inc_chk
@@ -1425,9 +1639,17 @@ cg_emit_stmt:
     cmp edx, TOK_PLUS
     jne .Lcs_as_sub_imm
     call emit_add_reg_imm
-    jmp .Lcs_ret
+    jmp .Lcs_as_inplace_chk
 .Lcs_as_sub_imm:
     call emit_sub_reg_imm
+.Lcs_as_inplace_chk:
+    mov rdi, r14
+    shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    call cg_set_loc
+    mov edi, 0x71
+    mov esi, TRAP_OVERFLOW
+    call cg_emit_skip_trap
     jmp .Lcs_ret
 
 .Lcs_as_inplace_expr:
@@ -1444,7 +1666,7 @@ cg_emit_stmt:
     mov esi, r13d
     xor edx, edx
     call emit_rex_op_rm
-    jmp .Lcs_ret
+    jmp .Lcs_as_inplace_chk
 
 .Lcs_as_generic:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
@@ -1478,6 +1700,11 @@ cg_emit_stmt:
     mov esi, TRE_ACC_REG
     xor edx, edx
     call emit_rex_op_rm
+    mov rdi, r12
+    call cg_set_loc
+    mov edi, 0x71
+    mov esi, TRAP_OVERFLOW
+    call cg_emit_skip_trap
 
 .Lcs_ret_tre_jump:
     # Evaluate self_call args and store into param var_ids 0..k-1
@@ -1533,6 +1760,11 @@ cg_emit_stmt:
     mov esi, TRE_ACC_REG
     xor edx, edx
     call emit_rex_op_rm
+    mov rdi, r12
+    call cg_set_loc
+    mov edi, 0x71
+    mov esi, TRAP_OVERFLOW
+    call cg_emit_skip_trap
     jmp .Lcs_ret_epil
 .Lcs_ret_zero:
     mov edi, 0x31; call emit_u8
@@ -1840,12 +2072,24 @@ cg_emit_stmt:
     mov edi, 0x48; call emit_u8; mov edi, 0x83; call emit_u8
     mov edi, 0xC4; call emit_u8; mov edi, 0x30; call emit_u8
 
-    # 7. Accumulate returned partial sum (rax) into parent's acc variable
+    # 7. The runtime returns rdx != 0 if combining partial sums overflowed
+    mov rdi, r12
+    call cg_set_loc
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x85; call emit_u8
+    mov edi, 0xD2; call emit_u8
+    mov edi, 0x74
+    mov esi, TRAP_OVERFLOW
+    call cg_emit_skip_trap
+    # Accumulate returned partial sum (rax) into parent's acc variable
     mov edi, dword ptr [r12 + NODE_OFF_AUX] # acc_var_id
     call cg_get_var_loc
     mov ebx, eax                            # acc_reg_id
     # add r_acc, rax (01 /r)
     mov edi, 0x01; mov esi, ebx; xor edx, edx; call emit_rex_op_rm
+    mov edi, 0x71
+    mov esi, TRAP_OVERFLOW
+    call cg_emit_skip_trap
     test dword ptr [r12 + NODE_OFF_FLAGS], FLAG_PAR_MOD
     jz .Lpar_skip_worker
     # Reduce parent acc %= mod_const
@@ -2026,6 +2270,7 @@ cg_emit_expr:
     push r12
     push r13
     push r14
+    push r15
 
     cmp rdi, -1
     je .Lce_ret
@@ -2042,6 +2287,14 @@ cg_emit_expr:
     cmp eax, NODE_UNARY;  je .Lce_unary
     cmp eax, NODE_BINARY; je .Lce_binary
     cmp eax, NODE_CALL;   je .Lce_call
+    cmp eax, NODE_CAST;   je .Lce_cast
+    jmp .Lce_ret
+
+.Lce_cast:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call cg_emit_expr
+    mov edi, dword ptr [r12 + NODE_OFF_EXTRA]
+    call cg_emit_wrap
     jmp .Lce_ret
 
 .Lce_int:
@@ -2071,7 +2324,24 @@ cg_emit_expr:
     call cg_emit_expr
     cmp dword ptr [r12 + NODE_OFF_EXTRA], TOK_BANG
     je .Lce_un_bang
-    mov edi, 0x48; call emit_u8; mov edi, 0xF7; call emit_u8; mov edi, 0xD8; call emit_u8
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], TOK_TILDE
+    je .Lce_un_not
+    # neg rax, then overflow check (-i64.MIN, -i8(-128), ...)
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xF7; call emit_u8
+    mov edi, 0xD8; call emit_u8
+    mov rdi, r12
+    call cg_set_loc
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    xor esi, esi
+    call cg_emit_arith_check
+    jmp .Lce_ret
+.Lce_un_not:
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xF7; call emit_u8
+    mov edi, 0xD0; call emit_u8
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    call cg_emit_wrap
     jmp .Lce_ret
 .Lce_un_bang:
     mov edi, 0x48; call emit_u8; mov edi, 0x85; call emit_u8; mov edi, 0xC0; call emit_u8
@@ -2079,16 +2349,23 @@ cg_emit_expr:
     mov edi, 0x48; call emit_u8; mov edi, 0x0F; call emit_u8; mov edi, 0xB6; call emit_u8; mov edi, 0xC0; call emit_u8
     jmp .Lce_ret
 
-# --- Optimized Binary Expressions (Immediate, Strength Reduction, Magic Div/Mod, Direct Reg) ---
+# --- Binary Expressions ---
+# r15d = operand type (set by sema). Signed i64 and narrow types use the fast paths below,
+# u64 and the newer operators use the generic path. Every arithmetic result is checked.
 .Lce_binary:
     mov ebx, dword ptr [r12 + NODE_OFF_EXTRA]
     mov r13, qword ptr [r12 + NODE_OFF_A]   # lhs idx
     mov r14, qword ptr [r12 + NODE_OFF_B]   # rhs idx
+    mov r15d, dword ptr [r12 + NODE_OFF_AUX]
 
     cmp ebx, TOK_AND
     je .Lsc_and
     cmp ebx, TOK_OR
     je .Lsc_or
+    cmp ebx, TOK_AMP            # bitwise, shift, wrapping and saturating operators
+    jae .Lb_general
+    cmp r15d, TY_U64
+    je .Lb_general
 
     mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     cmp dword ptr [rax + NODE_OFF_KIND], NODE_INT
@@ -2156,10 +2433,13 @@ cg_emit_expr:
     test r14, r14; jz .Lce_ret
     movsx rax, r14b; cmp rax, r14; jne .Lbc_add32
     mov edi, 0x48; call emit_u8; mov edi, 0x83; call emit_u8; mov edi, 0xC0; call emit_u8
-    mov edi, r14d; call emit_u8; jmp .Lce_ret
+    mov edi, r14d; call emit_u8; jmp .Lbc_addsub_chk
 .Lbc_add32:
     mov edi, 0x48; call emit_u8; mov edi, 0x05; call emit_u8
-    mov edi, r14d; call emit_u32; jmp .Lce_ret
+    mov edi, r14d; call emit_u32
+.Lbc_addsub_chk:
+    BIN_CHECK 0
+    jmp .Lce_ret
 
 .Lbc_sub:
     movsxd rax, r14d; cmp rax, r14; jne .Lb_general_reload
@@ -2167,38 +2447,45 @@ cg_emit_expr:
     test r14, r14; jz .Lce_ret
     movsx rax, r14b; cmp rax, r14; jne .Lbc_sub32
     mov edi, 0x48; call emit_u8; mov edi, 0x83; call emit_u8; mov edi, 0xE8; call emit_u8
-    mov edi, r14d; call emit_u8; jmp .Lce_ret
+    mov edi, r14d; call emit_u8; jmp .Lbc_addsub_chk
 .Lbc_sub32:
     mov edi, 0x48; call emit_u8; mov edi, 0x2D; call emit_u8
-    mov edi, r14d; call emit_u32; jmp .Lce_ret
+    mov edi, r14d; call emit_u32
+    jmp .Lbc_addsub_chk
 
 .Lbc_mul:
+    movsxd rax, r14d; cmp rax, r14; jne .Lb_general_reload
     mov rdi, r13; call cg_emit_expr
     cmp r14, 0; je .Lbc_m0
     cmp r14, 1; je .Lce_ret
+    cmp r15d, TY_I64; je .Lbc_m_imm      # i64 needs imul for a correct overflow flag
+    # Narrow types: the exact product fits in 64 bits, so cheaper forms plus a range check work
     cmp r14, 2; je .Lbc_m2
     cmp r14, 3; je .Lbc_m3
-    # Power-of-2 check: r14 > 0 && (r14 & (r14 - 1)) == 0
     cmp r14, 0; jle .Lbc_m_imm
     lea rax, [r14 - 1]
     test rax, r14
     jnz .Lbc_m_imm
-    bsf rcx, r14                            # shift count k
+    bsf rcx, r14
     push rcx
     mov edi, 0x48; call emit_u8; mov edi, 0xC1; call emit_u8; mov edi, 0xE0; call emit_u8
-    pop rdi;       call emit_u8; jmp .Lce_ret
+    pop rdi;       call emit_u8
+    jmp .Lbc_m_chk
 .Lbc_m0:
     mov edi, 0x31; call emit_u8; mov edi, 0xC0; call emit_u8; jmp .Lce_ret
 .Lbc_m2:
-    mov edi, 0x48; call emit_u8; mov edi, 0x01; call emit_u8; mov edi, 0xC0; call emit_u8; jmp .Lce_ret
+    mov edi, 0x48; call emit_u8; mov edi, 0x01; call emit_u8; mov edi, 0xC0; call emit_u8
+    jmp .Lbc_m_chk
 .Lbc_m3:
-    # lea rax, [rax + rax*2] (48 8D 04 40)
     mov edi, 0x48; call emit_u8; mov edi, 0x8D; call emit_u8
-    mov edi, 0x04; call emit_u8; mov edi, 0x40; call emit_u8; jmp .Lce_ret
+    mov edi, 0x04; call emit_u8; mov edi, 0x40; call emit_u8
+    jmp .Lbc_m_chk
 .Lbc_m_imm:
-    movsxd rax, r14d; cmp rax, r14; jne .Lb_general_reload
     mov edi, 0x48; call emit_u8; mov edi, 0x69; call emit_u8; mov edi, 0xC0; call emit_u8
-    mov edi, r14d; call emit_u32; jmp .Lce_ret
+    mov edi, r14d; call emit_u32
+.Lbc_m_chk:
+    BIN_CHECK 1
+    jmp .Lce_ret
 
 .Lbc_div:
     cmp r14, 1; jl .Lb_general_reload
@@ -2276,8 +2563,6 @@ cg_emit_expr:
     call cg_get_var_loc
     cmp eax, 0
     jl .Lb_general
-    cmp ebx, TOK_AND; je .Lb_general
-    cmp ebx, TOK_OR;  je .Lb_general
 
     mov r14d, eax                           # r_rhs hardware reg_id
     mov rdi, r13
@@ -2287,32 +2572,47 @@ cg_emit_expr:
     cmp ebx, TOK_MINUS;   je .Lbr_sub
     cmp ebx, TOK_STAR;    je .Lbr_mul
     cmp ebx, TOK_SLASH;   je .Lbr_div
-    cmp ebx, TOK_PERCENT; je .Lbr_mod
+    cmp ebx, TOK_PERCENT; je .Lbr_div
     # Comparisons against r_rhs
     mov edi, 0x3B; mov esi, r14d; xor edx, edx; call emit_rex_op_rm
     jmp .Lb_cmp_select
 
 .Lbr_add:
-    mov edi, 0x03; mov esi, r14d; xor edx, edx; call emit_rex_op_rm; jmp .Lce_ret
+    mov edi, 0x03; mov esi, r14d; xor edx, edx; call emit_rex_op_rm
+    BIN_CHECK 0
+    jmp .Lce_ret
 .Lbr_sub:
-    mov edi, 0x2B; mov esi, r14d; xor edx, edx; call emit_rex_op_rm; jmp .Lce_ret
+    mov edi, 0x2B; mov esi, r14d; xor edx, edx; call emit_rex_op_rm
+    BIN_CHECK 0
+    jmp .Lce_ret
 .Lbr_mul:
     # imul rax, r_rhs: REX(0x48|hi) 0F AF (0xC0|r3)
     lea rcx, [rip + .Lreg_hi]; movzx edi, byte ptr [rcx + r14]; or edi, 0x48; call emit_u8
     mov edi, 0x0F; call emit_u8; mov edi, 0xAF; call emit_u8
     lea rcx, [rip + .Lreg_r3]; movzx edi, byte ptr [rcx + r14]; or edi, 0xC0; call emit_u8
+    BIN_CHECK 1
     jmp .Lce_ret
 .Lbr_div:
+    mov rdi, r12
+    call cg_set_loc
+    mov edi, r14d
+    call emit_test_rr
+    mov edi, 0x75
+    mov esi, TRAP_DIV0
+    call cg_emit_skip_trap
     mov edi, 0x48; call emit_u8; mov edi, 0x99; call emit_u8   # cqo
     mov edi, 0xF7; mov esi, r14d; mov edx, 7; call emit_rex_op_rm # idiv r_rhs
+    cmp ebx, TOK_PERCENT
+    je .Lbr_mod_res
+    BIN_CHECK 2
     jmp .Lce_ret
-.Lbr_mod:
-    mov edi, 0x48; call emit_u8; mov edi, 0x99; call emit_u8   # cqo
-    mov edi, 0xF7; mov esi, r14d; mov edx, 7; call emit_rex_op_rm
-    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xD0; call emit_u8 # mov rax, rdx
+.Lbr_mod_res:
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x89; call emit_u8
+    mov edi, 0xD0; call emit_u8
     jmp .Lce_ret
 
-# --- General Binary Fallback ---
+# --- General Binary Path: rax = lhs, rcx = rhs ---
 .Lb_general_reload:
     mov r14, qword ptr [r12 + NODE_OFF_B]
 .Lb_general:
@@ -2321,23 +2621,47 @@ cg_emit_expr:
     mov rdi, r14; call cg_emit_expr
     mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC1; call emit_u8
     mov edi, 0x58; call emit_u8
+    mov rdi, r12
+    call cg_set_loc
 
-    cmp ebx, TOK_PLUS;    je .Lb_add
-    cmp ebx, TOK_MINUS;   je .Lb_sub
-    cmp ebx, TOK_STAR;    je .Lb_mul
-    cmp ebx, TOK_SLASH;   je .Lb_div
-    cmp ebx, TOK_PERCENT; je .Lb_mod
-    cmp ebx, TOK_AND;     je .Lb_and
-    cmp ebx, TOK_OR;      je .Lb_or
+    cmp ebx, TOK_PLUS;       je .Lg_add
+    cmp ebx, TOK_MINUS;      je .Lg_sub
+    cmp ebx, TOK_STAR;       je .Lg_mul
+    cmp ebx, TOK_SLASH;      je .Lg_div
+    cmp ebx, TOK_PERCENT;    je .Lg_div
+    cmp ebx, TOK_AMP;        je .Lg_and
+    cmp ebx, TOK_PIPE;       je .Lg_or
+    cmp ebx, TOK_CARET;      je .Lg_xor
+    cmp ebx, TOK_SHL;        je .Lg_shift
+    cmp ebx, TOK_SHR;        je .Lg_shift
+    cmp ebx, TOK_PLUS_WRAP;  je .Lg_addw
+    cmp ebx, TOK_MINUS_WRAP; je .Lg_subw
+    cmp ebx, TOK_STAR_WRAP;  je .Lg_mulw
+    cmp ebx, TOK_PLUS_SAT;   je .Lg_adds
+    cmp ebx, TOK_MINUS_SAT;  je .Lg_subs
+    cmp ebx, TOK_STAR_SAT;   je .Lg_muls
 
     mov edi, 0x48; call emit_u8; mov edi, 0x39; call emit_u8; mov edi, 0xC8; call emit_u8
 .Lb_cmp_select:
+    cmp r15d, TY_U64
+    je .Lb_cmp_unsigned
     cmp ebx, TOK_EQ;  je .Lb_eq
     cmp ebx, TOK_NEQ; je .Lb_neq
     cmp ebx, TOK_LT;  je .Lb_lt
     cmp ebx, TOK_LE;  je .Lb_le
     cmp ebx, TOK_GT;  je .Lb_gt
     mov r13d, 0x9D; jmp .Lb_setcc
+.Lb_cmp_unsigned:
+    cmp ebx, TOK_EQ;  je .Lb_eq
+    cmp ebx, TOK_NEQ; je .Lb_neq
+    mov r13d, 0x92
+    cmp ebx, TOK_LT;  je .Lb_setcc
+    mov r13d, 0x96
+    cmp ebx, TOK_LE;  je .Lb_setcc
+    mov r13d, 0x97
+    cmp ebx, TOK_GT;  je .Lb_setcc
+    mov r13d, 0x93
+    jmp .Lb_setcc
 .Lb_eq:  mov r13d, 0x94; jmp .Lb_setcc
 .Lb_neq: mov r13d, 0x95; jmp .Lb_setcc
 .Lb_lt:  mov r13d, 0x9C; jmp .Lb_setcc
@@ -2348,31 +2672,254 @@ cg_emit_expr:
     mov edi, 0x48; call emit_u8; mov edi, 0x0F; call emit_u8; mov edi, 0xB6; call emit_u8; mov edi, 0xC0; call emit_u8
     jmp .Lce_ret
 
-.Lb_add:
-    mov edi, 0x48; call emit_u8; mov edi, 0x01; call emit_u8; mov edi, 0xC8; call emit_u8; jmp .Lce_ret
-.Lb_sub:
-    mov edi, 0x48; call emit_u8; mov edi, 0x29; call emit_u8; mov edi, 0xC8; call emit_u8; jmp .Lce_ret
-.Lb_mul:
-    mov edi, 0x48; call emit_u8; mov edi, 0x0F; call emit_u8; mov edi, 0xAF; call emit_u8; mov edi, 0xC1; call emit_u8; jmp .Lce_ret
-.Lb_div:
-    mov edi, 0x48; call emit_u8; mov edi, 0x99; call emit_u8
-    mov edi, 0x48; call emit_u8; mov edi, 0xF7; call emit_u8; mov edi, 0xF9; call emit_u8; jmp .Lce_ret
-.Lb_mod:
-    mov edi, 0x48; call emit_u8; mov edi, 0x99; call emit_u8
-    mov edi, 0x48; call emit_u8; mov edi, 0xF7; call emit_u8; mov edi, 0xF9; call emit_u8
-    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xD0; call emit_u8; jmp .Lce_ret
-.Lb_and:
-    mov edi, 0x48; call emit_u8; mov edi, 0x85; call emit_u8; mov edi, 0xC0; call emit_u8
-    mov edi, 0x0F; call emit_u8; mov edi, 0x95; call emit_u8; mov edi, 0xC0; call emit_u8
-    mov edi, 0x48; call emit_u8; mov edi, 0x85; call emit_u8; mov edi, 0xC9; call emit_u8
-    mov edi, 0x0F; call emit_u8; mov edi, 0x95; call emit_u8; mov edi, 0xC1; call emit_u8
-    mov edi, 0x20; call emit_u8; mov edi, 0xC8; call emit_u8
-    mov edi, 0x48; call emit_u8; mov edi, 0x0F; call emit_u8; mov edi, 0xB6; call emit_u8; mov edi, 0xC0; call emit_u8
+.Lg_add:
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x01; call emit_u8
+    mov edi, 0xC8; call emit_u8
+    mov edi, r15d; xor esi, esi; call cg_emit_arith_check
     jmp .Lce_ret
-.Lb_or:
-    mov edi, 0x48; call emit_u8; mov edi, 0x09; call emit_u8; mov edi, 0xC8; call emit_u8
-    mov edi, 0x0F; call emit_u8; mov edi, 0x95; call emit_u8; mov edi, 0xC0; call emit_u8
-    mov edi, 0x48; call emit_u8; mov edi, 0x0F; call emit_u8; mov edi, 0xB6; call emit_u8; mov edi, 0xC0; call emit_u8
+.Lg_sub:
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x29; call emit_u8
+    mov edi, 0xC8; call emit_u8
+    mov edi, r15d; xor esi, esi; call cg_emit_arith_check
+    jmp .Lce_ret
+.Lg_mul:
+    cmp r15d, TY_U64
+    jne .Lg_imul
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xF7; call emit_u8
+    mov edi, 0xE1; call emit_u8
+    jmp .Lg_mul_chk
+.Lg_imul:
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x0F; call emit_u8
+    mov edi, 0xAF; call emit_u8
+    mov edi, 0xC1; call emit_u8
+.Lg_mul_chk:
+    mov edi, r15d; mov esi, 1; call cg_emit_arith_check
+    jmp .Lce_ret
+.Lg_div:
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x85; call emit_u8
+    mov edi, 0xC9; call emit_u8
+    mov edi, 0x75
+    mov esi, TRAP_DIV0
+    call cg_emit_skip_trap
+    cmp r15d, TY_U64
+    jne .Lg_idiv
+    mov edi, 0x31; call emit_u8
+    mov edi, 0xD2; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xF7; call emit_u8
+    mov edi, 0xF1; call emit_u8
+    jmp .Lg_div_res
+.Lg_idiv:
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x99; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xF7; call emit_u8
+    mov edi, 0xF9; call emit_u8
+.Lg_div_res:
+    cmp ebx, TOK_PERCENT
+    je .Lg_mod_res
+    mov edi, r15d
+    call cg_emit_norm_check
+    jmp .Lce_ret
+.Lg_mod_res:
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x89; call emit_u8
+    mov edi, 0xD0; call emit_u8
+    jmp .Lce_ret
+.Lg_and:
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x21; call emit_u8
+    mov edi, 0xC8; call emit_u8
+    jmp .Lce_ret
+.Lg_or:
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x09; call emit_u8
+    mov edi, 0xC8; call emit_u8
+    jmp .Lce_ret
+.Lg_xor:
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x31; call emit_u8
+    mov edi, 0xC8; call emit_u8
+    jmp .Lce_ret
+.Lg_shift:
+    # Trap unless 0 <= count < bit width
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x83; call emit_u8
+    mov edi, 0xF9; call emit_u8
+    lea rax, [rip + g_ty_width]
+    movzx edi, byte ptr [rax + r15]
+    call emit_u8
+    mov edi, 0x72
+    mov esi, TRAP_SHIFT
+    call cg_emit_skip_trap
+    cmp ebx, TOK_SHR
+    je .Lg_shr
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xD3; call emit_u8
+    mov edi, 0xE0; call emit_u8
+    mov edi, r15d
+    call cg_emit_wrap
+    jmp .Lce_ret
+.Lg_shr:
+    lea rax, [rip + g_ty_unsigned]
+    cmp byte ptr [rax + r15], 0
+    jne .Lg_shr_logical
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xD3; call emit_u8
+    mov edi, 0xF8; call emit_u8
+    jmp .Lce_ret
+.Lg_shr_logical:
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xD3; call emit_u8
+    mov edi, 0xE8; call emit_u8
+    jmp .Lce_ret
+.Lg_addw:
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x01; call emit_u8
+    mov edi, 0xC8; call emit_u8
+    jmp .Lg_wrap
+.Lg_subw:
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x29; call emit_u8
+    mov edi, 0xC8; call emit_u8
+    jmp .Lg_wrap
+.Lg_mulw:
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x0F; call emit_u8
+    mov edi, 0xAF; call emit_u8
+    mov edi, 0xC1; call emit_u8
+.Lg_wrap:
+    mov edi, r15d
+    call cg_emit_wrap
+    jmp .Lce_ret
+
+.Lg_adds:
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x01; call emit_u8
+    mov edi, 0xC8; call emit_u8
+    cmp r15d, TY_U64
+    je .Lg_sat_u64_max
+    cmp r15d, TY_I64
+    jne .Lg_sat_clamp
+    # i64: on overflow the result is MAX if rhs >= 0, else MIN
+    mov edi, 0x71; call emit_u8
+    mov edi, 0x14; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x89; call emit_u8
+    mov edi, 0xC8; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xC1; call emit_u8
+    mov edi, 0xF8; call emit_u8
+    mov edi, 0x3F; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xBA; call emit_u8
+    mov rdi, 0x7FFFFFFFFFFFFFFF
+    call emit_u64
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x31; call emit_u8
+    mov edi, 0xD0; call emit_u8
+    jmp .Lce_ret
+.Lg_subs:
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x29; call emit_u8
+    mov edi, 0xC8; call emit_u8
+    cmp r15d, TY_U64
+    jne .Lg_subs_signed
+    mov edi, 0x73; call emit_u8
+    mov edi, 0x02; call emit_u8
+    mov edi, 0x31; call emit_u8
+    mov edi, 0xC0; call emit_u8
+    jmp .Lce_ret
+.Lg_subs_signed:
+    cmp r15d, TY_I64
+    jne .Lg_sat_clamp
+    # i64: on overflow the result is MAX if rhs < 0, else MIN
+    mov edi, 0x71; call emit_u8
+    mov edi, 0x17; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x89; call emit_u8
+    mov edi, 0xC8; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xC1; call emit_u8
+    mov edi, 0xF8; call emit_u8
+    mov edi, 0x3F; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xF7; call emit_u8
+    mov edi, 0xD0; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xBA; call emit_u8
+    mov rdi, 0x7FFFFFFFFFFFFFFF
+    call emit_u64
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x31; call emit_u8
+    mov edi, 0xD0; call emit_u8
+    jmp .Lce_ret
+.Lg_muls:
+    cmp r15d, TY_U64
+    jne .Lg_muls_signed
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xF7; call emit_u8
+    mov edi, 0xE1; call emit_u8
+.Lg_sat_u64_max:
+    mov edi, 0x73; call emit_u8
+    mov edi, 0x07; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xC7; call emit_u8
+    mov edi, 0xC0; call emit_u8
+    mov edi, 0xFF; call emit_u8
+    mov edi, 0xFF; call emit_u8
+    mov edi, 0xFF; call emit_u8
+    mov edi, 0xFF; call emit_u8
+    jmp .Lce_ret
+.Lg_muls_signed:
+    cmp r15d, TY_I64
+    jne .Lg_muls_narrow
+    # i64: MAX if operand signs match, else MIN
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x89; call emit_u8
+    mov edi, 0xC2; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x0F; call emit_u8
+    mov edi, 0xAF; call emit_u8
+    mov edi, 0xC1; call emit_u8
+    mov edi, 0x71; call emit_u8
+    mov edi, 0x14; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x31; call emit_u8
+    mov edi, 0xCA; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xC1; call emit_u8
+    mov edi, 0xFA; call emit_u8
+    mov edi, 0x3F; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xB8; call emit_u8
+    mov rdi, 0x7FFFFFFFFFFFFFFF
+    call emit_u64
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x31; call emit_u8
+    mov edi, 0xD0; call emit_u8
+    jmp .Lce_ret
+.Lg_muls_narrow:
+    # Only u32 * u32 can overflow 64 bits here, and then the result is positive
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x0F; call emit_u8
+    mov edi, 0xAF; call emit_u8
+    mov edi, 0xC1; call emit_u8
+    mov edi, 0x71; call emit_u8
+    mov edi, 0x0A; call emit_u8
+    mov edi, 0x48; call emit_u8
+    mov edi, 0xB8; call emit_u8
+    lea rax, [rip + g_ty_max]
+    mov rdi, qword ptr [rax + r15 * 8]
+    call emit_u64
+.Lg_sat_clamp:
+    mov edi, r15d
+    call cg_emit_clamp
     jmp .Lce_ret
 
 # --- Function & Builtin Calls (Fast Direct Arg Loading) ---
@@ -2477,9 +3024,20 @@ cg_emit_expr:
     mov rdi, r13; call cg_emit_expr
     mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC7; call emit_u8
     mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    cmp dword ptr [rax + NODE_OFF_TYPE], TY_STR
+    mov eax, dword ptr [rax + NODE_OFF_TYPE]
+    cmp eax, TY_STR
     je .Lcc_p_str
+    cmp eax, TY_BOOL
+    je .Lcc_p_bool
+    cmp eax, TY_U64
+    je .Lcc_p_u64
     mov edi, HELPER_PRINT_I64; mov esi, HBIT_PRINT_I64; call emit_call_helper
+    jmp .Lcc_p_nl
+.Lcc_p_bool:
+    mov edi, HELPER_PRINT_BOOL; mov esi, HBIT_PRINT_BOOL; call emit_call_helper
+    jmp .Lcc_p_nl
+.Lcc_p_u64:
+    mov edi, HELPER_PRINT_U64; mov esi, HBIT_PRINT_U64; call emit_call_helper
     jmp .Lcc_p_nl
 .Lcc_p_str:
     mov edi, HELPER_PRINT_STR; mov esi, HBIT_PRINT_STR; call emit_call_helper
@@ -2506,6 +3064,7 @@ cg_emit_expr:
     mov edi, HELPER_MEM_WRITE; mov esi, HBIT_MEM_WRITE; call emit_call_helper
 
 .Lce_ret:
+    pop r15
     pop r14
     pop r13
     pop r12
@@ -2604,6 +3163,149 @@ cg_emit_expr:
     mov qword ptr [rdi], rsi
     ret
 .Lrt_mem_write_end:
+
+.Lrt_print_bool_start:
+    lea rsi, [rip + 1f]
+    mov edx, 4
+    test rdi, rdi
+    jnz 2f
+    lea rsi, [rip + 3f]
+    mov edx, 5
+2:
+    mov eax, 1
+    mov edi, 1
+    syscall
+    ret
+1:  .ascii "true"
+3:  .ascii "false"
+.Lrt_print_bool_end:
+
+.Lrt_print_u64_start:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 32
+    mov rax, rdi
+    lea rcx, [rbp - 1]
+    mov r9d, 10
+1:
+    xor edx, edx
+    div r9
+    add dl, '0'
+    mov byte ptr [rcx], dl
+    dec rcx
+    test rax, rax
+    jnz 1b
+    inc rcx
+    lea rdx, [rbp]
+    sub rdx, rcx
+    mov rsi, rcx
+    mov eax, 1
+    mov edi, 1
+    syscall
+    leave
+    ret
+.Lrt_print_u64_end:
+
+# __rt_trap(edi = line << 12 | col, esi = kind, rdx = index, rcx = length)
+# Prints "error: <what> at <file>:<line>:<col>" to stderr and exits all threads with code 101.
+.Lrt_trap_start:
+    and rsp, -16
+    mov r12d, edi
+    mov r13d, esi
+    mov r14, rdx
+    mov r15, rcx
+    lea rsi, [rip + .Ltr_s_err]
+    call .Ltr_puts
+    lea rsi, [rip + .Ltr_s_ovf]
+    cmp r13d, 2
+    jne 1f
+    lea rsi, [rip + .Ltr_s_idx]
+1:  cmp r13d, 3
+    jne 2f
+    lea rsi, [rip + .Ltr_s_div0]
+2:  cmp r13d, 4
+    jne 3f
+    lea rsi, [rip + .Ltr_s_shift]
+3:  call .Ltr_puts
+    cmp r13d, 2
+    jne 4f
+    lea rsi, [rip + .Ltr_s_ix1]
+    call .Ltr_puts
+    mov rdi, r14
+    call .Ltr_puti
+    lea rsi, [rip + .Ltr_s_ix2]
+    call .Ltr_puts
+    mov rdi, r15
+    call .Ltr_puti
+    lea rsi, [rip + .Ltr_s_ix3]
+    call .Ltr_puts
+4:  lea rsi, [rip + .Ltr_s_at]
+    call .Ltr_puts
+.Ltr_path:
+    lea rsi, [rip + .Ltr_path]      # patched to the source path string in rodata
+    call .Ltr_puts
+    lea rsi, [rip + .Ltr_s_colon]
+    call .Ltr_puts
+    mov edi, r12d
+    shr edi, 12
+    call .Ltr_puti
+    lea rsi, [rip + .Ltr_s_colon]
+    call .Ltr_puts
+    mov edi, r12d
+    and edi, 4095
+    call .Ltr_puti
+    lea rsi, [rip + .Ltr_s_nl]
+    call .Ltr_puts
+    mov edi, 101
+    mov eax, 231                    # exit_group: stop every thread
+    syscall
+.Ltr_puts:                          # rsi = NUL-terminated string -> stderr
+    xor edx, edx
+5:  cmp byte ptr [rsi + rdx], 0
+    je 6f
+    inc rdx
+    jmp 5b
+6:  mov edi, 2
+    mov eax, 1
+    syscall
+    ret
+.Ltr_puti:                          # rdi = signed value -> stderr
+    sub rsp, 40
+    mov rax, rdi
+    lea rsi, [rsp + 32]
+    mov byte ptr [rsi], 0
+    xor r8d, r8d
+    test rax, rax
+    jns 7f
+    neg rax
+    mov r8d, 1
+7:  mov r9d, 10
+8:  xor edx, edx
+    div r9
+    add dl, '0'
+    dec rsi
+    mov byte ptr [rsi], dl
+    test rax, rax
+    jnz 8b
+    test r8d, r8d
+    jz 9f
+    dec rsi
+    mov byte ptr [rsi], '-'
+9:  call .Ltr_puts
+    add rsp, 40
+    ret
+.Ltr_s_err:   .asciz "error: "
+.Ltr_s_ovf:   .asciz "integer overflow"
+.Ltr_s_idx:   .asciz "index out of bounds"
+.Ltr_s_div0:  .asciz "division by zero"
+.Ltr_s_shift: .asciz "shift amount out of range"
+.Ltr_s_ix1:   .asciz " (index "
+.Ltr_s_ix2:   .asciz ", length "
+.Ltr_s_ix3:   .asciz ")"
+.Ltr_s_at:    .asciz " at "
+.Ltr_s_colon: .asciz ":"
+.Ltr_s_nl:    .asciz "\n"
+.Lrt_trap_end:
 
 # Shrink-Wrap Helper & Multi-Core Work-Stealing Parallel `for..of` Runtime
 # cg_try_emit_shrinkwrap(rdi=body_block_idx)
@@ -2753,21 +3455,25 @@ cg_try_emit_shrinkwrap:
     sub rax, rdi                # N = end_excl - start
     jg 1f
     xor eax, eax
+    xor edx, edx
     ret
 1:
     cmp rcx, -1
     je 11f
     cmp rax, 128                # tiny loops run inline with zero syscall overhead
     jge 2f
-    mov rax, rdx
-    mov rdx, r8
-    jmp rax
+    jmp 12f
 11:
     cmp rax, 2                  # task-pool mode: parallelize if >= 2 tasks
     jge 2f
+12:
     mov rax, rdx
     mov rdx, r8
-    jmp rax
+    sub rsp, 8
+    call rax
+    add rsp, 8
+    xor edx, edx                # a single worker reports its own overflows
+    ret
 2:
     push rbp
     mov rbp, rsp
@@ -2783,6 +3489,7 @@ cg_try_emit_shrinkwrap:
     mov qword ptr [r12 + 8], rsi        # end_excl
     mov qword ptr [r12 + 24], rdx       # worker_fn
     mov qword ptr [r12 + 32], r8        # reg_snap
+    mov qword ptr [r12 + 392], 0        # overflow flag
     mov r9, rax                         # save N
 
     cmp rcx, -1
@@ -2950,6 +3657,9 @@ cg_try_emit_shrinkwrap:
     mov rdx, qword ptr [r12 + 32]       # reg_snap
     call qword ptr [r12 + 24]           # worker_fn(my_start, my_end, snap) -> rax
     add r14, rax
+    jno 201f
+    mov byte ptr [r12 + 392], 1
+201:
     mov rcx, qword ptr [r12 + 40]       # mod_const
     test rcx, rcx
     jz 90b
@@ -3005,6 +3715,9 @@ cg_try_emit_shrinkwrap:
     cmp r13, qword ptr [r12 + 48]
     jae 99f
     add rax, qword ptr [r12 + 72 + r13 * 8]
+    jno 202f
+    mov byte ptr [r12 + 392], 1
+202:
     test rcx, rcx
     jz 98f
     cqo
@@ -3015,6 +3728,7 @@ cg_try_emit_shrinkwrap:
     jmp 97b
 
 99:
+    movzx edx, byte ptr [r12 + 392]
     add rsp, 424
     pop r15
     pop r14
@@ -3046,6 +3760,7 @@ cg_try_emit_shrinkwrap:
     mov ebx, 1                  # cur_cnt = 1
     mov qword ptr [rbp - 568], 0 # base_sum = 0
     mov dword ptr [rbp - 572], 5 # 5 BFS levels -> up to 32 parallel tasks
+    mov dword ptr [rbp - 576], 0 # overflow flag
 
 1:
     xor ecx, ecx                # next_cnt = 0
@@ -3063,6 +3778,8 @@ cg_try_emit_shrinkwrap:
     test eax, eax
     jnz 3f
     add qword ptr [rbp - 568], rdx
+    jno 31f
+    mov dword ptr [rbp - 576], 1
     jmp 31f
 3:
     mov rax, qword ptr [rbp - 592]
@@ -3085,16 +3802,23 @@ cg_try_emit_shrinkwrap:
     # Dispatch tasks cur_buf[0..rbx-1] via __rt_par_for(0, rbx, binrec_worker, -1, &ctx)
     mov qword ptr [rbp - 608], r14      # ctx.tasks_ptr
     mov qword ptr [rbp - 600], r13      # ctx.seq_fn
+    mov qword ptr [rbp - 592], 0        # ctx.overflow
     xor edi, edi                        # start = 0
     mov rsi, rbx                        # end_excl = cur_cnt
     lea rdx, [rip + 8f]                 # binrec_worker
     mov rcx, -1                         # task-pool mode (chunk_size=1, min=2)
     lea r8, [rbp - 608]                 # &ctx
     call .Lrt_par_for_start
+    or dword ptr [rbp - 576], edx       # overflow while combining task results
+    movzx edx, byte ptr [rbp - 592]     # overflow inside a task worker
+    or dword ptr [rbp - 576], edx
     add qword ptr [rbp - 568], rax
+    jno 7f
+    mov dword ptr [rbp - 576], 1
 
 7:
     mov rax, qword ptr [rbp - 568]
+    mov edx, dword ptr [rbp - 576]
     add rsp, 568
     pop r15
     pop r14
@@ -3110,6 +3834,8 @@ cg_try_emit_shrinkwrap:
     push r13
     push r14
     push r15                    # 5 pushes = 40B -> rsp % 16 == 0
+    sub rsp, 16
+    mov qword ptr [rsp], rdx    # ctx (ctx+16 = overflow flag)
     mov r12, rdi                # i
     mov r13, rsi                # end_excl
     mov r14, qword ptr [rdx + 0] # tasks_ptr
@@ -3121,10 +3847,15 @@ cg_try_emit_shrinkwrap:
     mov rdi, qword ptr [r14 + r12 * 8]
     call r15
     add rbx, rax
+    jno 83f
+    mov rcx, qword ptr [rsp]
+    mov byte ptr [rcx + 16], 1
+83:
     inc r12
     jmp 81b
 82:
     mov rax, rbx
+    add rsp, 16
     pop r15
     pop r14
     pop r13
@@ -3161,6 +3892,15 @@ cg_emit_par_binrec_wrapper:
     mov edi, HELPER_PAR_BINREC
     mov esi, HBIT_PAR_BINREC | HBIT_PAR_FOR
     call emit_call_helper
+    # rdx != 0 means a partial sum overflowed while combining results
+    mov edi, dword ptr [r12 + FN_OFF_DEF_TOK]
+    call cg_set_loc_tok
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x85; call emit_u8
+    mov edi, 0xD2; call emit_u8
+    mov edi, 0x74
+    mov esi, TRAP_OVERFLOW
+    call cg_emit_skip_trap
     mov edi, 0xC3; call emit_u8             # ret
 
     # --- Emit step_fn(rdi=v, rsi=pair_ptr) -> eax(0=base in rdx, 1=split) ---
@@ -3282,6 +4022,11 @@ cg_emit_par_binrec_wrapper:
 .section .rodata
 .Lcg_main:      .asciz "main"
 .Lcg_no_main:   .asciz "error[E0302]: missing entry point function 'main'\n  caused by: executable targets require either 'fn main()' or top-level statements\n  help / what you can do: add 'fn main() { ... }' to your source file\n"
+# Narrow-type normalization: `movsx/movzx rcx, <low part of rax>` and the same into rax,
+# indexed by (type - TY_I8): i8, i16, i32, u8, u16, u32
+.Lnorm_rcx: .byte 0x48,0x0F,0xBE,0xC8, 0x48,0x0F,0xBF,0xC8, 0x48,0x63,0xC8,0, 0x0F,0xB6,0xC8,0, 0x0F,0xB7,0xC8,0, 0x89,0xC1,0,0
+.Lnorm_rax: .byte 0x48,0x0F,0xBE,0xC0, 0x48,0x0F,0xBF,0xC0, 0x48,0x63,0xC0,0, 0x0F,0xB6,0xC0,0, 0x0F,0xB7,0xC0,0, 0x89,0xC0,0,0
+.Lnorm_len: .byte 4, 4, 3, 3, 3, 2
 .Lparam_modrm:  .byte 0xBD, 0xB5, 0x95, 0x8D, 0x85, 0x8D
 
 # Canonical reg_id table: 0=r10, 1=r11, 2=r8, 3=r9, 4=rbx, 5=r12, 6=r13, 7=r14, 8=r15

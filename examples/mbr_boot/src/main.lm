@@ -1,5 +1,5 @@
 @target("mbr")
-@single_core
+@singleCore
 
 // Compiles to a 512-byte 16-bit Real Mode BIOS boot sector
 // Build: ./build/luma build --target mbr examples/mbr_boot/src/main.lm -o build/mbr_boot.bin

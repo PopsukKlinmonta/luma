@@ -3,16 +3,16 @@
 
 fn main() {
     // 1. Safe range `for .. of` (exclusive `..`): sum 0..10 = 45
-    let mut sum_excl = 0;
+    let mut sumExcl = 0;
     for (let i of 0..10) {
-        sum_excl += i;
+        sumExcl += i;
     }
     print("sum(0..10) = ");
-    println(sum_excl);
+    println(sumExcl);
 
     // 2. Inclusive range `..=` with `continue` and `break`:
     //    sum odd numbers in 1..=9 -> 1+3+5+7+9 = 25 (stop before 11)
-    let mut sum_odd = 0;
+    let mut sumOdd = 0;
     for (let n of 1..=15) {
         if (n > 9) {
             break;
@@ -20,10 +20,10 @@ fn main() {
         if (n % 2 == 0) {
             continue;
         }
-        sum_odd += n;
+        sumOdd += n;
     }
-    print("sum_odd(1..=9) = ");
-    println(sum_odd);
+    print("sumOdd(1..=9) = ");
+    println(sumOdd);
 
     // 3. Classic TypeScript `for` with `++` and nested range loop:
     //    3 * 4 = 12 iterations
@@ -44,6 +44,6 @@ fn main() {
         }
         evens += k;   // 0 + 2 + 6 + 8 = 16
     }
-    print("evens_skip_4 = ");
+    print("evensSkip4 = ");
     println(evens);
 }
