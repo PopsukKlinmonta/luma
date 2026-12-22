@@ -1,6 +1,6 @@
 # luma ![WIP](https://img.shields.io/badge/status-WIP-yellow)
 
-> **Work In Progress** — Luma is in early development (`v0.2.1`, edition `2026`). Syntax, compiler internals, and backends will change. Many features described in the design docs are not implemented yet; see [Current Status](#current-status-v021) and the [roadmap](docs/architecture/roadmap.md).
+> **Work In Progress** — Luma is in early development (`v0.2.2`, edition `2026`). Syntax, compiler internals, and backends will change. Many features described in the design docs are not implemented yet; see [Current Status](#current-status-v022) and the [roadmap](docs/architecture/roadmap.md).
 
 Empowering humans and machines to build small, fast, and clear software.
 
@@ -37,7 +37,7 @@ fn main() {
 - **Small, freestanding output**: native ELF64 and 512-byte MBR boot sectors today; UEFI, Linux kernel, ARM Cortex-M, RISC-V, and Xtensa are planned.
 - **Detailed diagnostics**: file, line, column, source highlight, cause, declaration site, enclosing function, and a suggested fix.
 
-## Current Status (v0.2.1)
+## Current Status (v0.2.2)
 
 ### Working
 
@@ -70,15 +70,15 @@ Measured on an AMD Ryzen 9 5950X (16 cores / 32 threads) with an integer benchma
 
 | Build | Median runtime | Notes |
 | :--- | ---: | :--- |
-| Luma (default, multi-core) | ~34 ms | uses several cores, overflow checks on |
+| Luma (default, multi-core) | ~28 ms | uses several cores, overflow checks on |
+| Luma `--single-core` | ~47 ms | single thread, overflow checks on |
 | C `gcc -O3` | ~47 ms | single thread, no overflow checks |
-| Rust `-O3` (release) | ~53 ms | single thread, no overflow checks |
-| Luma `--single-core` | ~75 ms | single thread, overflow checks on |
+| Rust `-O3` (release) | ~52 ms | single thread, no overflow checks |
 | C `gcc -O0` | ~116 ms | single thread |
 | Rust debug | ~196 ms | single thread, overflow checks on |
 | Python 3 | ~2600 ms | |
 
-Single-threaded, Luma is about 1.6x slower than `gcc -O3`; the multi-core number comes from automatic parallelization. Overflow checks stay on in every build, but checks the compiler can prove unnecessary are left out and the error paths are kept out of the hot code. The `--release` binary is 4.7 KB and compiles in under 1 ms. Making single-threaded code faster than C and Rust is the next milestone (see the [roadmap](docs/architecture/roadmap.md)).
+Single-threaded, Luma with every overflow check on is level with `gcc -O3` (46.9 ms vs 47.4 ms median, within run-to-run noise) and about 10% faster than Rust `-O3`; the multi-core number comes from automatic parallelization. Checks are only left out where the compiler can prove they never fail, and error paths are kept out of the hot code. The `--release` binary is 4.5 KB (2.7 KB with `--single-core`) and compiles in under 1 ms.
 
 ## Usage
 

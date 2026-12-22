@@ -33,4 +33,4 @@ Or scaffold a project directly:
 ./build/luma new my_pico --template embedded
 ```
 
-> The `kernel`, `uefi`, and `embedded` templates are scaffolds for planned targets. They are created but do not build yet in v0.2.1 (the compiler reports `E0501`).
+> The `kernel`, `uefi`, and `embedded` templates are scaffolds for planned targets. They are created but do not build yet in v0.2.2 (the compiler reports `E0501`).

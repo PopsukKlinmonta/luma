@@ -1,6 +1,6 @@
 # Getting Started with Luma
 
-Welcome to **Luma**, a low-level language with TypeScript-inspired syntax, immutable-by-default bindings, and a compiler written in x86_64 assembly. Luma is a work in progress (v0.2.1); see the README for what is implemented.
+Welcome to **Luma**, a low-level language with TypeScript-inspired syntax, immutable-by-default bindings, and a compiler written in x86_64 assembly. Luma is a work in progress (v0.2.2); see the README for what is implemented.
 
 ## 1. Build the Compiler
 Only GNU `as` and `ld` are needed (no C compiler, no Rust, no LLVM):
