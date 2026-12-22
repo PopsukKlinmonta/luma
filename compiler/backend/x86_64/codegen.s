@@ -3696,8 +3696,13 @@ cg_emit_stmt:
 .Lcs_return:
     test dword ptr [r12 + NODE_OFF_FLAGS], FLAG_TRE_RET
     jz .Lcs_ret_normal
+    cmp qword ptr [rip + cg_cur_tre_kind], 0
+    je .Lcs_ret_normal
 
-    cmp qword ptr [rip + cg_cur_tre_kind], 2
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_BINARY
     je .Lcs_ret_tre_add
 
     # Direct Tail Recursion: `return self(a0, ...)`

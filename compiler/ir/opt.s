@@ -201,9 +201,7 @@ opt_run:
 
     cmp qword ptr [rip + opt_tre_add_cnt], 0
     je .Lo3_chk_dir
-    cmp qword ptr [rip + opt_tre_dir_cnt], 0
-    jne .Lo3_next           # don't mix direct + additive
-    mov byte ptr [r13 + FN_OFF_TRE_KIND], 2
+    mov byte ptr [r13 + FN_OFF_TRE_KIND], 2 # a direct tail call adds 0 to the accumulator
     jmp .Lo3_next
 
 .Lo3_chk_dir:

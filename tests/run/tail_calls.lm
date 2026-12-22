@@ -1,0 +1,81 @@
+fn fib(n: i64): i64 {
+    if (n <= 1) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn fact(n: i64): i64 {
+    if (n <= 1) {
+        return 1;
+    }
+    return n * fact(n - 1);
+}
+
+fn sum_to(n: i64, acc: i64): i64 {
+    if (n == 0) {
+        return acc;
+    }
+    return sum_to(n - 1, acc + n);
+}
+
+fn down(n: i64): i64 {
+    if (n < 3) {
+        return 7;
+    }
+    return down(n - 3);
+}
+
+fn tri(n: i64): i64 {
+    if (n <= 0) {
+        return 0;
+    }
+    return n + tri(n - 1);
+}
+
+fn count_bits(n: i64): i64 {
+    if (n == 0) {
+        return 0;
+    }
+    if (n % 2 == 1) {
+        return 1 + count_bits(n / 2);
+    }
+    return count_bits(n / 2);
+}
+
+fn walk(n: i64): i64 {
+    if (n <= 1) {
+        return n;
+    }
+    let mut k = 0;
+    while (k < 3) {
+        if (k == 2) {
+            return walk(n - 1);
+        }
+        k += 1;
+    }
+    return 0;
+}
+
+fn neg(n: i64): i64 {
+    if (n < 0) {
+        return 0 - n;
+    }
+    return n;
+}
+
+fn main() {
+    println(fib(20));
+    println(fib(1));
+    println(fib(-5));
+    println(fact(15));
+    println(sum_to(1000, 0));
+    println(down(100));
+    println(down(-100));
+    println(tri(100));
+    println(count_bits(1023));
+    println(count_bits(1000000));
+    println(walk(10));
+    println(neg(-9));
+    println(neg(9));
+}
