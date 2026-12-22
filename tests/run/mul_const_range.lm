@@ -1,0 +1,15 @@
+fn step(n: i64): i64 {
+    return 3 * n + 1;
+}
+
+fn step2(n: i64): i64 {
+    return n * 7 - 1;
+}
+
+fn main() {
+    println(step(5));
+    println(step(-5));
+    println(step(i64.MAX / 3));
+    println(step2(i64.MIN / 7));
+    println(step2(i64.MAX / 7));
+}

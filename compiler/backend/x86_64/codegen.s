@@ -1514,6 +1514,8 @@ cg_trap_range:
     cmp ecx, TOK_SLASH;   je .Ltr_div
     cmp ecx, TOK_PERCENT; je .Ltr_mod
     cmp ecx, TOK_AMP;     je .Ltr_and
+    cmp ecx, TOK_STAR;    je .Ltr_mul
+.Ltr_sq:
     mov rdi, rbx
     call cg_is_square
     test eax, eax
@@ -1541,6 +1543,40 @@ cg_trap_range:
     mov rdx, r13
     sub rdx, r14
     cmovo rdx, r9
+    jmp .Ltr_ret
+.Ltr_mul:
+    # x * c with a constant c >= 1: a product that completes is a multiple of c inside i64
+    cmp r14, r15
+    jne 1f
+    cmp r14, 1
+    jl .Ltr_sq
+    mov r10, r14
+    jmp 2f
+1:  cmp r12, r13
+    jne .Ltr_sq
+    cmp r12, 1
+    jl .Ltr_sq
+    mov r10, r12
+    mov r12, r14
+    mov r13, r15
+2:  mov rax, r8; cqo; idiv r10; imul rax, r10
+    mov r11, rax                            # lowest multiple of c
+    mov rax, r9; cqo; idiv r10; imul rax, r10
+    mov rdi, rax                            # highest multiple of c
+    mov rax, r12
+    imul rax, r10
+    jno 3f
+    mov rax, r11
+    test r12, r12
+    cmovns rax, rdi
+3:  mov rsi, rax
+    mov rdx, r13
+    imul rdx, r10
+    jno 4f
+    mov rdx, rdi
+    test r13, r13
+    cmovle rdx, r11
+4:  mov rax, rsi
     jmp .Ltr_ret
 .Ltr_div:
     # Divisor in [lo2, hi2] with lo2 >= 1: x / y is monotonic in x and in y

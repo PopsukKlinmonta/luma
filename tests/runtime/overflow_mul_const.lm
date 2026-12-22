@@ -1,0 +1,10 @@
+// expect-error: integer overflow at overflow_mul_const.lm:4:
+// expect-release: integer overflow in function 'step' (defined at overflow_mul_const.lm:3)
+fn step(n: i64): i64 {
+    return 3 * n + 2;
+}
+
+fn main() {
+    println(step(5));
+    println(step(i64.MAX / 3));
+}
