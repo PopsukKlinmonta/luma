@@ -25,7 +25,7 @@
 <body>
   <header>
     <h1>Luma</h1>
-    <p class="tagline">A low-level, memory-safe-by-default programming language built 100% in pure assembly — TypeScript-clear syntax for humans &amp; AI, tiny binaries from 512-byte MBRs to Linux kernels.</p>
+    <p class="tagline">A low-level programming language with TypeScript-like syntax, immutable-by-default bindings, and a compiler written in x86_64 assembly. Work in progress (v0.1.0).</p>
     <div class="cta">
       <a class="btn" href="../playground/index.html">Open Playground</a>
       <a class="btn secondary" href="../guide/getting-started.md">Human Guide</a>
@@ -44,11 +44,11 @@ fn main() {
     println(result);
 }</code></pre>
     <div class="grid">
-      <div class="card"><h3>100% Pure-ASM Compiler</h3><p>No C, no Rust, no LLVM. Direct machine-code and ELF/MBR emission for instant compile times.</p></div>
+      <div class="card"><h3>Assembly Compiler</h3><p>No C, no Rust, no LLVM. Machine code and ELF/MBR output are emitted directly; small programs compile in under a millisecond.</p></div>
       <div class="card"><h3>Memory-Safe by Default</h3><p>Immutable bindings and strict compile-time safety gates. Hardware access requires explicit <code>unsafe</code>.</p></div>
       <div class="card"><h3>Dual CLI Workflow</h3><p>Run scripts instantly with <code>luma file.lm</code> or manage serious projects with <code>luma new / build / run</code>.</p></div>
-      <div class="card"><h3>Multi-Core by Default</h3><p>Parallel compilation and SMP-first execution, with clean opt-out via <code>@single_core</code> or <code>--single-core</code>.</p></div>
-      <div class="card"><h3>MBR, UEFI, OS &amp; MCUs</h3><p>Tiny zero-runtime output designed for 512B boot sectors, Linux kernels, Pi Pico, ESP32, and satellites.</p></div>
+      <div class="card"><h3>Multi-Core by Default</h3><p>Pure loops and recursions are parallelized automatically when provably safe. Opt out with <code>@single_core</code> or <code>--single-core</code>.</p></div>
+      <div class="card"><h3>Bare Metal</h3><p>Linux ELF64 and 512-byte MBR boot sectors today. UEFI, Linux kernel, Pi Pico, and ESP32 targets are planned.</p></div>
       <div class="card"><h3>Rich Diagnostics</h3><p>Exact file/line/column, source highlights, root cause, usage provenance, and concrete fixes.</p></div>
     </div>
   </main>

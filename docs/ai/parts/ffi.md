@@ -1,6 +1,9 @@
-# Luma FFI & Native Libraries Part (`docs/ai/parts/ffi.md`)
+# Luma FFI (`docs/ai/parts/ffi.md`)
 
-- Native libraries from C, Rust, or other languages live in `libs/` as `.so`, `.dll`, or `.a`.
-- Declare native dependencies in `luma.toml` under `[dependencies.native]`.
-- Bind foreign functions with `extern "C" fn ...;` and invoke them inside `unsafe { ... }`.
-- Export Luma functions to C/Rust callers with `export "C" fn ...`.
+> **Not implemented in v0.1.0.** The syntax below is the planned design. Do not generate it for v0.1.0 code: `extern "C"` currently fails with `E0002`.
+
+Planned:
+- Native libraries (C, Rust, or other languages) in `libs/` as `.so`, `.dll`, or `.a`.
+- Declared in `luma.toml` under `[dependencies.native]`.
+- Foreign functions bound with `extern "C" fn name(...): T;` and called only inside `unsafe { ... }`.
+- Luma functions exported with `export "C" fn ...` and built with `luma build --lib`.

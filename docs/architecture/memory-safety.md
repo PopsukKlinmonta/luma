@@ -1,6 +1,8 @@
 # Luma Memory Safety Model
 
-Luma enforces **memory safety by default at compile time** with **zero garbage collector and zero runtime overhead**, keeping compilation fast even in a pure-ASM compiler.
+Luma aims to enforce memory safety at compile time with no garbage collector and no runtime overhead.
+
+> **Implementation status (v0.1.0):** Rules 1 and 2 are implemented (immutable-by-default bindings and the `unsafe` gate for `mem_read`, `mem_write`, `unsafe let`, and `unsafe fn`). Port I/O, inline assembly, pointers, FFI, and everything in rule 3 are design only. v0.1.0 has no heap, arrays, or references, so there is nothing yet for ownership rules to check.
 
 ## Core Rules
 
@@ -17,7 +19,7 @@ Low-level hardware and raw-memory operations are **forbidden in safe code** and 
 - An `unsafe let` binding (which can only be read/written inside `unsafe { ... }`)
 - An `unsafe fn` declaration (which can only be called inside `unsafe { ... }`)
 
-Operations requiring `unsafe`:
+Operations requiring `unsafe` (implemented: `mem_read`, `mem_write`, `unsafe let` access, `unsafe fn` calls; the rest are planned):
 - Raw memory reads and writes (`mem_read(addr)`, `mem_write(addr, val)`)
 - Hardware port I/O (`port_in`, `port_out`) and MMIO registers
 - Inline assembly (`asm("...")`)
@@ -26,9 +28,12 @@ Operations requiring `unsafe`:
 
 Attempting any of these outside `unsafe { ... }` triggers `E0101` with exact source line, root cause, declaration site, usage site, and fix instructions.
 
-### 3. Fast Compile-Time Ownership (Zero-Runtime Design)
-Unlike heavy full-graph NLL borrow checkers that slow down compilation, Luma's ownership design favors **single-pass lexical regions and second-class references**:
+### 3. Compile-Time Ownership (Design, Not Implemented)
+The planned ownership model favors **single-pass lexical regions and second-class references** to keep checking fast:
 - **Single owner per value**: Moving a heap/buffer handle invalidates the previous binding immediately in a single linear pass.
 - **Lexical borrows (`ref T`, `mut ref T`)**: References cannot escape the lexical scope of their owner, eliminating complex lifetime annotations while preventing dangling pointers and data races across default multi-core tasks.
 - **Bounds-checked slices**: Indexing safe arrays/slices checks bounds statically where provable, or inserts minimal inline bounds checks; bare-metal hot loops can opt out explicitly inside `unsafe { ... }`.
 - **Thread safety for default multi-core**: Only immutable (`let`) values or explicit synchronized types (`std/sync`) may be shared across parallel tasks; unsynchronized mutable sharing is rejected at compile time.
+
+## Automatic Parallelization (Implemented)
+Today the compiler only parallelizes code it can prove safe: a `for .. of` loop whose body calls only pure functions (no `unsafe`, `print`, or memory builtins) and updates a single outer accumulator with `acc += expr` or `acc = (acc + expr) % C`, and pure binary recursion of the form `return f(a) + f(b)`. Functions that run repeatedly (called from a loop or from recursion) are not parallelized. Output is identical with or without `--single-core`.
