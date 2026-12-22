@@ -1,0 +1,118 @@
+fn join_if(c: i64): i64 {
+    let mut a = 6;
+    if (c > 0) {
+        a = -7;
+    }
+    return a / 2 * 100 + a % 4;
+}
+
+fn join_else(c: i64): i64 {
+    let mut a = 0;
+    if (c > 0) {
+        a = 9;
+    } else {
+        a = -9;
+    }
+    return a / 4 * 100 + a % 8;
+}
+
+fn bare_block(c: i64): i64 {
+    let mut a = 8;
+    {
+        a = c - 20;
+    }
+    return a / 2 * 100 + a % 2;
+}
+
+fn loop_down(n: i64): i64 {
+    let mut x = 10;
+    let mut i = 0;
+    while (i < n) {
+        x = x - 7;
+        i += 1;
+    }
+    return x / 2 * 100 + x % 4;
+}
+
+fn loop_break(n: i64): i64 {
+    let mut x = 3;
+    while (x > 0) {
+        x = x - 2;
+        if (x == n) {
+            break;
+        }
+    }
+    return x / 2 * 100 + x % 2;
+}
+
+fn for_continue(n: i64): i64 {
+    let mut x = 5;
+    for (let mut i = 0; i < n; i += 1) {
+        if (i % 2 == 0) {
+            x = x - 3;
+            continue;
+        }
+        x = x + 1;
+    }
+    return x / 2 * 100 + x % 2;
+}
+
+fn each_neg(n: i64): i64 {
+    let mut s = 4;
+    for (let i of 0..n) {
+        s = s - i;
+    }
+    return s / 4 * 100 + s % 4;
+}
+
+fn parity(n: i64): i64 {
+    let mut odd = 0;
+    let mut v = n;
+    while (v != 0) {
+        if (v % 2 == 1) {
+            odd += 1;
+        }
+        if (v % 2 == -1) {
+            odd += 10;
+        }
+        v = v / 2;
+    }
+    return odd;
+}
+
+fn magic(n: i64): i64 {
+    let mut a = 50;
+    if (n < 0) {
+        a = n;
+    }
+    return a / 7 * 1000 + a % 7;
+}
+
+fn early_exit(n: i64): i64 {
+    let mut a = n;
+    if (a < 0) {
+        return a / 2;
+    }
+    a = a - 30;
+    return a / 2 * 100 + a % 2;
+}
+
+fn main() {
+    println(join_if(0));
+    println(join_if(1));
+    println(join_else(0));
+    println(join_else(1));
+    println(bare_block(5));
+    println(loop_down(0));
+    println(loop_down(3));
+    println(loop_break(-1));
+    println(loop_break(-7));
+    println(for_continue(5));
+    println(each_neg(5));
+    println(parity(13));
+    println(parity(-13));
+    println(magic(5));
+    println(magic(-23));
+    println(early_exit(-9));
+    println(early_exit(7));
+}

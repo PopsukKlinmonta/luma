@@ -1,0 +1,28 @@
+// expect-error: integer overflow at overflow_join.lm:21:
+// expect-release: integer overflow in function 'bump2' (defined at overflow_join.lm:16)
+fn bump(n: i64): i64 {
+    let mut a = 1;
+    if (n > 0) {
+        a = i64.MAX - 1;
+    }
+    let mut i = 0;
+    while (i < 3) {
+        a = a % 1000000;
+        i += 1;
+    }
+    return (a + n) * 2 + bump2(n);
+}
+
+fn bump2(n: i64): i64 {
+    let mut a = 1;
+    if (n > 0) {
+        a = i64.MAX;
+    }
+    a += 1;
+    return a;
+}
+
+fn main() {
+    println(bump(0));
+    println(bump(5));
+}
