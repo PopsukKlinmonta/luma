@@ -60,6 +60,7 @@
 .equ OUT_BUF_CAP,           0x300000  # 3 MiB output file buffer
 .equ STR_POOL_CAP,          0x100000  # 1 MiB decoded string pool
 .equ PATCH_BUF_CAP,         0x80000   # 512 KiB = 32768 patches
+.equ VMETA_CAP,             0x40000   # 256 KiB = 65536 per-variable type entries
 
 # --- Token Kinds ---
 .equ TOK_EOF,               0
@@ -162,6 +163,10 @@
 .equ TY_U32,                10
 .equ TY_U64,                11
 .equ TY_UNKNOWN,            255
+# Composite types: low byte = base + element type id, bits 16..31 = array length
+.equ TY_SLICE_BASE,         32   # [T]      read-only slice (pointer + length)
+.equ TY_MSLICE_BASE,        48   # mut [T]  mutable slice
+.equ TY_ARRAY_BASE,         64   # [T; N]   fixed-size array stored inline
 
 # --- Node Flags ---
 .equ FLAG_MUT,              1
@@ -175,6 +180,9 @@
 .equ FLAG_LIT,              512  # NODE_INT written as a literal in source (adapts to context type)
 .equ FLAG_LIT_BIG,          1024 # literal value >= 2^63 (only fits u64)
 .equ FLAG_LIT_NEGBIG,       2048 # negated literal below i64.MIN (always out of range)
+.equ FLAG_ARR_REPEAT,       4096 # NODE_ARRAY_LIT written as [value; count]
+.equ FLAG_FN_HAS_ARR,       4096 # FnSym flag: function has array or slice variables
+.equ FLAG_FN_SLICE_PARAMS,  8192 # FnSym flag: some parameter is a slice (passed as pointer + length)
 
 # --- AST Node Kinds ---
 .equ NODE_PROGRAM,          1
@@ -192,6 +200,7 @@
 .equ NODE_FOR_RANGE,        13
 .equ NODE_BREAK,            14
 .equ NODE_CONTINUE,         15
+.equ NODE_FOR_EACH,         16   # TOK = loop var, A = NODE_IDENT array/slice, C = body, D(high 32) = hidden index var id
 .equ NODE_INT,              20
 .equ NODE_STR,              21
 .equ NODE_BOOL,             22
@@ -200,6 +209,10 @@
 .equ NODE_BINARY,           25
 .equ NODE_CALL,             26
 .equ NODE_CAST,             27   # A = expr, EXTRA = target type
+.equ NODE_INDEX,            28   # TOK = array ident, A = index expr, SYM = var id, AUX = array/slice type
+.equ NODE_INDEX_ASSIGN,     29   # TOK = array ident, A = index expr, B = rhs, EXTRA = TOK_ASSIGN or binary op
+.equ NODE_LEN,              30   # TOK = array ident: `xs.len()`
+.equ NODE_ARRAY_LIT,        31   # A = first element (linked by NEXT) or repeated value, EXTRA = count
 
 # --- Node Struct (64 bytes = 1 << 6) ---
 .equ NODE_OFF_KIND,         0
@@ -228,7 +241,7 @@
 .equ FN_OFF_PTYPES,         32   # 8 bytes: 1 byte per param type (max 8 params)
 .equ FN_OFF_CODE_OFF,       40
 .equ FN_OFF_FRAME,          44
-.equ FN_OFF_USE_TOK,        48
+.equ FN_OFF_VMETA,          48   # u32: index of this function's entries in g_var_meta
 .equ FN_OFF_CALLED,         52
 .equ FN_OFF_NVARS,          56   # u16: total unique var_ids in function
 .equ FN_OFF_IS_LEAF,        58   # u8:  1 if zero NODE_CALLs in body

@@ -104,8 +104,9 @@ opt_run:
     mov r13, r12
     shl r13, FN_SHIFT
     add r13, qword ptr [rip + g_fns]
-    # Skip exported functions (external callers could pass any value)
-    test dword ptr [r13 + FN_OFF_FLAGS], FLAG_EXPORT
+    # Skip exported functions (external callers could pass any value) and functions with
+    # slice parameters (their parameter variable ids no longer match parameter positions)
+    test dword ptr [r13 + FN_OFF_FLAGS], FLAG_EXPORT | FLAG_FN_SLICE_PARAMS
     jnz .Lo2_fn_next
 
     # Seed opt_vconst_flag from constant params (var_id == param_idx)
@@ -187,6 +188,8 @@ opt_run:
 
     # Tail-Recursion Eligibility (only if 1..4 params, ret_type == TY_I64, no void returns)
     mov byte ptr [r13 + FN_OFF_TRE_KIND], 0
+    test dword ptr [r13 + FN_OFF_FLAGS], FLAG_FN_HAS_ARR
+    jnz .Lo3_next
     cmp dword ptr [r13 + FN_OFF_NPARAMS], 1
     jb .Lo3_next
     cmp dword ptr [r13 + FN_OFF_NPARAMS], 4
@@ -250,6 +253,10 @@ opt_fold_prop:
     cmp eax, NODE_WHILE;     je .Lofp_while
     cmp eax, NODE_FOR;       je .Lofp_for
     cmp eax, NODE_FOR_RANGE; je .Lofp_for_range
+    cmp eax, NODE_INDEX;     je .Lofp_child_a
+    cmp eax, NODE_INDEX_ASSIGN; je .Lofp_while
+    cmp eax, NODE_ARRAY_LIT; je .Lofp_list_a
+    cmp eax, NODE_FOR_EACH;  je .Lofp_for_each
     cmp eax, NODE_IDENT;     je .Lofp_ident
     cmp eax, NODE_UNARY;     je .Lofp_unary
     cmp eax, NODE_CAST;      je .Lofp_child_a
@@ -331,6 +338,10 @@ opt_fold_prop:
 .Lofp_for_range:
     mov rdi, qword ptr [r12 + NODE_OFF_A]; call opt_fold_prop
     mov rdi, qword ptr [r12 + NODE_OFF_B]; call opt_fold_prop
+    mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_fold_prop
+    jmp .Lofp_ret
+
+.Lofp_for_each:
     mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_fold_prop
     jmp .Lofp_ret
 
@@ -466,6 +477,10 @@ opt_collect_call_args:
     cmp eax, NODE_WHILE;     je .Loca_ab
     cmp eax, NODE_IF;        je .Loca_abc
     cmp eax, NODE_FOR_RANGE; je .Loca_abc
+    cmp eax, NODE_INDEX;     je .Loca_a
+    cmp eax, NODE_INDEX_ASSIGN; je .Loca_ab
+    cmp eax, NODE_ARRAY_LIT; je .Loca_list_a
+    cmp eax, NODE_FOR_EACH;  je .Loca_abc
     cmp eax, NODE_FOR;       je .Loca_abcd
     cmp eax, NODE_CALL;      je .Loca_call
     jmp .Loca_ret
@@ -580,6 +595,10 @@ opt_analyze_fn:
     cmp eax, NODE_WHILE;     je .Loaf_ab
     cmp eax, NODE_IF;        je .Loaf_abc
     cmp eax, NODE_FOR_RANGE; je .Loaf_abc
+    cmp eax, NODE_INDEX;     je .Loaf_a
+    cmp eax, NODE_INDEX_ASSIGN; je .Loaf_ab
+    cmp eax, NODE_ARRAY_LIT; je .Loaf_list_a
+    cmp eax, NODE_FOR_EACH;  je .Loaf_abc
     cmp eax, NODE_FOR;       je .Loaf_abcd
     jmp .Loaf_ret
 
@@ -705,7 +724,7 @@ opt_analyze_parallel_loops:
     jae .Lopl_pure_iter
     mov rax, r12; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
     mov byte ptr [rax + FN_OFF_IS_PURE], 1
-    test dword ptr [rax + FN_OFF_FLAGS], FLAG_UNSAFE
+    test dword ptr [rax + FN_OFF_FLAGS], FLAG_UNSAFE | FLAG_FN_HAS_ARR
     jz .Lopl_inext
     mov byte ptr [rax + FN_OFF_IS_PURE], 0
 .Lopl_inext:
@@ -755,6 +774,8 @@ opt_analyze_parallel_loops:
     jne .Lopl_fn_next
     cmp byte ptr [r13 + FN_OFF_SELF_REC], 0
     jne .Lopl_fn_next
+    test dword ptr [r13 + FN_OFF_FLAGS], FLAG_FN_HAS_ARR
+    jnz .Lopl_fn_next
 
     mov eax, dword ptr [r13 + FN_OFF_NODE]
     shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
@@ -938,6 +959,10 @@ opt_check_fn_pure:
     cmp eax, NODE_WHILE;     je .Lcfp_ab
     cmp eax, NODE_IF;        je .Lcfp_abc
     cmp eax, NODE_FOR_RANGE; je .Lcfp_abc
+    cmp eax, NODE_INDEX;     je .Lcfp_a
+    cmp eax, NODE_INDEX_ASSIGN; je .Lcfp_ab
+    cmp eax, NODE_ARRAY_LIT; je .Lcfp_list_a
+    cmp eax, NODE_FOR_EACH;  je .Lcfp_abc
     cmp eax, NODE_FOR;       je .Lcfp_abcd
     jmp .Lcfp_ret
 
@@ -1067,6 +1092,10 @@ opt_ctx_walk:
     cmp eax, NODE_WHILE;     je .Lcw_while
     cmp eax, NODE_FOR;       je .Lcw_for
     cmp eax, NODE_FOR_RANGE; je .Lcw_range
+    cmp eax, NODE_INDEX;     je .Lcw_a
+    cmp eax, NODE_INDEX_ASSIGN; je .Lcw_ab
+    cmp eax, NODE_ARRAY_LIT; je .Lcw_list
+    cmp eax, NODE_FOR_EACH;  je .Lcw_range
     cmp eax, NODE_CALL;      je .Lcw_call
     jmp .Lcw_ret
 
@@ -1235,6 +1264,8 @@ opt_check_par_body:
     cmp eax, NODE_WHILE;     je .Lcpb_while
     cmp eax, NODE_FOR;       je .Lcpb_for
     cmp eax, NODE_FOR_RANGE; je .Lcpb_for_range
+    cmp eax, NODE_INDEX_ASSIGN; je .Lcpb_bad
+    cmp eax, NODE_FOR_EACH;  je .Lcpb_bad
     cmp eax, NODE_EXPR_STMT; je .Lcpb_expr_stmt
     cmp eax, NODE_RETURN;    je .Lcpb_bad
     cmp eax, NODE_BREAK;     je .Lcpb_chk_inner
@@ -1403,6 +1434,8 @@ opt_check_par_expr:
     cmp eax, NODE_CAST;   je .Lcpe_a
     cmp eax, NODE_BINARY; je .Lcpe_ab
     cmp eax, NODE_CALL;   je .Lcpe_call
+    cmp eax, NODE_INDEX;  je .Lcpe_bad
+    cmp eax, NODE_LEN;    je .Lcpe_bad
     jmp .Lcpe_ret
 
 .Lcpe_ident:

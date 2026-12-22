@@ -100,11 +100,15 @@ type_from_slice:
     pop rbx
     ret
 
-# parse_type_name() -> eax (type id)
+# parse_type_name() -> eax (type id; composite types per TY_*_BASE)
 parse_type_name:
     push rbx
     push r12
     call peek_kind
+    cmp eax, TOK_LBRACKET
+    je .Lpt_bracket
+    cmp eax, TOK_MUT
+    je .Lpt_mut
     cmp eax, TOK_IDENT
     jne .Lpt_err
     call advance
@@ -130,6 +134,94 @@ parse_type_name:
 .Lpt_ret:
     pop r12
     pop rbx
+    ret
+
+# `mut [T]`
+.Lpt_mut:
+    call advance
+    mov edi, TOK_LBRACKET
+    lea rsi, [rip + .Lerr_exp_lbrack]
+    call expect
+    call parse_type_name
+    mov ebx, eax
+    call pt_check_elem
+    mov edi, TOK_RBRACKET
+    lea rsi, [rip + .Lerr_exp_rbrack]
+    call expect
+    lea eax, [rbx + TY_MSLICE_BASE]
+    jmp .Lpt_ret
+# `[T]` or `[T; N]`
+.Lpt_bracket:
+    call advance
+    call parse_type_name
+    mov ebx, eax
+    call pt_check_elem
+    call peek_kind
+    cmp eax, TOK_SEMI
+    je .Lpt_arr_len
+    mov edi, TOK_RBRACKET
+    lea rsi, [rip + .Lerr_exp_rbrack]
+    call expect
+    lea eax, [rbx + TY_SLICE_BASE]
+    jmp .Lpt_ret
+.Lpt_arr_len:
+    call advance
+    call peek_kind
+    cmp eax, TOK_INT
+    jne .Lpt_len_err
+    call advance
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov r12, qword ptr [rax + TOK_OFF_IVAL]
+    cmp r12, 1
+    jl .Lpt_len_err_prev
+    cmp r12, 65535
+    jg .Lpt_len_err_prev
+    mov edi, TOK_RBRACKET
+    lea rsi, [rip + .Lerr_exp_rbrack]
+    call expect
+    mov eax, r12d
+    shl eax, 16
+    lea ecx, [rbx + TY_ARRAY_BASE]
+    or eax, ecx
+    jmp .Lpt_ret
+.Lpt_len_err_prev:
+    dec qword ptr [rip + p_pos]
+.Lpt_len_err:
+    mov rdi, qword ptr [rip + p_pos]
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_arr_len]
+    lea rcx, [rip + .Lerr_p_cause]
+    lea r8, [rip + .Lerr_arr_len_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+    lea eax, [rbx + TY_ARRAY_BASE]
+    or eax, 0x10000
+    jmp .Lpt_ret
+
+# pt_check_elem(ebx = element type): array/slice elements must be integers, bool or str
+pt_check_elem:
+    cmp ebx, TY_VOID
+    je .Lpce_bad
+    cmp ebx, TY_PTR
+    je .Lpce_bad
+    cmp ebx, TY_U64
+    ja .Lpce_bad
+    ret
+.Lpce_bad:
+    mov rdi, qword ptr [rip + p_pos]
+    dec rdi
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_arr_elem]
+    lea rcx, [rip + .Lerr_p_cause]
+    lea r8, [rip + .Lerr_arr_elem_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+    mov ebx, TY_I64
     ret
 
 # decode_string_tok(rdi=tok_idx) -> rax=decoded_ptr, rdx=decoded_len
@@ -1085,7 +1177,11 @@ parse_stmt:
     call advance            # consume contextual 'of'
 
     call parse_expr
-    mov r13, rax            # start expr
+    mov r13, rax            # start expr (or the array for `for (let v of xs)`)
+
+    call peek_kind
+    cmp eax, TOK_RPAREN
+    je .Lpf_each
 
     xor r14d, r14d          # 0 = exclusive (..), 1 = inclusive (..=)
     call peek_kind
@@ -1129,6 +1225,22 @@ parse_stmt:
     mov qword ptr [rdx + NODE_OFF_C], r8
     jmp .Lps_ret
 
+# `for (let v of xs) { ... }`
+.Lpf_each:
+    call advance            # ')'
+    xor edi, edi
+    call parse_block
+    push rax
+    mov edi, NODE_FOR_EACH
+    mov esi, ebx
+    call node_alloc
+    pop r8
+    mov dword ptr [rdx + NODE_OFF_FLAGS], r12d
+    mov qword ptr [rdx + NODE_OFF_A], r13
+    mov qword ptr [rdx + NODE_OFF_B], -1
+    mov qword ptr [rdx + NODE_OFF_C], r8
+    jmp .Lps_ret
+
 # --- Break / Continue ---
 .Lps_break:
     call advance
@@ -1164,6 +1276,79 @@ parse_stmt:
     cmp rax, -1
     je .Lps_err
     mov r12, rax
+    call peek_kind
+    mov edi, eax
+    call is_assign_op
+    test eax, eax
+    jz .Lps_expr_semi
+    mov rax, r12
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_INDEX
+    jne .Lps_bad_target
+
+    # `xs[i] = v`, `xs[i] op= v`, `xs[i]++`, `xs[i]--`
+    call peek_kind
+    mov r13d, eax
+    call advance
+    mov r14, rax            # operator token
+    cmp r13d, TOK_ASSIGN
+    je .Lps_ia_rhs
+    cmp r13d, TOK_PLUSPLUS
+    je .Lps_ia_incdec
+    cmp r13d, TOK_MINUSMINUS
+    je .Lps_ia_incdec
+    mov edi, r13d
+    call compound_to_binop
+    mov r13d, eax
+.Lps_ia_rhs:
+    call parse_expr
+    mov r14, rax
+    jmp .Lps_ia_make
+.Lps_ia_incdec:
+    mov eax, TOK_PLUS
+    cmp r13d, TOK_PLUSPLUS
+    je .Lps_ia_op
+    mov eax, TOK_MINUS
+.Lps_ia_op:
+    mov r13d, eax
+    mov edi, NODE_INT
+    mov esi, r14d
+    call node_alloc
+    mov dword ptr [rdx + NODE_OFF_TYPE], TY_I64
+    mov dword ptr [rdx + NODE_OFF_FLAGS], FLAG_LIT
+    mov qword ptr [rdx + NODE_OFF_A], 1
+    mov r14, rax
+.Lps_ia_make:
+    mov edi, TOK_SEMI
+    lea rsi, [rip + .Lerr_exp_semi]
+    call expect
+    mov rax, r12
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov esi, dword ptr [rax + NODE_OFF_TOK]
+    mov r12, qword ptr [rax + NODE_OFF_A]
+    mov edi, NODE_INDEX_ASSIGN
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], r12
+    mov qword ptr [rdx + NODE_OFF_B], r14
+    mov dword ptr [rdx + NODE_OFF_EXTRA], r13d
+    jmp .Lps_ret
+
+.Lps_bad_target:
+    mov rdi, qword ptr [rip + p_pos]
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_bad_target]
+    lea rcx, [rip + .Lerr_p_cause]
+    lea r8, [rip + .Lerr_bad_target_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+    mov rax, -1
+    jmp .Lps_ret
+
+.Lps_expr_semi:
     mov edi, TOK_SEMI
     lea rsi, [rip + .Lerr_exp_semi]
     call expect
@@ -1386,6 +1571,8 @@ parse_primary:
     je .Lpp_ident
     cmp eax, TOK_LPAREN
     je .Lpp_paren
+    cmp eax, TOK_LBRACKET
+    je .Lpp_array
 
     # Unexpected expression token -> E0002
     mov rdi, qword ptr [rip + p_pos]
@@ -1459,6 +1646,8 @@ parse_primary:
     call peek_kind
     cmp eax, TOK_LPAREN
     je .Lpp_call
+    cmp eax, TOK_LBRACKET
+    je .Lpp_index
     cmp eax, TOK_DOT
     jne .Lpp_plain_ident
     # `T.MIN` / `T.MAX` for integer type names
@@ -1471,9 +1660,9 @@ parse_primary:
     cmp eax, TY_I64
     je .Lpp_limit
     cmp eax, TY_I8
-    jb .Lpp_plain_ident
+    jb .Lpp_dot_prop
     cmp eax, TY_U64
-    ja .Lpp_plain_ident
+    ja .Lpp_dot_prop
 .Lpp_limit:
     mov r14d, eax           # type
     call advance            # consume '.'
@@ -1520,6 +1709,147 @@ parse_primary:
     mov dword ptr [rdx + NODE_OFF_TYPE], r14d
     mov qword ptr [rdx + NODE_OFF_A], r13
     jmp .Lpp_ret
+# `xs[index]`
+.Lpp_index:
+    call advance            # '['
+    call parse_expr
+    mov r12, rax
+    mov edi, TOK_RBRACKET
+    lea rsi, [rip + .Lerr_exp_rbrack]
+    call expect
+    mov edi, NODE_INDEX
+    mov esi, ebx
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], r12
+    jmp .Lpp_ret
+
+# `xs.len()`
+.Lpp_dot_prop:
+    call advance            # '.'
+    call peek_kind
+    cmp eax, TOK_IDENT
+    jne .Lpp_prop_err
+    call advance
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_len]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lpp_len_ok
+    dec qword ptr [rip + p_pos]
+.Lpp_prop_err:
+    mov rdi, qword ptr [rip + p_pos]
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_prop]
+    lea rcx, [rip + .Lerr_p_cause]
+    lea r8, [rip + .Lerr_prop_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+    mov rax, -1
+    jmp .Lpp_ret
+.Lpp_len_ok:
+    mov edi, TOK_LPAREN
+    lea rsi, [rip + .Lerr_exp_lparen]
+    call expect
+    mov edi, TOK_RPAREN
+    lea rsi, [rip + .Lerr_exp_rparen]
+    call expect
+    mov edi, NODE_LEN
+    mov esi, ebx
+    call node_alloc
+    jmp .Lpp_ret
+
+# `[a, b, c]` or `[value; count]`
+.Lpp_array:
+    call advance
+    mov rbx, rax
+    call peek_kind
+    cmp eax, TOK_RBRACKET
+    je .Lpp_arr_empty
+    call parse_expr
+    mov r12, rax            # head
+    mov r13, rax            # tail
+    mov r14d, 1             # count
+    call peek_kind
+    cmp eax, TOK_SEMI
+    je .Lpp_arr_repeat
+.Lpp_arr_loop:
+    call peek_kind
+    cmp eax, TOK_COMMA
+    jne .Lpp_arr_close
+    call advance
+    call peek_kind
+    cmp eax, TOK_RBRACKET   # trailing comma
+    je .Lpp_arr_close
+    call parse_expr
+    cmp rax, -1
+    je .Lpp_arr_close
+    mov rcx, r13
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    mov dword ptr [rcx + NODE_OFF_NEXT], eax
+    mov r13, rax
+    inc r14d
+    jmp .Lpp_arr_loop
+.Lpp_arr_close:
+    mov edi, TOK_RBRACKET
+    lea rsi, [rip + .Lerr_exp_rbrack]
+    call expect
+    mov edi, NODE_ARRAY_LIT
+    mov esi, ebx
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], r12
+    mov dword ptr [rdx + NODE_OFF_EXTRA], r14d
+    jmp .Lpp_ret
+.Lpp_arr_repeat:
+    call advance            # ';'
+    call peek_kind
+    cmp eax, TOK_INT
+    jne .Lpp_arr_len_err
+    call advance
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov r14, qword ptr [rax + TOK_OFF_IVAL]
+    mov edi, TOK_RBRACKET
+    lea rsi, [rip + .Lerr_exp_rbrack]
+    call expect
+    mov edi, NODE_ARRAY_LIT
+    mov esi, ebx
+    call node_alloc
+    mov dword ptr [rdx + NODE_OFF_FLAGS], FLAG_ARR_REPEAT
+    mov qword ptr [rdx + NODE_OFF_A], r12
+    mov dword ptr [rdx + NODE_OFF_EXTRA], r14d
+    jmp .Lpp_ret
+.Lpp_arr_len_err:
+    mov rdi, qword ptr [rip + p_pos]
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_arr_len]
+    lea rcx, [rip + .Lerr_p_cause]
+    lea r8, [rip + .Lerr_arr_len_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+    mov rax, -1
+    jmp .Lpp_ret
+.Lpp_arr_empty:
+    mov rdi, rbx
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_arr_empty]
+    lea rcx, [rip + .Lerr_p_cause]
+    lea r8, [rip + .Lerr_arr_len_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+    call advance
+    mov rax, -1
+    jmp .Lpp_ret
+
 .Lpp_plain_ident:
     mov edi, NODE_IDENT
     mov esi, ebx
@@ -1587,6 +1917,7 @@ parse_primary:
 .section .rodata
 .Lstr_main:     .asciz "main"
 .Lstr_max:      .asciz "MAX"
+.Lstr_len:      .asciz "len"
 .Lstr_min:      .asciz "MIN"
 .Lty_isize:     .asciz "isize"
 .Lty_usize:     .asciz "usize"
@@ -1653,6 +1984,17 @@ parse_primary:
 .Lerr_exp_type:         .asciz "expected a valid type name"
 .Lerr_type_help:        .asciz "use a built-in type: i8, i16, i32, i64, u8, u16, u32, u64, isize, usize, bool, str, or void"
 .Lerr_exp_limit:        .asciz "expected MIN or MAX after an integer type name"
+.Lerr_exp_lbrack:       .asciz "expected '['"
+.Lerr_exp_rbrack:       .asciz "expected ']'"
+.Lerr_arr_elem:         .asciz "array and slice elements must be integers, bool or str"
+.Lerr_arr_elem_help:    .asciz "use an element type such as i64, u8, bool or str (nested arrays are not supported yet)"
+.Lerr_arr_len:          .asciz "expected an array length between 1 and 65535"
+.Lerr_arr_len_help:     .asciz "write a fixed size, e.g. [i64; 8] or [0; 8]"
+.Lerr_arr_empty:        .asciz "array literals need at least one element"
+.Lerr_prop:             .asciz "unknown property"
+.Lerr_prop_help:        .asciz "arrays and slices support .len(); integer types support .MIN and .MAX"
+.Lerr_bad_target:       .asciz "can only assign to a variable or an array element"
+.Lerr_bad_target_help:  .asciz "write `name = value;` or `name[index] = value;`"
 .Lerr_limit_help:       .asciz "write e.g. i32.MAX or u8.MIN"
 .Lerr_exp_unsafe_body:  .asciz "expected '{' or 'let' after 'unsafe'"
 .Lerr_unsafe_help:      .asciz "write 'unsafe { ... }' for an unsafe block or 'unsafe let x = ...;' for an unsafe binding"

@@ -64,6 +64,11 @@ g_patches:      .quad 0
 .global g_patch_count
 g_patch_count:  .quad 0
 
+.global g_var_meta
+g_var_meta:     .quad 0     # u32 type per (function var base + var_id), used by codegen for layout
+.global g_vmeta_count
+g_vmeta_count:  .quad 0
+
 .global g_err_count
 g_err_count:    .quad 0
 .global g_target
@@ -145,6 +150,12 @@ arena_init:
     test rax, rax
     js .Lai_fail
     mov qword ptr [rip + g_patches], rax
+
+    mov rdi, VMETA_CAP
+    call sys_mmap_anon
+    test rax, rax
+    js .Lai_fail
+    mov qword ptr [rip + g_var_meta], rax
 
     xor eax, eax
     ret

@@ -198,6 +198,19 @@ else
     fail "Integer type diagnostics failed: $ERR_INT"
 fi
 
+# 11g. Array diagnostics
+ERR_ARR="$("$LUMA" check "$ROOT/tests/diagnostics/array_errors_fail.lm" 2>&1 || true)"
+if echo "$ERR_ARR" | grep -q "error\[E0403\]: array index is out of bounds" \
+   && echo "$ERR_ARR" | grep -q "cannot modify elements through a read-only slice" \
+   && echo "$ERR_ARR" | grep -q "array element type mismatch" \
+   && echo "$ERR_ARR" | grep -q "array literal length does not match" \
+   && echo "$ERR_ARR" | grep -q "this value cannot be indexed" \
+   && echo "$ERR_ARR" | grep -q "cannot pass an immutable array"; then
+    ok "Array diagnostics (E0403 constant index, read-only slice, element type, length, indexing, mut slice)"
+else
+    fail "Array diagnostics failed: $ERR_ARR"
+fi
+
 # 12. 16-bit Real Mode 512-byte MBR boot sector build, signature, and QEMU boot test
 "$LUMA" build --target mbr "$ROOT/examples/mbr_boot/src/main.lm" -o "$TMP/mbr.bin" >/dev/null
 MBR_SIZE="$(stat -c%s "$TMP/mbr.bin")"

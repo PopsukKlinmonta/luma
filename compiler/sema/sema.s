@@ -15,6 +15,8 @@ s_cur_stack_off: .quad 0    # grows downward: -8, -16, ...
 s_in_unsafe:     .quad 0    # nesting depth of unsafe blocks/fns
 s_loop_depth:    .quad 0    # nesting depth of while/for loops
 s_fn_var_total:  .quad 0    # monotonic per-function unique var_id counter
+s_cur_fnsym:     .quad 0    # FnSym of the function being checked
+s_fn_meta_base:  .quad 0    # this function's first entry in g_var_meta
 
 .section .text
 
@@ -137,6 +139,27 @@ add_var:
     mov dword ptr [rdx + VAR_OFF_USE_TOK], -1
     pop rcx
     mov dword ptr [rdx + VAR_OFF_ID], ecx
+
+    # Record the type for codegen layout; slices also reserve a hidden length variable
+    mov r8, qword ptr [rip + g_var_meta]
+    mov r9, qword ptr [rip + s_fn_meta_base]
+    add r9, rcx
+    mov dword ptr [r8 + r9 * 4], r13d
+    movzx r10d, r13b
+    cmp r10d, TY_SLICE_BASE
+    jb .Lav_done
+    cmp r10d, TY_ARRAY_BASE + 16
+    jae .Lav_done
+    mov r11, qword ptr [rip + s_cur_fnsym]
+    test r11, r11
+    jz .Lav_flagged
+    or dword ptr [r11 + FN_OFF_FLAGS], FLAG_FN_HAS_ARR
+.Lav_flagged:
+    cmp r10d, TY_ARRAY_BASE
+    jae .Lav_done
+    inc qword ptr [rip + s_fn_var_total]
+    mov dword ptr [r8 + r9 * 4 + 4], TY_I64
+.Lav_done:
 
     pop r13
     pop r12
@@ -322,12 +345,79 @@ sema_run:
     mov dword ptr [r15 + FN_OFF_FLAGS], eax
     mov dword ptr [r15 + FN_OFF_CODE_OFF], 0
     mov dword ptr [r15 + FN_OFF_FRAME], 0
-    mov dword ptr [r15 + FN_OFF_USE_TOK], -1
+    mov dword ptr [r15 + FN_OFF_VMETA], 0
     mov dword ptr [r15 + FN_OFF_CALLED], 0
 
-    # v0.1 passes arguments only in the 6 SysV registers; reject larger signatures
-    cmp dword ptr [r15 + FN_OFF_NPARAMS], 6
-    jbe .Ls1_np_ok
+    # Functions return scalars only for now
+    mov eax, dword ptr [r15 + FN_OFF_RET_TYPE]
+    movzx ecx, al
+    cmp ecx, TY_SLICE_BASE
+    jb .Ls1_ret_ok
+    cmp ecx, TY_ARRAY_BASE + 16
+    jae .Ls1_ret_ok
+    mov rdi, r14
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_arr_ret_title]
+    lea rcx, [rip + .Le_arr_ret_cause]
+    lea r8, [rip + .Le_arr_ret_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+.Ls1_ret_ok:
+
+    # Copy up to 8 param types; count ABI registers (a slice uses two)
+    mov rcx, qword ptr [r13 + NODE_OFF_A]   # first param node idx
+    xor edx, edx
+    xor ebx, ebx                            # ABI slots
+.Ls1_pt_loop:
+    cmp rcx, -1
+    je .Ls1_pt_done
+    mov rax, rcx
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov r8d, dword ptr [rax + NODE_OFF_TYPE]
+    inc ebx
+    movzx r9d, r8b
+    cmp r9d, TY_SLICE_BASE
+    jb .Ls1_pt_store
+    cmp r9d, TY_ARRAY_BASE + 16
+    jae .Ls1_pt_store
+    cmp r9d, TY_ARRAY_BASE
+    jae .Ls1_pt_array
+    inc ebx
+    or dword ptr [r15 + FN_OFF_FLAGS], FLAG_FN_SLICE_PARAMS
+    jmp .Ls1_pt_store
+.Ls1_pt_array:
+    push rax
+    push rcx
+    push rdx
+    mov edi, dword ptr [rax + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_arr_param_title]
+    lea rcx, [rip + .Le_arr_param_cause]
+    lea r8, [rip + .Le_arr_param_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+    pop rdx
+    pop rcx
+    pop rax
+    mov r8d, TY_I64
+.Ls1_pt_store:
+    cmp edx, 8
+    jae .Ls1_pt_next
+    mov byte ptr [r15 + FN_OFF_PTYPES + rdx], r8b
+    inc edx
+.Ls1_pt_next:
+    movsxd rcx, dword ptr [rax + NODE_OFF_NEXT]
+    jmp .Ls1_pt_loop
+
+.Ls1_pt_done:
+    # Arguments are passed only in the 6 System V registers
+    cmp ebx, 6
+    jbe .Ls1_next
     mov rdi, r14
     lea rsi, [rip + .Le_np_code]
     lea rdx, [rip + .Le_np_title]
@@ -337,24 +427,6 @@ sema_run:
     push 0
     call diag_report_tok
     add rsp, 8
-.Ls1_np_ok:
-
-    # Copy up to 8 param types
-    mov rcx, qword ptr [r13 + NODE_OFF_A]   # first param node idx
-    xor edx, edx
-.Ls1_pt_loop:
-    cmp rcx, -1
-    je .Ls1_next
-    cmp edx, 8
-    jae .Ls1_next
-    mov rax, rcx
-    shl rax, NODE_SHIFT
-    add rax, qword ptr [rip + g_nodes]
-    mov r8b, byte ptr [rax + NODE_OFF_TYPE]
-    mov byte ptr [r15 + FN_OFF_PTYPES + rdx], r8b
-    inc edx
-    movsxd rcx, dword ptr [rax + NODE_OFF_NEXT]
-    jmp .Ls1_pt_loop
 
 .Ls1_next:
     movsxd r12, dword ptr [r13 + NODE_OFF_NEXT]
@@ -383,6 +455,10 @@ sema_run:
     mov qword ptr [rip + s_cur_stack_off], 0
     mov qword ptr [rip + s_loop_depth], 0
     mov qword ptr [rip + s_fn_var_total], 0
+    mov qword ptr [rip + s_cur_fnsym], r13
+    mov rax, qword ptr [rip + g_vmeta_count]
+    mov qword ptr [rip + s_fn_meta_base], rax
+    mov dword ptr [r13 + FN_OFF_VMETA], eax
 
     # If function itself is `unsafe fn`, start with s_in_unsafe = 1
     xor eax, eax
@@ -425,6 +501,7 @@ sema_run:
     # Compute 16-byte aligned stack frame size & store total unique var_ids
     mov rax, qword ptr [rip + s_fn_var_total]
     mov word ptr [r13 + FN_OFF_NVARS], ax
+    add qword ptr [rip + g_vmeta_count], rax
     mov rax, qword ptr [rip + s_cur_stack_off]
     neg rax
     add rax, 15
@@ -542,6 +619,10 @@ sema_stmt:
     je .Lss_brk_cnt
     cmp eax, NODE_CONTINUE
     je .Lss_brk_cnt
+    cmp eax, NODE_INDEX_ASSIGN
+    je .Lss_index_assign
+    cmp eax, NODE_FOR_EACH
+    je .Lss_for_each
     cmp eax, NODE_EXPR_STMT
     je .Lss_expr
     jmp .Lss_ret
@@ -551,10 +632,46 @@ sema_stmt:
     jmp .Lss_ret
 
 .Lss_let:
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    cmp rax, -1
+    je .Lss_let_plain
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_ARRAY_LIT
+    jne .Lss_let_plain
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov esi, dword ptr [r12 + NODE_OFF_TYPE]
+    call sema_array_lit
+    mov r14d, eax
+    cmp eax, -1
+    jne .Lss_let_arr_ok
+    mov r14d, dword ptr [r12 + NODE_OFF_TYPE]
+    jmp .Lss_let_ty_err
+.Lss_let_arr_ok:
+    mov dword ptr [r12 + NODE_OFF_TYPE], r14d
+    jmp .Lss_let_dup
+
+.Lss_let_plain:
     # Evaluate init expression first
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call sema_expr
     mov r13d, eax           # inferred init type
+    movzx ecx, al
+    cmp ecx, TY_SLICE_BASE
+    jb .Lss_let_not_slice
+    cmp ecx, TY_ARRAY_BASE
+    jae .Lss_let_not_slice
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_slice_var_title]
+    lea rcx, [rip + .Le_slice_var_cause]
+    lea r8, [rip + .Le_slice_var_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov r13d, TY_I64
+.Lss_let_not_slice:
 
     # Determine declared vs inferred type
     mov r14d, dword ptr [r12 + NODE_OFF_TYPE]
@@ -624,10 +741,16 @@ sema_stmt:
     jmp .Lss_ret
 
 .Lss_assign:
-    # Check RHS first
+    # Check RHS first (array literals are checked against the variable's type later)
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_ARRAY_LIT
+    je .Lss_as_lookup
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call sema_expr
     mov r13d, eax           # rhs type
+.Lss_as_lookup:
 
     mov eax, dword ptr [r12 + NODE_OFF_TOK]
     shl rax, TOK_SHIFT
@@ -693,11 +816,24 @@ sema_stmt:
     add rsp, 8
 
 .Lss_as_type:
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_ARRAY_LIT
+    jne .Lss_as_coerce
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov esi, dword ptr [rbx + VAR_OFF_TYPE]
+    call sema_array_lit
+    cmp eax, -1
+    jne .Lss_ret
+    jmp .Lss_as_type_err
+.Lss_as_coerce:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     mov esi, dword ptr [rbx + VAR_OFF_TYPE]
     call sema_coerce
     cmp eax, -1
     jne .Lss_ret
+.Lss_as_type_err:
     mov r9d, dword ptr [rbx + VAR_OFF_DEF_TOK]
     inc r9
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
@@ -852,6 +988,162 @@ sema_stmt:
     call sema_block
     dec qword ptr [rip + s_loop_depth]
 
+    dec qword ptr [rip + g_scope_depth]
+    pop qword ptr [rip + g_var_count]
+    jmp .Lss_ret
+
+# `xs[i] = v` / `xs[i] op= v`
+.Lss_index_assign:
+    mov rdi, r12
+    call sema_var_ref
+    test rax, rax
+    jz .Lss_ret
+    mov rbx, rax
+    mov eax, dword ptr [rbx + VAR_OFF_TYPE]
+    mov dword ptr [r12 + NODE_OFF_AUX], eax
+    mov ecx, dword ptr [rbx + VAR_OFF_ID]
+    mov dword ptr [r12 + NODE_OFF_SYM], ecx
+    movzx ecx, al
+    cmp ecx, TY_ARRAY_BASE + 16
+    jae .Lss_ia_notidx
+    cmp ecx, TY_ARRAY_BASE
+    jae .Lss_ia_array
+    cmp ecx, TY_MSLICE_BASE
+    jae .Lss_ia_index
+    cmp ecx, TY_SLICE_BASE
+    jb .Lss_ia_notidx
+    # read-only slice
+    mov r9d, dword ptr [rbx + VAR_OFF_DEF_TOK]
+    inc r9
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_immut_code]
+    lea rdx, [rip + .Le_roslice_title]
+    lea rcx, [rip + .Le_roslice_cause]
+    lea r8, [rip + .Le_roslice_help]
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lss_ia_index
+.Lss_ia_array:
+    test dword ptr [rbx + VAR_OFF_FLAGS], FLAG_MUT
+    jnz .Lss_ia_index
+    mov r9d, dword ptr [rbx + VAR_OFF_DEF_TOK]
+    inc r9
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_immut_code]
+    lea rdx, [rip + .Le_immut_title]
+    lea rcx, [rip + .Le_immut_cause]
+    lea r8, [rip + .Le_immut_help]
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lss_ia_index
+.Lss_ia_notidx:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_noindex_title]
+    lea rcx, [rip + .Le_noindex_cause]
+    lea r8, [rip + .Le_noindex_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lss_ret
+.Lss_ia_index:
+    mov rdi, r12
+    call sema_index_expr
+    mov eax, dword ptr [r12 + NODE_OFF_AUX]
+    and eax, 15
+    mov dword ptr [r12 + NODE_OFF_TYPE], eax
+    mov r13d, eax                           # element type
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    call sema_expr
+    mov r14d, eax
+    mov ecx, dword ptr [r12 + NODE_OFF_EXTRA]
+    cmp ecx, TOK_ASSIGN
+    je .Lss_ia_coerce
+    mov edi, r13d
+    call ty_is_int
+    test eax, eax
+    jz .Lss_ia_type_err
+    mov ecx, dword ptr [r12 + NODE_OFF_EXTRA]
+    cmp ecx, TOK_SHL
+    je .Lss_ia_shift
+    cmp ecx, TOK_SHR
+    jne .Lss_ia_coerce
+.Lss_ia_shift:
+    mov edi, r14d
+    call ty_is_int
+    test eax, eax
+    jz .Lss_ia_type_err
+    jmp .Lss_ret
+.Lss_ia_coerce:
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    mov esi, r13d
+    call sema_coerce
+    cmp eax, -1
+    jne .Lss_ret
+.Lss_ia_type_err:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_elem_title]
+    lea rcx, [rip + .Le_elem_cause]
+    lea r8, [rip + .Le_elem_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lss_ret
+
+# `for (let v of xs) { ... }`
+.Lss_for_each:
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_IDENT
+    jne .Lss_fe_bad
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call sema_expr
+    mov r13d, eax
+    movzx ecx, al
+    cmp ecx, TY_SLICE_BASE
+    jb .Lss_fe_bad
+    cmp ecx, TY_ARRAY_BASE + 16
+    jb .Lss_fe_ok
+.Lss_fe_bad:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_foreach_title]
+    lea rcx, [rip + .Le_foreach_cause]
+    lea r8, [rip + .Le_foreach_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov r13d, TY_ARRAY_BASE + TY_I64 + 0x10000
+.Lss_fe_ok:
+    mov dword ptr [r12 + NODE_OFF_AUX], r13d
+    push qword ptr [rip + g_var_count]
+    inc qword ptr [rip + g_scope_depth]
+    # Hidden index variable
+    mov rcx, qword ptr [rip + s_fn_var_total]
+    inc qword ptr [rip + s_fn_var_total]
+    shl rcx, 32
+    mov qword ptr [r12 + NODE_OFF_D], rcx
+    # Element variable (immutable unless `let mut`)
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    mov esi, r13d
+    and esi, 15
+    mov edx, dword ptr [r12 + NODE_OFF_FLAGS]
+    call add_var
+    shl rax, VAR_SHIFT
+    add rax, qword ptr [rip + g_vars]
+    mov ecx, dword ptr [rax + VAR_OFF_ID]
+    mov dword ptr [r12 + NODE_OFF_SYM], ecx
+    inc qword ptr [rip + s_loop_depth]
+    mov rdi, qword ptr [r12 + NODE_OFF_C]
+    call sema_block
+    dec qword ptr [rip + s_loop_depth]
     dec qword ptr [rip + g_scope_depth]
     pop qword ptr [rip + g_var_count]
     jmp .Lss_ret
@@ -1122,6 +1414,337 @@ sema_unify:
     pop rbx
     ret
 
+# sema_var_ref(rdi=node_ptr) -> rax = var ptr for the node's identifier token, or 0 after
+# reporting E0301. Also enforces that `unsafe let` variables are only used inside unsafe code.
+sema_var_ref:
+    push rbx
+    push r12
+    mov r12, rdi
+    mov eax, dword ptr [r12 + NODE_OFF_TOK]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call find_var
+    cmp rax, -1
+    jne .Lsvr_found
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_undef_var_code]
+    lea rdx, [rip + .Le_undef_var_title]
+    lea rcx, [rip + .Le_undef_var_cause]
+    lea r8, [rip + .Le_undef_var_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    xor eax, eax
+    jmp .Lsvr_ret
+.Lsvr_found:
+    mov rbx, rax
+    shl rbx, VAR_SHIFT
+    add rbx, qword ptr [rip + g_vars]
+    test dword ptr [rbx + VAR_OFF_FLAGS], FLAG_UNSAFE
+    jz .Lsvr_ok
+    cmp qword ptr [rip + s_in_unsafe], 0
+    jne .Lsvr_ok
+    mov r9d, dword ptr [rbx + VAR_OFF_DEF_TOK]
+    inc r9
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_unsafe_code]
+    lea rdx, [rip + .Le_unsafe_var_title]
+    lea rcx, [rip + .Le_unsafe_var_cause]
+    lea r8, [rip + .Le_unsafe_var_help]
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+.Lsvr_ok:
+    mov rax, rbx
+.Lsvr_ret:
+    pop r12
+    pop rbx
+    ret
+
+# sema_index_expr(rdi=node_ptr with AUX = array/slice type, A = index expr)
+# The index must be an integer; a constant index into an array is checked at compile time (E0403).
+sema_index_expr:
+    push rbx
+    push r12
+    mov r12, rdi
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call sema_expr
+    mov edi, eax
+    call ty_is_int
+    test eax, eax
+    jnz .Lsie_int
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov edi, dword ptr [rax + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_idx_type_title]
+    lea rcx, [rip + .Le_idx_type_cause]
+    lea r8, [rip + .Le_idx_type_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lsie_ret
+.Lsie_int:
+    mov eax, dword ptr [r12 + NODE_OFF_AUX]
+    movzx ecx, al
+    cmp ecx, TY_ARRAY_BASE
+    jb .Lsie_ret
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call is_lit_node
+    test eax, eax
+    jz .Lsie_ret
+    mov rbx, qword ptr [r12 + NODE_OFF_A]
+    shl rbx, NODE_SHIFT
+    add rbx, qword ptr [rip + g_nodes]
+    test dword ptr [rbx + NODE_OFF_FLAGS], FLAG_LIT_BIG
+    jnz .Lsie_oob
+    mov rdx, qword ptr [rbx + NODE_OFF_A]
+    test rdx, rdx
+    js .Lsie_oob
+    mov ecx, dword ptr [r12 + NODE_OFF_AUX]
+    shr ecx, 16
+    cmp rdx, rcx
+    jl .Lsie_ret
+.Lsie_oob:
+    mov edi, dword ptr [rbx + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_oob_code]
+    lea rdx, [rip + .Le_oob_title]
+    lea rcx, [rip + .Le_oob_cause]
+    lea r8, [rip + .Le_oob_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+.Lsie_ret:
+    pop r12
+    pop rbx
+    ret
+
+# sema_array_lit(rdi=lit_idx, esi=declared type or TY_UNKNOWN) -> eax (array type, or -1 on mismatch)
+sema_array_lit:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdi
+    shl r12, NODE_SHIFT
+    add r12, qword ptr [rip + g_nodes]
+    mov r13d, esi
+    mov r14d, dword ptr [r12 + NODE_OFF_EXTRA]  # element count
+    cmp r14d, 1
+    jl .Lsal_len_err
+    cmp r14d, 65535
+    jg .Lsal_len_err
+
+    mov r15d, TY_UNKNOWN                        # element type
+    cmp r13d, TY_UNKNOWN
+    je .Lsal_elems
+    movzx eax, r13b
+    cmp eax, TY_ARRAY_BASE
+    jb .Lsal_mismatch
+    cmp eax, TY_ARRAY_BASE + 16
+    jae .Lsal_mismatch
+    mov r15d, r13d
+    and r15d, 15
+    mov eax, r13d
+    shr eax, 16
+    cmp eax, r14d
+    je .Lsal_elems
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_arrlen_title]
+    lea rcx, [rip + .Le_arrlen_cause]
+    lea r8, [rip + .Le_arrlen_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lsal_mismatch_reported
+
+.Lsal_elems:
+    # Check every element; an untyped literal list defaults to i64
+    mov rbx, qword ptr [r12 + NODE_OFF_A]
+.Lsal_e1:
+    cmp rbx, -1
+    je .Lsal_e1_done
+    mov rdi, rbx
+    call sema_expr
+    cmp r15d, TY_UNKNOWN
+    jne .Lsal_e1_next
+    push rax
+    mov rdi, rbx
+    call is_lit_node
+    mov ecx, eax
+    pop rax
+    test ecx, ecx
+    jnz .Lsal_e1_next
+    mov r15d, eax
+.Lsal_e1_next:
+    mov rax, rbx
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
+    jmp .Lsal_e1
+.Lsal_e1_done:
+    cmp r15d, TY_UNKNOWN
+    jne .Lsal_have_elem
+    mov r15d, TY_I64
+.Lsal_have_elem:
+    cmp r15d, TY_VOID
+    je .Lsal_elem_err
+    cmp r15d, TY_PTR
+    je .Lsal_elem_err
+    cmp r15d, TY_U64
+    ja .Lsal_elem_err
+    mov rbx, qword ptr [r12 + NODE_OFF_A]
+.Lsal_e2:
+    cmp rbx, -1
+    je .Lsal_ok
+    mov rdi, rbx
+    mov esi, r15d
+    call sema_coerce
+    cmp eax, -1
+    jne .Lsal_e2_next
+    mov rax, rbx
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov edi, dword ptr [rax + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_elem_title]
+    lea rcx, [rip + .Le_elem_cause]
+    lea r8, [rip + .Le_elem_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+.Lsal_e2_next:
+    mov rax, rbx
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
+    jmp .Lsal_e2
+.Lsal_ok:
+    mov eax, r14d
+    shl eax, 16
+    lea ecx, [r15 + TY_ARRAY_BASE]
+    or eax, ecx
+    mov dword ptr [r12 + NODE_OFF_TYPE], eax
+    jmp .Lsal_ret
+.Lsal_elem_err:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_elem_title]
+    lea rcx, [rip + .Le_elem_cause]
+    lea r8, [rip + .Le_elem_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov r15d, TY_I64
+    jmp .Lsal_ok
+.Lsal_len_err:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_arrcount_title]
+    lea rcx, [rip + .Le_arrcount_cause]
+    lea r8, [rip + .Le_arrcount_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov r14d, 1
+    mov dword ptr [r12 + NODE_OFF_EXTRA], 1
+    jmp .Lsal_elems
+.Lsal_mismatch_reported:
+    mov eax, r13d
+    jmp .Lsal_ret
+.Lsal_mismatch:
+    mov eax, -1
+.Lsal_ret:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
+# sema_slice_arg(rdi=arg_idx, esi=slice parameter type): the argument must be an array or slice
+# variable with the same element type; `mut [T]` additionally needs a `let mut` array or a mut slice.
+sema_slice_arg:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    shl r12, NODE_SHIFT
+    add r12, qword ptr [rip + g_nodes]
+    mov r13d, esi
+    cmp dword ptr [r12 + NODE_OFF_KIND], NODE_IDENT
+    jne .Lssa_bad
+    mov eax, dword ptr [r12 + NODE_OFF_TYPE]
+    movzx ecx, al
+    cmp ecx, TY_SLICE_BASE
+    jb .Lssa_bad
+    cmp ecx, TY_ARRAY_BASE + 16
+    jae .Lssa_bad
+    mov edx, eax
+    and edx, 15
+    mov r8d, r13d
+    and r8d, 15
+    cmp edx, r8d
+    jne .Lssa_bad
+    cmp r13d, TY_MSLICE_BASE
+    jb .Lssa_ok
+    # mutable slice parameter
+    cmp ecx, TY_ARRAY_BASE
+    jb .Lssa_slice_src
+    mov rdi, r12
+    call sema_var_ref
+    test rax, rax
+    jz .Lssa_ok
+    test dword ptr [rax + VAR_OFF_FLAGS], FLAG_MUT
+    jnz .Lssa_ok
+    mov r9d, dword ptr [rax + VAR_OFF_DEF_TOK]
+    inc r9
+    jmp .Lssa_immut
+.Lssa_slice_src:
+    cmp ecx, TY_MSLICE_BASE
+    jae .Lssa_ok
+    xor r9d, r9d
+.Lssa_immut:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_immut_code]
+    lea rdx, [rip + .Le_mutarg_title]
+    lea rcx, [rip + .Le_mutarg_cause]
+    lea r8, [rip + .Le_mutarg_help]
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lssa_ok
+.Lssa_bad:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_slicearg_title]
+    lea rcx, [rip + .Le_slicearg_cause]
+    lea r8, [rip + .Le_slicearg_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+.Lssa_ok:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 # sema_expr(rdi=expr_node_idx) -> eax (type_id)
 sema_expr:
     push rbp
@@ -1144,6 +1767,12 @@ sema_expr:
     je .Lse_int
     cmp eax, NODE_CAST
     je .Lse_cast
+    cmp eax, NODE_INDEX
+    je .Lse_index
+    cmp eax, NODE_LEN
+    je .Lse_len
+    cmp eax, NODE_ARRAY_LIT
+    je .Lse_arrlit
     cmp eax, NODE_STR
     je .Lse_str
     cmp eax, NODE_BOOL
@@ -1187,6 +1816,72 @@ sema_expr:
 .Lse_int_typed:
     mov eax, dword ptr [r12 + NODE_OFF_TYPE]
     jmp .Lse_ret
+
+# `xs[i]`
+.Lse_index:
+    mov rdi, r12
+    call sema_var_ref
+    test rax, rax
+    jz .Lse_i64
+    mov rbx, rax
+    mov eax, dword ptr [rbx + VAR_OFF_TYPE]
+    mov dword ptr [r12 + NODE_OFF_AUX], eax
+    mov ecx, dword ptr [rbx + VAR_OFF_ID]
+    mov dword ptr [r12 + NODE_OFF_SYM], ecx
+    movzx ecx, al
+    cmp ecx, TY_SLICE_BASE
+    jb .Lse_noindex
+    cmp ecx, TY_ARRAY_BASE + 16
+    jae .Lse_noindex
+    mov rdi, r12
+    call sema_index_expr
+    mov eax, dword ptr [r12 + NODE_OFF_AUX]
+    and eax, 15
+    mov dword ptr [r12 + NODE_OFF_TYPE], eax
+    jmp .Lse_ret
+.Lse_noindex:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_noindex_title]
+    lea rcx, [rip + .Le_noindex_cause]
+    lea r8, [rip + .Le_noindex_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    jmp .Lse_i64
+
+# `xs.len()` -> i64
+.Lse_len:
+    mov rdi, r12
+    call sema_var_ref
+    test rax, rax
+    jz .Lse_i64
+    mov rbx, rax
+    mov eax, dword ptr [rbx + VAR_OFF_TYPE]
+    mov dword ptr [r12 + NODE_OFF_AUX], eax
+    movzx ecx, al
+    cmp ecx, TY_SLICE_BASE
+    jb .Lse_noindex
+    cmp ecx, TY_ARRAY_BASE + 16
+    jae .Lse_noindex
+    mov ecx, dword ptr [rbx + VAR_OFF_ID]
+    mov dword ptr [r12 + NODE_OFF_SYM], ecx
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    jmp .Lse_i64
+
+.Lse_arrlit:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_arrlit_title]
+    lea rcx, [rip + .Le_arrlit_cause]
+    lea r8, [rip + .Le_arrlit_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lse_i64
 
 .Lse_cast:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
@@ -1356,11 +2051,17 @@ sema_expr:
     cmp r15d, TY_STR
     je .Lse_bin_strerr
     cmp r15d, TY_BOOL
-    jne .Lse_bin_bool
+    jne .Lse_bin_cmp_int
     cmp ecx, TOK_EQ
     je .Lse_bin_bool
     cmp ecx, TOK_NEQ
     je .Lse_bin_bool
+    jmp .Lse_bin_tyerr
+.Lse_bin_cmp_int:
+    mov edi, r15d
+    call ty_is_int
+    test eax, eax
+    jnz .Lse_bin_bool
     jmp .Lse_bin_tyerr
 .Lse_bin_arith:
     mov edi, r15d
@@ -1487,17 +2188,38 @@ sema_expr:
 
 .Lse_bi_print:
     mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_PRINT
-    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
-    cmp dword ptr [r12 + NODE_OFF_EXTRA], 1
-    je .Lse_ret_void
-    jmp .Lse_arity_err_bi
+    jmp .Lse_bi_print_common
 
 .Lse_bi_println:
     mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_PRINTLN
+.Lse_bi_print_common:
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
     cmp dword ptr [r12 + NODE_OFF_EXTRA], 1
+    jne .Lse_arity_err_bi
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov edi, dword ptr [rax + NODE_OFF_TYPE]
+    cmp edi, TY_BOOL
     je .Lse_ret_void
-    jmp .Lse_arity_err_bi
+    cmp edi, TY_STR
+    je .Lse_ret_void
+    call ty_is_int
+    test eax, eax
+    jnz .Lse_ret_void
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov edi, dword ptr [rax + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_print_title]
+    lea rcx, [rip + .Le_print_cause]
+    lea r8, [rip + .Le_print_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lse_ret_void
 
 .Lse_bi_mem_read:
     mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_MEM_READ
@@ -1596,8 +2318,19 @@ sema_expr:
 .Lse_pt_loop:
     cmp r13, -1
     je .Lse_cu_ret
-    mov rdi, r13
     movzx esi, byte ptr [rbx + FN_OFF_PTYPES + r14]
+    cmp esi, TY_SLICE_BASE
+    jb .Lse_pt_scalar
+    cmp esi, TY_ARRAY_BASE
+    jae .Lse_pt_scalar
+    mov rdi, r13
+    call sema_slice_arg
+    mov rax, r13
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    jmp .Lse_pt_next
+.Lse_pt_scalar:
+    mov rdi, r13
     call sema_coerce
     mov rcx, rax
     mov rax, r13
@@ -1647,6 +2380,8 @@ g_ty_max:   .quad 0, 0x7FFFFFFFFFFFFFFF, 0, 0, 0, 127, 32767, 2147483647, 255, 6
 g_ty_width: .byte 0, 64, 0, 0, 64, 8, 16, 32, 8, 16, 32, 64
 .global g_ty_unsigned
 g_ty_unsigned: .byte 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1
+.global g_ty_size
+g_ty_size:  .byte 0, 8, 1, 8, 8, 1, 2, 4, 1, 2, 4, 8     # bytes per array element
 
 .Ldir_single_core:  .asciz "singleCore"
 .Ldir_single_core_old: .asciz "single_core"
@@ -1717,6 +2452,52 @@ g_ty_unsigned: .byte 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1
 .Le_cast_title:      .asciz "invalid cast"
 .Le_cast_cause:      .asciz "`as` converts integer or bool values to integer types only"
 .Le_cast_help:       .asciz "check the source and target types of this conversion"
+.Le_arr_ret_title:   .asciz "functions cannot return arrays or slices yet"
+.Le_arr_ret_cause:   .asciz "v0.2 functions return scalar values only"
+.Le_arr_ret_help:    .asciz "pass a `mut [T]` slice parameter and fill it in instead"
+.Le_arr_param_title: .asciz "array parameters are not supported; use a slice"
+.Le_arr_param_cause: .asciz "arrays are passed to functions as slices (pointer + length), not copied"
+.Le_arr_param_help:  .asciz "write the parameter as `xs: [T]`, or `xs: mut [T]` to modify the caller's array"
+.Le_slice_var_title: .asciz "slices cannot be stored in variables yet"
+.Le_slice_var_cause: .asciz "a slice parameter refers to the caller's array; v0.2 only allows using it directly"
+.Le_slice_var_help:  .asciz "index the parameter directly, e.g. `xs[i]`, or loop with `for (let v of xs)`"
+.Le_roslice_title:   .asciz "cannot modify elements through a read-only slice"
+.Le_roslice_cause:   .asciz "`[T]` slice parameters are read-only by default"
+.Le_roslice_help:    .asciz "declare the parameter as `mut [T]` if the function should modify the array"
+.Le_noindex_title:   .asciz "this value cannot be indexed"
+.Le_noindex_cause:   .asciz "only arrays and slices support `[index]` and `.len()`"
+.Le_noindex_help:    .asciz "declare an array, e.g. `let xs = [1, 2, 3];`"
+.Le_idx_type_title:  .asciz "array index must be an integer"
+.Le_idx_type_cause:  .asciz "elements are addressed by integer position starting at 0"
+.Le_idx_type_help:   .asciz "use an integer expression as the index"
+.Le_oob_code:        .asciz "E0403"
+.Le_oob_title:       .asciz "array index is out of bounds"
+.Le_oob_cause:       .asciz "this constant index is outside the array, whose valid indices are 0 to length - 1"
+.Le_oob_help:        .asciz "use an index between 0 and the array length minus one"
+.Le_elem_title:      .asciz "array element type mismatch"
+.Le_elem_cause:      .asciz "every element must have the array's element type (integers, bool or str)"
+.Le_elem_help:       .asciz "make all elements the same type, or convert with `as`"
+.Le_arrlen_title:    .asciz "array literal length does not match the declared type"
+.Le_arrlen_cause:    .asciz "the number of elements must equal N in `[T; N]`"
+.Le_arrlen_help:     .asciz "add or remove elements, use `[value; N]`, or change N"
+.Le_arrcount_title:  .asciz "array length must be between 1 and 65535"
+.Le_arrcount_cause:  .asciz "arrays have a fixed size that is stored on the stack"
+.Le_arrcount_help:   .asciz "use a length from 1 to 65535"
+.Le_arrlit_title:    .asciz "array literals can only initialize or assign array variables"
+.Le_arrlit_cause:    .asciz "an array literal needs a variable to hold it"
+.Le_arrlit_help:     .asciz "write `let xs = [1, 2, 3];` and use `xs`"
+.Le_foreach_title:   .asciz "`for .. of` needs a range or an array"
+.Le_foreach_cause:   .asciz "write `for (let i of a..b)` for numbers or `for (let v of xs)` for an array or slice variable"
+.Le_foreach_help:    .asciz "loop over a range or an array variable"
+.Le_slicearg_title:  .asciz "argument must be an array or slice with the same element type"
+.Le_slicearg_cause:  .asciz "slice parameters take an array or slice variable whose element type matches exactly"
+.Le_slicearg_help:   .asciz "pass an array variable of the matching element type"
+.Le_mutarg_title:    .asciz "cannot pass an immutable array as `mut [T]`"
+.Le_mutarg_cause:    .asciz "the function may modify the elements, but the array was not declared mutable"
+.Le_mutarg_help:     .asciz "declare the array with `let mut`"
+.Le_print_title:     .asciz "print accepts integers, bool and str"
+.Le_print_cause:     .asciz "arrays and slices cannot be printed directly"
+.Le_print_help:      .asciz "print elements one at a time, e.g. `for (let v of xs) { println(v); }`"
 .Le_lit_code:        .asciz "E0402"
 .Le_lit_title:       .asciz "integer literal does not fit in the expected type"
 .Le_lit_cause:       .asciz "the value is outside the range of the integer type required here"

@@ -1,0 +1,59 @@
+// Arrays, slices, for-each, element assignment, typed element storage.
+fn insertionSort(xs: mut [i64]) {
+    for (let i of 1..xs.len()) {
+        let key = xs[i];
+        let mut j = i - 1;
+        while (j >= 0 && xs[j] > key) {
+            xs[j + 1] = xs[j];
+            j -= 1;
+        }
+        xs[j + 1] = key;
+    }
+}
+
+fn sum(xs: [i64]): i64 {
+    let mut total = 0;
+    for (let v of xs) {
+        total += v;
+    }
+    return total;
+}
+
+fn isSorted(xs: [i64]): bool {
+    for (let i of 1..xs.len()) {
+        if (xs[i - 1] > xs[i]) { return false; }
+    }
+    return true;
+}
+
+fn main() {
+    let mut data = [5, 3, 8, 1, 9, 2, 7, 4, 6, 0];
+    println(isSorted(data));
+    insertionSort(data);
+    for (let v of data) { print(v); print(" "); }
+    println("");
+    println(isSorted(data));
+    println(sum(data));
+    println(data.len());
+
+    let mut bytes: [u8; 4] = [0; 4];
+    bytes[0] = 250;
+    bytes[1] = 255;
+    bytes[2] += 7;
+    bytes[3]++;
+    for (let b of bytes) { println(b); }
+
+    let flags = [true, false, true];
+    println(flags[1]);
+    let names = ["a", "bb", "ccc"];
+    for (let n of names) { println(n); }
+
+    let copy = data;
+    println(copy[9]);
+    let mut big: [i32; 3] = [-2147483648, 0, 2147483647];
+    println(big[0]);
+    println(big[2]);
+    let mut grid = [0; 1000];
+    for (let i of 0..1000) { grid[i] = i * i; }
+    println(grid[999]);
+}
