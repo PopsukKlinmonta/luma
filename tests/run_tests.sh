@@ -44,6 +44,19 @@ if [ "$NOARG_RC" -eq 2 ] && [ "$HELP_RC" -eq 0 ] && echo "$HELP_OUT" | grep -q "
 else
     fail "CLI usage handling (no-arg rc=$NOARG_RC, help rc=$HELP_RC)"
 fi
+HELLO="$ROOT/examples/scripts/hello.lm"
+CLI_BAD=""
+for args in "--bogus" "--release --single-core" "--target nope" "-o" "$HELLO"; do
+    RC=0; "$LUMA" build "$HELLO" "$args" -o "$TMP/cli_bad" >/dev/null 2>&1 || RC=$?
+    [ "$RC" -eq 2 ] || CLI_BAD="$CLI_BAD [$args]=rc$RC"
+done
+RC=0; "$LUMA" build "$HELLO" -o >/dev/null 2>&1 || RC=$?
+[ "$RC" -eq 2 ] || CLI_BAD="$CLI_BAD [trailing -o]=rc$RC"
+if [ -z "$CLI_BAD" ] && "$LUMA" build --release --single-core "$HELLO" -o "$TMP/cli_ok" >/dev/null; then
+    ok "CLI rejects unknown flags, missing values, unknown targets and a second input file"
+else
+    fail "CLI flag validation:$CLI_BAD"
+fi
 
 # 3. Direct script mode (Python/Node style) — hello.lm
 OUT="$("$LUMA" "$ROOT/examples/scripts/hello.lm")"

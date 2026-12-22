@@ -348,7 +348,12 @@ parse_common_flags:
     mov rdi, rbx; lea rsi, [rip + .Lf_out];     call cstr_eq; test eax, eax; jnz .Lpcf_out
     mov rdi, rbx; lea rsi, [rip + .Lf_j];       call cstr_eq; test eax, eax; jnz .Lpcf_j
 
-    # Positional input file
+    cmp byte ptr [rbx], '-'
+    jne 1f
+    cmp byte ptr [rbx + 1], 0
+    jne .Lpcf_bad_flag
+1:  cmp qword ptr [rip + m_in_file], 0
+    jne .Lpcf_two_files
     mov qword ptr [rip + m_in_file], rbx
     jmp .Lpcf_next
 
@@ -361,7 +366,7 @@ parse_common_flags:
 .Lpcf_j:
     inc r12
     cmp r12, qword ptr [rip + m_argc]
-    jae .Lpcf_done
+    jae .Lpcf_no_value
     mov rdi, qword ptr [r13 + r12 * 8]
     lea rsi, [rip + .Ls_one]
     call cstr_eq
@@ -372,15 +377,17 @@ parse_common_flags:
 .Lpcf_target:
     inc r12
     cmp r12, qword ptr [rip + m_argc]
-    jae .Lpcf_done
+    jae .Lpcf_no_value
     mov rdi, qword ptr [r13 + r12 * 8]
     call target_parse_cstr
+    test rax, rax
+    js .Lpcf_bad_target
     mov qword ptr [rip + m_cli_target], rax
     jmp .Lpcf_next
 .Lpcf_out:
     inc r12
     cmp r12, qword ptr [rip + m_argc]
-    jae .Lpcf_done
+    jae .Lpcf_no_value
     mov rax, qword ptr [r13 + r12 * 8]
     mov qword ptr [rip + m_out_file], rax
 .Lpcf_next:
@@ -391,6 +398,38 @@ parse_common_flags:
     pop r12
     pop rbx
     ret
+.Lpcf_bad_flag:
+    lea rsi, [rip + .Lerr_flag1]
+    mov rdx, rbx
+    lea rcx, [rip + .Lerr_flag2]
+    jmp .Lpcf_fail
+.Lpcf_no_value:
+    lea rsi, [rip + .Lerr_noval1]
+    mov rdx, rbx
+    lea rcx, [rip + .Lerr_noval2]
+    jmp .Lpcf_fail
+.Lpcf_bad_target:
+    lea rsi, [rip + .Lerr_target1]
+    mov rdx, qword ptr [r13 + r12 * 8]
+    lea rcx, [rip + .Lerr_target2]
+    jmp .Lpcf_fail
+.Lpcf_two_files:
+    lea rsi, [rip + .Lerr_two1]
+    mov rdx, rbx
+    lea rcx, [rip + .Lerr_two2]
+.Lpcf_fail:
+    push rcx
+    push rdx
+    mov edi, STDERR_FD
+    call write_cstr
+    pop rsi
+    mov edi, STDERR_FD
+    call write_cstr
+    pop rsi
+    mov edi, STDERR_FD
+    call write_cstr
+    mov edi, 2
+    call sys_exit
 
 # resolve_input_only() -> sets m_in_file (from luma.toml project if omitted)
 resolve_input_only:
@@ -598,6 +637,14 @@ do_run_mode:
 
 .Lerr_topic1:   .asciz "luma help "
 .Lerr_topic2:   .asciz ": unknown help topic. Run 'luma help'.\n"
+.Lerr_flag1:    .asciz "error: unknown flag '"
+.Lerr_flag2:    .asciz "'\n  help / what you can do: run 'luma help build' for the list of flags; pass each flag as its own argument\n"
+.Lerr_noval1:   .asciz "error: '"
+.Lerr_noval2:   .asciz "' needs a value after it\n"
+.Lerr_target1:  .asciz "error: unknown target '"
+.Lerr_target2:  .asciz "'\n  help / what you can do: use one of x86_64, mbr, uefi, linux-kernel, arm-cortex-m, pico, riscv32, riscv64, xtensa, esp32\n"
+.Lerr_two1:     .asciz "error: more than one input file ('"
+.Lerr_two2:     .asciz "')\n  help / what you can do: pass a single .lm file\n"
 
 .Lhelp_text:
     .ascii "Luma is a small, memory-safe systems language with a compiler written in x86_64 assembly.\n\n"
