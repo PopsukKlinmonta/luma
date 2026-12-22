@@ -19,4 +19,14 @@ luma run   [--release] [--single-core] [FILE]
 luma check [FILE]                    # Type & memory-safety check only
 ```
 
+## Info
+```bash
+luma --version | -V                  # luma 0.2.1 (195ec7c 2026-12-23): version, commit, build date
+luma -vV | luma version -v           # adds full commit hash, edition, host and CPU count
+luma version                         # luma version 0.2.1 (195ec7c 2026-12-23) linux/x86_64
+luma help [COMMAND]                  # short help, or help for one command (same as COMMAND --help)
+```
+
+`luma` with no arguments prints the help to stderr and exits with code 2.
+
 - `--release` keeps every overflow, bounds and division check but makes smaller binaries: runtime errors name the function (`in function 'f' (defined at file.lm:3)`) instead of the exact `file:line:col`.

@@ -25,10 +25,24 @@ fi
 # 2. Version & multi-core detection (version must come from the VERSION file)
 VER_OUT="$("$LUMA" --version)"
 VER_FILE="$(tr -d '[:space:]' < "$ROOT/VERSION")"
-if echo "$VER_OUT" | grep -q "^luma $VER_FILE " && echo "$VER_OUT" | grep -q "default multi-core:"; then
+if echo "$VER_OUT" | grep -qE "^luma $VER_FILE \(([0-9a-f]{7} )?[0-9]{4}-[0-9]{2}-[0-9]{2}\)$"; then
     ok "luma --version matches VERSION file ($VER_OUT)"
 else
     fail "luma --version unexpected output: $VER_OUT (VERSION=$VER_FILE)"
+fi
+VV_OUT="$("$LUMA" -vV)"
+if echo "$VV_OUT" | grep -q "^edition: " && echo "$VV_OUT" | grep -q "^cpus: [1-9]" \
+    && "$LUMA" version | grep -q "^luma version $VER_FILE "; then
+    ok "luma -vV and luma version report edition, host and CPU count"
+else
+    fail "luma -vV / luma version unexpected output: $VV_OUT"
+fi
+NOARG_RC=0; "$LUMA" >/dev/null 2>&1 || NOARG_RC=$?
+HELP_RC=0; HELP_OUT="$("$LUMA" help build)" || HELP_RC=$?
+if [ "$NOARG_RC" -eq 2 ] && [ "$HELP_RC" -eq 0 ] && echo "$HELP_OUT" | grep -q "^Usage: luma build"; then
+    ok "luma without arguments exits 2; luma help build prints command help"
+else
+    fail "CLI usage handling (no-arg rc=$NOARG_RC, help rc=$HELP_RC)"
 fi
 
 # 3. Direct script mode (Python/Node style) — hello.lm

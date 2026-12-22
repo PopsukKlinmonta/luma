@@ -17,6 +17,9 @@ VER_PARTS    := $(subst ., ,$(LUMA_VERSION))
 VER_MAJOR    := $(word 1,$(VER_PARTS))
 VER_MINOR    := $(word 2,$(VER_PARTS))
 VER_PATCH    := $(word 3,$(VER_PARTS))
+LUMA_COMMIT      := $(shell git rev-parse --short=7 HEAD 2>/dev/null)
+LUMA_COMMIT_FULL := $(shell git rev-parse HEAD 2>/dev/null)
+LUMA_BUILD_DATE  := $(shell date $(if $(SOURCE_DATE_EPOCH),-u -d @$(SOURCE_DATE_EPOCH)) +%F)
 
 ASM_SRCS := \
 	compiler/entry/main.s \
@@ -42,7 +45,7 @@ ASM_SRCS := \
 
 OBJS := $(patsubst %.s,$(OBJ_DIR)/%.o,$(ASM_SRCS)) $(OBJ_DIR)/gen/version.o
 
-.PHONY: all clean test bench mbr-demo help
+.PHONY: all clean test bench mbr-demo help FORCE
 
 all: $(TARGET)
 
@@ -56,10 +59,14 @@ $(GEN_DIR)/version.inc: VERSION Makefile
 	@printf '.equ LUMA_VER_MAJOR, %s\n.equ LUMA_VER_MINOR, %s\n.equ LUMA_VER_PATCH, %s\n.equ LUMA_EDITION, %s\n' \
 		"$(VER_MAJOR)" "$(VER_MINOR)" "$(VER_PATCH)" "$(LUMA_EDITION)" > $@
 
-$(GEN_DIR)/version.s: VERSION Makefile
+# Regenerated on every build but only rewritten when the version, commit or date changes.
+$(GEN_DIR)/version.s: FORCE
 	@mkdir -p $(dir $@)
-	@printf '.section .rodata\n.global g_luma_version_str\ng_luma_version_str: .asciz "%s"\n.global g_luma_edition_str\ng_luma_edition_str: .asciz "%s"\n' \
-		"$(LUMA_VERSION)" "$(LUMA_EDITION)" > $@
+	@printf '.section .rodata\n.global g_luma_version_str\ng_luma_version_str: .asciz "%s"\n.global g_luma_edition_str\ng_luma_edition_str: .asciz "%s"\n.global g_luma_commit_str\ng_luma_commit_str: .asciz "%s"\n.global g_luma_commit_full_str\ng_luma_commit_full_str: .asciz "%s"\n.global g_luma_build_date_str\ng_luma_build_date_str: .asciz "%s"\n' \
+		"$(LUMA_VERSION)" "$(LUMA_EDITION)" "$(LUMA_COMMIT)" "$(LUMA_COMMIT_FULL)" "$(LUMA_BUILD_DATE)" > $@.tmp
+	@cmp -s $@.tmp $@ && rm -f $@.tmp || mv -f $@.tmp $@
+
+FORCE:
 
 $(OBJ_DIR)/gen/version.o: $(GEN_DIR)/version.s
 	@mkdir -p $(dir $@)

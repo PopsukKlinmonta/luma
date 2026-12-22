@@ -39,7 +39,7 @@ _start:
     call multicore_detect
 
     cmp r12, 2
-    jb .Lshow_help_exit0
+    jb .Lusage_exit2
 
     # Check argv[1]
     mov rbx, qword ptr [r13 + 8]            # argv[1]
@@ -48,21 +48,47 @@ _start:
     mov rdi, rbx; lea rsi, [rip + .Lf_h];       call cstr_eq; test eax, eax; jnz .Lshow_help_exit0
     mov rdi, rbx; lea rsi, [rip + .Lf_ver];     call cstr_eq; test eax, eax; jnz .Lshow_version
     mov rdi, rbx; lea rsi, [rip + .Lf_v];       call cstr_eq; test eax, eax; jnz .Lshow_version
-    mov rdi, rbx; lea rsi, [rip + .Lc_new];     call cstr_eq; test eax, eax; jnz .Lcmd_new
-    mov rdi, rbx; lea rsi, [rip + .Lc_build];   call cstr_eq; test eax, eax; jnz .Lcmd_build
-    mov rdi, rbx; lea rsi, [rip + .Lc_run];     call cstr_eq; test eax, eax; jnz .Lcmd_run
-    mov rdi, rbx; lea rsi, [rip + .Lc_check];   call cstr_eq; test eax, eax; jnz .Lcmd_check
+    mov rdi, rbx; lea rsi, [rip + .Lf_vv1];     call cstr_eq; test eax, eax; jnz .Lshow_version_verbose
+    mov rdi, rbx; lea rsi, [rip + .Lf_vv2];     call cstr_eq; test eax, eax; jnz .Lshow_version_verbose
+    mov rdi, rbx; lea rsi, [rip + .Lc_help];    call cstr_eq; test eax, eax; jnz .Lcmd_help
+    mov rdi, rbx; lea rsi, [rip + .Lc_version]; call cstr_eq; test eax, eax; jnz .Lcmd_version
 
+    lea r14, [rip + .Lcmd_tab]
+.Lcmd_find:
+    mov rsi, qword ptr [r14]
+    test rsi, rsi
+    jz .Lrun_file
+    mov rdi, rbx
+    call cstr_eq
+    test eax, eax
+    jnz .Lcmd_found
+    add r14, 24
+    jmp .Lcmd_find
+.Lcmd_found:
+    # `luma <command> -h | --help` prints that command's help
+    cmp r12, 3
+    jb 1f
+    mov r15, qword ptr [r13 + 16]
+    mov rdi, r15; lea rsi, [rip + .Lf_help]; call cstr_eq; test eax, eax; jnz 2f
+    mov rdi, r15; lea rsi, [rip + .Lf_h];    call cstr_eq; test eax, eax; jnz 2f
+1:  jmp qword ptr [r14 + 16]
+2:  mov edi, STDOUT_FD
+    mov rsi, qword ptr [r14 + 8]
+    call write_cstr
+    xor edi, edi
+    call sys_exit
+
+.Lrun_file:
     # Direct Python/Node-style execution: `luma <file.lm> [flags]`
     mov edi, 1
     call parse_common_flags
     cmp qword ptr [rip + m_in_file], 0
-    je .Lshow_help_exit1
+    je .Lusage_exit2
     call do_run_mode
     mov edi, eax
     call sys_exit
 
-# --- `luma --help` ---
+# --- `luma --help`, `luma help [command]` ---
 .Lshow_help_exit0:
     mov edi, STDOUT_FD
     lea rsi, [rip + .Lhelp_text]
@@ -70,36 +96,80 @@ _start:
     xor edi, edi
     call sys_exit
 
-.Lshow_help_exit1:
+.Lusage_exit2:
     mov edi, STDERR_FD
     lea rsi, [rip + .Lhelp_text]
     call write_cstr
-    mov edi, 1
+    mov edi, 2
     call sys_exit
 
-# --- `luma --version` ---
+.Lcmd_help:
+    cmp r12, 3
+    jb .Lshow_help_exit0
+    mov rbx, qword ptr [r13 + 16]
+    lea r14, [rip + .Lcmd_tab]
+.Lch_find:
+    mov rsi, qword ptr [r14]
+    test rsi, rsi
+    jz .Lch_unknown
+    mov rdi, rbx
+    call cstr_eq
+    test eax, eax
+    jnz .Lch_found
+    add r14, 24
+    jmp .Lch_find
+.Lch_found:
+    mov edi, STDOUT_FD
+    mov rsi, qword ptr [r14 + 8]
+    call write_cstr
+    xor edi, edi
+    call sys_exit
+.Lch_unknown:
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_topic1]; call write_cstr
+    mov edi, STDERR_FD; mov rsi, rbx;                  call write_cstr
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_topic2]; call write_cstr
+    mov edi, 2
+    call sys_exit
+
+# --- `luma --version`, `luma -vV`, `luma version [-v]` ---
 .Lshow_version:
-    mov edi, STDOUT_FD
-    lea rsi, [rip + .Lver_p0]
-    call write_cstr
-    mov edi, STDOUT_FD
-    lea rsi, [rip + g_luma_version_str]
-    call write_cstr
-    mov edi, STDOUT_FD
-    lea rsi, [rip + .Lver_pe]
-    call write_cstr
-    mov edi, STDOUT_FD
-    lea rsi, [rip + g_luma_edition_str]
-    call write_cstr
-    mov edi, STDOUT_FD
-    lea rsi, [rip + .Lver_p1]
-    call write_cstr
-    mov edi, STDOUT_FD
-    mov rsi, qword ptr [rip + g_cpu_count]
-    call write_u64
-    mov edi, STDOUT_FD
-    lea rsi, [rip + .Lver_p2]
-    call write_cstr
+    call version_verbose_flag
+    test eax, eax
+    jnz .Lshow_version_verbose
+    lea rdi, [rip + .Lver_luma]
+    call print_version_line
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ls_nl]; call write_cstr
+    xor edi, edi
+    call sys_exit
+
+.Lcmd_version:
+    call version_verbose_flag
+    test eax, eax
+    jnz .Lshow_version_verbose
+    lea rdi, [rip + .Lver_go]
+    call print_version_line
+    mov edi, STDOUT_FD; lea rsi, [rip + .Lver_os]; call write_cstr
+    xor edi, edi
+    call sys_exit
+
+.Lshow_version_verbose:
+    lea rdi, [rip + .Lver_luma]
+    call print_version_line
+    mov edi, STDOUT_FD; lea rsi, [rip + .Lvv_hash];  call write_cstr
+    lea rsi, [rip + g_luma_commit_full_str]
+    cmp byte ptr [rsi], 0
+    jne 1f
+    lea rsi, [rip + .Lvv_unknown]
+1:  mov edi, STDOUT_FD;                              call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + .Lvv_date];  call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + g_luma_build_date_str]; call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + .Lvv_rel];   call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + g_luma_version_str]; call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + .Lvv_ed];    call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + g_luma_edition_str]; call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + .Lvv_host];  call write_cstr
+    mov edi, STDOUT_FD; mov rsi, qword ptr [rip + g_cpu_count]; call write_u64
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ls_nl];     call write_cstr
     xor edi, edi
     call sys_exit
 
@@ -224,6 +294,35 @@ _start:
     call sys_exit
 
 # Shared Driver Subroutines
+
+# version_verbose_flag() -> eax = 1 if argv[2] is -v or --verbose
+version_verbose_flag:
+    xor eax, eax
+    cmp qword ptr [rip + m_argc], 3
+    jb 9f
+    push rbx
+    mov rbx, qword ptr [rip + m_argv]
+    mov rbx, qword ptr [rbx + 16]
+    mov rdi, rbx; lea rsi, [rip + .Lf_verbose_s]; call cstr_eq
+    test eax, eax
+    jnz 1f
+    mov rdi, rbx; lea rsi, [rip + .Lf_verbose];   call cstr_eq
+1:  pop rbx
+9:  ret
+
+# print_version_line(rdi=prefix): "<prefix>0.2.1 (<commit> <date>)" on stdout, no newline
+print_version_line:
+    mov rsi, rdi
+    mov edi, STDOUT_FD; call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + g_luma_version_str]; call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ls_lparen]; call write_cstr
+    cmp byte ptr [rip + g_luma_commit_str], 0
+    je 1f
+    mov edi, STDOUT_FD; lea rsi, [rip + g_luma_commit_str]; call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ls_space]; call write_cstr
+1:  mov edi, STDOUT_FD; lea rsi, [rip + g_luma_build_date_str]; call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ls_rparen]; call write_cstr
+    ret
 
 # parse_common_flags(edi=start_argv_idx)
 parse_common_flags:
@@ -476,14 +575,99 @@ do_run_mode:
 .Ldef_main_lm:  .asciz "src/main.lm"
 .Ldef_out:      .asciz "a.out"
 
-.Lver_p0:       .asciz "luma "
-.Lver_pe:       .asciz " (edition "
-.Lver_p1:       .asciz ", pure x86_64 ASM compiler, zero libc, default multi-core: "
-.Lver_p2:       .asciz " logical CPUs)\n"
+.Lf_vv1:        .asciz "-vV"
+.Lf_vv2:        .asciz "-Vv"
+.Lf_verbose_s:  .asciz "-v"
+.Lf_verbose:    .asciz "--verbose"
+.Lc_help:       .asciz "help"
+.Lc_version:    .asciz "version"
+
+.Ls_nl:         .asciz "\n"
+.Ls_space:      .asciz " "
+.Ls_lparen:     .asciz " ("
+.Ls_rparen:     .asciz ")"
+.Lver_luma:     .asciz "luma "
+.Lver_go:       .asciz "luma version "
+.Lver_os:       .asciz " linux/x86_64\n"
+.Lvv_hash:      .asciz "\nbinary: luma\ncommit-hash: "
+.Lvv_unknown:   .asciz "unknown"
+.Lvv_date:      .asciz "\nbuild-date: "
+.Lvv_rel:       .asciz "\nrelease: "
+.Lvv_ed:        .asciz "\nedition: "
+.Lvv_host:      .asciz "\nhost: x86_64-unknown-linux\ncpus: "
+
+.Lerr_topic1:   .asciz "luma help "
+.Lerr_topic2:   .asciz ": unknown help topic. Run 'luma help'.\n"
 
 .Lhelp_text:
-    .asciz "Luma — Low-level, pure-ASM, memory-safe programming language (run `luma --version` for the version)\n\nUSAGE:\n  luma <file.lm> [--single-core]                         Run a Luma file directly (Python/Node style)\n  luma new <name> [--template app|lib|mbr|uefi|kernel|embedded]\n                                                         Create a Cargo-style project\n  luma build [--release] [--target T] [--single-core] [-o OUT] [FILE]\n                                                         Compile project or file to native binary\n  luma run [--release] [--single-core] [FILE]            Compile and execute immediately\n  luma check [FILE]                                      Run type & memory-safety verification only\n  luma --version | --help                                Show version or help\n\nTARGETS:\n  x86_64 (default Linux ELF64), mbr (512-byte 16-bit Real Mode),\n  uefi, linux-kernel, arm-cortex-m (pico), riscv32, riscv64, xtensa (esp32)\n"
+    .ascii "Luma is a small, memory-safe systems language with a compiler written in x86_64 assembly.\n\n"
+    .ascii "Usage:\n"
+    .ascii "    luma <file.lm> [--single-core]   run a file directly\n"
+    .ascii "    luma <command> [arguments]\n\n"
+    .ascii "Commands:\n"
+    .ascii "    new        create a new project\n"
+    .ascii "    build      compile a project or file\n"
+    .ascii "    run        compile and run a project or file\n"
+    .ascii "    check      check types and memory safety only\n"
+    .ascii "    version    print the Luma version\n"
+    .ascii "    help       show help for a command\n\n"
+    .ascii "Options:\n"
+    .ascii "    -h, --help       print help\n"
+    .ascii "    -V, --version    print version info (-vV for more detail)\n\n"
+    .asciz "Run 'luma help <command>' for more information on a command.\n"
 
+.Lhelp_new:
+    .ascii "Usage: luma new <name> [--template <template>]\n\n"
+    .ascii "Create a project directory <name> with luma.toml and src/main.lm.\n\n"
+    .ascii "Options:\n"
+    .ascii "    --template <template>    app (default), lib, mbr\n"
+    .asciz "                             kernel, uefi, embedded (created, but they do not build yet)\n"
+
+.Lhelp_build:
+    .ascii "Usage: luma build [options] [FILE]\n\n"
+    .ascii "Compile FILE, or src/main.lm when run inside a project.\n\n"
+    .ascii "Options:\n"
+    .ascii "    -o <path>          output file (default: a.out, or build/debug/ in a project)\n"
+    .ascii "    --release          smaller binary; runtime errors name the function, not the line\n"
+    .ascii "    --target <target>  x86_64 (default, Linux ELF64) or mbr (512-byte boot sector)\n"
+    .ascii "    --single-core      do not run loops on several cores\n"
+    .asciz "    -j 1               same as --single-core\n"
+
+.Lhelp_run:
+    .ascii "Usage: luma run [options] [FILE]\n\n"
+    .ascii "Compile FILE, or the project in the current directory, and run it from memory.\n"
+    .ascii "`luma FILE` does the same.\n\n"
+    .ascii "Options:\n"
+    .ascii "    --release          same code as `luma build --release`\n"
+    .asciz "    --single-core      do not run loops on several cores\n"
+
+.Lhelp_check:
+    .ascii "Usage: luma check [FILE]\n\n"
+    .asciz "Check types and memory safety of FILE, or the current project, without generating code.\n"
+
+.Lhelp_version:
+    .ascii "Usage: luma version [-v]\n\n"
+    .ascii "Print the Luma version, commit and build date.\n\n"
+    .ascii "Options:\n"
+    .asciz "    -v, --verbose    also print the edition, host and CPU count (same as luma -vV)\n"
+
+.Lhelp_help:
+    .ascii "Usage: luma help [command]\n\n"
+    .asciz "Show help for a command, or the list of commands.\n"
+
+.section .data.rel.ro, "aw"
+.align 8
+# name, help text, handler
+.Lcmd_tab:
+    .quad .Lc_new,     .Lhelp_new,     .Lcmd_new
+    .quad .Lc_build,   .Lhelp_build,   .Lcmd_build
+    .quad .Lc_run,     .Lhelp_run,     .Lcmd_run
+    .quad .Lc_check,   .Lhelp_check,   .Lcmd_check
+    .quad .Lc_version, .Lhelp_version, .Lcmd_version
+    .quad .Lc_help,    .Lhelp_help,    .Lcmd_help
+    .quad 0
+
+.section .rodata
 .Lerr_new_usage:.asciz "error: missing project name\n  usage: luma new <project-name> [--template app|lib|mbr|uefi|kernel|embedded]\n"
 .Lerr_no_input: .asciz "error: no input file provided and no 'luma.toml' found in current directory\n  help / what you can do: pass a .lm file ('luma file.lm') or run inside a project created with 'luma new <name>'\n"
 .Lerr_open1:    .asciz "error: could not open source file '"
