@@ -367,12 +367,22 @@ project_prepare_outpath:
 
 .Lppo_ext:
     cmp qword ptr [rip + g_target], TARGET_MBR
-    jne .Lppo_ret
+    je .Lppo_bin
+    cmp qword ptr [rip + g_target], TARGET_UEFI
+    je .Lppo_efi
+    jmp .Lppo_ret
+.Lppo_bin:
+    lea rsi, [rip + .Lext_bin]
+    jmp .Lppo_append_ext
+.Lppo_efi:
+    lea rsi, [rip + .Lext_efi]
+.Lppo_append_ext:
+    push rsi
     lea rdi, [rip + g_proj_outpath]
     call cstr_len
     lea rdi, [rip + g_proj_outpath]
     add rdi, rax
-    lea rsi, [rip + .Lext_bin]
+    pop rsi
     lea rdx, [rip + .Lempty_t]
     call cstr_concat
 
@@ -420,6 +430,7 @@ project_prepare_outpath:
 .Lpref_dbg:     .asciz "build/debug/"
 .Lpref_rel:     .asciz "build/release/"
 .Lext_bin:      .asciz ".bin"
+.Lext_efi:      .asciz ".efi"
 .Lempty_t:      .asciz ""
 
 .Ltoml_p1:      .asciz "[package]\nname = \""
@@ -428,7 +439,7 @@ project_prepare_outpath:
 .Ltoml_p2c:     .asciz "\"\n\n[build]\ntarget = \""
 .Ltoml_p3:      .asciz "\"\nmulticore = true\n\n# [dependencies.native] (planned, not supported in this version)\n"
 
-.Lgi_body:      .asciz "build/\n*.o\n*.bin\n"
+.Lgi_body:      .asciz "build/\n*.o\n*.bin\n*.efi\n"
 .Llibs_body:    .asciz "# Native & Luma Libraries\nPlace C/Rust shared or static libraries (.so, .dll, .a) or local Luma modules here.\n"
 .Ltest_body:    .asciz "fn main() {\n    let expected = 42;\n    println(expected);\n}\n"
 

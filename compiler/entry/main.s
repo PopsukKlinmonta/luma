@@ -223,10 +223,13 @@ _start:
     test eax, eax
     jnz .Lexit_fail
 
-    # Determine output file mode (0755 for ELF, 0644 for flat MBR)
+    # Determine output file mode (0755 for ELF, 0644 for MBR/UEFI images)
     mov ecx, 0755
     cmp qword ptr [rip + g_target], TARGET_MBR
+    je .Lcb_mode644
+    cmp qword ptr [rip + g_target], TARGET_UEFI
     jne .Lcb_write
+.Lcb_mode644:
     mov ecx, 0644
 .Lcb_write:
     mov rdi, qword ptr [rip + m_out_file]
@@ -242,6 +245,8 @@ _start:
     mov edi, STDOUT_FD; lea rsi, [rip + .Lb_ok2]; call write_cstr
     mov edi, STDOUT_FD; mov rsi, qword ptr [rip + g_out_len]; call write_u64
     mov edi, STDOUT_FD; lea rsi, [rip + .Lb_ok3]; call write_cstr
+    cmp qword ptr [rip + g_target], TARGET_X86_64
+    jne .Lcb_sc_msg
     cmp qword ptr [rip + g_single_core], 0
     jne .Lcb_sc_msg
     mov edi, STDOUT_FD; lea rsi, [rip + .Lb_mc]; call write_cstr
@@ -541,6 +546,11 @@ sema_and_opt_worker:
     call sema_run
     test rax, rax
     jnz .Lsow_done
+    mov rax, qword ptr [rip + m_cli_target]
+    cmp rax, -1
+    je .Lsow_opt
+    mov qword ptr [rip + g_target], rax
+.Lsow_opt:
     call opt_run
 .Lsow_done:
     ret
@@ -657,8 +667,8 @@ do_run_mode:
     .ascii "Usage: luma new <name> [--template <template>]\n\n"
     .ascii "Create a project directory <name> with luma.toml and src/main.lm.\n\n"
     .ascii "Options:\n"
-    .ascii "    --template <template>    app (default), lib, mbr\n"
-    .asciz "                             kernel, uefi, embedded (created, but they do not build yet)\n"
+    .ascii "    --template <template>    app (default), lib, mbr, uefi\n"
+    .asciz "                             kernel, embedded (created, but they do not build yet)\n"
 
 .Lhelp_build:
     .ascii "Usage: luma build [options] [FILE]\n\n"
@@ -666,7 +676,7 @@ do_run_mode:
     .ascii "Options:\n"
     .ascii "    -o <path>          output file (default: a.out, or build/debug/ in a project)\n"
     .ascii "    --release          smaller binary; runtime errors name the function, not the line\n"
-    .ascii "    --target <target>  x86_64 (default, Linux ELF64) or mbr (512-byte boot sector)\n"
+    .ascii "    --target <target>  x86_64 (default, Linux ELF64), mbr (512B boot sector), or uefi (PE32+ .efi)\n"
     .ascii "    --single-core      do not run loops on several cores\n"
     .asciz "    -j 1               same as --single-core\n"
 
@@ -711,7 +721,7 @@ do_run_mode:
 .Lerr_open2:    .asciz "'\n  help / what you can do: verify the file path exists and is readable\n"
 .Lerr_wout:     .asciz "error: failed to write output binary file\n"
 .Lerr_oom:      .asciz "fatal: mmap arena allocation failed\n"
-.Lerr_run_nonhost: .asciz "error[E0501]: cannot directly execute non-host bare-metal target on Linux\n  caused by: target produces bare-metal machine code (e.g. 16-bit MBR) rather than a Linux ELF64 binary\n  help / what you can do: use 'luma build --target mbr -o boot.bin' and boot it with QEMU\n"
+.Lerr_run_nonhost: .asciz "error[E0501]: cannot directly execute non-host bare-metal target on Linux\n  caused by: target produces bare-metal/firmware machine code (e.g. MBR or UEFI .efi) rather than a Linux ELF64 binary\n  help / what you can do: use 'luma build --target mbr -o boot.bin' or '--target uefi -o app.efi' and boot it with QEMU\n"
 
 .Lb_ok1:        .asciz "Compiled -> "
 .Lb_ok2:        .asciz " ("
