@@ -1,7 +1,8 @@
 @target("uefi")
 @singleCore
 
-// UEFI PE32+ (.efi) target skeleton
+// UEFI x86_64 PE32+ (.efi) application example
 fn main() {
     println("Hello UEFI from Luma!");
+    while (true) {}
 }

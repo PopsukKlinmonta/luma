@@ -305,5 +305,156 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1; then
     fi
 fi
 
+# 13. UEFI x86_64 PE32+ (.efi) build, header validation, project template, and QEMU + OVMF boot tests
+"$LUMA" build --target uefi "$ROOT/examples/uefi_hello/src/main.lm" -o "$TMP/uefi_hello.efi" >/dev/null
+EFI_SIZE="$(stat -c%s "$TMP/uefi_hello.efi")"
+EFI_MZ="$(od -An -tx2 -j 0 -N 2 "$TMP/uefi_hello.efi" | tr -d ' \n')"
+EFI_PE="$(od -An -tx4 -j 64 -N 4 "$TMP/uefi_hello.efi" | tr -d ' \n')"
+EFI_MACH="$(od -An -tx2 -j 68 -N 2 "$TMP/uefi_hello.efi" | tr -d ' \n')"
+EFI_MAGIC="$(od -An -tx2 -j 88 -N 2 "$TMP/uefi_hello.efi" | tr -d ' \n')"
+EFI_SUBSYS="$(od -An -tx2 -j 156 -N 2 "$TMP/uefi_hello.efi" | tr -d ' \n')"
+if [ $((EFI_SIZE % 512)) -eq 0 ] && [ "$EFI_MZ" = "5a4d" ] && [ "$EFI_PE" = "00004550" ] \
+   && [ "$EFI_MACH" = "8664" ] && [ "$EFI_MAGIC" = "020b" ] && [ "$EFI_SUBSYS" = "000a" ]; then
+    ok "UEFI PE32+ build emits valid x86_64 EFI application (${EFI_SIZE} bytes)"
+else
+    fail "UEFI PE32+ header invalid (size=$EFI_SIZE mz=$EFI_MZ pe=$EFI_PE mach=$EFI_MACH magic=$EFI_MAGIC subsys=$EFI_SUBSYS)"
+fi
+
+(
+    cd "$TMP"
+    "$LUMA" new demo_uefi --template uefi >/dev/null
+    cd demo_uefi
+    "$LUMA" build >/dev/null
+    "$LUMA" build --release >/dev/null
+    [ -f build/debug/demo_uefi.efi ] && [ -f build/release/demo_uefi.efi ]
+) && ok "UEFI project workflow (luma new --template uefi / build / build --release -> .efi)" \
+  || fail "UEFI project workflow failed"
+
+OVMF_CODE=""
+OVMF_VARS=""
+for pair in \
+    "/usr/share/edk2/x64/OVMF_CODE.4m.fd:/usr/share/edk2/x64/OVMF_VARS.4m.fd" \
+    "/usr/share/edk2-ovmf/x64/OVMF_CODE.4m.fd:/usr/share/edk2-ovmf/x64/OVMF_VARS.4m.fd" \
+    "/usr/share/OVMF/OVMF_CODE_4M.fd:/usr/share/OVMF/OVMF_VARS_4M.fd" \
+    "/usr/share/OVMF/OVMF_CODE.fd:/usr/share/OVMF/OVMF_VARS.fd" \
+    "/usr/share/edk2/x64/OVMF_CODE.fd:/usr/share/edk2/x64/OVMF_VARS.fd"; do
+    c="${pair%%:*}"
+    v="${pair##*:}"
+    if [ -r "$c" ] && [ -r "$v" ]; then
+        OVMF_CODE="$c"
+        OVMF_VARS="$v"
+        break
+    fi
+done
+
+run_uefi_qemu() {
+    local efi="$1"
+    local log="$2"
+    local wait_pat="$3"
+    local esp="$TMP/uefi_esp"
+    rm -rf "$esp" "$log"
+    mkdir -p "$esp/EFI/BOOT"
+    cp "$efi" "$esp/EFI/BOOT/BOOTX64.EFI"
+    local kvm_args=()
+    if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+        kvm_args=(-enable-kvm)
+    fi
+    qemu-system-x86_64 "${kvm_args[@]}" \
+        -machine q35 \
+        -nographic \
+        -monitor none \
+        -serial "file:$log" \
+        -drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE" \
+        -drive "if=pflash,format=raw,snapshot=on,file=$OVMF_VARS" \
+        -drive "format=raw,file=fat:rw:$esp" \
+        -net none >/dev/null 2>&1 &
+    local qpid=$!
+    for _ in $(seq 1 100); do
+        if [ -f "$log" ] && grep -aqF "$wait_pat" "$log" 2>/dev/null; then
+            break
+        fi
+        kill -0 "$qpid" 2>/dev/null || break
+        sleep 0.1
+    done
+    kill "$qpid" 2>/dev/null || true
+    wait "$qpid" 2>/dev/null || true
+}
+
+if command -v qemu-system-x86_64 >/dev/null 2>&1 && [ -n "$OVMF_CODE" ]; then
+    run_uefi_qemu "$TMP/uefi_hello.efi" "$TMP/uefi_hello.log" "Hello UEFI from Luma!"
+    if grep -aqF "Hello UEFI from Luma!" "$TMP/uefi_hello.log"; then
+        ok "QEMU + OVMF booted uefi_hello.efi and printed 'Hello UEFI from Luma!'"
+    else
+        fail "QEMU + OVMF uefi_hello boot failed"
+    fi
+
+    cat > "$TMP/uefi_app.lm" <<'EOF'
+fn fib(n: i64): i64 {
+    if (n <= 1) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+fn sort(xs: mut [i64]) {
+    for (let i of 1..xs.len()) {
+        let key = xs[i];
+        let mut j = i - 1;
+        while (j >= 0 && xs[j] > key) {
+            xs[j + 1] = xs[j];
+            j -= 1;
+        }
+        xs[j + 1] = key;
+    }
+}
+fn main() {
+    println(fib(10));
+    let mut sum = 0;
+    for (let i of 1..=100) { sum += i; }
+    println(sum);
+    let mut xs = [5, 3, 8, 1, 9, 2];
+    sort(xs);
+    for (let v of xs) { print(v); print(","); }
+    println("");
+    println(i64.MIN);
+    println(u64.MAX);
+    println(true);
+    println(false);
+    // >128 bytes to exercise UTF-16LE chunk flushing in __rt_uefi_write
+    println("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_CHUNK_OK");
+    println("UEFI_APP_DONE");
+}
+EOF
+    "$LUMA" build --target uefi "$TMP/uefi_app.lm" -o "$TMP/uefi_app.efi" >/dev/null
+    run_uefi_qemu "$TMP/uefi_app.efi" "$TMP/uefi_app.log" "UEFI_APP_DONE"
+    UEFI_OUT="$(tr -d '\r' < "$TMP/uefi_app.log")"
+    if echo "$UEFI_OUT" | grep -aqF "55" \
+       && echo "$UEFI_OUT" | grep -aqF "5050" \
+       && echo "$UEFI_OUT" | grep -aqF "1,2,3,5,8,9," \
+       && echo "$UEFI_OUT" | grep -aqF -- "-9223372036854775808" \
+       && echo "$UEFI_OUT" | grep -aqF "18446744073709551615" \
+       && echo "$UEFI_OUT" | grep -aqF "true" \
+       && echo "$UEFI_OUT" | grep -aqF "false" \
+       && echo "$UEFI_OUT" | grep -aqF "_CHUNK_OK" \
+       && echo "$UEFI_OUT" | grep -aqF "UEFI_APP_DONE"; then
+        ok "QEMU + OVMF ran full Luma app (recursion, loops, slices, i64/u64/bool, long strings)"
+    else
+        fail "QEMU + OVMF full Luma app output mismatch"
+    fi
+
+    cat > "$TMP/uefi_trap.lm" <<'EOF'
+fn overflowIt(x: u8): u8 { return x + 10; }
+fn main() {
+    let a: u8 = 250;
+    println(overflowIt(a));
+}
+EOF
+    "$LUMA" build --target uefi "$TMP/uefi_trap.lm" -o "$TMP/uefi_trap.efi" >/dev/null
+    run_uefi_qemu "$TMP/uefi_trap.efi" "$TMP/uefi_trap.log" "Aborted"
+    if grep -aqF "error: integer overflow at" "$TMP/uefi_trap.log" \
+       && grep -aqF "Aborted" "$TMP/uefi_trap.log"; then
+        ok "QEMU + OVMF UEFI runtime trap prints error and returns EFI_ABORTED cleanly"
+    else
+        fail "QEMU + OVMF UEFI runtime trap failed"
+    fi
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]
