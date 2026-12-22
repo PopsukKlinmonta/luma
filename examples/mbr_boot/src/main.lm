@@ -1,0 +1,11 @@
+@target("mbr")
+@single_core
+
+// Compiles to a 512-byte 16-bit Real Mode BIOS boot sector
+// Build: ./build/luma build --target mbr examples/mbr_boot/src/main.lm -o build/mbr_boot.bin
+// Boot:  qemu-system-x86_64 -nographic -drive format=raw,file=build/mbr_boot.bin
+
+fn main() {
+    println("LUMA_MBR_BOOT_OK");
+    println("Luma pure-ASM 512-byte Master Boot Record.");
+}

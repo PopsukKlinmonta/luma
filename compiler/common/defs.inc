@@ -1,0 +1,268 @@
+# Luma Compiler Shared Definitions (Pure x86_64 Assembly)
+
+# --- Compiler Version & Edition (Single Source of Truth) ---
+.equ LUMA_VER_MAJOR,        0
+.equ LUMA_VER_MINOR,        1
+.equ LUMA_VER_PATCH,        0
+.equ LUMA_EDITION,          2026
+
+# --- Linux x86_64 Syscall Numbers ---
+.equ SYS_READ,              0
+.equ SYS_WRITE,             1
+.equ SYS_OPEN,              2
+.equ SYS_CLOSE,             3
+.equ SYS_FSTAT,             5
+.equ SYS_MMAP,              9
+.equ SYS_MUNMAP,            11
+.equ SYS_GETPID,            39
+.equ SYS_CLONE,             56
+.equ SYS_FORK,              57
+.equ SYS_EXECVE,            59
+.equ SYS_EXIT,              60
+.equ SYS_WAIT4,             61
+.equ SYS_MKDIR,             83
+.equ SYS_UNLINK,            87
+.equ SYS_CHMOD,             90
+.equ SYS_FUTEX,             202
+.equ SYS_SCHED_GETAFFINITY, 204
+.equ SYS_OPENAT,            257
+.equ SYS_MEMFD_CREATE,      319
+.equ SYS_EXECVEAT,          322
+
+# --- File / mmap / execveat constants ---
+.equ STDIN_FD,              0
+.equ STDOUT_FD,             1
+.equ STDERR_FD,             2
+
+.equ O_RDONLY,              0
+.equ O_WRONLY,              1
+.equ O_CREAT,               0x40
+.equ O_TRUNC,               0x200
+.equ O_WCT,                 0x241   # O_WRONLY | O_CREAT | O_TRUNC
+
+.equ PROT_RW,               3       # PROT_READ | PROT_WRITE
+.equ MAP_PRIV_ANON,         0x22    # MAP_PRIVATE | MAP_ANONYMOUS
+
+.equ AT_EMPTY_PATH,         0x1000
+
+.equ CLONE_THREAD_FLAGS,    0x10F00 # CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD
+.equ CLONE_PAR_FLAGS,       0x210F00 # + CLONE_CHILD_CLEARTID (kernel-synchronized join)
+.equ FUTEX_WAIT,            0
+.equ FUTEX_WAKE,            1
+
+# --- Arena Capacities ---
+.equ SRC_BUF_CAP,           0x200000  # 2 MiB source buffer
+.equ TOK_BUF_CAP,           0x400000  # 4 MiB = 131072 tokens
+.equ NODE_BUF_CAP,          0x800000  # 8 MiB = 131072 AST nodes
+.equ FN_BUF_CAP,            0x20000   # 128 KiB = 2048 functions
+.equ VAR_BUF_CAP,           0x40000   # 256 KiB = 4096 variables
+.equ CODE_BUF_CAP,          0x200000  # 2 MiB machine code buffer
+.equ RODATA_BUF_CAP,        0x100000  # 1 MiB read-only data buffer
+.equ OUT_BUF_CAP,           0x300000  # 3 MiB output file buffer
+.equ STR_POOL_CAP,          0x100000  # 1 MiB decoded string pool
+.equ PATCH_BUF_CAP,         0x80000   # 512 KiB = 32768 patches
+
+# --- Token Kinds ---
+.equ TOK_EOF,               0
+.equ TOK_IDENT,             1
+.equ TOK_INT,               2
+.equ TOK_STRING,            3
+
+.equ TOK_LET,               10
+.equ TOK_MUT,               11
+.equ TOK_CONST,             12
+.equ TOK_FN,                13
+.equ TOK_RETURN,            14
+.equ TOK_IF,                15
+.equ TOK_ELSE,              16
+.equ TOK_WHILE,             17
+.equ TOK_UNSAFE,            18
+.equ TOK_TRUE,              19
+.equ TOK_FALSE,             20
+.equ TOK_EXTERN,            21
+.equ TOK_EXPORT,            22
+.equ TOK_FOR,               23
+.equ TOK_BREAK,             24
+.equ TOK_CONTINUE,          25
+
+.equ TOK_LPAREN,            30
+.equ TOK_RPAREN,            31
+.equ TOK_LBRACE,            32
+.equ TOK_RBRACE,            33
+.equ TOK_LBRACKET,          34
+.equ TOK_RBRACKET,          35
+.equ TOK_SEMI,              36
+.equ TOK_COLON,             37
+.equ TOK_COMMA,             38
+.equ TOK_DOT,               39
+.equ TOK_AT,                40
+.equ TOK_ASSIGN,            41
+.equ TOK_PLUS,              42
+.equ TOK_MINUS,             43
+.equ TOK_STAR,              44
+.equ TOK_SLASH,             45
+.equ TOK_PERCENT,           46
+.equ TOK_EQ,                47
+.equ TOK_NEQ,               48
+.equ TOK_LT,                49
+.equ TOK_LE,                50
+.equ TOK_GT,                51
+.equ TOK_GE,                52
+.equ TOK_AND,               53
+.equ TOK_OR,                54
+.equ TOK_BANG,              55
+.equ TOK_DOTDOT,            56
+.equ TOK_DOTDOTEQ,          57
+.equ TOK_PLUSPLUS,          58
+.equ TOK_MINUSMINUS,        59
+.equ TOK_PLUSEQ,            60
+.equ TOK_MINUSEQ,           61
+.equ TOK_STAREQ,            62
+.equ TOK_SLASHEQ,           63
+
+# --- Token Struct (32 bytes = 1 << 5) ---
+.equ TOK_OFF_KIND,          0
+.equ TOK_OFF_LINE,          4
+.equ TOK_OFF_COL,           8
+.equ TOK_OFF_LEN,           12
+.equ TOK_OFF_PTR,           16
+.equ TOK_OFF_IVAL,          24
+.equ TOK_SIZE,              32
+.equ TOK_SHIFT,             5
+
+# --- Type IDs ---
+.equ TY_VOID,               0
+.equ TY_I64,                1
+.equ TY_BOOL,               2
+.equ TY_STR,                3
+.equ TY_PTR,                4
+.equ TY_UNKNOWN,            255
+
+# --- Node Flags ---
+.equ FLAG_MUT,              1
+.equ FLAG_UNSAFE,           2
+.equ FLAG_CONST,            4
+.equ FLAG_EXPORT,           8
+.equ FLAG_PARAM,            16
+.equ FLAG_TRE_RET,          32   # return stmt converted to tail-recursion loop jump
+.equ FLAG_PAR_LOOP,         64   # provably pure parallel for..of reduction loop
+.equ FLAG_PAR_MOD,          128  # parallel reduction uses `(acc + x) % C`
+
+# --- AST Node Kinds ---
+.equ NODE_PROGRAM,          1
+.equ NODE_DIRECTIVE,        2
+.equ NODE_FN,               3
+.equ NODE_PARAM,            4
+.equ NODE_BLOCK,            5
+.equ NODE_LET,              6
+.equ NODE_ASSIGN,           7
+.equ NODE_RETURN,           8
+.equ NODE_IF,               9
+.equ NODE_WHILE,            10
+.equ NODE_EXPR_STMT,        11
+.equ NODE_FOR,              12
+.equ NODE_FOR_RANGE,        13
+.equ NODE_BREAK,            14
+.equ NODE_CONTINUE,         15
+.equ NODE_INT,              20
+.equ NODE_STR,              21
+.equ NODE_BOOL,             22
+.equ NODE_IDENT,            23
+.equ NODE_UNARY,            24
+.equ NODE_BINARY,           25
+.equ NODE_CALL,             26
+
+# --- Node Struct (64 bytes = 1 << 6) ---
+.equ NODE_OFF_KIND,         0
+.equ NODE_OFF_FLAGS,        4
+.equ NODE_OFF_TOK,          8
+.equ NODE_OFF_TYPE,         12
+.equ NODE_OFF_A,            16
+.equ NODE_OFF_B,            24
+.equ NODE_OFF_C,            32
+.equ NODE_OFF_D,            40
+.equ NODE_OFF_NEXT,         48
+.equ NODE_OFF_EXTRA,        52
+.equ NODE_OFF_SYM,          56
+.equ NODE_OFF_AUX,          60
+.equ NODE_SIZE,             64
+.equ NODE_SHIFT,            6
+
+# --- Function Symbol Struct (64 bytes = 1 << 6) ---
+.equ FN_OFF_NAME_PTR,       0
+.equ FN_OFF_NAME_LEN,       8
+.equ FN_OFF_DEF_TOK,        12
+.equ FN_OFF_NODE,           16
+.equ FN_OFF_RET_TYPE,       20
+.equ FN_OFF_NPARAMS,        24
+.equ FN_OFF_FLAGS,          28
+.equ FN_OFF_PTYPES,         32   # 8 bytes: 1 byte per param type (max 8 params)
+.equ FN_OFF_CODE_OFF,       40
+.equ FN_OFF_FRAME,          44
+.equ FN_OFF_USE_TOK,        48
+.equ FN_OFF_CALLED,         52
+.equ FN_OFF_NVARS,          56   # u16: total unique var_ids in function
+.equ FN_OFF_IS_LEAF,        58   # u8:  1 if zero NODE_CALLs in body
+.equ FN_OFF_TRE_KIND,       59   # u8:  0=none, 1=direct tail rec, 2=additive tail rec
+.equ FN_OFF_IS_PURE,        60   # u8:  1 if side-effect-free (safe for parallel loops)
+.equ FN_SIZE,               64
+.equ FN_SHIFT,              6
+
+# --- Variable Symbol Struct (64 bytes = 1 << 6) ---
+.equ VAR_OFF_NAME_PTR,      0
+.equ VAR_OFF_NAME_LEN,      8
+.equ VAR_OFF_DEF_TOK,       12
+.equ VAR_OFF_TYPE,          16
+.equ VAR_OFF_FLAGS,         20
+.equ VAR_OFF_SCOPE,         24
+.equ VAR_OFF_STACKOFF,      28
+.equ VAR_OFF_OWNER_FN,      32
+.equ VAR_OFF_USE_TOK,       36
+.equ VAR_OFF_ID,            40   # u32: unique monotonic per-function var_id (0..nvars-1)
+.equ VAR_SIZE,              64
+.equ VAR_SHIFT,             6
+
+# --- Patch Struct (16 bytes = 1 << 4) ---
+.equ PATCH_OFF_CODE,        0
+.equ PATCH_OFF_KIND,        4
+.equ PATCH_OFF_TARGET,      8
+.equ PATCH_OFF_EXTRA,       12
+.equ PATCH_SIZE,            16
+.equ PATCH_SHIFT,           4
+
+.equ PATCH_CALL_FN,         1
+.equ PATCH_RODATA,          2
+.equ PATCH_HELPER,          3
+
+# --- Helper IDs & Bitmasks ---
+.equ HELPER_PRINT_STR,      0
+.equ HELPER_PRINT_NL,       1
+.equ HELPER_PRINT_I64,      2
+.equ HELPER_MEM_READ,       3
+.equ HELPER_MEM_WRITE,      4
+.equ HELPER_PAR_FOR,        5
+.equ HELPER_PAR_BINREC,     6
+
+.equ HBIT_PRINT_STR,        1
+.equ HBIT_PRINT_NL,         2
+.equ HBIT_PRINT_I64,        4
+.equ HBIT_MEM_READ,         8
+.equ HBIT_MEM_WRITE,        16
+.equ HBIT_PAR_FOR,          32
+.equ HBIT_PAR_BINREC,       64
+
+# --- Targets ---
+.equ TARGET_X86_64,         0
+.equ TARGET_MBR,            1
+.equ TARGET_UEFI,           2
+.equ TARGET_KERNEL,         3
+.equ TARGET_ARM_CM,         4
+.equ TARGET_RISCV32,        5
+.equ TARGET_RISCV64,        6
+.equ TARGET_XTENSA,         7
+
+# --- Builtin Function IDs (stored as negative or >= 0x10000 in NODE_OFF_SYM) ---
+.equ BUILTIN_PRINT,         0x10001
+.equ BUILTIN_PRINTLN,       0x10002
+.equ BUILTIN_MEM_READ,      0x10003
+.equ BUILTIN_MEM_WRITE,     0x10004

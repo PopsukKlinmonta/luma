@@ -1,0 +1,7 @@
+@target("uefi")
+@single_core
+
+// UEFI PE32+ (.efi) target skeleton
+fn main() {
+    println("Hello UEFI from Luma!");
+}

@@ -1,0 +1,25 @@
+// Memory-safe by default + explicit unsafe opt-in
+//   ./build/luma examples/scripts/safety_demo.lm
+
+@single_core
+
+fn compute_safe(base: i64): i64 {
+    let fixed = 10;          // Safe & immutable by default
+    let mut acc = base;      // Safe & explicitly mutable
+    acc = acc + fixed;
+    return acc;
+}
+
+fn main() {
+    let result = compute_safe(32);
+    print("Safe computation result = ");
+    println(result);
+
+    // Explicit unsafe binding: only accessible inside `unsafe { ... }`
+    unsafe let raw_addr = 0x1000;
+    unsafe {
+        let addr_copy = raw_addr;
+        print("Unsafe address inspected inside unsafe block = ");
+        println(addr_copy);
+    }
+}

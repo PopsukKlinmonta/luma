@@ -1,0 +1,10 @@
+// Expected compile failures: E0301 (undeclared variable), E0401 (type mismatch), E0303 (arity)
+fn add(a: i64, b: i64): i64 {
+    return a + b;
+}
+
+fn main() {
+    let bad: i64 = "not_an_int";
+    let x = missing_var + 1;
+    let y = add(1);
+}

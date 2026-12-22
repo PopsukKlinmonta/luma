@@ -1,0 +1,6 @@
+@target("mbr")
+@single_core
+
+fn main() {
+    println("Luma MBR Template Booted!");
+}

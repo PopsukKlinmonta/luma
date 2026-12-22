@@ -1,0 +1,9 @@
+[package]
+name = "luma_app"
+version = "0.1.0"
+edition = "2026"
+luma_version = "0.1.0"
+
+[build]
+target = "x86_64"
+multicore = true

@@ -1,0 +1,5 @@
+@luma("9.9.9")
+
+fn main() {
+    println("too new");
+}

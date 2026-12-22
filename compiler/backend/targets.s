@@ -1,0 +1,130 @@
+# compiler/backend/targets.s - Target Registry & Dispatch (Pure x86_64 ASM)
+.intel_syntax noprefix
+.include "compiler/common/defs.inc"
+
+.section .text
+
+# target_parse_slice(rdi=ptr, rsi=len) -> rax (TARGET_* or -1)
+.global target_parse_slice
+target_parse_slice:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+
+    lea rdx, [rip + .Lt_x86_64]; call slice_eq_cstr; test eax, eax; jnz .Lret_x64
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_mbr];      call slice_eq_cstr; test eax, eax; jnz .Lret_mbr
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_uefi];     call slice_eq_cstr; test eax, eax; jnz .Lret_uefi
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_kernel];   call slice_eq_cstr; test eax, eax; jnz .Lret_kern
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_arm];      call slice_eq_cstr; test eax, eax; jnz .Lret_arm
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_pico];     call slice_eq_cstr; test eax, eax; jnz .Lret_arm
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_rv32];     call slice_eq_cstr; test eax, eax; jnz .Lret_rv32
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_rv64];     call slice_eq_cstr; test eax, eax; jnz .Lret_rv64
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_xtensa];   call slice_eq_cstr; test eax, eax; jnz .Lret_xtensa
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_esp32];    call slice_eq_cstr; test eax, eax; jnz .Lret_xtensa
+
+    mov rax, -1
+    jmp .Ltp_done
+.Lret_x64:    mov eax, TARGET_X86_64;  jmp .Ltp_done
+.Lret_mbr:    mov eax, TARGET_MBR;     jmp .Ltp_done
+.Lret_uefi:   mov eax, TARGET_UEFI;    jmp .Ltp_done
+.Lret_kern:   mov eax, TARGET_KERNEL;  jmp .Ltp_done
+.Lret_arm:    mov eax, TARGET_ARM_CM;  jmp .Ltp_done
+.Lret_rv32:   mov eax, TARGET_RISCV32; jmp .Ltp_done
+.Lret_rv64:   mov eax, TARGET_RISCV64; jmp .Ltp_done
+.Lret_xtensa: mov eax, TARGET_XTENSA
+.Ltp_done:
+    pop r12
+    pop rbx
+    ret
+
+# target_parse_cstr(rdi=cstr) -> rax (TARGET_* or -1)
+.global target_parse_cstr
+target_parse_cstr:
+    push rbx
+    mov rbx, rdi
+    call cstr_len
+    mov rdi, rbx
+    mov rsi, rax
+    call target_parse_slice
+    pop rbx
+    ret
+
+# backend_emit_for_target() -> rax (0 ok, -1 err)
+.global backend_emit_for_target
+backend_emit_for_target:
+    mov rax, qword ptr [rip + g_target]
+    cmp eax, TARGET_X86_64
+    je .Lbe_x64
+    cmp eax, TARGET_MBR
+    je .Lbe_mbr
+    cmp eax, TARGET_UEFI
+    je .Lbe_uefi
+    cmp eax, TARGET_ARM_CM
+    je .Lbe_arm
+    cmp eax, TARGET_RISCV32
+    je .Lbe_rv
+    cmp eax, TARGET_RISCV64
+    je .Lbe_rv
+    cmp eax, TARGET_XTENSA
+    je .Lbe_xtensa
+
+    # Kernel or unknown roadmap target
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lerr_target_msg]
+    call write_cstr
+    mov rax, -1
+    ret
+
+.Lbe_x64:
+    call x86_64_codegen
+    test rax, rax
+    jnz .Lbe_err
+    call elf64_emit
+    ret
+
+.Lbe_mbr:
+    call mbr_codegen
+    test rax, rax
+    jnz .Lbe_err
+    call flat_emit_mbr
+    ret
+
+.Lbe_uefi:
+    call pe32plus_report_status
+    mov rax, -1
+    ret
+
+.Lbe_arm:
+    call arm_target_report_status
+    mov rax, -1
+    ret
+
+.Lbe_rv:
+    call riscv_target_report_status
+    mov rax, -1
+    ret
+
+.Lbe_xtensa:
+    call xtensa_target_report_status
+    mov rax, -1
+    ret
+
+.Lbe_err:
+    mov rax, -1
+    ret
+
+.section .rodata
+.Lt_x86_64: .asciz "x86_64"
+.Lt_mbr:    .asciz "mbr"
+.Lt_uefi:   .asciz "uefi"
+.Lt_kernel: .asciz "linux-kernel"
+.Lt_arm:    .asciz "arm-cortex-m"
+.Lt_pico:   .asciz "pico"
+.Lt_rv32:   .asciz "riscv32"
+.Lt_rv64:   .asciz "riscv64"
+.Lt_xtensa: .asciz "xtensa"
+.Lt_esp32:  .asciz "esp32"
+
+.Lerr_target_msg:
+    .asciz "error[E0501]: target backend not yet enabled in v0.1\n  caused by: linux-kernel freestanding relocatable ELF emitter is scheduled for v0.2\n  help / what you can do: use '--target x86_64' (Linux ELF64) or '--target mbr' (512-byte 16-bit boot sector)\n"

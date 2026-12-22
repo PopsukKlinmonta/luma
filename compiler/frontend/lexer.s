@@ -1,0 +1,768 @@
+# compiler/frontend/lexer.s - Zero-Copy Single-Pass Luma Lexer (Pure ASM)
+.intel_syntax noprefix
+.include "compiler/common/defs.inc"
+
+.section .text
+
+# emit_tok(edi=kind, esi=line, edx=col, rcx=ptr, r8d=len, r9=ival)
+emit_tok:
+    mov rax, qword ptr [rip + g_tok_count]
+    mov r10, rax
+    inc r10
+    mov qword ptr [rip + g_tok_count], r10
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov dword ptr [rax + TOK_OFF_KIND], edi
+    mov dword ptr [rax + TOK_OFF_LINE], esi
+    mov dword ptr [rax + TOK_OFF_COL], edx
+    mov dword ptr [rax + TOK_OFF_LEN], r8d
+    mov qword ptr [rax + TOK_OFF_PTR], rcx
+    mov qword ptr [rax + TOK_OFF_IVAL], r9
+    ret
+
+# lex_keyword(rdi=ptr, rsi=len) -> eax (TOK_LET..TOK_EXPORT or TOK_IDENT)
+lex_keyword:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+
+    lea rdx, [rip + .Lkw_let]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_let
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_mut]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_mut
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_const]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_const
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_fn]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_fn
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_return]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_return
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_if]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_if
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_else]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_else
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_while]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_while
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_unsafe]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_unsafe
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_true]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_true
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_false]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_false
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_extern]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_extern
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_export]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_export
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_for]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_for
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_break]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_break
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_continue]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_continue
+
+    mov eax, TOK_IDENT
+    jmp .Lkw_done
+.Lret_let:      mov eax, TOK_LET;      jmp .Lkw_done
+.Lret_mut:      mov eax, TOK_MUT;      jmp .Lkw_done
+.Lret_const:    mov eax, TOK_CONST;    jmp .Lkw_done
+.Lret_fn:       mov eax, TOK_FN;       jmp .Lkw_done
+.Lret_return:   mov eax, TOK_RETURN;   jmp .Lkw_done
+.Lret_if:       mov eax, TOK_IF;       jmp .Lkw_done
+.Lret_else:     mov eax, TOK_ELSE;     jmp .Lkw_done
+.Lret_while:    mov eax, TOK_WHILE;    jmp .Lkw_done
+.Lret_unsafe:   mov eax, TOK_UNSAFE;   jmp .Lkw_done
+.Lret_true:     mov eax, TOK_TRUE;     jmp .Lkw_done
+.Lret_false:    mov eax, TOK_FALSE;    jmp .Lkw_done
+.Lret_extern:   mov eax, TOK_EXTERN;   jmp .Lkw_done
+.Lret_export:   mov eax, TOK_EXPORT;   jmp .Lkw_done
+.Lret_for:      mov eax, TOK_FOR;      jmp .Lkw_done
+.Lret_break:    mov eax, TOK_BREAK;    jmp .Lkw_done
+.Lret_continue: mov eax, TOK_CONTINUE
+.Lkw_done:
+    pop r12
+    pop rbx
+    ret
+
+# lexer_run() -> rax (0 ok, -1 on error)
+# Registers:
+#   r12 = src base
+#   r13 = src len
+#   r14 = pos
+#   r15d = line (1-based)
+#   ebx = col (1-based)
+.global lexer_run
+lexer_run:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+
+    mov r12, qword ptr [rip + g_src_buf]
+    mov r13, qword ptr [rip + g_src_len]
+    xor r14d, r14d
+    mov r15d, 1
+    mov ebx, 1
+
+.Llex_loop:
+    cmp r14, r13
+    jae .Llex_eof
+
+    movzx eax, byte ptr [r12 + r14]
+
+    # Whitespace
+    cmp al, ' '
+    je .Lws_space
+    cmp al, '\t'
+    je .Lws_space
+    cmp al, '\r'
+    je .Lws_space
+    cmp al, '\n'
+    je .Lws_nl
+
+    # Comments: // or /*
+    cmp al, '/'
+    jne .Lnot_comment
+    lea rcx, [r14 + 1]
+    cmp rcx, r13
+    jae .Lnot_comment
+    movzx edx, byte ptr [r12 + rcx]
+    cmp dl, '/'
+    je .Lline_comment
+    cmp dl, '*'
+    je .Lblock_comment
+    jmp .Lnot_comment
+
+.Lws_space:
+    inc r14
+    inc ebx
+    jmp .Llex_loop
+
+.Lws_nl:
+    inc r14
+    inc r15d
+    mov ebx, 1
+    jmp .Llex_loop
+
+.Lline_comment:
+    add r14, 2
+    add ebx, 2
+.Llc_loop:
+    cmp r14, r13
+    jae .Llex_eof
+    cmp byte ptr [r12 + r14], '\n'
+    je .Llex_loop
+    inc r14
+    inc ebx
+    jmp .Llc_loop
+
+.Lblock_comment:
+    add r14, 2
+    add ebx, 2
+.Lbc_loop:
+    cmp r14, r13
+    jae .Llex_eof
+    movzx eax, byte ptr [r12 + r14]
+    cmp al, '\n'
+    jne .Lbc_not_nl
+    inc r14
+    inc r15d
+    mov ebx, 1
+    jmp .Lbc_loop
+.Lbc_not_nl:
+    cmp al, '*'
+    jne .Lbc_next
+    lea rcx, [r14 + 1]
+    cmp rcx, r13
+    jae .Llex_eof
+    cmp byte ptr [r12 + rcx], '/'
+    jne .Lbc_next
+    add r14, 2
+    add ebx, 2
+    jmp .Llex_loop
+.Lbc_next:
+    inc r14
+    inc ebx
+    jmp .Lbc_loop
+
+.Lnot_comment:
+    # Identifier: [a-zA-Z_]
+    cmp al, '_'
+    je .Llex_ident
+    cmp al, 'a'
+    jb .Lchk_upper
+    cmp al, 'z'
+    jbe .Llex_ident
+.Lchk_upper:
+    cmp al, 'A'
+    jb .Lchk_digit
+    cmp al, 'Z'
+    jbe .Llex_ident
+
+.Lchk_digit:
+    cmp al, '0'
+    jb .Lchk_str
+    cmp al, '9'
+    jbe .Llex_num
+
+.Lchk_str:
+    cmp al, '"'
+    je .Llex_str
+
+    # Punctuation & operators
+    lea rcx, [r12 + r14]    # start ptr
+    mov esi, r15d           # line
+    mov edx, ebx            # col
+
+    cmp al, '('; je .Lp_lparen
+    cmp al, ')'; je .Lp_rparen
+    cmp al, '{'; je .Lp_lbrace
+    cmp al, '}'; je .Lp_rbrace
+    cmp al, '['; je .Lp_lbrack
+    cmp al, ']'; je .Lp_rbrack
+    cmp al, ';'; je .Lp_semi
+    cmp al, ':'; je .Lp_colon
+    cmp al, ','; je .Lp_comma
+    cmp al, '.'; je .Lp_dot
+    cmp al, '@'; je .Lp_at
+    cmp al, '+'; je .Lp_plus
+    cmp al, '-'; je .Lp_minus
+    cmp al, '*'; je .Lp_star
+    cmp al, '/'; je .Lp_slash
+    cmp al, '%'; je .Lp_percent
+    cmp al, '='; je .Lp_eq_or_assign
+    cmp al, '!'; je .Lp_neq_or_bang
+    cmp al, '<'; je .Lp_le_or_lt
+    cmp al, '>'; je .Lp_ge_or_gt
+    cmp al, '&'; je .Lp_and
+    cmp al, '|'; je .Lp_or
+
+    # Unknown character -> E0001
+    mov edi, r15d
+    mov esi, ebx
+    mov edx, 1
+    lea rcx, [rip + .Lerr_lex_code]
+    lea r8, [rip + .Lerr_lex_title]
+    lea r9, [rip + .Lerr_lex_cause]
+    push 0                  # def_tok = 0
+    push 0                  # used_fn_tok = 0
+    lea rax, [rip + .Lerr_lex_help]
+    push rax
+    call diag_report_loc
+    add rsp, 24
+    inc r14
+    inc ebx
+    jmp .Llex_loop
+
+# --- Identifiers & Keywords ---
+.Llex_ident:
+    mov r8, r14             # start pos
+    mov r9d, ebx            # start col
+.Lid_loop:
+    cmp r14, r13
+    jae .Lid_done
+    movzx eax, byte ptr [r12 + r14]
+    cmp al, '_'
+    je .Lid_ok
+    cmp al, 'a'
+    jb .Lid_c2
+    cmp al, 'z'
+    jbe .Lid_ok
+.Lid_c2:
+    cmp al, 'A'
+    jb .Lid_c3
+    cmp al, 'Z'
+    jbe .Lid_ok
+.Lid_c3:
+    cmp al, '0'
+    jb .Lid_done
+    cmp al, '9'
+    ja .Lid_done
+.Lid_ok:
+    inc r14
+    inc ebx
+    jmp .Lid_loop
+.Lid_done:
+    lea rdi, [r12 + r8]
+    mov rsi, r14
+    sub rsi, r8
+    push r8
+    push r9
+    push rsi
+    call lex_keyword
+    pop r8                  # len
+    pop rdx                 # start col
+    pop rcx                 # start pos
+    add rcx, r12            # ptr
+    mov edi, eax            # kind
+    mov esi, r15d           # line
+    xor r9d, r9d
+    call emit_tok
+    jmp .Llex_loop
+
+# --- Integer Literals (Decimal & 0x Hex) ---
+.Llex_num:
+    mov r8, r14             # start pos
+    mov r9d, ebx            # start col
+    xor r10d, r10d          # accumulator
+
+    # Check 0x / 0X prefix
+    cmp byte ptr [r12 + r14], '0'
+    jne .Lnum_dec
+    lea rax, [r14 + 1]
+    cmp rax, r13
+    jae .Lnum_dec
+    movzx eax, byte ptr [r12 + rax]
+    cmp al, 'x'
+    je .Lnum_hex_start
+    cmp al, 'X'
+    je .Lnum_hex_start
+    jmp .Lnum_dec
+
+.Lnum_hex_start:
+    add r14, 2
+    add ebx, 2
+.Lnum_hex_loop:
+    cmp r14, r13
+    jae .Lnum_done
+    movzx eax, byte ptr [r12 + r14]
+    cmp al, '_'
+    je .Lnum_hex_skip
+    cmp al, '0'
+    jb .Lnum_done
+    cmp al, '9'
+    jbe .Lnum_h_dig
+    cmp al, 'a'
+    jb .Lnum_h_up
+    cmp al, 'f'
+    jbe .Lnum_h_low
+    jmp .Lnum_done
+.Lnum_h_up:
+    cmp al, 'A'
+    jb .Lnum_done
+    cmp al, 'F'
+    ja .Lnum_done
+    sub eax, 'A' - 10
+    jmp .Lnum_h_acc
+.Lnum_h_low:
+    sub eax, 'a' - 10
+    jmp .Lnum_h_acc
+.Lnum_h_dig:
+    sub eax, '0'
+.Lnum_h_acc:
+    shl r10, 4
+    add r10, rax
+.Lnum_hex_skip:
+    inc r14
+    inc ebx
+    jmp .Lnum_hex_loop
+
+.Lnum_dec:
+.Lnum_dec_loop:
+    cmp r14, r13
+    jae .Lnum_done
+    movzx eax, byte ptr [r12 + r14]
+    cmp al, '_'
+    je .Lnum_dec_skip
+    cmp al, '0'
+    jb .Lnum_done
+    cmp al, '9'
+    ja .Lnum_done
+    imul r10, r10, 10
+    sub eax, '0'
+    add r10, rax
+.Lnum_dec_skip:
+    inc r14
+    inc ebx
+    jmp .Lnum_dec_loop
+
+.Lnum_done:
+    mov edi, TOK_INT
+    mov esi, r15d
+    mov edx, r9d
+    lea rcx, [r12 + r8]
+    mov r8d, r14d
+    sub r8d, ecx            # careful: r8 was start pos, let's recompute cleanly
+    mov r8, rcx
+    sub r8, r12             # start pos
+    mov rax, r14
+    sub rax, r8             # len
+    mov r8d, eax
+    mov r9, r10             # int_val
+    call emit_tok
+    jmp .Llex_loop
+
+# --- String Literals ---
+.Llex_str:
+    mov r8, r14             # start pos (at opening ")
+    mov r9d, ebx            # start col
+    inc r14
+    inc ebx
+.Lstr_loop:
+    cmp r14, r13
+    jae .Lstr_unterm
+    movzx eax, byte ptr [r12 + r14]
+    cmp al, '\n'
+    je .Lstr_unterm
+    cmp al, '\\'
+    jne .Lstr_chk_end
+    add r14, 2
+    add ebx, 2
+    jmp .Lstr_loop
+.Lstr_chk_end:
+    cmp al, '"'
+    je .Lstr_closed
+    inc r14
+    inc ebx
+    jmp .Lstr_loop
+.Lstr_closed:
+    inc r14
+    inc ebx
+    mov edi, TOK_STRING
+    mov esi, r15d
+    mov edx, r9d
+    lea rcx, [r12 + r8]
+    mov rax, r14
+    sub rax, r8
+    mov r8d, eax
+    xor r9d, r9d
+    call emit_tok
+    jmp .Llex_loop
+
+.Lstr_unterm:
+    mov edi, r15d
+    mov esi, r9d
+    mov edx, 1
+    lea rcx, [rip + .Lerr_lex_code]
+    lea r8, [rip + .Lerr_str_title]
+    lea r9, [rip + .Lerr_str_cause]
+    push 0
+    push 0
+    lea rax, [rip + .Lerr_str_help]
+    push rax
+    call diag_report_loc
+    add rsp, 24
+    jmp .Llex_eof
+
+# --- Punctuation helpers ---
+.Lp_lparen:  mov edi, TOK_LPAREN;   jmp .Lp_emit1
+.Lp_rparen:  mov edi, TOK_RPAREN;   jmp .Lp_emit1
+.Lp_lbrace:  mov edi, TOK_LBRACE;   jmp .Lp_emit1
+.Lp_rbrace:  mov edi, TOK_RBRACE;   jmp .Lp_emit1
+.Lp_lbrack:  mov edi, TOK_LBRACKET; jmp .Lp_emit1
+.Lp_rbrack:  mov edi, TOK_RBRACKET; jmp .Lp_emit1
+.Lp_semi:    mov edi, TOK_SEMI;     jmp .Lp_emit1
+.Lp_colon:   mov edi, TOK_COLON;    jmp .Lp_emit1
+.Lp_comma:   mov edi, TOK_COMMA;    jmp .Lp_emit1
+.Lp_dot:
+    lea rax, [r14 + 1]
+    cmp rax, r13
+    jae .Lp_is_dot
+    cmp byte ptr [r12 + rax], '.'
+    jne .Lp_is_dot
+    lea rax, [r14 + 2]
+    cmp rax, r13
+    jae .Lp_is_dotdot
+    cmp byte ptr [r12 + rax], '='
+    jne .Lp_is_dotdot
+    mov edi, TOK_DOTDOTEQ
+    mov r8d, 3
+    xor r9d, r9d
+    call emit_tok
+    add r14, 3
+    add ebx, 3
+    jmp .Llex_loop
+.Lp_is_dotdot:
+    mov edi, TOK_DOTDOT
+    jmp .Lp_emit2
+.Lp_is_dot:
+    mov edi, TOK_DOT
+    jmp .Lp_emit1
+.Lp_at:      mov edi, TOK_AT;       jmp .Lp_emit1
+.Lp_plus:
+    lea rax, [r14 + 1]
+    cmp rax, r13
+    jae .Lp_is_plus
+    movzx eax, byte ptr [r12 + rax]
+    cmp al, '+'
+    je .Lp_is_pp
+    cmp al, '='
+    je .Lp_is_peq
+.Lp_is_plus:
+    mov edi, TOK_PLUS
+    jmp .Lp_emit1
+.Lp_is_pp:
+    mov edi, TOK_PLUSPLUS
+    jmp .Lp_emit2
+.Lp_is_peq:
+    mov edi, TOK_PLUSEQ
+    jmp .Lp_emit2
+.Lp_minus:
+    lea rax, [r14 + 1]
+    cmp rax, r13
+    jae .Lp_is_minus
+    movzx eax, byte ptr [r12 + rax]
+    cmp al, '-'
+    je .Lp_is_mm
+    cmp al, '='
+    je .Lp_is_meq
+.Lp_is_minus:
+    mov edi, TOK_MINUS
+    jmp .Lp_emit1
+.Lp_is_mm:
+    mov edi, TOK_MINUSMINUS
+    jmp .Lp_emit2
+.Lp_is_meq:
+    mov edi, TOK_MINUSEQ
+    jmp .Lp_emit2
+.Lp_star:
+    lea rax, [r14 + 1]
+    cmp rax, r13
+    jae .Lp_is_star
+    cmp byte ptr [r12 + rax], '='
+    jne .Lp_is_star
+    mov edi, TOK_STAREQ
+    jmp .Lp_emit2
+.Lp_is_star:
+    mov edi, TOK_STAR
+    jmp .Lp_emit1
+.Lp_slash:
+    lea rax, [r14 + 1]
+    cmp rax, r13
+    jae .Lp_is_slash
+    cmp byte ptr [r12 + rax], '='
+    jne .Lp_is_slash
+    mov edi, TOK_SLASHEQ
+    jmp .Lp_emit2
+.Lp_is_slash:
+    mov edi, TOK_SLASH
+    jmp .Lp_emit1
+.Lp_percent: mov edi, TOK_PERCENT;  jmp .Lp_emit1
+
+.Lp_emit1:
+    mov r8d, 1
+    xor r9d, r9d
+    call emit_tok
+    inc r14
+    inc ebx
+    jmp .Llex_loop
+
+.Lp_emit2:
+    mov r8d, 2
+    xor r9d, r9d
+    call emit_tok
+    add r14, 2
+    add ebx, 2
+    jmp .Llex_loop
+
+.Lp_eq_or_assign:
+    lea rax, [r14 + 1]
+    cmp rax, r13
+    jae .Lp_is_assign
+    cmp byte ptr [r12 + rax], '='
+    jne .Lp_is_assign
+    mov edi, TOK_EQ
+    jmp .Lp_emit2
+.Lp_is_assign:
+    mov edi, TOK_ASSIGN
+    jmp .Lp_emit1
+
+.Lp_neq_or_bang:
+    lea rax, [r14 + 1]
+    cmp rax, r13
+    jae .Lp_is_bang
+    cmp byte ptr [r12 + rax], '='
+    jne .Lp_is_bang
+    mov edi, TOK_NEQ
+    jmp .Lp_emit2
+.Lp_is_bang:
+    mov edi, TOK_BANG
+    jmp .Lp_emit1
+
+.Lp_le_or_lt:
+    lea rax, [r14 + 1]
+    cmp rax, r13
+    jae .Lp_is_lt
+    cmp byte ptr [r12 + rax], '='
+    jne .Lp_is_lt
+    mov edi, TOK_LE
+    jmp .Lp_emit2
+.Lp_is_lt:
+    mov edi, TOK_LT
+    jmp .Lp_emit1
+
+.Lp_ge_or_gt:
+    lea rax, [r14 + 1]
+    cmp rax, r13
+    jae .Lp_is_gt
+    cmp byte ptr [r12 + rax], '='
+    jne .Lp_is_gt
+    mov edi, TOK_GE
+    jmp .Lp_emit2
+.Lp_is_gt:
+    mov edi, TOK_GT
+    jmp .Lp_emit1
+
+.Lp_and:
+    lea rax, [r14 + 1]
+    cmp rax, r13
+    jae .Lp_bad_op
+    cmp byte ptr [r12 + rax], '&'
+    jne .Lp_bad_op
+    mov edi, TOK_AND
+    jmp .Lp_emit2
+
+.Lp_or:
+    lea rax, [r14 + 1]
+    cmp rax, r13
+    jae .Lp_bad_op
+    cmp byte ptr [r12 + rax], '|'
+    jne .Lp_bad_op
+    mov edi, TOK_OR
+    jmp .Lp_emit2
+
+.Lp_bad_op:
+    mov edi, r15d
+    mov esi, ebx
+    mov edx, 1
+    lea rcx, [rip + .Lerr_lex_code]
+    lea r8, [rip + .Lerr_lex_title]
+    lea r9, [rip + .Lerr_lex_cause]
+    push 0
+    push 0
+    lea rax, [rip + .Lerr_lex_help]
+    push rax
+    call diag_report_loc
+    add rsp, 24
+    inc r14
+    inc ebx
+    jmp .Llex_loop
+
+.Llex_eof:
+    mov edi, TOK_EOF
+    mov esi, r15d
+    mov edx, ebx
+    lea rcx, [r12 + r14]
+    xor r8d, r8d
+    xor r9d, r9d
+    call emit_tok
+
+    cmp qword ptr [rip + g_err_count], 0
+    jne .Llex_fail
+    xor eax, eax
+    jmp .Llex_ret
+.Llex_fail:
+    mov rax, -1
+.Llex_ret:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
+.section .rodata
+.Lkw_let:    .asciz "let"
+.Lkw_mut:    .asciz "mut"
+.Lkw_const:  .asciz "const"
+.Lkw_fn:     .asciz "fn"
+.Lkw_return: .asciz "return"
+.Lkw_if:     .asciz "if"
+.Lkw_else:   .asciz "else"
+.Lkw_while:  .asciz "while"
+.Lkw_unsafe: .asciz "unsafe"
+.Lkw_true:   .asciz "true"
+.Lkw_false:  .asciz "false"
+.Lkw_extern:   .asciz "extern"
+.Lkw_export:   .asciz "export"
+.Lkw_for:      .asciz "for"
+.Lkw_break:    .asciz "break"
+.Lkw_continue: .asciz "continue"
+
+.Lerr_lex_code:  .asciz "E0001"
+.Lerr_lex_title: .asciz "unexpected character in source file"
+.Lerr_lex_cause: .asciz "the lexer encountered a character that is not valid Luma syntax"
+.Lerr_lex_help:  .asciz "remove or replace this character; check docs/ai/grammar.ebnf for valid tokens"
+.Lerr_str_title: .asciz "unterminated string literal"
+.Lerr_str_cause: .asciz "reached end of line or file before closing '\"'"
+.Lerr_str_help:  .asciz "add a closing double quote '\"' to terminate the string"

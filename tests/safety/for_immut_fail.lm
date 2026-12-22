@@ -1,0 +1,6 @@
+// Expected compile failure: E0201 (range loop variable is immutable by default)
+fn main() {
+    for (let i of 0..5) {
+        i++;
+    }
+}

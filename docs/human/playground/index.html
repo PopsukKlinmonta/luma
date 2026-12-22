@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Luma Interactive Playground</title>
+  <style>
+    :root { --bg: #0b0f17; --panel: #121926; --fg: #e6edf7; --muted: #8ea0ba; --accent: #5eead4; --err: #fb7185; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: var(--bg); color: var(--fg); display: flex; flex-direction: column; height: 100vh; }
+    header { display: flex; align-items: center; justify-content: space-between; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid #1f2b3f; }
+    header h1 { margin: 0; font-size: 1.1rem; color: var(--accent); }
+    .controls { display: flex; gap: 10px; align-items: center; }
+    select, button { background: #1c273b; color: var(--fg); border: 1px solid #2b3c58; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-weight: 600; }
+    button.run { background: var(--accent); color: #051314; border: none; }
+    .split { flex: 1; display: grid; grid-template-columns: 1fr 1fr; min-height: 0; }
+    textarea { width: 100%; height: 100%; background: #080c13; color: #dbe7f7; border: none; border-right: 1px solid #1f2b3f; padding: 16px; font-family: ui-monospace, Menlo, monospace; font-size: 14px; resize: none; outline: none; }
+    pre { margin: 0; padding: 16px; overflow: auto; font-family: ui-monospace, Menlo, monospace; font-size: 13.5px; white-space: pre-wrap; }
+    .err { color: var(--err); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Luma Playground (Static Safety &amp; Syntax Preview)</h1>
+    <div class="controls">
+      <select id="preset">
+        <option value="hello">Hello &amp; Fibonacci</option>
+        <option value="safety">Memory Safety Error Demo</option>
+        <option value="mbr">16-bit 512B MBR Boot Sector</option>
+      </select>
+      <button class="run" id="checkBtn">Analyze / Preview</button>
+    </div>
+  </header>
+  <div class="split">
+    <textarea id="code"></textarea>
+    <pre id="out">Click "Analyze / Preview" to inspect Luma safety rules &amp; CLI command.</pre>
+  </div>
+  <script>
+    const presets = {
+      hello: `fn fib(n: i64): i64 {\n    if (n <= 1) { return n; }\n    return fib(n - 1) + fib(n - 2);\n}\n\nfn main() {\n    let answer = fib(10);\n    println("fib(10) =");\n    println(answer);\n}`,
+      safety: `fn main() {\n    let num = 1;\n    num = 2; // E0201: immutable by default\n    mem_write(0xB8000, 65); // E0101: requires unsafe { ... }\n}`,
+      mbr: `@target("mbr")\n@single_core\n\nfn main() {\n    println("Hello from Luma 512-byte MBR!");\n}`
+    };
+    const codeEl = document.getElementById('code');
+    const outEl = document.getElementById('out');
+    const presetEl = document.getElementById('preset');
+    codeEl.value = presets.hello;
+    presetEl.onchange = () => { codeEl.value = presets[presetEl.value]; analyze(); };
+
+    function analyze() {
+      const lines = codeEl.value.split('\n');
+      const issues = [];
+      const immut = new Map();
+      let inUnsafe = 0;
+      let target = 'x86_64 (Linux ELF64)';
+      let cores = 'multi-core (default)';
+      lines.forEach((line, idx) => {
+        const ln = idx + 1;
+        const t = line.replace(/\/\/.*$/, '').trim();
+        if (t.includes('@target("mbr")')) target = 'mbr (512-byte 16-bit Real Mode)';
+        if (t.includes('@single_core')) cores = 'single-core (@single_core)';
+        if (t.startsWith('unsafe {')) inUnsafe++;
+        if (t === '}' && inUnsafe > 0) inUnsafe--;
+        const lm = t.match(/^let\s+([a-zA-Z_]\w*)\s*=/);
+        if (lm && !t.startsWith('let mut ')) immut.set(lm[1], ln);
+        const am = t.match(/^([a-zA-Z_]\w*)\s*=\s*[^=]/);
+        if (am && immut.has(am[1])) {
+          issues.push(`error[E0201]: cannot assign to immutable binding '${am[1]}'\n  --> playground.lm:${ln}\n  caused by: bindings declared with 'let' are memory-safe & immutable by default\n  defined at: playground.lm:${immut.get(am[1])}\n  help: change declaration to 'let mut ${am[1]} = ...'`);
+        }
+        if ((t.includes('mem_read(') || t.includes('mem_write(')) && inUnsafe === 0) {
+          issues.push(`error[E0101]: memory safety violation — unsafe operation outside unsafe block\n  --> playground.lm:${ln}\n  caused by: Luma is memory-safe by default; raw memory access requires explicit opt-in\n  help: wrap this call in 'unsafe { ... }'`);
+        }
+      });
+      if (issues.length) {
+        outEl.className = 'err';
+        outEl.textContent = issues.join('\n\n');
+      } else {
+        outEl.className = '';
+        outEl.textContent =
+          `OK — Static safety checks passed!\nTarget: ${target}\nConcurrency: ${cores}\n\nRun locally with the pure-ASM Luma compiler:\n  ./build/luma program.lm` +
+          (target.startsWith('mbr') ? '\n  ./build/luma build --target mbr program.lm -o boot.bin' : '');
+      }
+    }
+    document.getElementById('checkBtn').onclick = analyze;
+    analyze();
+  </script>
+</body>
+</html>

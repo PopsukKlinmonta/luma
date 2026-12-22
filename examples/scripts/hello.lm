@@ -1,0 +1,9 @@
+// Single-file direct script mode (Python/Node style):
+//   ./build/luma examples/scripts/hello.lm
+
+let greeting = "Hello from Luma (pure-ASM compiler)!";
+let answer = 20 + 22;
+
+println(greeting);
+print("Answer = ");
+println(answer);

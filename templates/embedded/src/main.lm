@@ -1,0 +1,6 @@
+@target("arm-cortex-m")
+@single_core
+
+fn main() {
+    let led_pin = 25;
+}

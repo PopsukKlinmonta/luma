@@ -1,0 +1,5 @@
+fn main() {
+    let num = 1;
+    println("Hello from Luma!");
+    println(num);
+}

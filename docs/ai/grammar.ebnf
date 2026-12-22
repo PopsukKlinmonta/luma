@@ -1,0 +1,59 @@
+(* Luma Formal Grammar v0.1 — EBNF *)
+
+program        = { directive | function_decl | stmt } EOF ;
+
+directive      = "@" IDENT [ "(" ( STRING | IDENT | INT ) ")" ] ;
+
+function_decl  = [ "export" ] [ "unsafe" ] "fn" IDENT
+                 "(" [ param_list ] ")" [ ":" type_name ] block ;
+
+param_list     = param { "," param } ;
+param          = IDENT ":" type_name ;
+
+type_name      = "i64" | "i32" | "i16" | "i8"
+               | "u64" | "u32" | "u16" | "u8"
+               | "bool" | "str" | "void" | "ptr" ;
+
+block          = [ "unsafe" ] "{" { stmt } "}" ;
+
+stmt           = let_stmt
+               | assign_stmt
+               | return_stmt
+               | if_stmt
+               | while_stmt
+               | for_stmt
+               | break_stmt
+               | continue_stmt
+               | unsafe_block
+               | expr_stmt ;
+
+let_stmt       = [ "unsafe" ] ( "let" [ "mut" ] | "const" ) IDENT
+                 [ ":" type_name ] "=" expr ";" ;
+
+assign_stmt    = IDENT ( ( "=" | "+=" | "-=" | "*=" | "/=" ) expr | "++" | "--" ) ";" ;
+return_stmt    = "return" [ expr ] ";" ;
+if_stmt        = "if" "(" expr ")" block [ "else" ( if_stmt | block ) ] ;
+while_stmt     = "while" "(" expr ")" block ;
+for_stmt       = "for" "(" "let" [ "mut" ] IDENT "of" expr ( ".." | "..=" ) expr ")" block
+               | "for" "(" [ let_stmt | assign_stmt | ";" ] [ expr ] ";" [ assign_no_semi | expr ] ")" block ;
+break_stmt     = "break" ";" ;
+continue_stmt  = "continue" ";" ;
+unsafe_block   = "unsafe" "{" { stmt } "}" ;
+expr_stmt      = expr ";" ;
+
+expr           = logic_or ;
+logic_or       = logic_and { "||" logic_and } ;
+logic_and      = equality { "&&" equality } ;
+equality       = comparison { ( "==" | "!=" ) comparison } ;
+comparison     = term { ( "<" | "<=" | ">" | ">=" ) term } ;
+term           = factor { ( "+" | "-" ) factor } ;
+factor         = unary { ( "*" | "/" | "%" ) unary } ;
+unary          = ( "-" | "!" ) unary | primary ;
+
+primary        = INT
+               | STRING
+               | "true" | "false"
+               | IDENT [ "(" [ arg_list ] ")" ]
+               | "(" expr ")" ;
+
+arg_list       = expr { "," expr } ;

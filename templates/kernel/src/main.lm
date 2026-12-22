@@ -1,0 +1,6 @@
+@target("linux-kernel")
+@single_core
+
+fn main() {
+    let ready = 1;
+}

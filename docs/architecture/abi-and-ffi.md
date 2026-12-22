@@ -1,0 +1,49 @@
+# Luma ABI, Native Libraries (.so / .dll / .a), and FFI
+
+Luma allows developers to both **consume** and **build** native libraries interoperable with C, Rust, Zig, and OS kernels.
+
+## 1. Consuming Native Libraries (C / Rust `.so`, `.dll`, `.a`)
+
+Place external shared or static libraries in your project's `libs/` directory (or link system libraries via `luma.toml`):
+
+```toml
+[package]
+name = "sensor_app"
+version = "0.1.0"
+
+[dependencies.native]
+fastmath = { path = "libs/libfastmath.so", abi = "C" }
+crypto_rs = { path = "libs/libcrypto_rs.so", abi = "C" }
+```
+
+Declare foreign signatures with `extern "C"` and invoke them inside `unsafe { ... }` (because foreign C/Rust binaries cannot be statically verified by Luma's safe checker):
+
+```ts
+extern "C" fn fast_crc32(ptr: u64, len: u64): u64;
+
+fn compute_checksum(addr: u64, size: u64): u64 {
+    unsafe {
+        return fast_crc32(addr, size);
+    }
+}
+```
+
+## 2. Exporting Luma Libraries as `.so` / `.dll`
+
+Mark public ABI functions with `export "C"`:
+
+```ts
+export "C" fn luma_add(a: i64, b: i64): i64 {
+    return a + b;
+}
+```
+
+Build as a shared library:
+```bash
+luma build --lib --release   # emits build/release/lib<name>.so (Linux) or <name>.dll (Windows)
+```
+
+## 3. Calling Convention Guarantees
+- **Linux / BSD / macOS / System V x86_64**: System V AMD64 ABI (`rdi, rsi, rdx, rcx, r8, r9`, return in `rax`).
+- **Windows / UEFI x86_64**: Microsoft x64 ABI (`rcx, rdx, r8, r9`, 32-byte shadow space, return in `rax`).
+- **ARM / RISC-V**: AAPCS32 / AAPCS64 and RISC-V psABI.

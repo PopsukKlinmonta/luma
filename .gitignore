@@ -1,0 +1,22 @@
+# Build artifacts
+build/
+*.o
+*.elf
+*.bin
+*.img
+*.efi
+*.so
+*.dll
+*.a
+
+# Editor & OS files
+.DS_Store
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Temporary test outputs
+/tmp/
+tests/.tmp/

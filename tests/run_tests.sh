@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LUMA="$ROOT/build/luma"
+TMP="$ROOT/tests/.tmp"
+rm -rf "$TMP"
+mkdir -p "$TMP"
+
+PASS=0
+FAIL=0
+
+ok()   { printf "  [PASS] %s\n" "$1"; PASS=$((PASS + 1)); }
+fail() { printf "  [FAIL] %s\n" "$1"; FAIL=$((FAIL + 1)); }
+
+echo "=== Luma Pure-ASM Compiler Test Suite ==="
+
+# 1. Verify compiler binary has ZERO dynamic library dependencies (100% pure ASM static ELF)
+if readelf -d "$LUMA" 2>&1 | grep -q "There is no dynamic section"; then
+    ok "Compiler binary is pure static ASM (zero libc/dynamic deps)"
+else
+    fail "Compiler binary has unexpected dynamic dependencies"
+fi
+
+# 2. Version & multi-core detection
+VER_OUT="$("$LUMA" --version)"
+if echo "$VER_OUT" | grep -q "pure x86_64 ASM" && echo "$VER_OUT" | grep -q "default multi-core:"; then
+    ok "luma --version reports pure ASM + multi-core default ($VER_OUT)"
+else
+    fail "luma --version unexpected output: $VER_OUT"
+fi
+
+# 3. Direct script mode (Python/Node style) — hello.lm
+OUT="$("$LUMA" "$ROOT/examples/scripts/hello.lm")"
+if echo "$OUT" | grep -q "Hello from Luma" && echo "$OUT" | grep -q "Answer = 42"; then
+    ok "Direct script execution (luma hello.lm) prints expected output"
+else
+    fail "Direct script execution mismatch: $OUT"
+fi
+
+# 4. Recursion, while loops, arithmetic, functions — fib.lm
+OUT="$("$LUMA" "$ROOT/examples/scripts/fib.lm")"
+if echo "$OUT" | grep -q "fib(10) = 55" && echo "$OUT" | grep -q "sum(1..100) = 5050"; then
+    ok "Functions, recursion, while loops, arithmetic (fib.lm -> 55, 5050)"
+else
+    fail "fib.lm mismatch: $OUT"
+fi
+
+# 5. Safe + explicit unsafe block + @single_core — safety_demo.lm
+OUT="$("$LUMA" "$ROOT/examples/scripts/safety_demo.lm")"
+if echo "$OUT" | grep -q "Safe computation result = 42" && echo "$OUT" | grep -q "4096"; then
+    ok "Safe-by-default + explicit unsafe { ... } + @single_core (safety_demo.lm)"
+else
+    fail "safety_demo.lm mismatch: $OUT"
+fi
+
+# 5b. For loops: safe range `..` / `..=`, classic TS `for`, `++`, `+=`, nested, `break`/`continue`
+OUT="$("$LUMA" "$ROOT/examples/scripts/loops.lm")"
+if echo "$OUT" | grep -q "sum(0..10) = 45" \
+   && echo "$OUT" | grep -q "sum_odd(1..=9) = 25" \
+   && echo "$OUT" | grep -q "nested(3x4) = 12" \
+   && echo "$OUT" | grep -q "evens_skip_4 = 16"; then
+    ok "For loops (range ../..=, classic TS for, ++/+=, nested, break/continue)"
+else
+    fail "loops.lm mismatch:\n$OUT"
+fi
+
+# 6. CLI --single-core opt-out
+OUT="$("$LUMA" build --single-core "$ROOT/examples/scripts/hello.lm" -o "$TMP/hello_sc")"
+SIZE="$(stat -c%s "$TMP/hello_sc")"
+RUN_OUT="$("$TMP/hello_sc")"
+if echo "$OUT" | grep -q "single-core mode" && echo "$RUN_OUT" | grep -q "Answer = 42" && [ "$SIZE" -lt 1024 ]; then
+    ok "CLI --single-core build & native ELF64 (${SIZE} bytes)"
+else
+    fail "CLI --single-core build failed (size=$SIZE, out=$OUT, run=$RUN_OUT)"
+fi
+
+# 7. Cargo-style workflow: luma new, luma build, luma build --release, luma run, luma check
+(
+    cd "$TMP"
+    "$LUMA" new demo_app >/dev/null
+    cd demo_app
+    [ -f luma.toml ] && [ -f src/main.lm ] && [ -d libs ] && [ -d tests ] && [ -d build/debug ] && [ -d build/release ]
+    "$LUMA" check >/dev/null
+    "$LUMA" build >/dev/null
+    "$LUMA" build --release >/dev/null
+    [ -x build/debug/demo_app ] && [ -x build/release/demo_app ]
+    DBG_OUT="$(./build/debug/demo_app)"
+    RUN_OUT="$("$LUMA" run)"
+    echo "$DBG_OUT" | grep -q "42"
+    echo "$RUN_OUT" | grep -q "Hello from Luma!"
+) && ok "Cargo-style workflow (new / check / build / build --release / run)" \
+  || fail "Cargo-style workflow failed"
+
+# 8. Memory Safety: immutable binding rejection + rich diagnostic fields
+ERR_OUT="$("$LUMA" check "$ROOT/tests/safety/immut_fail.lm" 2>&1 || true)"
+if echo "$ERR_OUT" | grep -q "error\[E0201\]" \
+   && echo "$ERR_OUT" | grep -q "caused by:" \
+   && echo "$ERR_OUT" | grep -q "defined at:" \
+   && echo "$ERR_OUT" | grep -q "used by: function 'main'" \
+   && echo "$ERR_OUT" | grep -q "help / what you can do:"; then
+    ok "Safety E0201 (immutable by default) with full rich diagnostic output"
+else
+    fail "Safety E0201 diagnostic missing required fields:\n$ERR_OUT"
+fi
+
+# 9. Memory Safety: unsafe operation outside unsafe block (E0101)
+ERR_OUT="$("$LUMA" check "$ROOT/tests/safety/unsafe_op_fail.lm" 2>&1 || true)"
+if echo "$ERR_OUT" | grep -q "error\[E0101\]" && echo "$ERR_OUT" | grep -q "memory-safe by default"; then
+    ok "Safety E0101 (mem_write outside unsafe block rejected)"
+else
+    fail "Safety E0101 (mem_write) failed:\n$ERR_OUT"
+fi
+
+# 10. Memory Safety: unsafe let accessed outside unsafe block (E0101)
+ERR_OUT="$("$LUMA" check "$ROOT/tests/safety/unsafe_var_fail.lm" 2>&1 || true)"
+if echo "$ERR_OUT" | grep -q "error\[E0101\]" && echo "$ERR_OUT" | grep -q "defined at:"; then
+    ok "Safety E0101 (unsafe let outside unsafe block rejected with defined-at)"
+else
+    fail "Safety E0101 (unsafe let) failed:\n$ERR_OUT"
+fi
+
+# 11. Type mismatch, undeclared var, arity diagnostics
+ERR_OUT="$("$LUMA" check "$ROOT/tests/diagnostics/type_and_undef_fail.lm" 2>&1 || true)"
+if echo "$ERR_OUT" | grep -q "error\[E0401\]" \
+   && echo "$ERR_OUT" | grep -q "error\[E0301\]" \
+   && echo "$ERR_OUT" | grep -q "error\[E0303\]"; then
+    ok "Diagnostics E0401 (type), E0301 (undeclared var), E0303 (arity)"
+else
+    fail "Diagnostics check failed:\n$ERR_OUT"
+fi
+
+# 11b. Safe range for-loop immutability (E0201) & break-outside-loop (E0203)
+ERR_OUT="$("$LUMA" check "$ROOT/tests/safety/for_immut_fail.lm" 2>&1 || true)"
+ERR_BRK="$("$LUMA" check "$ROOT/tests/diagnostics/break_outside_loop_fail.lm" 2>&1 || true)"
+if echo "$ERR_OUT" | grep -q "error\[E0201\]" && echo "$ERR_BRK" | grep -q "error\[E0203\]"; then
+    ok "For-loop safety E0201 (immutable range var) & E0203 (break outside loop)"
+else
+    fail "For-loop safety checks failed:\n$ERR_OUT\n$ERR_BRK"
+fi
+
+# 11c. Compiler version enforcement (@luma("9.9.9") & luma.toml luma_version -> E0502)
+ERR_VER="$("$LUMA" check "$ROOT/tests/diagnostics/version_too_new_fail.lm" 2>&1 || true)"
+mkdir -p "$TMP/ver_proj/src"
+printf '[package]\nname = "vtest"\nversion = "0.1.0"\nedition = "2026"\nluma_version = "9.9.9"\n' > "$TMP/ver_proj/luma.toml"
+printf 'fn main() { println(1); }\n' > "$TMP/ver_proj/src/main.lm"
+ERR_TOML="$(cd "$TMP/ver_proj" && "$LUMA" build 2>&1 || true)"
+if echo "$ERR_VER" | grep -q "error\[E0502\]" && echo "$ERR_TOML" | grep -q "error\[E0502\]"; then
+    ok "Compiler version enforcement E0502 (@luma directive & luma.toml luma_version)"
+else
+    fail "Version enforcement failed:\n$ERR_VER\n$ERR_TOML"
+fi
+
+# 12. 16-bit Real Mode 512-byte MBR boot sector build, signature, and QEMU boot test
+"$LUMA" build --target mbr "$ROOT/examples/mbr_boot/src/main.lm" -o "$TMP/mbr.bin" >/dev/null
+MBR_SIZE="$(stat -c%s "$TMP/mbr.bin")"
+MBR_SIG="$(od -An -tx1 -j 510 -N 2 "$TMP/mbr.bin" | tr -d ' \n')"
+if [ "$MBR_SIZE" -eq 512 ] && [ "$MBR_SIG" = "55aa" ]; then
+    ok "16-bit MBR build emits exact 512 bytes with 0x55 0xAA boot signature"
+else
+    fail "MBR image invalid (size=$MBR_SIZE, sig=$MBR_SIG)"
+fi
+
+if command -v qemu-system-x86_64 >/dev/null 2>&1; then
+    rm -f "$TMP/qemu_ser.txt"
+    timeout 2s qemu-system-x86_64 -display none -serial "file:$TMP/qemu_ser.txt" -drive "format=raw,file=$TMP/mbr.bin,if=ide" -boot c >/dev/null 2>&1 || true
+    QEMU_OUT="$(cat "$TMP/qemu_ser.txt" 2>/dev/null || true)"
+    if echo "$QEMU_OUT" | grep -q "LUMA_MBR_BOOT_OK"; then
+        ok "QEMU x86_64 booted 512-byte MBR and printed LUMA_MBR_BOOT_OK"
+    else
+        fail "QEMU MBR boot did not produce expected banner (got: $QEMU_OUT)"
+    fi
+fi
+
+echo "=== Summary: $PASS passed, $FAIL failed ==="
+[ "$FAIL" -eq 0 ]
