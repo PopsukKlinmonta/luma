@@ -2391,17 +2391,17 @@ cg_is_square:
     cmp dword ptr [rdi + NODE_OFF_EXTRA], TOK_STAR
     jne 9f
     mov rcx, qword ptr [rdi + NODE_OFF_A]
-    mov rdx, qword ptr [rdi + NODE_OFF_B]
+    mov r11, qword ptr [rdi + NODE_OFF_B]
     shl rcx, NODE_SHIFT
     add rcx, qword ptr [rip + g_nodes]
-    shl rdx, NODE_SHIFT
-    add rdx, qword ptr [rip + g_nodes]
+    shl r11, NODE_SHIFT
+    add r11, qword ptr [rip + g_nodes]
     cmp dword ptr [rcx + NODE_OFF_KIND], NODE_IDENT
     jne 9f
-    cmp dword ptr [rdx + NODE_OFF_KIND], NODE_IDENT
+    cmp dword ptr [r11 + NODE_OFF_KIND], NODE_IDENT
     jne 9f
     mov ecx, dword ptr [rcx + NODE_OFF_SYM]
-    cmp ecx, dword ptr [rdx + NODE_OFF_SYM]
+    cmp ecx, dword ptr [r11 + NODE_OFF_SYM]
     sete al
 9:  ret
 
