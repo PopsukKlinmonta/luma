@@ -91,8 +91,10 @@ backend_emit_for_target:
     ret
 
 .Lbe_uefi:
-    call pe32plus_report_status
-    mov rax, -1
+    call x86_64_codegen
+    test rax, rax
+    jnz .Lbe_err
+    call pe32plus_emit
     ret
 
 .Lbe_arm:

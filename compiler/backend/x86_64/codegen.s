@@ -4025,7 +4025,10 @@ x86_64_codegen:
 .Lcg_has_main:
     mov r12, rax
 
-    # _start: call main -> sys_exit
+    cmp qword ptr [rip + g_target], TARGET_UEFI
+    je .Lcg_uefi_entry
+
+    # Linux _start: call main -> sys_exit
     mov edi, 0xE8; call emit_u8
     mov rbx, qword ptr [rip + g_code_len]
     xor edi, edi;  call emit_u32
@@ -4050,6 +4053,46 @@ x86_64_codegen:
     lea rdi, [rip + .Lrt_exit0_start]
     mov esi, (.Lrt_exit0_end - .Lrt_exit0_start)
     call emit_bytes
+    jmp .Lcg_emit_fns
+
+.Lcg_uefi_entry:
+    # UEFI efi_main(rcx=ImageHandle, rdx=SystemTable) -> EFI_STATUS in rax
+    mov r13, qword ptr [rip + g_code_len]
+    lea rdi, [rip + .Lrt_uefi_entry_start]
+    mov esi, (.Lrt_uefi_entry_end - .Lrt_uefi_entry_start)
+    call emit_bytes
+    lea edi, [r13 + (.Lue_p_imgh - .Lrt_uefi_entry_start - 4)]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_IMGH; xor ecx, ecx; call patch_add
+    lea edi, [r13 + (.Lue_p_systab - .Lrt_uefi_entry_start - 4)]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
+    lea edi, [r13 + (.Lue_p_conout - .Lrt_uefi_entry_start - 4)]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_CONOUT; xor ecx, ecx; call patch_add
+    lea edi, [r13 + (.Lue_p_rsp - .Lrt_uefi_entry_start - 4)]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_RSP; xor ecx, ecx; call patch_add
+
+    # call main
+    mov edi, 0xE8; call emit_u8
+    mov rbx, qword ptr [rip + g_code_len]
+    xor edi, edi;  call emit_u32
+    mov edi, ebx
+    mov esi, PATCH_CALL_FN
+    mov edx, r12d
+    xor ecx, ecx
+    call patch_add
+
+    mov rax, r12
+    shl rax, FN_SHIFT
+    add rax, qword ptr [rip + g_fns]
+    cmp dword ptr [rax + FN_OFF_RET_TYPE], TY_VOID
+    jne .Lcg_uefi_epilogue
+    # void main -> return EFI_SUCCESS (0): xor eax, eax (31 C0)
+    mov edi, 0x31; call emit_u8
+    mov edi, 0xC0; call emit_u8
+
+.Lcg_uefi_epilogue:
+    lea rdi, [rip + .Lrt_uefi_exit_start]
+    mov esi, (.Lrt_uefi_exit_end - .Lrt_uefi_exit_start)
+    call emit_bytes
 
 .Lcg_emit_fns:
     xor r12d, r12d
@@ -4064,6 +4107,9 @@ x86_64_codegen:
 .Lcg_emit_helpers:
     mov rbx, qword ptr [rip + g_used_helpers]
     lea r12, [rip + g_helper_offs]
+
+    cmp qword ptr [rip + g_target], TARGET_UEFI
+    je .Lcg_emit_helpers_uefi
 
     test rbx, HBIT_PRINT_STR
     jz .Lcg_h1
@@ -4209,6 +4255,164 @@ x86_64_codegen:
     mov edx, eax
     xor ecx, ecx
     call patch_add
+    jmp .Lcg_patch
+
+.Lcg_emit_helpers_uefi:
+    test rbx, HBIT_PRINT_STR | HBIT_PRINT_NL | HBIT_PRINT_I64 | HBIT_PRINT_BOOL | HBIT_PRINT_U64 | HBIT_TRAP
+    jz .Lcg_uh0
+    or rbx, HBIT_UEFI_WRITE
+.Lcg_uh0:
+    test rbx, HBIT_PRINT_STR
+    jz .Lcg_uh1
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_STR * 8], r13
+    lea rdi, [rip + .Lrt_uefi_print_cstr_start]
+    mov esi, (.Lrt_uefi_print_cstr_end - .Lrt_uefi_print_cstr_start)
+    call emit_bytes
+    lea edi, [r13 + (.Lupc_p_write - .Lrt_uefi_print_cstr_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; xor ecx, ecx; call patch_add
+.Lcg_uh1:
+    test rbx, HBIT_PRINT_NL
+    jz .Lcg_uh2
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_NL * 8], r13
+    lea rdi, [rip + .Lrt_uefi_print_nl_start]
+    mov esi, (.Lrt_uefi_print_nl_end - .Lrt_uefi_print_nl_start)
+    call emit_bytes
+    lea edi, [r13 + (.Lupnl_p_write - .Lrt_uefi_print_nl_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; xor ecx, ecx; call patch_add
+.Lcg_uh2:
+    test rbx, HBIT_PRINT_I64
+    jz .Lcg_uh3
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_I64 * 8], r13
+    lea rdi, [rip + .Lrt_uefi_print_i64_start]
+    mov esi, (.Lrt_uefi_print_i64_end - .Lrt_uefi_print_i64_start)
+    call emit_bytes
+    lea edi, [r13 + (.Lupi_p_write - .Lrt_uefi_print_i64_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; xor ecx, ecx; call patch_add
+.Lcg_uh3:
+    test rbx, HBIT_MEM_READ
+    jz .Lcg_uh4
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_MEM_READ * 8], rax
+    lea rdi, [rip + .Lrt_mem_read_start]
+    mov esi, (.Lrt_mem_read_end - .Lrt_mem_read_start)
+    call emit_bytes
+.Lcg_uh4:
+    test rbx, HBIT_MEM_WRITE
+    jz .Lcg_uh5
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_MEM_WRITE * 8], rax
+    lea rdi, [rip + .Lrt_mem_write_start]
+    mov esi, (.Lrt_mem_write_end - .Lrt_mem_write_start)
+    call emit_bytes
+.Lcg_uh5:
+    test rbx, HBIT_PRINT_BOOL
+    jz .Lcg_uh6
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_BOOL * 8], r13
+    lea rdi, [rip + .Lrt_uefi_print_bool_start]
+    mov esi, (.Lrt_uefi_print_bool_end - .Lrt_uefi_print_bool_start)
+    call emit_bytes
+    lea edi, [r13 + (.Lupb_p_write - .Lrt_uefi_print_bool_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; xor ecx, ecx; call patch_add
+.Lcg_uh6:
+    test rbx, HBIT_PRINT_U64
+    jz .Lcg_uh7
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_U64 * 8], r13
+    lea rdi, [rip + .Lrt_uefi_print_u64_start]
+    mov esi, (.Lrt_uefi_print_u64_end - .Lrt_uefi_print_u64_start)
+    call emit_bytes
+    lea edi, [r13 + (.Lupu_p_write - .Lrt_uefi_print_u64_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; xor ecx, ecx; call patch_add
+.Lcg_uh7:
+    test rbx, HBIT_TRAP
+    jz .Lcg_uh8
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_TRAP * 8], r13
+    lea rdi, [rip + .Lrt_uefi_trap_start]
+    mov esi, (.Lrt_uefi_trap_end - .Lrt_uefi_trap_start)
+    call emit_bytes
+    lea edi, [r13 + (.Lutr_p_write - .Lrt_uefi_trap_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; xor ecx, ecx; call patch_add
+    lea edi, [r13 + (.Lutr_p_rsp - .Lrt_uefi_trap_start - 4)]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_RSP; xor ecx, ecx; call patch_add
+    cmp qword ptr [rip + g_mod_count], 1
+    jbe .Lcg_utrap_one
+    # Multi-file build: path arrives in r9 from the file's trap entry
+    mov rax, qword ptr [rip + g_code_buf]
+    lea rax, [rax + r13 + (.Lutr_path_end - .Lrt_uefi_trap_start - 7)]
+    mov dword ptr [rax], 0x00CE894C         # mov rsi, r9
+    mov dword ptr [rax + 3], 0x00401F0F     # nop dword ptr [rax]
+    push rbx
+    xor ebx, ebx
+.Lcg_utrap_mods:
+    cmp rbx, qword ptr [rip + g_mod_count]
+    jae .Lcg_utrap_mods_done
+    lea rax, [rip + cg_mod_trap]
+    cmp dword ptr [rax + rbx * 4], 0
+    je .Lcg_utrap_mnext
+    mov rcx, qword ptr [rip + g_code_len]
+    lea ecx, [ecx + 1]
+    mov dword ptr [rax + rbx * 4], ecx
+    mov edi, 0x4C; call emit_u8             # lea r9, [rip + path]
+    mov edi, 0x8D; call emit_u8
+    mov edi, 0x0D; call emit_u8
+    push qword ptr [rip + g_code_len]
+    xor edi, edi; call emit_u32
+    mov rax, rbx
+    shl rax, MOD_SHIFT
+    lea rcx, [rip + g_mod_tab]
+    mov rdi, qword ptr [rcx + rax + MOD_OFF_DISP]
+    push rdi
+    call cstr_len
+    mov rsi, rax
+    pop rdi
+    call add_rodata_cstr
+    pop rdi
+    mov esi, PATCH_RODATA
+    mov edx, eax
+    xor ecx, ecx
+    call patch_add
+    mov rax, r13                            # jmp __rt_uefi_trap
+    sub rax, qword ptr [rip + g_code_len]
+    sub rax, 2
+    cmp rax, -128
+    jl 1f
+    push rax
+    mov edi, 0xEB; call emit_u8
+    pop rdi; call emit_u8
+    jmp .Lcg_utrap_mnext
+1:  sub rax, 3
+    push rax
+    mov edi, 0xE9; call emit_u8
+    pop rdi; call emit_u32
+.Lcg_utrap_mnext:
+    inc rbx
+    jmp .Lcg_utrap_mods
+.Lcg_utrap_mods_done:
+    pop rbx
+    jmp .Lcg_uh8
+.Lcg_utrap_one:
+    mov rdi, qword ptr [rip + g_src_path]
+    call cstr_len
+    mov rsi, rax
+    mov rdi, qword ptr [rip + g_src_path]
+    call add_rodata_cstr
+    lea edi, [r13 + (.Lutr_path_end - .Lrt_uefi_trap_start - 4)]
+    mov esi, PATCH_RODATA; mov edx, eax; xor ecx, ecx; call patch_add
+.Lcg_uh8:
+    test rbx, HBIT_UEFI_WRITE
+    jz .Lcg_patch
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_UEFI_WRITE * 8], r13
+    lea rdi, [rip + .Lrt_uefi_write_start]
+    mov esi, (.Lrt_uefi_write_end - .Lrt_uefi_write_start)
+    call emit_bytes
+    lea edi, [r13 + (.Luw_p_conout - .Lrt_uefi_write_start - 4)]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_CONOUT; xor ecx, ecx; call patch_add
 
 .Lcg_patch:
     xor r12d, r12d
@@ -4229,6 +4433,7 @@ x86_64_codegen:
     cmp edx, PATCH_RODATA;  je .Lcg_p_rodata
     cmp edx, PATCH_HELPER;  je .Lcg_p_helper
     cmp edx, PATCH_TRAP_MOD; je .Lcg_p_trap
+    cmp edx, PATCH_DATA;    je .Lcg_p_data
     jmp .Lcg_p_next
 .Lcg_p_trap:
     lea r9, [rip + cg_mod_trap]
@@ -4242,7 +4447,16 @@ x86_64_codegen:
     lea rax, [r15 + r8]; jmp .Lcg_p_apply
 .Lcg_p_helper:
     lea r9, [rip + g_helper_offs]
-    mov rax, qword ptr [r9 + r8 * 8]
+    mov rax, qword ptr [r9 + r8 * 8]; jmp .Lcg_p_apply
+.Lcg_p_data:
+    mov rax, r15
+    add rax, qword ptr [rip + g_rodata_len]
+    test rax, rax
+    jnz 1f
+    mov eax, 1
+1:  add rax, 0xFFF
+    and rax, -0x1000
+    add rax, r8
 .Lcg_p_apply:
     lea r9, [rcx + 4]
     sub rax, r9
@@ -7175,6 +7389,369 @@ cg_emit_expr:
 .Ltr_s_fn:    .asciz " in function '"
 .Ltr_s_def:   .asciz "' (defined at "
 .Lrt_trap_end:
+
+# Position-Independent UEFI x86_64 Runtime Helper Templates (MS x64 ABI -> Luma SysV)
+.Lrt_uefi_entry_start:
+    push rbx
+    push rbp
+    push rdi
+    push rsi
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8                      # 8 pushes + 8 bytes -> rsp % 16 == 0 before `call main`
+    mov qword ptr [rip + .Lue_p_imgh], rcx
+.Lue_p_imgh:
+    mov qword ptr [rip + .Lue_p_systab], rdx
+.Lue_p_systab:
+    mov rax, qword ptr [rdx + 0x40] # SystemTable->ConOut
+    mov qword ptr [rip + .Lue_p_conout], rax
+.Lue_p_conout:
+    mov qword ptr [rip + .Lue_p_rsp], rsp
+.Lue_p_rsp:
+.Lrt_uefi_entry_end:
+
+.Lrt_uefi_exit_start:
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rsi
+    pop rdi
+    pop rbp
+    pop rbx
+    ret
+.Lrt_uefi_exit_end:
+
+# __rt_uefi_write(rsi = UTF-8 ptr, rdx = byte len) -> writes to ConOut->OutputString as UTF-16LE
+# Expands bare `\n` to `\r\n`, handles 1/2/3-byte UTF-8, preserves all SysV callee-saved regs.
+.Lrt_uefi_write_start:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    and rsp, -16
+    sub rsp, 288                    # [rsp+0..31] MS x64 shadow space, [rsp+32..287] CHAR16[128]
+    mov r12, rsi
+    lea r13, [rsi + rdx]
+    xor r14d, r14d
+    mov rbx, qword ptr [rip + .Luw_p_conout]
+.Luw_p_conout:
+    test rbx, rbx
+    jz .Luw_done
+.Luw_chunk:
+    cmp r12, r13
+    jae .Luw_done
+    lea rdi, [rsp + 32]
+    lea rcx, [rsp + 280]            # stop with room for \r\n + NUL
+.Luw_fill:
+    cmp r12, r13
+    jae .Luw_flush
+    cmp rdi, rcx
+    jae .Luw_flush
+    movzx eax, byte ptr [r12]
+    inc r12
+    cmp al, 10                      # '\n'
+    jne .Luw_not_nl
+    cmp r14b, 13                    # already preceded by '\r'?
+    je .Luw_emit_lf
+    mov word ptr [rdi], 13
+    add rdi, 2
+.Luw_emit_lf:
+    mov word ptr [rdi], 10
+    add rdi, 2
+    mov r14d, 10
+    jmp .Luw_fill
+.Luw_not_nl:
+    mov r14d, eax
+    test al, 0x80
+    jz .Luw_store
+    # 2-byte UTF-8: 110xxxxx 10xxxxxx
+    mov r8d, eax
+    and r8d, 0xE0
+    cmp r8d, 0xC0
+    jne .Luw_chk_utf3
+    cmp r12, r13
+    jae .Luw_qmark
+    and eax, 0x1F
+    shl eax, 6
+    movzx r8d, byte ptr [r12]
+    inc r12
+    and r8d, 0x3F
+    or eax, r8d
+    jmp .Luw_store
+.Luw_chk_utf3:
+    # 3-byte UTF-8: 1110xxxx 10xxxxxx 10xxxxxx
+    mov r8d, eax
+    and r8d, 0xF0
+    cmp r8d, 0xE0
+    jne .Luw_chk_utf4
+    lea r9, [r12 + 1]
+    cmp r9, r13
+    jae .Luw_qmark
+    and eax, 0x0F
+    shl eax, 12
+    movzx r8d, byte ptr [r12]
+    and r8d, 0x3F
+    shl r8d, 6
+    or eax, r8d
+    movzx r8d, byte ptr [r12 + 1]
+    and r8d, 0x3F
+    or eax, r8d
+    add r12, 2
+    jmp .Luw_store
+.Luw_chk_utf4:
+    # Skip continuation bytes of 4-byte UTF-8 and emit '?'
+    and eax, 0xF8
+    cmp eax, 0xF0
+    jne .Luw_qmark
+    lea r9, [r12 + 3]
+    cmp r9, r13
+    ja .Luw_qmark
+    mov r12, r9
+.Luw_qmark:
+    mov eax, '?'
+.Luw_store:
+    mov word ptr [rdi], ax
+    add rdi, 2
+    jmp .Luw_fill
+.Luw_flush:
+    mov word ptr [rdi], 0
+    mov rcx, rbx                    # arg1: ConOut (This)
+    lea rdx, [rsp + 32]             # arg2: CHAR16 *String
+    call qword ptr [rbx + 8]        # ConOut->OutputString(ConOut, buf)
+    jmp .Luw_chunk
+.Luw_done:
+    lea rsp, [rbp - 32]
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+.Lrt_uefi_write_end:
+
+.Lrt_uefi_print_cstr_start:
+    mov rsi, rdi
+    xor edx, edx
+1:  cmp byte ptr [rsi + rdx], 0
+    je 2f
+    inc rdx
+    jmp 1b
+2:  .byte 0xE9
+    .long 0                         # patched to HELPER_UEFI_WRITE
+.Lupc_p_write:
+.Lrt_uefi_print_cstr_end:
+
+.Lrt_uefi_print_nl_start:
+    lea rsi, [rip + 1f]
+    mov edx, 1
+    .byte 0xE9
+    .long 0                         # patched to HELPER_UEFI_WRITE
+.Lupnl_p_write:
+1:  .byte 10
+.Lrt_uefi_print_nl_end:
+
+.Lrt_uefi_print_i64_start:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 32
+    mov rax, rdi
+    lea rcx, [rbp - 1]
+    xor r8d, r8d
+    test rax, rax
+    jns 1f
+    mov r8d, 1
+    neg rax
+1:  test rax, rax
+    jnz 2f
+    mov byte ptr [rcx], '0'
+    dec rcx
+    jmp 3f
+2:  xor edx, edx
+    mov r9, 10
+    div r9
+    add dl, '0'
+    mov byte ptr [rcx], dl
+    dec rcx
+    test rax, rax
+    jnz 2b
+3:  test r8d, r8d
+    jz 4f
+    mov byte ptr [rcx], '-'
+    dec rcx
+4:  inc rcx
+    lea rdx, [rbp]
+    sub rdx, rcx
+    mov rsi, rcx
+    .byte 0xE8
+    .long 0                         # patched to HELPER_UEFI_WRITE
+.Lupi_p_write:
+    leave
+    ret
+.Lrt_uefi_print_i64_end:
+
+.Lrt_uefi_print_bool_start:
+    lea rsi, [rip + 1f]
+    mov edx, 4
+    test rdi, rdi
+    jnz 2f
+    lea rsi, [rip + 3f]
+    mov edx, 5
+2:  .byte 0xE9
+    .long 0                         # patched to HELPER_UEFI_WRITE
+.Lupb_p_write:
+1:  .ascii "true"
+3:  .ascii "false"
+.Lrt_uefi_print_bool_end:
+
+.Lrt_uefi_print_u64_start:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 32
+    mov rax, rdi
+    lea rcx, [rbp - 1]
+    mov r9d, 10
+1:  xor edx, edx
+    div r9
+    add dl, '0'
+    mov byte ptr [rcx], dl
+    dec rcx
+    test rax, rax
+    jnz 1b
+    inc rcx
+    lea rdx, [rbp]
+    sub rdx, rcx
+    mov rsi, rcx
+    .byte 0xE8
+    .long 0                         # patched to HELPER_UEFI_WRITE
+.Lupu_p_write:
+    leave
+    ret
+.Lrt_uefi_print_u64_end:
+
+# UEFI runtime trap: prints the same located error via ConOut and returns EFI_ABORTED cleanly.
+.Lrt_uefi_trap_start:
+    cld
+    and rsp, -16
+    sub rsp, 0x1100
+    mov r12d, edi
+    mov r14, rdx
+    mov r15, rcx
+    mov rbx, r8
+    mov rdi, rsp
+    lea rsi, [rip + .Lutr_s_err]
+    call .Lutr_cat
+    mov ecx, r12d
+    shr ecx, TRAP_KIND_SHIFT
+    jz 2f
+1:  lodsb
+    test al, al
+    jnz 1b
+    loop 1b
+2:  call .Lutr_cat
+    mov eax, r12d
+    shr eax, TRAP_KIND_SHIFT
+    cmp eax, TRAP_INDEX - 1
+    jne 3f
+    lea rsi, [rip + .Lutr_s_ix1]
+    call .Lutr_cat
+    mov rax, r14
+    call .Lutr_num
+    call .Lutr_cat
+    mov rax, r15
+    call .Lutr_num
+    call .Lutr_cat
+3:  lea rsi, [rip + .Lutr_s_at]
+    test r12d, TRAP_REL_FLAG
+    jz 4f
+    lea rsi, [rip + .Lutr_s_fn]
+    call .Lutr_cat
+    mov rsi, rbx
+    call .Lutr_cat
+    lea rsi, [rip + .Lutr_s_def]
+4:  call .Lutr_cat
+    lea rsi, [rip + .Lutr_path_end] # patched to the source path string in rodata
+.Lutr_path_end:
+    call .Lutr_cat
+    mov al, ':'
+    stosb
+    mov eax, r12d
+    shr eax, 12
+    and eax, TRAP_LINE_MAX
+    call .Lutr_num
+    mov al, ')'
+    test r12d, TRAP_REL_FLAG
+    jnz 5f
+    mov al, ':'
+    stosb
+    mov eax, r12d
+    and eax, 4095
+    call .Lutr_num
+    jmp 6f
+5:  stosb
+6:  mov al, 10
+    stosb
+    mov rdx, rdi
+    mov rsi, rsp
+    sub rdx, rsi
+    .byte 0xE8
+    .long 0                         # patched to HELPER_UEFI_WRITE
+.Lutr_p_write:
+    mov rsp, qword ptr [rip + .Lutr_p_rsp]
+.Lutr_p_rsp:
+    mov rax, 0x8000000000000015     # EFI_ABORTED
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rsi
+    pop rdi
+    pop rbp
+    pop rbx
+    ret
+.Lutr_cat:
+    lodsb
+    test al, al
+    jz 9f
+    stosb
+    jmp .Lutr_cat
+.Lutr_num:
+    test rax, rax
+    jns 7f
+    mov byte ptr [rdi], '-'
+    inc rdi
+    neg rax
+7:  xor ecx, ecx
+    mov r8d, 10
+8:  xor edx, edx
+    div r8
+    push rdx
+    inc ecx
+    test rax, rax
+    jnz 8b
+1:  pop rax
+    add al, '0'
+    stosb
+    loop 1b
+9:  ret
+.Lutr_s_err:   .asciz "error: "
+               .asciz "integer overflow"
+               .asciz "index out of bounds"
+               .asciz "division by zero"
+               .asciz "shift amount out of range"
+.Lutr_s_ix1:   .asciz " (index "
+               .asciz ", length "
+               .asciz ")"
+.Lutr_s_at:    .asciz " at "
+.Lutr_s_fn:    .asciz " in function '"
+.Lutr_s_def:   .asciz "' (defined at "
+.Lrt_uefi_trap_end:
 
 # Shrink-Wrap Helper & Multi-Core Work-Stealing Parallel `for..of` Runtime
 # cg_tre_shape(rdi=body block idx) -> rax = the tail return of a body shaped
