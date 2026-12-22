@@ -68,7 +68,12 @@ cg_trap_tab:         .space CG_TRAP_CAP * 32
 cg_trap_cnt:         .quad 0
 cg_px_buf:           .space 32
 cg_spec_budget:      .quad 0
-cg_guard:            .quad 0        # 0, or the jcc byte (0x84 jz / 0x85 jnz) that skips a trap on sil
+cg_guard:            .quad 0        # 0, or the jcc byte (0x8x) that skips a trap after the guard test
+cg_guard_len:        .quad 0        # length of that test (cg_guard_buf), at most 8 bytes
+cg_guard_buf:        .quad 0
+cg_ic_cc:            .quad 0        # condition code of the if being converted, or -1 when it is in sil
+cg_ic_inv:           .quad 0        # 1 when the else side is computed first (the sides are swapped)
+cg_ic_cost:          .quad 0        # cg_spec_ok cost of the then side
 
 # Known value ranges of i64 variables, scoped by an undo log of (var, old lo, old hi)
 cg_fact_lo:          .space CG_MAX_VARS * 8
@@ -939,17 +944,20 @@ cg_emit_skip_trap_px:
     movdqu xmmword ptr [rdi], xmm0
     mov qword ptr [rip + g_code_len], r13
 
-    # A guarded trap first runs `test sil, sil; jz/jnz resume`: it only fires on its own path
+    # A guarded trap first runs `<guard test>; jcc resume`: it only fires on its own path
     mov rax, qword ptr [rip + cg_guard]
     test eax, eax
     jz 1f
+    mov rcx, qword ptr [rip + cg_guard_len]
     lea rdi, [rip + cg_px_buf]
     movdqu xmm0, xmmword ptr [rdi]
-    movdqu xmmword ptr [rdi + 9], xmm0
-    mov dword ptr [rdi], 0x0FF68440
-    mov byte ptr [rdi + 4], al
-    mov dword ptr [rdi + 5], 0
-    add r14d, 9
+    movdqu xmmword ptr [rdi + rcx + 6], xmm0
+    mov rdx, qword ptr [rip + cg_guard_buf]
+    mov qword ptr [rdi], rdx
+    mov byte ptr [rdi + rcx], 0x0F
+    mov byte ptr [rdi + rcx + 1], al
+    mov dword ptr [rdi + rcx + 2], 0
+    lea r14d, [r14d + ecx + 6]
     cmp r14d, 15
     ja .Lst_inline
 1:
@@ -979,6 +987,9 @@ cg_emit_skip_trap_px:
     cmp qword ptr [rip + cg_guard], 0
     je 1f
     or eax, 0x80                            # guarded: never shared, resume patched at flush
+    mov rcx, qword ptr [rip + cg_guard_len]
+    add ecx, 2
+    mov dword ptr [r15 + 8], ecx            # where the resume rel32 sits in the prefix
 1:  mov byte ptr [r15 + 16], al
     lea rsi, [rip + cg_px_buf]
     mov ecx, r14d
@@ -994,8 +1005,11 @@ cg_emit_skip_trap_px:
 .Lst_inline:
     cmp qword ptr [rip + cg_guard], 0
     je 1f
-    lea eax, [r14d - 9 + TRAP_STUB_LEN]     # the guard resumes after the inline stub
-    mov dword ptr [rip + cg_px_buf + 5], eax
+    mov rcx, qword ptr [rip + cg_guard_len]
+    lea eax, [r14d + TRAP_STUB_LEN - 6]     # the guard resumes after the inline stub
+    sub eax, ecx
+    lea rdx, [rip + cg_px_buf]
+    mov dword ptr [rdx + rcx + 2], eax
 1:  mov edi, ebx; call emit_u8
     lea edi, [r14d + TRAP_STUB_LEN]; call emit_u8
     test r14d, r14d
@@ -1065,10 +1079,12 @@ cg_flush_traps:
     jz 1f
     mov eax, dword ptr [r12]
     add eax, 4                              # resume right after the hot-path jcc
-    lea rcx, [r13 + 9]
+    mov edx, dword ptr [r12 + 8]
+    add rdx, r13
+    lea rcx, [rdx + 4]
     sub eax, ecx
-    mov rdx, qword ptr [rip + g_code_buf]
-    mov dword ptr [rdx + r13 + 5], eax
+    add rdx, qword ptr [rip + g_code_buf]
+    mov dword ptr [rdx], eax
 1:  mov edi, 0xBF; call emit_u8
     mov edi, dword ptr [r12 + 4]; call emit_u32
     cmp qword ptr [rip + g_release], 0
@@ -2019,6 +2035,92 @@ emit_cmov_hw:
     pop rbx
     ret
 
+# cg_guard_take(rdi=code offset) -> eax = 1 when the code since rdx is one cmp/test that only
+# reads variable registers; it becomes the guard test (cg_guard_buf) and is removed from the code
+cg_guard_take:
+    mov rcx, qword ptr [rip + g_code_len]
+    sub rcx, rdi                            # length
+    mov rsi, qword ptr [rip + g_code_buf]
+    add rsi, rdi                            # bytes
+    xor eax, eax
+    xor edx, edx                            # REX
+    xor r8d, r8d                            # position
+    movzx r9d, byte ptr [rsi]
+    mov r10d, r9d
+    and r10d, 0xF0
+    cmp r10d, 0x40
+    jne 1f
+    mov edx, r9d
+    inc r8d
+1:  movzx r9d, byte ptr [rsi + r8]          # opcode
+    movzx r10d, byte ptr [rsi + r8 + 1]     # modrm
+    mov r11d, r10d
+    and r11d, 0xC0
+    cmp r11d, 0xC0
+    jne 9f
+    lea r11, [r8 + 2]                       # length without an immediate
+    cmp r9d, 0x39
+    je 2f
+    cmp r9d, 0x3B
+    je 2f
+    cmp r9d, 0x85
+    je 2f
+    cmp r9d, 0x84
+    je 2f
+    mov eax, r10d
+    and eax, 0x38
+    cmp r9d, 0xF6
+    je 3f
+    cmp r9d, 0x83
+    jne 8f
+    cmp eax, 0x38                           # 83 /7 ib: cmp r/m64, imm8
+    jne 8f
+    inc r11
+    jmp 4f
+3:  test eax, eax                           # F6 /0 ib: test r/m8, imm8
+    jnz 8f
+    inc r11
+    jmp 4f
+2:  # both fields name registers: check the reg field too
+    mov eax, r10d
+    shr eax, 3
+    and eax, 7
+    mov r9d, edx
+    shl r9d, 1
+    and r9d, 8                              # REX.R
+    or eax, r9d
+    call .Lgt_varreg
+    jz 8f
+4:  mov eax, r10d
+    and eax, 7
+    mov r9d, edx
+    and r9d, 1
+    shl r9d, 3                              # REX.B
+    or eax, r9d
+    call .Lgt_varreg
+    jz 8f
+    cmp r11, rcx
+    jne 8f
+    cmp rcx, 8
+    ja 8f
+    mov qword ptr [rip + cg_guard_len], rcx
+    mov rax, qword ptr [rsi]
+    mov qword ptr [rip + cg_guard_buf], rax
+    mov qword ptr [rip + g_code_len], rdi
+    mov eax, 1
+    ret
+8:  xor eax, eax
+9:  ret
+.Lgt_varreg:                                # ZF clear when hw reg eax is not rax/rcx/rdx/rsi/rdi/rsp/rbp
+    cmp eax, 3
+    je 1f
+    cmp eax, 8
+    jae 1f
+    cmp eax, eax
+    ret
+1:  test esp, esp
+    ret
+
 # cg_if_single_asg(rdi=block idx, esi=var id or -1) -> rax = rhs idx of the block's only statement
 # when it is `var = rhs` (any var when esi = -1, returned in edx), else -1
 cg_if_single_asg:
@@ -2083,11 +2185,14 @@ cg_try_ifconv:
     js .Lic_no
     lea rcx, [rip + .Lreg_hw]
     movzx r15d, byte ptr [rcx + rax]        # v's hardware register
+    mov qword ptr [rip + cg_ic_inv], 0
     mov qword ptr [rip + cg_spec_budget], 6
     mov rdi, r13
     call cg_spec_ok
     test eax, eax
     jz .Lic_no
+    mov rax, qword ptr [rip + cg_spec_budget]
+    mov qword ptr [rip + cg_ic_cost], rax
     cmp r14, -1
     je 2f
     mov qword ptr [rip + cg_spec_budget], 6
@@ -2095,29 +2200,57 @@ cg_try_ifconv:
     call cg_spec_ok
     test eax, eax
     jz .Lic_no
+    mov rax, qword ptr [rip + cg_spec_budget]
+    cmp rax, qword ptr [rip + cg_ic_cost]
+    setl al
+    movzx eax, al
+    mov qword ptr [rip + cg_ic_inv], rax    # the longer side goes first
 2:
-    # c -> sil (setcc on the negation of the jcc that skips a true branch)
+    # When c is one compare of variable registers, the guards and the final move test it again;
+    # otherwise c goes to sil (setcc on the negation of the jcc that skips a true branch)
+    push qword ptr [rip + g_code_len]
+    push qword ptr [rip + g_code_len]
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call cg_emit_cond_cc
-    push rax
+    mov qword ptr [rip + cg_ic_cc], rax
+    pop rdi
+    pop rdi
+    call cg_guard_take
+    test eax, eax
+    jnz 3f
+    mov qword ptr [rip + cg_guard_len], 3
+    mov qword ptr [rip + cg_guard_buf], 0xF68440 # test sil, sil
     mov edi, 0x40; call emit_u8
     mov edi, 0x0F; call emit_u8
-    pop rdi
+    mov rdi, qword ptr [rip + cg_ic_cc]
     or edi, 0x90
     call emit_u8
     mov edi, 0xC6; call emit_u8             # setcc sil
+    mov qword ptr [rip + cg_ic_cc], -1
+    mov qword ptr [rip + cg_ic_inv], 0
+3:  cmp qword ptr [rip + cg_ic_inv], 0
+    je 3f
+    xchg r13, r14
+3:
 
     # a -> rdi, with the facts of c
     push qword ptr [rip + cg_fact_n]
     push rax
     mov rdi, qword ptr [r12 + NODE_OFF_A]
-    xor esi, esi
+    mov rsi, qword ptr [rip + cg_ic_inv]
     call cg_fact_cond
     mov rdi, r13
     call cg_expr_range
     mov qword ptr [rsp + 16], rax
     mov qword ptr [rsp + 24], rdx
-    mov qword ptr [rip + cg_guard], 0x84
+    mov eax, 0x84                           # a's traps are skipped when c is false
+    mov rcx, qword ptr [rip + cg_ic_cc]
+    test rcx, rcx
+    js 1f
+    lea eax, [rcx + 0x80]
+    xor rax, qword ptr [rip + cg_ic_inv]
+    xor eax, 1
+1:  mov qword ptr [rip + cg_guard], rax
     mov rdi, r13
     call cg_emit_expr
     mov qword ptr [rip + cg_guard], 0
@@ -2132,6 +2265,7 @@ cg_try_ifconv:
     # b -> v, with the facts of !c
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     mov esi, 1
+    xor rsi, qword ptr [rip + cg_ic_inv]
     call cg_fact_cond
     cmp r14, -1
     jne 3f
@@ -2146,11 +2280,25 @@ cg_try_ifconv:
     call cg_expr_range
     mov qword ptr [rsp + 32], rax
     mov qword ptr [rsp + 40], rdx
-    mov qword ptr [rip + cg_guard], 0x85
+    mov eax, 0x85                           # b's traps are skipped when c is true
+    mov rcx, qword ptr [rip + cg_ic_cc]
+    test rcx, rcx
+    js 1f
+    lea eax, [rcx + 0x80]
+    xor rax, qword ptr [rip + cg_ic_inv]
+1:  mov qword ptr [rip + cg_guard], rax
     mov rdi, r14
     call cg_emit_expr
     mov qword ptr [rip + cg_guard], 0
-    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    cmp qword ptr [rip + cg_ic_cc], 0
+    jl 1f
+    mov rax, qword ptr [rip + cg_rax_end]   # b stays in rax
+    cmp rax, qword ptr [rip + g_code_len]
+    jne 4f
+    xor edi, edi
+    call cg_rax_take
+    jmp 4f
+1:  mov rdi, qword ptr [r12 + NODE_OFF_A]
     call cg_cond_cheap
     test eax, eax
     jz 5f
@@ -2163,7 +2311,24 @@ cg_try_ifconv:
     pop rdi
     call cg_fact_undo
 
+    mov rax, qword ptr [rip + cg_ic_cc]
+    test rax, rax
+    js 1f
+    # test c again; cmovcc rax, rdi; mov v, rax (or cmovcc v, rdi without an else)
     mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call cg_emit_cond_cc
+    mov rdi, rax
+    xor rdi, qword ptr [rip + cg_ic_inv]
+    cmp r14, -1
+    je 7f
+    xor esi, esi
+    mov edx, 7
+    call emit_cmov_hw
+    mov edi, r15d
+    xor esi, esi
+    call emit_mov_hw
+    jmp .Lic_facts
+1:  mov rdi, qword ptr [r12 + NODE_OFF_A]
     call cg_cond_cheap
     test eax, eax
     jz 6f
@@ -2588,6 +2753,58 @@ cg_mul_form:
     bsf rax, rdi
     or eax, 0x100
 9:  ret
+
+# cg_mul_bound_check(r12=binary node, r13=lhs, r14=c > 1): when lhs (in rax) is known to stay on one
+# side of the range where `lhs * c` overflows, check it with one compare against the bound:
+# lhs > MAX / c, or lhs < -(2^63 / c). eax = 1 when emitted (rdx is clobbered)
+cg_mul_bound_check:
+    push rbx
+    mov rdi, r13
+    call cg_expr_range
+    mov rbx, rax                            # lo
+    mov r8, rdx                             # hi
+    mov rax, 0x7FFFFFFFFFFFFFFF
+    xor edx, edx
+    div r14
+    mov rcx, rax                            # MAX / c
+    mov rax, 0x8000000000000000
+    xor edx, edx
+    div r14
+    neg rax                                 # -(2^63 / c): the smallest lhs that does not overflow
+    mov esi, 0x7E                           # jle skips the trap of `lhs > MAX / c`
+    cmp rbx, rax
+    jge 1f
+    mov esi, 0x7D                           # jge skips the trap of `lhs < -(2^63 / c)`
+    cmp r8, rcx
+    mov rcx, rax
+    mov eax, 0
+    jg 9f                                   # both sides can overflow
+1:  push rsi
+    movsxd rax, ecx
+    cmp rax, rcx
+    jne 2f
+    push rcx
+    mov edi, 0x48; call emit_u8             # cmp rax, imm32
+    mov edi, 0x3D; call emit_u8
+    pop rdi
+    call emit_u32
+    jmp 3f
+2:  push rcx
+    mov edi, 0x48; call emit_u8             # movabs rdx, bound; cmp rax, rdx
+    mov edi, 0xBA; call emit_u8
+    pop rdi
+    call emit_u64
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x39; call emit_u8
+    mov edi, 0xD0; call emit_u8
+3:  mov rdi, r12
+    call cg_set_loc
+    pop rdi
+    mov esi, TRAP_OVERFLOW
+    call cg_emit_skip_trap
+    mov eax, 1
+9:  pop rbx
+    ret
 
 # cg_emit_mul_form(edi=cg_mul_form result)
 cg_emit_mul_form:
@@ -5486,9 +5703,11 @@ cg_emit_expr:
     cmp r14, 2; je .Lbc_m2                  # add rax, rax sets an exact overflow flag
     mov rdi, r14; call cg_mul_form
     test eax, eax; jz .Lbc_m_imm
+    push rax
+    push rax
+    call cg_mul_bound_check
+    test eax, eax; jnz 3f
     # The check runs off the critical path: imul rdx, rax, c; jo; then the lea/shl form
-    push rax
-    push rax
     mov edi, 0x48; call emit_u8
     movsx rax, r14b; cmp rax, r14; jne 1f
     mov edi, 0x6B; call emit_u8; mov edi, 0xD0; call emit_u8
@@ -5497,7 +5716,7 @@ cg_emit_expr:
 1:  mov edi, 0x69; call emit_u8; mov edi, 0xD0; call emit_u8
     mov edi, r14d; call emit_u32
 2:  BIN_CHECK 1
-    pop rdi
+3:  pop rdi
     pop rax
     call cg_emit_mul_form
     jmp .Lce_ret

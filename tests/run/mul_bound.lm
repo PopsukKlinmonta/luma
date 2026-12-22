@@ -1,0 +1,36 @@
+fn up(n: i64): i64 {
+    if (n > 0) {
+        return 3 * n + 1;
+    }
+    return 0;
+}
+
+fn down(n: i64): i64 {
+    if (n < 0) {
+        return n * 5;
+    }
+    return 1;
+}
+
+fn steps(start: i64): i64 {
+    let mut n = start;
+    let mut k = 0;
+    while (n > 1) {
+        if (n % 2 == 0) {
+            n = n / 2;
+        } else {
+            n = 3 * n + 1;
+        }
+        k += 1;
+    }
+    return k;
+}
+
+fn main() {
+    println(up(1));
+    println(up(3074457345618258602));
+    println(down(-1844674407370955161));
+    println(down(-7));
+    println(steps(27));
+    println(steps(3074457345618258602));
+}
