@@ -1,0 +1,13 @@
+// expect-error: integer overflow at overflow_scale.lm:6:
+// expect-release: integer overflow in function 'scale' (defined at overflow_scale.lm:3)
+fn scale(n: i64): i64 {
+    let mut a = n;
+    a = a * -200;
+    a = a * 100000;
+    return a;
+}
+
+fn main() {
+    println(scale(7));
+    println(scale(i64.MAX / 1000));
+}
