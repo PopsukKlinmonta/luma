@@ -25,12 +25,32 @@ Boot it in QEMU:
 qemu-system-x86_64 -drive format=raw,file=boot.bin
 ```
 
+## Building a Bootable x86_64 UEFI Application (`.efi`)
+
+```ts
+@target("uefi")
+@singleCore
+
+fn main() {
+    println("Hello UEFI from Luma!");
+    while (true) {}
+}
+```
+
+Compile and boot in QEMU + OVMF:
+```bash
+./build/luma build --target uefi examples/uefi_hello/src/main.lm -o uefi_hello.efi
+./tools/run_uefi_qemu.sh uefi_hello.efi
+```
+
+Unlike the print-only 16-bit MBR target, `--target uefi` runs full x86_64 Luma programs (functions, loops, arrays, slices, integer arithmetic, overflow/bounds checks, and `memRead`/`memWrite`). `print`/`println` write through `SystemTable->ConOut->OutputString` (converting UTF-8 to UTF-16LE and expanding `\n` to `\r\n`), and runtime traps print the error and return `EFI_ABORTED` cleanly.
+
 Or scaffold a project directly:
 ```bash
 ./build/luma new my_bootloader --template mbr
-./build/luma new my_kernel --template kernel
 ./build/luma new my_uefi --template uefi
+./build/luma new my_kernel --template kernel
 ./build/luma new my_pico --template embedded
 ```
 
-> The `kernel`, `uefi`, and `embedded` templates are scaffolds for planned targets. They are created but do not build yet in v0.2.3 (the compiler reports `E0501`).
+> The `kernel` and `embedded` templates are scaffolds for planned targets. They are created but do not build yet in v0.2.3 (the compiler reports `E0501`).
