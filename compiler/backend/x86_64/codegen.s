@@ -1438,6 +1438,290 @@ cg_scan_bc:
     pop rbx
     ret
 
+# cg_sink_pick(rdi=while node ptr) -> rax = idx of the next to last body statement `v = e` when the
+# loop is a top-level statement of the function without break or continue, the last statement
+# assigns another variable without reading v, e does not read that variable, the condition does
+# not read v and nothing after the loop mentions v; else -1
+cg_sink_pick:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdi
+    mov r15, -1
+    cmp qword ptr [rip + cg_loop_depth], 0
+    jne 9f
+    cmp qword ptr [rip + cg_inl_active], 0
+    jne 9f
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    cmp rdi, -1
+    je 9f
+    call cg_scan_bc
+    test eax, eax
+    jnz 9f
+    mov rax, qword ptr [r12 + NODE_OFF_B]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_BLOCK
+    jne 9f
+    mov rbx, qword ptr [rax + NODE_OFF_A]   # find the last two statements
+    cmp rbx, -1
+    je 9f
+1:  mov rax, rbx
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    movsxd rcx, dword ptr [rax + NODE_OFF_NEXT]
+    cmp rcx, -1
+    je 9f
+    mov rdx, rcx
+    shl rdx, NODE_SHIFT
+    add rdx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rdx + NODE_OFF_NEXT], -1
+    je 2f
+    mov rbx, rcx
+    jmp 1b
+2:  mov r13, rax                            # d = v = e
+    mov r14, rdx                            # t
+    cmp dword ptr [r13 + NODE_OFF_KIND], NODE_ASSIGN
+    jne 9f
+    cmp dword ptr [r14 + NODE_OFF_KIND], NODE_ASSIGN
+    jne 9f
+    mov edi, dword ptr [r13 + NODE_OFF_SYM]
+    cmp edi, dword ptr [r14 + NODE_OFF_SYM]
+    je 9f
+    call cg_var_type
+    cmp eax, TY_I64
+    jne 9f
+    mov rdi, qword ptr [r14 + NODE_OFF_A]
+    mov esi, dword ptr [r13 + NODE_OFF_SYM]
+    call cg_mentions
+    test eax, eax
+    jnz 9f
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov esi, dword ptr [r13 + NODE_OFF_SYM]
+    call cg_mentions
+    test eax, eax
+    jnz 9f
+    mov rdi, qword ptr [r13 + NODE_OFF_A]
+    mov esi, dword ptr [r14 + NODE_OFF_SYM]
+    call cg_mentions
+    test eax, eax
+    jnz 9f
+    # The loop must be a top-level statement; the ones after it must not mention v
+    mov rax, qword ptr [rip + cg_cur_fn_idx]
+    shl rax, FN_SHIFT
+    add rax, qword ptr [rip + g_fns]
+    mov eax, dword ptr [rax + FN_OFF_NODE]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov rax, qword ptr [rax + NODE_OFF_B]
+    cmp rax, -1
+    je 9f
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov r14, qword ptr [rax + NODE_OFF_A]
+3:  cmp r14, -1
+    je 9f
+    mov rax, r14
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    movsxd r14, dword ptr [rax + NODE_OFF_NEXT]
+    cmp rax, r12
+    jne 3b
+4:  cmp r14, -1
+    je 5f
+    mov rdi, r14
+    mov esi, dword ptr [r13 + NODE_OFF_SYM]
+    call cg_mentions
+    test eax, eax
+    jnz 9f
+    shl r14, NODE_SHIFT
+    add r14, qword ptr [rip + g_nodes]
+    movsxd r14, dword ptr [r14 + NODE_OFF_NEXT]
+    jmp 4b
+5:  mov r15, r13
+    sub r15, qword ptr [rip + g_nodes]
+    shr r15, NODE_SHIFT
+9:  mov rax, r15
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# cg_mentions(rdi=node idx, esi=var id) -> eax = 1 when the subtree may read or write the variable
+cg_mentions:
+    push rbx
+    push r12
+    push r13
+    mov r13d, esi
+    xor eax, eax
+    cmp rdi, -1
+    je 9f
+    mov r12, rdi
+    shl r12, NODE_SHIFT
+    add r12, qword ptr [rip + g_nodes]
+    mov ecx, dword ptr [r12 + NODE_OFF_KIND]
+    cmp ecx, NODE_INT;          je 9f
+    cmp ecx, NODE_STR;          je 9f
+    cmp ecx, NODE_BOOL;         je 9f
+    cmp ecx, NODE_BREAK;        je 9f
+    cmp ecx, NODE_CONTINUE;     je 9f
+    cmp ecx, NODE_LEN;          je 9f
+    cmp ecx, NODE_IDENT;        je .Lmn_sym
+    cmp ecx, NODE_BLOCK;        je .Lmn_list
+    cmp ecx, NODE_CALL;         je .Lmn_list
+    cmp ecx, NODE_ARRAY_LIT;    je .Lmn_list
+    cmp ecx, NODE_UNARY;        je .Lmn_a
+    cmp ecx, NODE_CAST;         je .Lmn_a
+    cmp ecx, NODE_RETURN;       je .Lmn_a
+    cmp ecx, NODE_EXPR_STMT;    je .Lmn_a
+    cmp ecx, NODE_INDEX;        je .Lmn_a
+    cmp ecx, NODE_BINARY;       je .Lmn_ab
+    cmp ecx, NODE_INDEX_ASSIGN; je .Lmn_ab
+    cmp ecx, NODE_WHILE;        je .Lmn_ab
+    cmp ecx, NODE_IF;           je .Lmn_abc
+    cmp ecx, NODE_FOR;          je .Lmn_abcd
+    cmp ecx, NODE_LET;          je .Lmn_sym_a
+    cmp ecx, NODE_ASSIGN;       je .Lmn_sym_a
+    cmp ecx, NODE_FOR_RANGE;    je .Lmn_sym_abc
+    cmp ecx, NODE_FOR_EACH;     je .Lmn_sym_ac
+    jmp 8f
+.Lmn_sym:
+    cmp dword ptr [r12 + NODE_OFF_SYM], r13d
+    je 8f
+    jmp 9f
+.Lmn_list:
+    mov rbx, qword ptr [r12 + NODE_OFF_A]
+1:  cmp rbx, -1
+    je 9f
+    mov rdi, rbx
+    mov esi, r13d
+    call cg_mentions
+    test eax, eax
+    jnz 9f
+    shl rbx, NODE_SHIFT
+    add rbx, qword ptr [rip + g_nodes]
+    movsxd rbx, dword ptr [rbx + NODE_OFF_NEXT]
+    jmp 1b
+.Lmn_sym_a:
+    cmp dword ptr [r12 + NODE_OFF_SYM], r13d
+    je 8f
+.Lmn_a:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    jmp 7f
+.Lmn_sym_ac:
+    cmp dword ptr [r12 + NODE_OFF_SYM], r13d
+    je 8f
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov esi, r13d
+    call cg_mentions
+    test eax, eax
+    jnz 9f
+    mov rdi, qword ptr [r12 + NODE_OFF_C]
+    jmp 7f
+.Lmn_sym_abc:
+    cmp dword ptr [r12 + NODE_OFF_SYM], r13d
+    je 8f
+    jmp .Lmn_abc
+.Lmn_abcd:
+    mov rdi, qword ptr [r12 + NODE_OFF_D]
+    mov esi, r13d
+    call cg_mentions
+    test eax, eax
+    jnz 9f
+.Lmn_abc:
+    mov rdi, qword ptr [r12 + NODE_OFF_C]
+    mov esi, r13d
+    call cg_mentions
+    test eax, eax
+    jnz 9f
+.Lmn_ab:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov esi, r13d
+    call cg_mentions
+    test eax, eax
+    jnz 9f
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+7:  mov esi, r13d
+    call cg_mentions
+    jmp 9f
+8:  mov eax, 1
+9:  pop r13
+    pop r12
+    pop rbx
+    ret
+
+# cg_expr_safe(rdi=expr idx) -> eax = 1 when the expression can neither trap nor have an effect
+# with the current facts: variables, constants, comparisons, bitwise and/or/xor, i64 + - * that
+# are proven to fit, and i64 / % by a divisor that is at least 1
+cg_expr_safe:
+    push rbx
+    push r12
+    xor eax, eax
+    cmp rdi, -1
+    je 9f
+    mov r12, rdi
+    shl r12, NODE_SHIFT
+    add r12, qword ptr [rip + g_nodes]
+    mov ecx, dword ptr [r12 + NODE_OFF_KIND]
+    cmp ecx, NODE_INT
+    je 8f
+    cmp ecx, NODE_BOOL
+    je 8f
+    cmp ecx, NODE_IDENT
+    je .Les_ident
+    cmp ecx, NODE_BINARY
+    jne 9f
+    mov ebx, dword ptr [r12 + NODE_OFF_EXTRA]
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call cg_expr_safe
+    test eax, eax
+    jz 9f
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    call cg_expr_safe
+    test eax, eax
+    jz 9f
+    cmp ebx, TOK_EQ
+    jb 1f
+    cmp ebx, TOK_GE
+    jbe 8f
+1:  xor eax, eax
+    cmp dword ptr [r12 + NODE_OFF_AUX], TY_I64
+    jne 9f
+    cmp ebx, TOK_AMP;     je 8f
+    cmp ebx, TOK_PIPE;    je 8f
+    cmp ebx, TOK_CARET;   je 8f
+    cmp ebx, TOK_SLASH;   je 2f
+    cmp ebx, TOK_PERCENT; je 2f
+    cmp ebx, TOK_PLUS;    je 3f
+    cmp ebx, TOK_MINUS;   je 3f
+    cmp ebx, TOK_STAR;    jne 9f
+3:  mov rdi, r12
+    call cg_bin_range
+    jmp 9f
+2:  mov rdi, qword ptr [r12 + NODE_OFF_B]
+    call cg_expr_range
+    cmp rax, 1
+    setge al
+    movzx eax, al
+    jmp 9f
+.Les_ident:
+    mov edi, dword ptr [r12 + NODE_OFF_SYM]
+    call cg_var_type
+    cmp eax, TY_I64
+    je 8f
+    cmp eax, TY_BOOL
+    je 8f
+    xor eax, eax
+    jmp 9f
+8:  mov eax, 1
+9:  pop r12
+    pop rbx
+    ret
+
 # cg_js_union(rdi=frame base): widen each entry by its variable's current range
 cg_js_union:
     mov rax, qword ptr [rip + cg_js_top]
@@ -5040,6 +5324,9 @@ cg_emit_stmt:
 
 # --- While (rotated: guard once, then the condition sits at the bottom) ---
 .Lcs_while:
+    mov rdi, r12
+    call cg_sink_pick
+    push rax                                # statement to run at the top of the next iteration
     inc qword ptr [rip + cg_loop_depth]
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call cg_emit_branch_if_false
@@ -5047,7 +5334,27 @@ cg_emit_stmt:
     mov rdi, r12
     call cg_loop_enter
     mov rbx, rax
-    call cg_align_loop
+    pop rax
+    cmp rax, -1
+    je 1f
+    push rax
+    push qword ptr [rip + cg_fact_n]
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    xor esi, esi
+    call cg_fact_cond
+    mov rdi, qword ptr [rsp + 8]
+    shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    mov rdi, qword ptr [rdi + NODE_OFF_A]
+    call cg_expr_safe
+    pop rdi
+    push rax
+    call cg_fact_undo
+    pop rax
+    test eax, eax
+    pop rax
+    jnz .Lcs_while_sink
+1:  call cg_align_loop
     mov r13, qword ptr [rip + g_code_len]   # body start
 
     push qword ptr [rip + cg_fact_n]
@@ -5065,6 +5372,55 @@ cg_emit_stmt:
     lea rcx, [rip + cg_cnt_cnt]
     call cg_patch_loop_jumps
 
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov rsi, r13
+    call cg_emit_branch_back_if_true
+    jmp .Lcs_loop_exit
+
+# The body ends with `v = e; t`, e cannot trap and v is dead after the loop: v = e moves to
+# the top of the next iteration, behind the loop test, so the last iteration skips it.
+.Lcs_while_sink:
+    push rax
+    mov edi, 0xE9; call emit_u8
+    push qword ptr [rip + g_code_len]       # entry jump to the rest of the body
+    xor edi, edi; call emit_u32
+    call cg_align_loop
+    mov r13, qword ptr [rip + g_code_len]
+    push qword ptr [rip + cg_fact_n]
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    xor esi, esi
+    call cg_fact_cond
+    push qword ptr [rip + cg_fact_n]
+    mov rdi, qword ptr [rsp + 24]
+    call cg_emit_stmt
+    pop rdi
+    call cg_fact_undo                       # the rest of the body also starts from the loop head
+    mov rcx, qword ptr [rsp + 8]
+    mov rax, qword ptr [rip + g_code_len]
+    lea rdx, [rcx + 4]
+    sub rax, rdx
+    mov rdx, qword ptr [rip + g_code_buf]
+    mov dword ptr [rdx + rcx], eax
+    mov rax, qword ptr [r12 + NODE_OFF_B]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov rdi, qword ptr [rax + NODE_OFF_A]
+1:  cmp rdi, qword ptr [rsp + 16]
+    je 2f
+    push rdi
+    call cg_emit_stmt
+    pop rdi
+    shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rdi + NODE_OFF_NEXT]
+    jmp 1b
+2:  shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rdi + NODE_OFF_NEXT]
+    call cg_emit_stmt
+    pop rdi
+    call cg_fact_undo
+    add rsp, 16
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     mov rsi, r13
     call cg_emit_branch_back_if_true

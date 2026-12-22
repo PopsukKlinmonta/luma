@@ -1,0 +1,15 @@
+// expect-error: integer overflow at overflow_sink.lm:7:15
+// expect-release: integer overflow in function 'tail' (defined at overflow_sink.lm:3)
+fn tail(start: i64): i64 {
+    let mut x = start;
+    let mut t = 0;
+    while (x < 3074457345618258604) {
+        t = x * 3;
+        x = x + 1;
+    }
+    return x;
+}
+
+fn main() {
+    println(tail(3074457345618258600));
+}

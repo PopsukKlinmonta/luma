@@ -1,0 +1,46 @@
+fn mod_pow(b: i64, e: i64, m: i64): i64 {
+    let mut result = 1;
+    let mut base = b % m;
+    let mut exp = e;
+    while (exp > 0) {
+        if (exp % 2 == 1) {
+            result = (result * base) % m;
+        }
+        base = (base * base) % m;
+        exp = exp / 2;
+    }
+    return result;
+}
+
+fn digits(n: i64): i64 {
+    let mut x = n;
+    let mut last = 0;
+    let mut count = 0;
+    while (x != 0) {
+        count += 1;
+        last = x % 10;
+        x = x / 10;
+    }
+    return count * 100 + count;
+}
+
+fn used_after(n: i64): i64 {
+    let mut x = n;
+    let mut sq = 0;
+    while (x > 0) {
+        sq = (x % 1000) * (x % 1000);
+        x = x / 3;
+    }
+    return sq;
+}
+
+fn main() {
+    println(mod_pow(2, 10, 1000000007));
+    println(mod_pow(3, 0, 1000000007));
+    println(mod_pow(-7, 13, 1000000007));
+    println(mod_pow(123456789, 987654321, 1000000007));
+    println(digits(0));
+    println(digits(-9876543210));
+    println(used_after(1000));
+    println(used_after(0));
+}
