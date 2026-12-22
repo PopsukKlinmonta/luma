@@ -44,6 +44,12 @@ cg_frame_bytes:      .quad 0        # aligned spill bytes for current function
 cg_pad_rsp:          .quad 0        # 1 if extra `sub rsp, 8` needed for 16B align
 cg_cur_tre_kind:     .quad 0        # 0=none, 1=direct, 2=additive
 cg_fn_tre_top:       .quad 0        # code offset of TRE loop header
+cg_tre_rot_off:      .quad 0        # code offset after a leading `if (c) { return ...; }`, or -1
+cg_tre_rot_cond:     .quad 0        # its condition c
+cg_tre_rot_then:     .quad 0        # code offset of that if's body
+cg_if_then_off:      .quad 0        # code offset of the body of the last if emitted
+cg_tre_rot_blk:      .quad 0        # that if's body block, emitted at the first loop-back site
+cg_sw_done:          .quad 0        # 1 when the shrink-wrap test of the first if ran before the prologue
 cg_cur_nparams:      .quad 0
 cg_trap_loc:         .quad 0        # packed (line << 12 | col) of the expression being emitted
 cg_cur_vmeta:        .quad 0        # pointer to the current function's per-variable types
@@ -70,8 +76,10 @@ cg_fact_n:           .quad 0
 # The last instruction that set rax to a register copy or a constant, while nothing follows it
 cg_rax_start:        .quad 0
 cg_rax_end:          .quad 0        # -1 when nothing is known
-cg_rax_kind:         .quad 0        # 0 = copy of hardware register cg_rax_val, 1 = constant
+cg_rax_kind:         .quad 0        # 0 = copy of hardware register cg_rax_val, 1 = constant,
+                                    # 2 = register cg_rax_val plus cg_rax_disp
 cg_rax_val:          .quad 0
+cg_rax_disp:         .quad 0
 
 .section .text
 
@@ -364,6 +372,74 @@ cg_rax_note:
     mov qword ptr [rip + cg_rax_val], rdx
     ret
 
+# emit_lea_hw(edi=dst hardware reg, esi=base hardware reg, rdx=disp32) -> lea dst, [base + disp]
+emit_lea_hw:
+    push rbx
+    push r12
+    push r13
+    mov ebx, edi
+    mov r12d, esi
+    mov r13, rdx
+    mov eax, ebx
+    shr eax, 3
+    shl eax, 2
+    mov edi, r12d
+    shr edi, 3
+    or edi, eax
+    or edi, 0x48
+    call emit_u8
+    mov edi, 0x8D; call emit_u8
+    mov eax, ebx
+    and eax, 7
+    shl eax, 3
+    mov edi, r12d
+    and edi, 7
+    or edi, eax
+    movsx rax, r13b
+    cmp rax, r13
+    mov eax, 0x80
+    mov ecx, 0x40
+    cmove eax, ecx
+    or edi, eax
+    call emit_u8
+    mov eax, r12d
+    and eax, 7
+    cmp eax, 4
+    jne 1f
+    mov edi, 0x24; call emit_u8             # SIB for an r12 base
+1:  movsx rax, r13b
+    cmp rax, r13
+    jne 2f
+    mov edi, r13d; call emit_u8
+    jmp 3f
+2:  mov edi, r13d; call emit_u32
+3:  pop r13
+    pop r12
+    pop rbx
+    ret
+
+# cg_rax_lea(edi=base hardware reg, rsi=disp32): lea rax, [base + disp]
+cg_rax_lea:
+    push rbx
+    push r12
+    push r13
+    mov ebx, edi
+    mov r12, rsi
+    mov r13, qword ptr [rip + g_code_len]
+    mov rdx, rsi
+    mov esi, edi
+    xor edi, edi
+    call emit_lea_hw
+    mov rdi, r13
+    mov esi, 2
+    mov edx, ebx
+    call cg_rax_note
+    mov qword ptr [rip + cg_rax_disp], r12
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 # cg_rax_from_hw(edi=hardware reg): mov rax, reg
 cg_rax_from_hw:
     push rbx
@@ -411,7 +487,12 @@ cg_rax_take:
     je 9f
     call emit_mov_hw
     jmp 9f
-2:  call emit_mov_hw_imm
+2:  cmp edx, 2
+    je 3f
+    call emit_mov_hw_imm
+    jmp 9f
+3:  mov rdx, qword ptr [rip + cg_rax_disp]
+    call emit_lea_hw
     jmp 9f
 1:  mov edi, ebx
     xor esi, esi
@@ -421,6 +502,8 @@ cg_rax_take:
 
 # cg_rax_push(): push rax where rax is dead afterwards
 cg_rax_push:
+    cmp qword ptr [rip + cg_rax_kind], 2
+    je 3f
     call cg_rax_reuse
     test eax, eax
     jz 3f
@@ -552,6 +635,8 @@ cg_store_var_rax:
     jmp cg_rax_take
 .Lcsv_stack:
     push rax
+    cmp qword ptr [rip + cg_rax_kind], 2
+    je 3f
     call cg_rax_reuse
     test eax, eax
     jz 3f
@@ -1665,6 +1750,45 @@ cg_bin_range:
     pop rbx
     ret
 
+# cg_try_lea(rsi=disp32) -> eax = 1 after emitting `lea rax, [reg + disp]` for the i64 node in
+# r12 (`reg + c` or `reg - c`) when it is proven not to overflow
+cg_try_lea:
+    xor eax, eax
+    test rsi, rsi
+    jz 9f
+    movsxd rax, esi
+    cmp rax, rsi
+    mov eax, 0
+    jne 9f
+    cmp dword ptr [r12 + NODE_OFF_AUX], TY_I64
+    jne 9f
+    mov rcx, qword ptr [r12 + NODE_OFF_A]
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rcx + NODE_OFF_KIND], NODE_IDENT
+    jne 9f
+    push rbx
+    push r13
+    mov rbx, rsi
+    mov edi, dword ptr [rcx + NODE_OFF_SYM]
+    call cg_get_var_loc
+    mov r13d, eax
+    xor eax, eax
+    test r13d, r13d
+    js 8f
+    mov rdi, r12
+    call cg_bin_range
+    test eax, eax
+    jz 8f
+    lea rcx, [rip + .Lreg_hw]
+    movzx edi, byte ptr [rcx + r13]
+    mov rsi, rbx
+    call cg_rax_lea
+    mov eax, 1
+8:  pop r13
+    pop rbx
+9:  ret
+
 # cg_is_square(rdi=binary node ptr) -> eax = 1 for `x * x`, which is never negative
 cg_is_square:
     xor eax, eax
@@ -1929,6 +2053,21 @@ cg_emit_branch_back_if_true:
     movzx edi, byte ptr [rcx + rax - 1]
     and edi, 15
     xor edi, 1
+    sub rax, 2
+    mov qword ptr [rip + g_code_len], rax
+    mov rsi, rbx
+    call cg_emit_jcc_back
+    pop rbx
+    ret
+
+# cg_emit_branch_back_if_false(rdi=cond node, rsi=target): jump back to target when cond is false
+cg_emit_branch_back_if_false:
+    push rbx
+    mov rbx, rsi
+    call cg_emit_branch_if_false
+    mov rcx, qword ptr [rip + g_code_buf]
+    movzx edi, byte ptr [rcx + rax - 1]
+    and edi, 15
     sub rax, 2
     mov qword ptr [rip + g_code_len], rax
     mov rsi, rbx
@@ -3024,6 +3163,7 @@ cg_emit_fn:
 .Lcf_av_done:
     # Shrink-wrap early base-case exit for non-leaf 1-param functions whose first stmt
     # is `if (param0 <=|<|== imm8) { return param0 | imm; }` (eliminates pushes on base calls)
+    mov qword ptr [rip + cg_sw_done], 0
     test r14d, r14d
     jnz .Lcf_do_pushes
     cmp qword ptr [rip + cg_cur_nparams], 1
@@ -3142,9 +3282,73 @@ cg_emit_fn:
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [rip + cg_fn_tre_top], rax
 
-    # Emit function body
+    # Emit function body. A tail-recursive body that starts with `if (c) { return ...; }`
+    # loops back past that test when c is false, so each iteration tests c once.
+    mov qword ptr [rip + cg_tre_rot_off], -1
     mov rdi, qword ptr [r13 + NODE_OFF_B]
+    mov rax, qword ptr [rip + cg_cur_tre_kind]
+    or rax, qword ptr [rip + cg_sw_done]
+    jz .Lcf_body
+    cmp rdi, -1
+    je .Lcf_body
+    shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    mov rbx, qword ptr [rdi + NODE_OFF_A]   # first statement
+    cmp rbx, -1
+    je .Lcf_body_reload
+    mov rax, rbx
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_IF
+    jne .Lcf_body_reload
+    cmp qword ptr [rax + NODE_OFF_C], -1
+    jne .Lcf_body_reload
+    push rax
+    push rax
+    mov rdi, qword ptr [rax + NODE_OFF_B]
+    call cg_block_exits
+    pop rcx
+    pop rcx
+    test eax, eax
+    jz .Lcf_body_reload
+    mov rax, qword ptr [rcx + NODE_OFF_A]
+    mov qword ptr [rip + cg_tre_rot_cond], rax
+    cmp qword ptr [rip + cg_sw_done], 0
+    je 1f
+    # c was already found false before the prologue: the loop starts right here, and the if's
+    # body goes after the first loop-back test
+    mov rax, qword ptr [rcx + NODE_OFF_B]
+    mov qword ptr [rip + cg_tre_rot_blk], rax
+    mov qword ptr [rip + cg_tre_rot_then], -1
+    mov rdi, qword ptr [rip + cg_tre_rot_cond]
+    mov esi, 1
+    call cg_fact_cond
+    cmp qword ptr [rip + cg_cur_tre_kind], 0
+    je 2f
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [rip + cg_tre_rot_off], rax
+    jmp 2f
+1:  mov rdi, rbx
+    call cg_emit_stmt
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [rip + cg_tre_rot_off], rax
+    mov rax, qword ptr [rip + cg_if_then_off]
+    mov qword ptr [rip + cg_tre_rot_then], rax
+2:    mov rax, rbx
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    call cg_emit_stmts
+    jmp .Lcf_body_done
+.Lcf_body_reload:
+    mov rdi, qword ptr [r13 + NODE_OFF_B]
+.Lcf_body:
     call cg_emit_block
+.Lcf_body_done:
+    mov rdi, qword ptr [r13 + NODE_OFF_B]
+    call cg_block_exits
+    test eax, eax
+    jnz .Lcf_no_fall
 
     # Implicit fall-through return 0 (+ acc if additive TRE)
     cmp qword ptr [rip + cg_cur_tre_kind], 2
@@ -3159,6 +3363,7 @@ cg_emit_fn:
     mov edi, 0xC0; call emit_u8
 .Lcf_fall_epi:
     call cg_emit_epilogue
+.Lcf_no_fall:
     call cg_flush_traps
 
     pop r15
@@ -3172,13 +3377,19 @@ cg_emit_fn:
 # Block & Statement Codegen
 # Blocks keep the facts learned inside them: each construct that branches undoes its own
 cg_emit_block:
-    push rbx
     cmp rdi, -1
-    je .Lcb_ret
+    je 1f
     mov rax, rdi
     shl rax, NODE_SHIFT
     add rax, qword ptr [rip + g_nodes]
-    mov rbx, qword ptr [rax + NODE_OFF_A]
+    mov rdi, qword ptr [rax + NODE_OFF_A]
+    jmp cg_emit_stmts
+1:  ret
+
+# cg_emit_stmts(rdi=first statement idx): a statement list linked by NODE_OFF_NEXT
+cg_emit_stmts:
+    push rbx
+    mov rbx, rdi
 .Lcb_loop:
     cmp rbx, -1
     je .Lcb_ret
@@ -3760,7 +3971,28 @@ cg_emit_stmt:
     jmp .Lcs_tre_pop
 
 .Lcs_tre_jmp_top:
-    # jmp cg_fn_tre_top (E9 <rel32>)
+    mov rsi, qword ptr [rip + cg_tre_rot_off]
+    cmp rsi, -1
+    je 1f
+    mov rdi, qword ptr [rip + cg_tre_rot_cond]
+    call cg_emit_branch_back_if_false
+    mov rdi, qword ptr [rip + cg_tre_rot_then]
+    cmp rdi, -1
+    je 2f
+    call cg_emit_jmp_back
+    jmp .Lcs_ret
+2:  mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [rip + cg_tre_rot_then], rax
+    mov rbx, qword ptr [rip + cg_fact_n]
+    mov rdi, qword ptr [rip + cg_tre_rot_cond]
+    xor esi, esi
+    call cg_fact_cond
+    mov rdi, qword ptr [rip + cg_tre_rot_blk]
+    call cg_emit_block
+    mov rdi, rbx
+    call cg_fact_undo
+    jmp .Lcs_ret
+1:  # jmp cg_fn_tre_top (E9 <rel32>)
     mov rdi, qword ptr [rip + cg_fn_tre_top]
     call cg_emit_jmp_back
     jmp .Lcs_ret
@@ -3807,6 +4039,8 @@ cg_emit_stmt:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call cg_emit_branch_if_false
     mov r13, rax                            # jcc_patch_off
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [rip + cg_if_then_off], rax
 
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     xor esi, esi
@@ -4744,6 +4978,9 @@ cg_emit_expr:
 
 .Lbc_add:
     movsxd rax, r14d; cmp rax, r14; jne .Lb_general_reload
+    mov rsi, r14
+    call cg_try_lea
+    test eax, eax; jnz .Lce_ret
     mov rdi, r13; call cg_emit_expr
     test r14, r14; jz .Lce_ret
     movsx rax, r14b; cmp rax, r14; jne .Lbc_add32
@@ -4758,6 +4995,10 @@ cg_emit_expr:
 
 .Lbc_sub:
     movsxd rax, r14d; cmp rax, r14; jne .Lb_general_reload
+    mov rsi, r14
+    neg rsi
+    call cg_try_lea
+    test eax, eax; jnz .Lce_ret
     mov rdi, r13; call cg_emit_expr
     test r14, r14; jz .Lce_ret
     movsx rax, r14b; cmp rax, r14; jne .Lbc_sub32
@@ -5559,6 +5800,7 @@ cg_try_emit_shrinkwrap:
     jne .Lsw_ret
 
 .Lsw_emit:
+    mov qword ptr [rip + cg_sw_done], 1
     # Emit: cmp rdi, imm8 (48 83 FF <imm8>) -> j<inv_cc> .fall_to_prologue
     mov edi, 0x48; call emit_u8; mov edi, 0x83; call emit_u8; mov edi, 0xFF; call emit_u8
     mov edi, r14d; call emit_u8
