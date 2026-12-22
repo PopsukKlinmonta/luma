@@ -20,15 +20,28 @@ Every Luma compiler error prints:
 | `E0301` | Resolution | Undeclared variable | Declare with `let <name> = ...` before use |
 | `E0302` | Resolution | Undeclared function | Define `fn <name>(...)` or fix typo |
 | `E0303` | Call | Wrong number of arguments to function | Match parameter count of target function |
-| `E0304` | Call | Function declares more than 6 parameters | Use 6 or fewer parameters |
-| `E0401` | Types | Type mismatch in assignment, operator, call, return, range bound, or comparison of `str` values | Align expression type (`i64`, `bool`); do not compare `str` |
+| `E0304` | Call | Function needs more than 6 argument registers (a slice parameter uses 2) | Use fewer parameters |
+| `E0401` | Types | Type mismatch: assignment, operator operands of different types, call argument, return, invalid cast, negating an unsigned value, `str` comparison, array element/length/slice argument mismatch | Make types match or convert with `as` |
+| `E0402` | Types | Integer literal does not fit the expected type (e.g. `let a: u8 = 300;`) | Use a wider type; check `T.MIN` / `T.MAX` |
+| `E0403` | Bounds | Constant array index outside `0..length-1` | Use a valid index |
 | `E0501` | Target | Unsupported target or feature unavailable on target | Select supported target (`x86_64`, `mbr`) |
 | `E0502` | Version | Project `luma_version` or `@luma("...")` requires newer compiler | Upgrade Luma or lower minimum version |
 
-## Runtime Failures
-There is no runtime error handling yet. If a compiled program crashes, `luma file.lm` / `luma run` prints `error: program terminated by signal N (NAME: ...)` and exits with `128 + N`:
+## Runtime Errors
+Checked automatically in every build. The program prints one line to stderr and exits with code **101**:
+
+```
+error: integer overflow at main.lm:12:15
+error: division by zero at main.lm:4:14
+error: shift amount out of range at main.lm:7:20
+error: index out of bounds (index 5, length 3) at main.lm:9:13
+```
+
+Use `+%` / `-%` / `*%` for intentional wrapping and `+|` / `-|` / `*|` for saturating arithmetic.
+
+## Crashes
+If a program still crashes (for example a bad `memRead` address inside `unsafe`), `luma file.lm` / `luma run` prints `error: program terminated by signal N (NAME: ...)` and exits with `128 + N`:
 
 | Signal | Exit code | Typical cause |
 | :--- | :--- | :--- |
-| `SIGFPE` (8) | 136 | integer division or modulo by zero |
 | `SIGSEGV` (11) | 139 | invalid `memRead`/`memWrite` address or stack overflow |

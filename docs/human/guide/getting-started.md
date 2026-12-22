@@ -1,6 +1,6 @@
 # Getting Started with Luma
 
-Welcome to **Luma**, a low-level language with TypeScript-inspired syntax, immutable-by-default bindings, and a compiler written in x86_64 assembly. Luma is a work in progress (v0.1.0); see the README for what is implemented.
+Welcome to **Luma**, a low-level language with TypeScript-inspired syntax, immutable-by-default bindings, and a compiler written in x86_64 assembly. Luma is a work in progress (v0.2.0); see the README for what is implemented.
 
 ## 1. Build the Compiler
 Only GNU `as` and `ld` are needed (no C compiler, no Rust, no LLVM):
@@ -52,5 +52,22 @@ When it can prove it is safe, Luma automatically runs pure loops (a `for .. of` 
 - **CLI**: `luma build --single-core` or `luma script.lm --single-core`
 - **In code**: add `@singleCore` at the top of your `.lm` file.
 
-## 6. When a Program Crashes
-There is no runtime error handling yet. If your program divides by zero or accesses invalid memory, `luma` prints the signal (for example `SIGFPE`) and exits with `128 + signal`.
+## 6. Numbers and Arrays
+```ts
+let small: u8 = 200;        // 0..255
+println(u8.MAX);            // 255
+let wrapped = small +% 100; // 44: wrapping on purpose
+let capped = small +| 100;  // 255: saturating
+
+let mut scores = [70, 85, 92];
+scores[0] += 5;
+for (let s of scores) { println(s); }
+println(scores.len());
+```
+
+## 7. Runtime Errors
+Luma checks every integer operation and array access. If something goes wrong the program stops with a message and exit code 101:
+```
+error: integer overflow at main.lm:4:22
+error: index out of bounds (index 5, length 3) at main.lm:9:13
+```

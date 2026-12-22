@@ -1,6 +1,9 @@
 # Luma Syntax Reference (`docs/ai/parts/syntax.md`)
 
-Status: v0.1.0. Everything on this page compiles today unless marked **Not supported**.
+Status: v0.2.0. Everything on this page compiles today unless marked **Not supported**.
+
+## Naming
+`camelCase` for functions and variables, `PascalCase` for types (when structs/enums arrive).
 
 ## Comments
 ```ts
@@ -9,91 +12,98 @@ Status: v0.1.0. Everything on this page compiles today unless marked **Not suppo
 ```
 
 ## Types
-| Type | Notes |
+| Type | Range / notes |
 | :--- | :--- |
-| `i64` | the only real integer type; wraps on overflow |
-| `i8 i16 i32 u8 u16 u32 u64` | accepted names, currently behave exactly like `i64` |
-| `bool` | `true` / `false`; `println` prints `1` / `0` |
-| `str` | string literals only (escapes `\n \r \t \0 \" \\`); can only be passed to `print`/`println` |
-| `ptr` | alias of a 64-bit address, used with `unsafe` |
+| `i8` `i16` `i32` `i64` | signed integers; `isize` = `i64` |
+| `u8` `u16` `u32` `u64` | unsigned integers; `usize` = `u64` |
+| `bool` | `true` / `false` (prints as `true` / `false`) |
+| `str` | string literals only (escapes `\n \r \t \0 \" \\`); can be printed and stored in arrays |
+| `[T; N]` | fixed-size array of `N` elements (1..65535), stored inline |
+| `[T]`, `mut [T]` | slices (pointer + length); function parameters only |
 | `void` | no return value |
 
-**Not supported:** floats, `char`, arrays, slices, structs, enums, tuples, string comparison or concatenation (`"a" == "a"` is error `E0401`).
+- `let x = 1;` infers `i64`. Integer literals adapt to the expected type and are range checked: `let a: u8 = 300;` is `E0402`.
+- Smaller types widen implicitly only when no value can be lost (`u8` → `i16`, `i32` → `i64`). Signed → unsigned and narrowing need `as`.
+- Limits: `i8.MIN`, `i32.MAX`, `u64.MAX`, ...
+- **Not supported:** floats, `char`, structs, enums, tuples, `null`, string comparison or concatenation.
 
 ## Variables
 ```ts
-let a = 10;              // immutable (default)
-let b: i64 = 20;         // explicit type annotation
-let mut c = 0;           // mutable
-const LIMIT = 100;       // immutable constant
-let msg = "Hello Luma";  // str
-let ok = true;           // bool
-unsafe let addr = 0xB8000; // only readable inside unsafe { }
+let a = 10;                // immutable i64
+let b: u8 = 200;           // explicit type
+let mut c = 0;             // mutable
+const LIMIT = 100;         // immutable constant
+unsafe let addr = 0xB8000; // only usable inside unsafe { }
 ```
 
-## Operators
-| Kind | Operators |
+## Operators (precedence low → high, same as Rust)
+| Level | Operators |
 | :--- | :--- |
-| Arithmetic | `+ - * / %` (integer; `/` and `%` truncate toward zero; divide by zero crashes with SIGFPE) |
-| Comparison | `== != < <= > >=` (result is `bool`) |
-| Logical | `&& \|\|` (short-circuit), `!` |
-| Unary | `-x`, `!x` |
-| Assignment | `= += -= *= /=`, `x++`, `x--` (statements only, not expressions) |
+| logical | `\|\|`, then `&&` (short-circuit) |
+| comparison | `== !=`, then `< <= > >=` (unsigned compare for unsigned types) |
+| bitwise | `\|`, then `^`, then `&` |
+| shift | `<< >>` (`>>` is arithmetic for signed, logical for unsigned) |
+| additive | `+ -`, wrapping `+% -%`, saturating `+\| -\|` |
+| multiplicative | `* / %`, wrapping `*%`, saturating `*\|` |
+| cast | `x as u8` (truncates / sign-converts explicitly) |
+| unary | `-x`, `!x`, `~x` |
 
-**Not supported:** `%=`, bitwise `& | ^ << >> ~`, ternary `?:`.
+- Assignment: `= += -= *= /= %= &= \|= ^= <<= >>=`, `x++`, `x--` (statements, not expressions).
+- Integer overflow, division by zero and shifting by `>= bit width` stop the program (see Errors).
+- Both operands of a binary operator must have the same type after literal adaptation and lossless widening; otherwise `E0401` with a hint to use `as`.
+
+## Arrays and slices
+```ts
+let xs = [5, 3, 8];             // [i64; 3]
+let mut buf: [u8; 4] = [0; 4];  // repeated value
+buf[0] = 255;
+buf[1] += 1;
+println(xs.len());              // 3
+for (let v of xs) { println(v); }
+
+fn sum(xs: [i64]): i64 { ... }       // read-only slice parameter
+fn sort(xs: mut [i64]) { ... }       // mutable slice parameter; caller passes a `let mut` array
+```
+- Every index is bounds checked; a constant out-of-range index is a compile error (`E0403`).
+- Assigning one array variable to another copies the elements.
+- **Not supported:** returning arrays, slice variables (`let s = xs[1..3]`), nested arrays, dynamic arrays.
 
 ## Functions
 ```ts
 fn fib(n: i64): i64 {
-    if (n <= 1) {
-        return n;
-    }
+    if (n <= 1) { return n; }
     return fib(n - 1) + fib(n - 2);
 }
-
-fn main() {
-    println(fib(10));
-}
 ```
-- At most **6 parameters** (error `E0304` otherwise).
+- At most 6 argument registers; a slice parameter uses two (`E0304` otherwise).
 - `unsafe fn` may only be called inside `unsafe { }`.
 - `export fn` is parsed but has no effect yet.
 - **Not supported:** `extern`, default parameters, closures, generics, modules/imports.
 
 ## Top-Level Scripts
-Top-level statements without `fn main()` are wrapped in an implicit `main()`:
-```ts
-let x = 21 * 2;
-println(x);
-```
+Top-level statements without `fn main()` are wrapped in an implicit `main()`.
 
 ## Control Flow
 ```ts
 if (x > 0) { ... } else if (x == 0) { ... } else { ... }
-
 while (n > 1) { ... }
-
-for (let i of 0..10) { ... }    // 0..9, `i` is immutable
-for (let i of 1..=5) { ... }    // 1..5 inclusive
-
-for (let mut i = 0; i < 10; i += 2) {
-    if (i == 8) { break; }
-    if (i == 2) { continue; }   // continue runs the step `i += 2`
-}
+for (let i of 0..10) { ... }     // 0..9, `i` is immutable
+for (let i of 1..=5) { ... }     // inclusive
+for (let v of xs) { ... }        // array or slice elements
+for (let mut i = 0; i < 10; i += 2) { ... }
 ```
-**Not supported:** `match`/`switch`, `do-while`, labeled `break`.
+`break` and `continue` work in all loops. **Not supported:** `match`/`switch`, `do-while`, labeled `break`.
 
 ## Directives
-- `@luma("0.1.0")` — minimum compiler version (`E0502` if the compiler is older).
-- `@singleCore` — disable automatic parallelization for this file.
-- `@target("x86_64")` — Linux x86_64 ELF64 (default).
-- `@target("mbr")` — 512-byte 16-bit real-mode boot sector (only `print`/`println` of string literals are compiled).
+- `@luma("0.2.0")`: minimum compiler version (`E0502` if older).
+- `@singleCore`: disable automatic parallelization (`@single_core` still accepted).
+- `@target("x86_64")` (default) / `@target("mbr")` (print-only 512-byte boot sector).
 
 ## Builtins
-- `print(expr)`, `println(expr)` — write a `str` or integer to stdout.
-- `memRead(addr)` — **unsafe**: read 64 bits at `addr`.
-- `memWrite(addr, val)` — **unsafe**: write 64 bits to `addr`.
+- `print(x)`, `println(x)`: integers, `bool`, `str`.
+- `memRead(addr)`, `memWrite(addr, val)`: **unsafe** 64-bit raw memory access.
 
 ## Error Handling
-- Compile-time errors only (see `errors.md`).
-- **Not supported:** `Result`/`Option`, `try`/`catch`, panics, overflow checks. A runtime crash is reported as `error: program terminated by signal N` with exit code `128 + N`.
+- Compile-time errors: see `errors.md`.
+- Runtime errors (overflow, division by zero, bad shift, out-of-bounds index) print `error: <what> at file:line:col` to stderr and exit with code 101.
+- **Not supported yet:** `Result`, `?`, `try/catch`, `T?` (planned for v0.3).

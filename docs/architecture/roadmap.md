@@ -93,21 +93,23 @@ fn main() {
 
 `try { } catch (e) { }` is only syntax on top of `Result`. There are no hidden exceptions, no stack unwinding and no runtime cost, so it still works for kernels and microcontrollers.
 
-## 2. Your checklist vs. today
+## 2. Status (as of v0.2.0)
 
 | Area | Item | Today | Planned |
 | :--- | :--- | :--- | :--- |
-| **Types** | `i8`–`u64` with real widths | names accepted, all act as `i64` | v0.2 |
-| | `f32`, `f64` | ❌ | v0.2 |
-| | `isize`, `usize` | ❌ | v0.2 |
-| | `T.MIN` / `T.MAX` | ❌ | v0.2 |
+| **Types** | `i8`–`u64` with real widths | ✅ v0.2.0 | — |
+| | `f32`, `f64` | ❌ | v0.3 |
+| | `isize`, `usize` | ✅ v0.2.0 (aliases of `i64` / `u64`) | — |
+| | `T.MIN` / `T.MAX` | ✅ v0.2.0 | — |
+| | Fixed arrays, slice parameters | ✅ v0.2.0 | — |
+| | Structs | ❌ | v0.3 |
 | | UTF-8 strings + slices | literals only | v0.4 |
 | | Enums with data + `match` | ❌ | v0.3 |
 | | No implicit null (`T?`) | no null at all | v0.3 |
 | | `Result<T, E>`, `?`, `try/catch` | ❌ | v0.3 |
 | | Immutable by default | ✅ | — |
-| **Safety** | Bounds checking | no arrays | v0.2 |
-| | Overflow trap + `+%` / `+\|` | wraps silently | v0.2 |
+| **Safety** | Bounds checking | ✅ v0.2.0 | — |
+| | Overflow trap + `+%` / `+\|` | ✅ v0.2.0 | — |
 | | `unsafe` boundary | ✅ (`unsafe {}`, `unsafe let`, `unsafe fn`) | inline asm, port I/O in v0.6 |
 | | C FFI | ❌ | v0.6 |
 | **Std lib** | Vec / Map / Set | ❌ | v0.4–v0.5 |
@@ -119,13 +121,13 @@ fn main() {
 | | Formatter (`luma fmt`) | ❌ | v0.5 |
 | | Test runner (`luma test`) | ❌ | v0.5 |
 | | LSP | ❌ | v0.5 |
-| | Readable errors | ✅ | runtime errors with line numbers in v0.2 |
+| | Readable errors | ✅ compile time and runtime (file:line:col) | — |
 
 ## 3. Milestones
 
 ```mermaid
 flowchart LR
-    A["v0.2 Types and Arrays"] --> B["v0.3 Enums, Null, Errors"]
+    A["v0.2 Types and Arrays (done)"] --> B["v0.3 Floats, Structs, Enums, Errors"]
     B --> C["v0.4 Strings, Memory, I/O"]
     C --> D["v0.5 Tooling and Collections"]
     D --> E["v0.6 FFI and Targets"]
@@ -133,8 +135,8 @@ flowchart LR
 
 | Version | Scope |
 | :--- | :--- |
-| **v0.2 Types & arrays** | real `i8`–`u64`, `f32`/`f64`, `isize`/`usize`, `MIN`/`MAX`, `as` casts, overflow traps + `+%`/`+\|`, fixed arrays with bounds checks, `for (let v of xs)`, structs, bitwise ops, `%=`, `true`/`false` printing, runtime errors with file:line |
-| **v0.3 Enums, null, errors** | enums with data, `match`, `T?` + `null` + narrowing, `Result`, `?`, `try/catch`, `panic("msg")` |
+| **v0.2 Types & arrays** ✅ released | real `i8`–`u64`, `isize`/`usize`, `MIN`/`MAX`, `as` casts, overflow traps + `+%`/`+\|`, fixed arrays with bounds checks, slices, `for (let v of xs)`, bitwise ops, `%=`, `true`/`false` printing, runtime errors with file:line, camelCase builtins |
+| **v0.3 Data & errors** | `f32`/`f64`, structs, enums with data, `match`, `T?` + `null` + narrowing, `Result`, `?`, `try/catch`, `panic("msg")` |
 | **v0.4 Strings, memory, I/O** | UTF-8 `str` slices, `String` builder, `parse`/`toString`/format, allocator + ownership rules, files, stdin, args, env, time |
 | **v0.5 Tooling & collections** | modules/imports, `luma test`, `luma fmt`, `Vec`/`Map`/`Set`, threads/channels/atomics, packages in `luma.toml`, LSP |
 | **v0.6 FFI & targets** | `extern "C"`, `export "C"`, `.so`/`.a`, inline asm, UEFI, ARM Cortex-M, RISC-V, Xtensa, Linux kernel module |
@@ -161,5 +163,5 @@ I don't need to clone the repositories. I know these languages' designs and will
 | :--- | :--- |
 | Default integer for `let x = 1` | `i64` |
 | Errors | `Result` + `?` + `try/catch` syntax, no hidden exceptions |
-| Naming | `camelCase` functions and variables, `PascalCase` types. Existing names such as `memRead`, `memWrite`, and the snake_case example functions will be renamed (`memRead`, `memWrite`, ...) in v0.2. |
+| Naming | `camelCase` functions and variables, `PascalCase` types. Builtins and examples were renamed in v0.2.0 (`memRead`, `memWrite`, `@singleCore`). |
 | Overflow | always traps; `+%` wraps and `+\|` saturates on purpose |

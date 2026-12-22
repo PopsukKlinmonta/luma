@@ -1,49 +1,69 @@
 # luma ![WIP](https://img.shields.io/badge/status-WIP-yellow)
 
-> **Work In Progress** — Luma is in early development (`v0.1.0`, edition `2026`). Syntax, compiler internals, and backends will change. Many features described in the design docs are not implemented yet; see [Current Status](#current-status-v010).
+> **Work In Progress** — Luma is in early development (`v0.2.0`, edition `2026`). Syntax, compiler internals, and backends will change. Many features described in the design docs are not implemented yet; see [Current Status](#current-status-v020) and the [roadmap](docs/architecture/roadmap.md).
 
 Empowering humans and machines to build small, fast, and clear software.
 
 Luma is a low-level systems programming language with TypeScript-inspired syntax. Its compiler is written in x86_64 assembly (built with GNU `as` and `ld`, no C, Rust, or libc).
 
+```ts
+fn insertionSort(xs: mut [i64]) {
+    for (let i of 1..xs.len()) {
+        let key = xs[i];
+        let mut j = i - 1;
+        while (j >= 0 && xs[j] > key) {
+            xs[j + 1] = xs[j];
+            j -= 1;
+        }
+        xs[j + 1] = key;
+    }
+}
+
+fn main() {
+    let mut data = [5, 3, 8, 1, 9, 2];
+    insertionSort(data);
+    for (let v of data) { println(v); }
+    println(u8.MAX);   // 255
+}
+```
+
 ## Design Goals
 
 - **Assembly compiler**: written in x86_64 assembly, emitting machine code and binary formats directly.
 - **Readable syntax**: TypeScript-like, intended to be straightforward for both humans and LLMs.
-- **Memory-safe by default**: bindings are immutable unless declared `let mut`; raw memory and hardware access require explicit `unsafe`.
+- **Safe by default**: immutable bindings unless `let mut`; integer overflow, division by zero and out-of-bounds indexing stop the program with a located error; raw memory and hardware access require explicit `unsafe`.
 - **Two CLI workflows**: run a file directly (`luma file.lm`) or use a Cargo-style project (`luma new`, `build`, `run`, `check`).
 - **Multi-core by default**: pure loops and recursions are parallelized automatically on multi-core hosts; opt out with `--single-core` or `@singleCore`.
 - **Small, freestanding output**: native ELF64 and 512-byte MBR boot sectors today; UEFI, Linux kernel, ARM Cortex-M, RISC-V, and Xtensa are planned.
 - **Detailed diagnostics**: file, line, column, source highlight, cause, declaration site, enclosing function, and a suggested fix.
 
-## Current Status (v0.1.0)
+## Current Status (v0.2.0)
 
 ### Working
 
 | Area | What exists |
 | :--- | :--- |
 | Comments | `// line`, `/* block */` (not nestable) |
-| Types | `i64`, `bool`, `str` (literals only, printable), `ptr`, `void`. `i8`–`i32` and `u8`–`u64` are accepted but currently behave as `i64`. |
-| Operators | `+ - * / %`, `== != < <= > >=`, `&& \|\|` (short-circuit), `!`, unary `-`, `= += -= *= /= ++ --` |
-| Functions | typed params (max 6) and return types, recursion, `unsafe fn`, implicit `main` for top-level scripts |
-| Control flow | `if / else if / else`, `while`, C-style `for`, `for (let i of a..b)` and `a..=b`, `break`, `continue`, `return` |
-| Safety | immutable-by-default bindings, `let mut`, `unsafe { }` / `unsafe let` / `unsafe fn` gates for `memRead`/`memWrite` |
-| Errors | compile-time diagnostics with codes `E0001`–`E0502`; runtime crashes are reported with the signal and exit code `128 + signal` |
+| Types | `i8` `i16` `i32` `i64` `u8` `u16` `u32` `u64` (plus `isize`/`usize`), `bool`, `str` literals, fixed arrays `[T; N]`, slice parameters `[T]` / `mut [T]`. Type inference with `let`, `T.MIN` / `T.MAX`, `as` casts, lossless implicit widening. |
+| Operators | `+ - * / %`, wrapping `+% -% *%`, saturating `+\| -\| *\|`, bitwise `& \| ^ ~ << >>`, comparisons, `&& \|\|` (short-circuit), `!`, all compound assignments (`+= ... >>=`), `++ --` |
+| Arrays | literals `[1, 2, 3]` and `[0; 100]`, indexing, element assignment, `.len()`, `for (let v of xs)`, passing to functions as slices |
+| Functions | typed params (6 argument registers, a slice uses 2) and scalar return types, recursion, `unsafe fn`, implicit `main` for top-level scripts |
+| Control flow | `if / else if / else`, `while`, C-style `for`, `for (let i of a..b)` and `a..=b`, `for (let v of xs)`, `break`, `continue`, `return` |
+| Safety | immutable-by-default bindings, `let mut`, `unsafe { }` / `unsafe let` / `unsafe fn` gates; runtime checks for overflow, division by zero, shift range and array bounds |
+| Errors | compile-time diagnostics `E0001`–`E0502`; runtime errors print `error: <what> at file:line:col` and exit with 101 |
 | Targets | Linux `x86_64` ELF64, 16-bit real-mode 512-byte MBR (`print`/`println` of string literals only) |
 | Optimizer | register allocation, constant folding/propagation, strength reduction, constant div/mod via multiply, tail-recursion elimination, automatic parallelization of pure `for .. of` reductions and pure binary recursion |
-| Tooling | `luma new/build/run/check`, `luma.toml` with `edition` and `luma_version`, `@luma("x.y.z")` minimum-version check |
+| Tooling | `luma new/build/run/check`, `luma.toml` with `edition` and `luma_version`, `@luma("x.y.z")` minimum-version check; version comes from [VERSION](VERSION) |
 
 ### Not implemented yet
 
-- Floats, `char`, arrays/slices, structs, enums, string operations (comparison, concatenation)
-- Bitwise operators (`& | ^ << >> ~`), `%=`, `match`/`switch`
-- Runtime error handling (`Result`/`Option`, panics), overflow checks (integers wrap)
-- Ownership/borrowing (described in [docs/architecture/memory-safety.md](docs/architecture/memory-safety.md) as a design)
+- Floats, `char`, structs, enums, `match`, `null` / `T?`, `Result` / `?` / `try`-`catch` (planned for v0.3)
+- String operations (comparison, concatenation, parsing), dynamic arrays, returning arrays, nested arrays
+- Ownership/borrowing beyond slices (see [docs/architecture/memory-safety.md](docs/architecture/memory-safety.md))
 - FFI: `extern "C"`, `export "C"`, linking `.so`/`.dll`/`.a`, `luma build --lib`
-- Modules/imports, generics, closures
+- Modules/imports, generics, closures, formatter, test runner, LSP
 - UEFI, Linux kernel, ARM, RISC-V, and Xtensa backends
 - `--release` currently produces the same code as a debug build
-- Parallel compilation (the compiler runs its stages sequentially)
 
 ## Performance
 
@@ -51,13 +71,15 @@ Measured on an AMD Ryzen 9 5950X (16 cores / 32 threads) with an integer benchma
 
 | Build | Median runtime | Notes |
 | :--- | ---: | :--- |
-| Luma (default, multi-core) | ~37 ms | uses several cores |
-| C `gcc -O3` | ~48 ms | single thread |
-| Luma `--single-core` | ~83 ms | single thread |
-| C `gcc -O0` | ~119 ms | single thread |
+| Luma (default, multi-core) | ~43 ms | uses several cores, overflow checks on |
+| C `gcc -O3` | ~47 ms | single thread, no overflow checks |
+| Rust `-O3` (release) | ~53 ms | single thread, no overflow checks |
+| Luma `--single-core` | ~100 ms | single thread, overflow checks on |
+| C `gcc -O0` | ~116 ms | single thread |
+| Rust debug | ~196 ms | single thread, overflow checks on |
 | Python 3 | ~2600 ms | |
 
-Single-threaded, Luma is currently about 1.7x slower than `gcc -O3` and about 1.4x faster than `gcc -O0`. The multi-core number comes from automatic parallelization, not from faster single-thread code. Compile time for this benchmark is under 1 ms.
+Single-threaded, Luma is about 2x slower than `gcc -O3` because every integer operation is checked for overflow; the multi-core number comes from automatic parallelization. Compile time for this benchmark is under 1 ms.
 
 ## Usage
 

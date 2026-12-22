@@ -20,17 +20,22 @@ Use this guide whenever writing, compiling, or debugging Luma (`.lm`) code.
 1. Always start bindings as immutable (`let x = 1;`). Only add `mut` (`let mut x = 1;`) when reassignment is actually needed.
 2. Never put `memRead`, `memWrite`, `unsafe let` accesses, or `unsafe fn` calls outside an `unsafe { ... }` block.
 3. Keep `unsafe { ... }` blocks as small as possible and wrap them inside safe functions.
-4. Annotate function parameters and return types explicitly, and use at most 6 parameters:
+4. Annotate function parameters and return types explicitly. Functions get at most 6 argument registers and a slice parameter uses two:
    ```ts
-   fn sum(a: i64, b: i64): i64 {
-       return a + b;
+   fn sum(xs: [i64]): i64 {
+       let mut total = 0;
+       for (let v of xs) { total += v; }
+       return total;
    }
    ```
 5. Use `@singleCore` when writing deterministic single-core code (e.g., boot sectors, single-core MCUs, or simple sequential tools).
 6. Use `@target("mbr")` when writing a 16-bit 512-byte Master Boot Record sector.
-7. `print(...)` / `println(...)` accept string literals (`str`) and integer expressions.
-8. Do not compare or concatenate `str` values, and do not use bitwise operators, `%=`, `match`, arrays, structs, `extern`, or `export "C"`: none of these exist in v0.1.0.
-9. `&&` and `||` short-circuit, so `b != 0 && a / b > 1` is safe.
+7. `print(...)` / `println(...)` accept integers, `bool` and `str`, not arrays.
+8. Name functions and variables in `camelCase`.
+9. Pick the narrowest integer type that fits the data (`u8` for bytes). Overflow stops the program; use `+%` to wrap or `+|` to saturate on purpose. Convert between types with `as`.
+10. Pass arrays to functions as slices: `[T]` to read, `mut [T]` to modify (the caller's array must be `let mut`). Functions cannot return arrays yet.
+11. Not available in v0.2.0: floats, structs, enums, `match`, `null`/`T?`, `Result`/`try`, string comparison or concatenation, dynamic arrays, `extern`, modules.
+12. `&&` and `||` short-circuit, so `b != 0 && a / b > 1` is safe.
 
 ## 3. Debugging Compiler Diagnostics
 Luma's compiler errors are structured for fast automated repair:
@@ -39,4 +44,5 @@ Luma's compiler errors are structured for fast automated repair:
 - Read `defined at:` / `used by:` to locate the symbol declaration and enclosing function.
 - Apply the fix suggested under `help / what you can do:`.
 - Re-run `luma check <file.lm>` before building.
-- A runtime crash prints `error: program terminated by signal N (...)` and exits with `128 + N` (e.g. 136 for division by zero).
+- Runtime errors print `error: <what> at file:line:col` and exit with 101; jump to that location.
+- A crash inside `unsafe` code prints `error: program terminated by signal N (...)` and exits with `128 + N`.

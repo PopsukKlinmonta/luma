@@ -1,4 +1,4 @@
-(* Luma Formal Grammar v0.1 — EBNF *)
+(* Luma Formal Grammar v0.2 - EBNF *)
 
 program        = { directive | function_decl | stmt } EOF ;
 
@@ -10,14 +10,19 @@ function_decl  = [ "export" ] [ "unsafe" ] "fn" IDENT
 param_list     = param { "," param } ;
 param          = IDENT ":" type_name ;
 
-type_name      = "i64" | "i32" | "i16" | "i8"
-               | "u64" | "u32" | "u16" | "u8"
+scalar_type    = "i8" | "i16" | "i32" | "i64" | "isize"
+               | "u8" | "u16" | "u32" | "u64" | "usize"
                | "bool" | "str" | "void" | "ptr" ;
+type_name      = scalar_type
+               | "[" scalar_type ";" INT "]"          (* fixed-size array *)
+               | "[" scalar_type "]"                  (* read-only slice, parameters only *)
+               | "mut" "[" scalar_type "]" ;          (* mutable slice, parameters only *)
 
 block          = [ "unsafe" ] "{" { stmt } "}" ;
 
 stmt           = let_stmt
                | assign_stmt
+               | index_assign_stmt
                | return_stmt
                | if_stmt
                | while_stmt
@@ -28,31 +33,47 @@ stmt           = let_stmt
                | expr_stmt ;
 
 let_stmt       = [ "unsafe" ] ( "let" [ "mut" ] | "const" ) IDENT
-                 [ ":" type_name ] "=" expr ";" ;
+                 [ ":" type_name ] "=" ( expr | array_lit ) ";" ;
 
-assign_stmt    = IDENT ( ( "=" | "+=" | "-=" | "*=" | "/=" ) expr | "++" | "--" ) ";" ;
+assign_op      = "=" | "+=" | "-=" | "*=" | "/=" | "%="
+               | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
+assign_stmt    = IDENT ( assign_op ( expr | array_lit ) | "++" | "--" ) ";" ;
+index_assign_stmt = IDENT "[" expr "]" ( assign_op expr | "++" | "--" ) ";" ;
 return_stmt    = "return" [ expr ] ";" ;
 if_stmt        = "if" "(" expr ")" block [ "else" ( if_stmt | block ) ] ;
 while_stmt     = "while" "(" expr ")" block ;
 for_stmt       = "for" "(" "let" [ "mut" ] IDENT "of" expr ( ".." | "..=" ) expr ")" block
+               | "for" "(" "let" [ "mut" ] IDENT "of" IDENT ")" block      (* array or slice *)
                | "for" "(" [ let_stmt | assign_stmt | ";" ] [ expr ] ";" [ assign_no_semi | expr ] ")" block ;
 break_stmt     = "break" ";" ;
 continue_stmt  = "continue" ";" ;
 unsafe_block   = "unsafe" "{" { stmt } "}" ;
 expr_stmt      = expr ";" ;
 
+array_lit      = "[" expr { "," expr } [ "," ] "]"
+               | "[" expr ";" INT "]" ;
+
+(* Precedence, lowest first (same as Rust) *)
 expr           = logic_or ;
 logic_or       = logic_and { "||" logic_and } ;
 logic_and      = equality { "&&" equality } ;
 equality       = comparison { ( "==" | "!=" ) comparison } ;
-comparison     = term { ( "<" | "<=" | ">" | ">=" ) term } ;
-term           = factor { ( "+" | "-" ) factor } ;
-factor         = unary { ( "*" | "/" | "%" ) unary } ;
-unary          = ( "-" | "!" ) unary | primary ;
+comparison     = bit_or { ( "<" | "<=" | ">" | ">=" ) bit_or } ;
+bit_or         = bit_xor { "|" bit_xor } ;
+bit_xor        = bit_and { "^" bit_and } ;
+bit_and        = shift { "&" shift } ;
+shift          = term { ( "<<" | ">>" ) term } ;
+term           = factor { ( "+" | "-" | "+%" | "-%" | "+|" | "-|" ) factor } ;
+factor         = cast { ( "*" | "/" | "%" | "*%" | "*|" ) cast } ;
+cast           = unary { "as" type_name } ;
+unary          = ( "-" | "!" | "~" ) unary | primary ;
 
 primary        = INT
                | STRING
                | "true" | "false"
+               | IDENT "." ( "MIN" | "MAX" )          (* integer type limits, e.g. i32.MAX *)
+               | IDENT "." "len" "(" ")"
+               | IDENT "[" expr "]"
                | IDENT [ "(" [ arg_list ] ")" ]
                | "(" expr ")" ;
 
