@@ -193,6 +193,14 @@ for SRC in "$ROOT"/tests/runtime/*.lm; do
     else
         fail "runtime/$NAME unexpected result (rc=$RT_RC, out=$RT_OUT)"
     fi
+    if [ -n "$WANT_ERR" ]; then
+        SC_RC=0; SC_OUT="$(cd "$ROOT/tests/runtime" && "$LUMA" "$NAME.lm" --single-core 2>&1)" || SC_RC=$?
+        if [ "$SC_RC" -eq 101 ] && echo "$SC_OUT" | grep -qF "$WANT_ERR"; then
+            ok "runtime/$NAME --single-core: stops with '$WANT_ERR' (exit 101)"
+        else
+            fail "runtime/$NAME --single-core unexpected result (rc=$SC_RC, out=$SC_OUT)"
+        fi
+    fi
     if [ -n "$WANT_REL" ]; then
         REL_RC=0
         (cd "$ROOT/tests/runtime" && "$LUMA" build --release -o "$TMP/rel_$NAME" "$NAME.lm" >/dev/null)

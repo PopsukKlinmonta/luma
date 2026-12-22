@@ -50,6 +50,10 @@ cg_tre_rot_then:     .quad 0        # code offset of that if's body
 cg_if_then_off:      .quad 0        # code offset of the body of the last if emitted
 cg_tre_rot_blk:      .quad 0        # that if's body block, emitted at the first loop-back site
 cg_sw_done:          .quad 0        # 1 when the shrink-wrap test of the first if ran before the prologue
+cg_tre_acc:          .quad 0        # register of the additive tail-recursion accumulator
+cg_inl_ret:          .quad 0        # the tail return whose first self call is inlined, or 0
+cg_inl_active:       .quad 0        # 1 while that inlined copy is being emitted
+cg_tre_add_ret:      .quad 0        # the only additive tail return, whose + an overflow belongs to
 cg_cur_nparams:      .quad 0
 cg_trap_loc:         .quad 0        # packed (line << 12 | col) of the expression being emitted
 cg_cur_vmeta:        .quad 0        # pointer to the current function's per-variable types
@@ -3505,6 +3509,18 @@ cg_emit_fn:
     mov eax, dword ptr [r12 + FN_OFF_NPARAMS]
     mov qword ptr [rip + cg_cur_nparams], rax
     mov qword ptr [rip + cg_cur_tre_kind], r15
+    mov qword ptr [rip + cg_tre_acc], TRE_ACC_REG
+    mov qword ptr [rip + cg_inl_ret], 0
+    mov qword ptr [rip + cg_tre_add_ret], 0
+    cmp r15d, 2
+    jne 1f
+    mov eax, dword ptr [r12 + FN_OFF_NODE]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov rdi, qword ptr [rax + NODE_OFF_B]
+    call cg_tre_shape
+    mov qword ptr [rip + cg_tre_add_ret], rax
+1:
     mov qword ptr [rip + cg_used_callee_mask], 0
     mov qword ptr [rip + cg_has_frame], 0
     mov qword ptr [rip + cg_pad_rsp], 0
@@ -3599,8 +3615,13 @@ cg_emit_fn:
     mov eax, dword ptr [r12 + FN_OFF_NODE]
     shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     mov rdi, qword ptr [rax + NODE_OFF_B]
+    push rdi
     call cg_try_emit_shrinkwrap
-    pop r9
+    pop rdi
+    cmp r13d, 1
+    jne 1f
+    call cg_inl_check
+1:  pop r9
 
 .Lcf_do_pushes:
     # Count pushed callee-saved regs (r10d)
@@ -4354,10 +4375,17 @@ cg_emit_stmt:
     add rax, qword ptr [rip + g_nodes]
     mov r13, qword ptr [rax + NODE_OFF_B]   # self NODE_CALL idx
     mov rdi, qword ptr [rax + NODE_OFF_A]   # lhs expr idx
-    call cg_emit_expr
-    # add r15, rax (acc += lhs)
+    mov rax, qword ptr [rip + cg_inl_ret]
+    cmp rax, r12
+    jne 1f
+    cmp qword ptr [rip + cg_inl_active], 0
+    jne 1f
+    call cg_emit_inl_self
+    jmp 2f
+1:  call cg_emit_expr
+2:  # add acc, rax (acc += lhs)
     mov edi, 0x01
-    mov esi, TRE_ACC_REG
+    mov rsi, qword ptr [rip + cg_tre_acc]
     xor edx, edx
     call emit_rex_op_rm
     mov rdi, r12
@@ -4378,6 +4406,8 @@ cg_emit_stmt:
     call cg_emit_expr
     xor edi, edi
     call cg_store_var_rax
+    xor edi, edi
+    call cg_fact_kill
     jmp .Lcs_tre_jmp_top
 
 .Lcs_tre_multi:
@@ -4395,6 +4425,7 @@ cg_emit_stmt:
     js .Lcs_tre_jmp_top
     mov edi, 0x58; call emit_u8             # pop rax
     mov edi, ebx;  call cg_store_var_rax
+    mov edi, ebx;  call cg_fact_kill
     jmp .Lcs_tre_pop
 
 .Lcs_tre_jmp_top:
@@ -4431,12 +4462,14 @@ cg_emit_stmt:
     call cg_emit_expr
     cmp qword ptr [rip + cg_cur_tre_kind], 2
     jne .Lcs_ret_epil
-    # add rax, r15 (base_val + acc)
+    # add rax, acc (base_val + acc): it finishes the + of a tail return
     mov edi, 0x03
-    mov esi, TRE_ACC_REG
+    mov rsi, qword ptr [rip + cg_tre_acc]
     xor edx, edx
     call emit_rex_op_rm
-    mov rdi, r12
+    mov rdi, qword ptr [rip + cg_tre_add_ret]
+    test rdi, rdi
+    cmovz rdi, r12
     call cg_set_loc
     mov edi, 0x71
     mov esi, TRAP_OVERFLOW
@@ -4446,6 +4479,8 @@ cg_emit_stmt:
     mov edi, 0x31; call emit_u8
     mov edi, 0xC0; call emit_u8
 .Lcs_ret_epil:
+    cmp qword ptr [rip + cg_inl_active], 0
+    jne .Lcs_ret                            # the inlined copy's result stays in rax
     call cg_emit_epilogue
     jmp .Lcs_ret
 
@@ -6162,6 +6197,140 @@ cg_emit_expr:
 .Lrt_trap_end:
 
 # Shrink-Wrap Helper & Multi-Core Work-Stealing Parallel `for..of` Runtime
+# cg_tre_shape(rdi=body block idx) -> rax = the tail return of a body shaped
+# `if (c) { ... } return x + f(...);` (the if without else), else 0
+cg_tre_shape:
+    xor eax, eax
+    cmp rdi, -1
+    je 9f
+    shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    mov rcx, qword ptr [rdi + NODE_OFF_A]
+    cmp rcx, -1
+    je 9f
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rcx + NODE_OFF_KIND], NODE_IF
+    jne 9f
+    cmp qword ptr [rcx + NODE_OFF_C], -1
+    jne 9f
+    movsxd rdx, dword ptr [rcx + NODE_OFF_NEXT]
+    cmp rdx, -1
+    je 9f
+    shl rdx, NODE_SHIFT
+    add rdx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rdx + NODE_OFF_KIND], NODE_RETURN
+    jne 9f
+    test dword ptr [rdx + NODE_OFF_FLAGS], FLAG_TRE_RET
+    jz 9f
+    cmp dword ptr [rdx + NODE_OFF_NEXT], -1
+    jne 9f
+    mov rcx, qword ptr [rdx + NODE_OFF_A]
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rcx + NODE_OFF_KIND], NODE_BINARY
+    jne 9f
+    mov rax, rdx
+9:  ret
+
+# cg_inl_check(rdi=body block idx): for a shrink-wrapped additive tail-recursive function of one
+# variable shaped `if (c) { return base; } return f(a) + f(b);`, mark the return so that f(a)
+# runs as an inlined copy of the body in r12 (the variable) and r13 (its accumulator)
+cg_inl_check:
+    cmp qword ptr [rip + cg_sw_done], 0
+    je 9f
+    cmp qword ptr [rip + cg_cur_tre_kind], 2
+    jne 9f
+    cmp qword ptr [rip + cg_cur_nparams], 1
+    jne 9f
+    call cg_tre_shape
+    test rax, rax
+    jz 9f
+    mov rdx, rax
+    mov rcx, qword ptr [rax + NODE_OFF_A]
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    mov rcx, qword ptr [rcx + NODE_OFF_A]
+    cmp rcx, -1
+    je 9f
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rcx + NODE_OFF_KIND], NODE_CALL
+    jne 9f
+    mov esi, dword ptr [rcx + NODE_OFF_SYM]
+    cmp rsi, qword ptr [rip + cg_cur_fn_idx]
+    jne 9f
+    cmp dword ptr [rcx + NODE_OFF_EXTRA], 1
+    jne 9f
+    mov qword ptr [rip + cg_inl_ret], rdx
+    or qword ptr [rip + cg_used_callee_mask], 6 # r12, r13
+9:  ret
+
+# cg_emit_inl_self(rdi=self call idx) -> the call's value in rax, computed by a copy of the
+# function body: m = a; acc2 = 0; if (!c(m)) { do { acc2 += f(a(m)); m = b(m); } while (!c(m)); }
+# rax = base(m) + acc2. The same nodes are emitted, so every check and trap location matches.
+cg_emit_inl_self:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    mov rdi, qword ptr [rdi + NODE_OFF_A]
+    call cg_emit_expr                       # a, with the caller's variable
+    lea rcx, [rip + cg_var_loc]
+    mov ebx, dword ptr [rcx]
+    mov dword ptr [rcx], 5                  # the variable now lives in r12
+    mov edi, 12
+    call cg_rax_take
+    mov edi, 6
+    xor esi, esi
+    call emit_mov_reg_imm64                 # acc2 = 0
+    mov qword ptr [rip + cg_rax_end], -1
+    mov r14, qword ptr [rip + cg_fact_n]
+    xor edi, edi
+    call cg_fact_kill
+    mov rdi, qword ptr [rip + cg_tre_rot_cond]
+    call cg_emit_branch_if_false
+    mov rcx, qword ptr [rip + g_code_buf]
+    xor byte ptr [rcx + rax - 1], 1         # jump to base(m) when c(m) holds
+    mov r15, rax
+    mov rdi, qword ptr [rip + cg_tre_rot_cond]
+    mov esi, 1
+    call cg_fact_cond
+    push qword ptr [rip + cg_tre_rot_off]
+    push qword ptr [rip + cg_tre_rot_then]
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [rip + cg_tre_rot_off], rax
+    mov qword ptr [rip + cg_tre_rot_then], -1
+    mov qword ptr [rip + cg_tre_acc], 6
+    mov qword ptr [rip + cg_inl_active], 1
+    mov rdi, qword ptr [rip + cg_inl_ret]
+    sub rdi, qword ptr [rip + g_nodes]
+    shr rdi, NODE_SHIFT
+    call cg_emit_stmt
+    mov rax, qword ptr [rip + cg_tre_rot_then]
+    lea rcx, [r15 + 4]
+    sub rax, rcx
+    mov rdx, qword ptr [rip + g_code_buf]
+    mov dword ptr [rdx + r15], eax
+    mov qword ptr [rip + cg_inl_active], 0
+    mov qword ptr [rip + cg_tre_acc], TRE_ACC_REG
+    pop qword ptr [rip + cg_tre_rot_then]
+    pop qword ptr [rip + cg_tre_rot_off]
+    mov rdi, r14
+    call cg_fact_undo
+    lea rcx, [rip + cg_var_loc]
+    mov dword ptr [rcx], ebx
+    mov qword ptr [rip + cg_rax_end], -1
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 # cg_try_emit_shrinkwrap(rdi=body_block_idx)
 # Emits a zero-push early return guard when first stmt is `if (p0 <=|<|== imm8) { return p0|imm; }`.
 cg_try_emit_shrinkwrap:
@@ -6747,9 +6916,14 @@ cg_emit_par_binrec_wrapper:
     mov edi, HELPER_PAR_BINREC
     mov esi, HBIT_PAR_BINREC | HBIT_PAR_FOR
     call emit_call_helper
-    # rdx != 0 means a partial sum overflowed while combining results
-    mov edi, dword ptr [r12 + FN_OFF_DEF_TOK]
-    call cg_set_loc_tok
+    # rdx != 0 means a partial sum overflowed while combining results, in the + of the return
+    mov eax, dword ptr [r12 + FN_OFF_NODE]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov rdi, qword ptr [rax + NODE_OFF_B]
+    call cg_tre_shape
+    mov rdi, rax
+    call cg_set_loc
     mov edi, 0x48; call emit_u8
     mov edi, 0x85; call emit_u8
     mov edi, 0xD2; call emit_u8

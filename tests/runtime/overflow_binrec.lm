@@ -1,0 +1,13 @@
+// expect-error: integer overflow at overflow_binrec.lm:7:5
+// expect-release: integer overflow in function 'grow' (defined at overflow_binrec.lm:3)
+fn grow(n: i64): i64 {
+    if (n <= 1) {
+        return 2305843009213693952;
+    }
+    return grow(n - 1) + grow(n - 2);
+}
+
+fn main() {
+    println(grow(3));
+    println(grow(6));
+}
