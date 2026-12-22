@@ -61,6 +61,7 @@
 .equ STR_POOL_CAP,          0x100000  # 1 MiB decoded string pool
 .equ PATCH_BUF_CAP,         0x80000   # 512 KiB = 32768 patches
 .equ VMETA_CAP,             0x40000   # 256 KiB = 65536 per-variable type entries
+.equ VMETA_IMM_OFF,         VMETA_CAP # then 1 byte per entry: 1 if the binding is never reassigned
 
 # --- Token Kinds ---
 .equ TOK_EOF,               0
@@ -306,7 +307,12 @@
 .equ TRAP_INDEX,            2
 .equ TRAP_DIV0,             3
 .equ TRAP_SHIFT,            4
-.equ TRAP_STUB_LEN,         15   # bytes emitted by cg_emit_trap
+.equ TRAP_STUB_LEN,         10   # bytes emitted by cg_emit_trap
+# The trap helper gets one packed code in edi: col (bits 0-11), line (12-28),
+# --release flag (29, r8 = function name, line/col are the function's), kind - 1 (30-31)
+.equ TRAP_LINE_MAX,         0x1FFFF
+.equ TRAP_REL_FLAG,         0x20000000
+.equ TRAP_KIND_SHIFT,       30
 
 # --- Targets ---
 .equ TARGET_X86_64,         0

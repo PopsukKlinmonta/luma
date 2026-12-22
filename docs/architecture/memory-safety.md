@@ -2,7 +2,7 @@
 
 Luma aims to enforce memory safety at compile time with no garbage collector and no runtime overhead.
 
-> **Implementation status (v0.2.0):** Rules 1 and 2 are implemented (immutable-by-default bindings and the `unsafe` gate for `memRead`, `memWrite`, `unsafe let`, and `unsafe fn`). Arrays are always bounds checked, and integer overflow, division by zero and out-of-range shifts stop the program. Slices exist only as function parameters (`[T]` read-only, `mut [T]` writable, and a `let mut` array is required to pass `mut [T]`), so a slice can never outlive the array it points to. Port I/O, inline assembly, pointers, FFI, heap allocation and the rest of rule 3 are design only.
+> **Implementation status (v0.2.1):** Rules 1 and 2 are implemented (immutable-by-default bindings and the `unsafe` gate for `memRead`, `memWrite`, `unsafe let`, and `unsafe fn`). Arrays are always bounds checked, and integer overflow, division by zero and out-of-range shifts stop the program. Slices exist only as function parameters (`[T]` read-only, `mut [T]` writable, and a `let mut` array is required to pass `mut [T]`), so a slice can never outlive the array it points to. Port I/O, inline assembly, pointers, FFI, heap allocation and the rest of rule 3 are design only.
 
 ## Core Rules
 

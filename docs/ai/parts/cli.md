@@ -18,3 +18,5 @@ luma build [--release] [--target T] [--single-core] [-o OUT] [FILE]
 luma run   [--release] [--single-core] [FILE]
 luma check [FILE]                    # Type & memory-safety check only
 ```
+
+- `--release` keeps every overflow, bounds and division check but makes smaller binaries: runtime errors name the function (`in function 'f' (defined at file.lm:3)`) instead of the exact `file:line:col`.

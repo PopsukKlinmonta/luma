@@ -1,0 +1,13 @@
+// expect-error: integer overflow at overflow_guarded.lm:7:
+// expect-release: integer overflow in function 'scale' (defined at overflow_guarded.lm:3)
+fn scale(n: i64): i64 {
+    if (n <= 1) {
+        return n;
+    }
+    return n * 3 + (n - 1);
+}
+
+fn main() {
+    println(scale(10));
+    println(scale(i64.MAX / 2));
+}

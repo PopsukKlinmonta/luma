@@ -1,6 +1,6 @@
 # Luma FFI (`docs/ai/parts/ffi.md`)
 
-> **Not implemented in v0.2.0.** The syntax below is the planned design. Do not generate it for v0.2.0 code: `extern "C"` currently fails with `E0002`.
+> **Not implemented in v0.2.1.** The syntax below is the planned design. Do not generate it for v0.2.1 code: `extern "C"` currently fails with `E0002`.
 
 Planned:
 - Native libraries (C, Rust, or other languages) in `libs/` as `.so`, `.dll`, or `.a`.

@@ -37,6 +37,13 @@ error: shift amount out of range at main.lm:7:20
 error: index out of bounds (index 5, length 3) at main.lm:9:13
 ```
 
+With `--release` the checks stay on, but each function shares one error path, so the message names the function instead of the exact line:
+
+```
+error: integer overflow in function 'grow' (defined at main.lm:3)
+error: index out of bounds (index 5, length 3) in function 'get' (defined at main.lm:8)
+```
+
 Use `+%` / `-%` / `*%` for intentional wrapping and `+|` / `-|` / `*|` for saturating arithmetic.
 
 ## Crashes

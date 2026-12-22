@@ -145,6 +145,10 @@ add_var:
     mov r9, qword ptr [rip + s_fn_meta_base]
     add r9, rcx
     mov dword ptr [r8 + r9 * 4], r13d
+    xor r10d, r10d
+    test ebx, FLAG_MUT
+    setz r10b
+    mov byte ptr [r8 + r9 + VMETA_IMM_OFF], r10b
     movzx r10d, r13b
     cmp r10d, TY_SLICE_BASE
     jb .Lav_done
@@ -159,6 +163,7 @@ add_var:
     jae .Lav_done
     inc qword ptr [rip + s_fn_var_total]
     mov dword ptr [r8 + r9 * 4 + 4], TY_I64
+    mov byte ptr [r8 + r9 + VMETA_IMM_OFF + 1], 0
 .Lav_done:
 
     pop r13

@@ -34,7 +34,7 @@ Use this guide whenever writing, compiling, or debugging Luma (`.lm`) code.
 8. Name functions and variables in `camelCase`.
 9. Pick the narrowest integer type that fits the data (`u8` for bytes). Overflow stops the program; use `+%` to wrap or `+|` to saturate on purpose. Convert between types with `as`.
 10. Pass arrays to functions as slices: `[T]` to read, `mut [T]` to modify (the caller's array must be `let mut`). Functions cannot return arrays yet.
-11. Not available in v0.2.0: floats, structs, enums, `match`, `null`/`T?`, `Result`/`try`, string comparison or concatenation, dynamic arrays, `extern`, modules.
+11. Not available in v0.2.1: floats, structs, enums, `match`, `null`/`T?`, `Result`/`try`, string comparison or concatenation, dynamic arrays, `extern`, modules.
 12. `&&` and `||` short-circuit, so `b != 0 && a / b > 1` is safe.
 
 ## 3. Debugging Compiler Diagnostics

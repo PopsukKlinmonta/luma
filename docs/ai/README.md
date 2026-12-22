@@ -1,6 +1,6 @@
 # Luma AI/LLM Documentation Index
 
-> Compact, exact reference for LLMs and coding agents. Describes v0.2.0 as implemented.
+> Compact, exact reference for LLMs and coding agents. Describes v0.2.1 as implemented.
 
 ## Core Invariants
 - **File extension**: `.lm`

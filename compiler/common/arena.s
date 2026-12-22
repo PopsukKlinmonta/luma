@@ -151,7 +151,7 @@ arena_init:
     js .Lai_fail
     mov qword ptr [rip + g_patches], rax
 
-    mov rdi, VMETA_CAP
+    mov rdi, VMETA_CAP * 2
     call sys_mmap_anon
     test rax, rax
     js .Lai_fail

@@ -93,7 +93,7 @@ fn main() {
 
 `try { } catch (e) { }` is only syntax on top of `Result`. There are no hidden exceptions, no stack unwinding and no runtime cost, so it still works for kernels and microcontrollers.
 
-## 2. Status (as of v0.2.0)
+## 2. Status (as of v0.2.1)
 
 | Area | Item | Today | Planned |
 | :--- | :--- | :--- | :--- |
@@ -109,7 +109,7 @@ fn main() {
 | | `Result<T, E>`, `?`, `try/catch` | ❌ | v0.3 |
 | | Immutable by default | ✅ | — |
 | **Safety** | Bounds checking | ✅ v0.2.0 | — |
-| | Overflow trap + `+%` / `+\|` | ✅ v0.2.0 | — |
+| | Overflow trap + `+%` / `+\|` | ✅ v0.2.0, cheaper checks in v0.2.1 | — |
 | | `unsafe` boundary | ✅ (`unsafe {}`, `unsafe let`, `unsafe fn`) | inline asm, port I/O in v0.6 |
 | | C FFI | ❌ | v0.6 |
 | **Std lib** | Vec / Map / Set | ❌ | v0.4–v0.5 |
@@ -121,13 +121,17 @@ fn main() {
 | | Formatter (`luma fmt`) | ❌ | v0.5 |
 | | Test runner (`luma test`) | ❌ | v0.5 |
 | | LSP | ❌ | v0.5 |
-| | Readable errors | ✅ compile time and runtime (file:line:col) | — |
+| | Readable errors | ✅ compile time and runtime (file:line:col; function name with `--release`) | — |
+| **Performance** | Single-core speed vs `gcc -O3` / Rust `-O3` | ~1.6x slower, checks on | faster than both, v0.2.x |
+| **Targets** | Linux x86_64 ELF, 16-bit MBR | ✅ | — |
+| | 32-bit x86, ARM, AArch64, RISC-V, PowerPC, more | ❌ | see section 4 |
 
 ## 3. Milestones
 
 ```mermaid
 flowchart LR
-    A["v0.2 Types and Arrays (done)"] --> B["v0.3 Floats, Structs, Enums, Errors"]
+    A["v0.2 Types and Arrays (done)"] --> P["v0.2.x Single-core speed"]
+    P --> B["v0.3 Floats, Structs, Enums, Errors"]
     B --> C["v0.4 Strings, Memory, I/O"]
     C --> D["v0.5 Tooling and Collections"]
     D --> E["v0.6 FFI and Targets"]
@@ -136,6 +140,8 @@ flowchart LR
 | Version | Scope |
 | :--- | :--- |
 | **v0.2 Types & arrays** ✅ released | real `i8`–`u64`, `isize`/`usize`, `MIN`/`MAX`, `as` casts, overflow traps + `+%`/`+\|`, fixed arrays with bounds checks, slices, `for (let v of xs)`, bitwise ops, `%=`, `true`/`false` printing, runtime errors with file:line, camelCase builtins |
+| **v0.2.1 Faster checks** ✅ released | error paths moved out of the hot code, checks the compiler can prove safe are dropped (e.g. `n - 1` after `if (n <= 1) return`), cheaper `x * c` checks, rotated loops, 16-byte aligned functions and loop bodies, shared per-function error paths with `--release` |
+| **v0.2.x Single-core speed** (next) | beat `gcc -O3` and Rust `-O3` on the single-core benchmark with overflow checks still on: register allocation for more values, fewer moves through `rax`, short forward jumps, inlining small functions, loop-invariant code motion, strength reduction, smarter range analysis for loop counters |
 | **v0.3 Data & errors** | `f32`/`f64`, structs, enums with data, `match`, `T?` + `null` + narrowing, `Result`, `?`, `try/catch`, `panic("msg")` |
 | **v0.4 Strings, memory, I/O** | UTF-8 `str` slices, `String` builder, `parse`/`toString`/format, allocator + ownership rules, files, stdin, args, env, time |
 | **v0.5 Tooling & collections** | modules/imports, `luma test`, `luma fmt`, `Vec`/`Map`/`Set`, threads/channels/atomics, packages in `luma.toml`, LSP |
@@ -144,7 +150,34 @@ flowchart LR
 > [!WARNING]
 > Everything has to be written in x86_64 assembly. Floats (SSE codegen), generics for `Vec<T>`/`Result<T, E>`, ownership checking and an LSP server are each large pieces of assembly work. This roadmap covers many months of work, not days.
 
-## 4. How the reference languages are used
+## 4. Target architectures
+
+The compiler itself stays written in x86_64 assembly and runs on x86_64 Linux. Other architectures are output targets: the front end, type checker and safety checks are shared, and each target gets its own instruction encoder, calling convention and binary format writer. The goal is to support as many architectures as possible.
+
+| Target | Word size | Output | Priority |
+| :--- | :--- | :--- | :--- |
+| x86_64 Linux | 64 | ELF64 | ✅ done |
+| x86 16-bit real mode | 16 | 512-byte MBR | ✅ done |
+| x86 32-bit (i386 / i686) | 32 | ELF32, flat, Multiboot kernels | high |
+| AArch64 (ARM64) | 64 | ELF64, Linux and bare metal | high |
+| ARM 32-bit (ARMv7-A, Cortex-M Thumb-2) | 32 | ELF32, raw firmware | high |
+| RISC-V (RV32, RV64) | 32 / 64 | ELF32 / ELF64, bare metal | high |
+| PowerPC (PPC32, PPC64 big-endian and `ppc64le`) | 32 / 64 | ELF | medium |
+| Xtensa (ESP32) | 32 | ESP image | medium |
+| MIPS (32 / 64) | 32 / 64 | ELF | later |
+| LoongArch64 | 64 | ELF | later |
+| s390x | 64 | ELF | later |
+| UEFI x86_64 / AArch64 | 64 | PE32+ | medium |
+| WebAssembly | 32 | `.wasm` | later |
+
+Needed first, in this order:
+
+1. A target description in the compiler (pointer size, endianness, registers, calling convention) instead of x86_64 constants spread through codegen.
+2. 32-bit integer and pointer support, so `isize`/`usize` follow the target and `i64` is split into register pairs on 32-bit targets.
+3. Big-endian support for memory access and data layout (PowerPC, s390x, MIPS).
+4. One new backend at a time, each with the same `tests/run` programs passing (under QEMU user mode or system mode).
+
+## 5. How the reference languages are used
 
 I don't need to clone the repositories. I know these languages' designs and will borrow from:
 
@@ -157,7 +190,7 @@ I don't need to clone the repositories. I know these languages' designs and will
 | Odin / C | simple memory layout, C ABI for FFI |
 | Swift | `i32.MAX`-style limits, safe integer conversions |
 
-## 5. Decisions (confirmed)
+## 6. Decisions (confirmed)
 
 | Topic | Decision |
 | :--- | :--- |

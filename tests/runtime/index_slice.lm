@@ -1,4 +1,5 @@
 // expect-error: index out of bounds (index 3, length 3) at
+// expect-release: index out of bounds (index 3, length 3) in function 'get' (defined at index_slice.lm:3)
 fn get(xs: [i64], i: i64): i64 {
     return xs[i];
 }

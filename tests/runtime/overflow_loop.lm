@@ -1,0 +1,15 @@
+// expect-error: integer overflow at overflow_loop.lm:7:
+// expect-release: integer overflow in function 'grow' (defined at overflow_loop.lm:3)
+fn grow(x: i64): i64 {
+    let mut v = x;
+    let mut i = 0;
+    while (i < 100) {
+        v = v * 3;
+        i += 1;
+    }
+    return v;
+}
+
+fn main() {
+    println(grow(5));
+}

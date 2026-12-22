@@ -1,0 +1,93 @@
+// Loop shapes: guards, break/continue, empty ranges, long bodies, nested loops.
+fn tri(n: i64): i64 {
+    let mut s = 0;
+    let mut i = 0;
+    while (i < n) {
+        i += 1;
+        if (i % 3 == 0) {
+            continue;
+        }
+        if (i > 50) {
+            break;
+        }
+        s += i;
+    }
+    return s;
+}
+
+fn classic(n: i64): i64 {
+    let mut s = 0;
+    for (let mut i = 0; i < n; i += 1) {
+        if (i == 4) {
+            continue;
+        }
+        s = s * 2 + i;
+    }
+    return s;
+}
+
+fn ranges(a: i64, b: i64): i64 {
+    let mut s = 0;
+    for (let i of a..b) {
+        s += i;
+    }
+    for (let j of a..=b) {
+        if (j == 7) {
+            break;
+        }
+        s += 100;
+    }
+    return s;
+}
+
+fn long_body(n: i64): i64 {
+    let mut x = 1;
+    let mut k = 0;
+    while (k < n) {
+        x = (x * 5 + 3) % 1000003;
+        x = (x * 9 + 7) % 1000003;
+        x = (x * 3 + 1) % 1000003;
+        x = (x * 8 + 5) % 1000003;
+        x = (x * 5 + 3) % 1000003;
+        x = (x * 9 + 7) % 1000003;
+        x = (x * 3 + 1) % 1000003;
+        x = (x * 8 + 5) % 1000003;
+        x = (x * 5 + 3) % 1000003;
+        x = (x * 9 + 7) % 1000003;
+        k += 1;
+    }
+    return x;
+}
+
+fn nested(n: i64): i64 {
+    let mut c = 0;
+    for (let i of 0..n) {
+        let mut j = 0;
+        while (j < i) {
+            c += 1;
+            j += 1;
+        }
+    }
+    return c;
+}
+
+fn fib(n: i64): i64 {
+    if (n <= 1) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn main() {
+    println(tri(10));
+    println(tri(100));
+    println(tri(0));
+    println(classic(8));
+    println(classic(0));
+    println(ranges(3, 9));
+    println(ranges(5, 5));
+    println(ranges(9, 3));
+    println(long_body(50));
+    println(nested(20));
+    println(fib(20));
+}

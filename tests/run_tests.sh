@@ -170,13 +170,24 @@ for SRC in "$ROOT"/tests/runtime/*.lm; do
     NAME="$(basename "$SRC" .lm)"
     WANT_ERR="$(sed -n 's|^// expect-error: ||p' "$SRC")"
     WANT_SIG="$(sed -n 's|^// expect-signal: ||p' "$SRC")"
-    RT_RC=0; RT_OUT="$("$LUMA" "$SRC" 2>&1)" || RT_RC=$?
+    WANT_REL="$(sed -n 's|^// expect-release: ||p' "$SRC")"
+    RT_RC=0; RT_OUT="$(cd "$ROOT/tests/runtime" && "$LUMA" "$NAME.lm" 2>&1)" || RT_RC=$?
     if [ -n "$WANT_ERR" ] && [ "$RT_RC" -eq 101 ] && echo "$RT_OUT" | grep -qF "$WANT_ERR"; then
         ok "runtime/$NAME: stops with '$WANT_ERR' (exit 101)"
     elif [ -n "$WANT_SIG" ] && [ "$RT_RC" -gt 128 ] && echo "$RT_OUT" | grep -qF "$WANT_SIG"; then
         ok "runtime/$NAME: crash reported as $WANT_SIG (exit $RT_RC)"
     else
         fail "runtime/$NAME unexpected result (rc=$RT_RC, out=$RT_OUT)"
+    fi
+    if [ -n "$WANT_REL" ]; then
+        REL_RC=0
+        (cd "$ROOT/tests/runtime" && "$LUMA" build --release -o "$TMP/rel_$NAME" "$NAME.lm" >/dev/null)
+        REL_OUT="$("$TMP/rel_$NAME" 2>&1)" || REL_RC=$?
+        if [ "$REL_RC" -eq 101 ] && echo "$REL_OUT" | grep -qF "$WANT_REL"; then
+            ok "runtime/$NAME --release: stops with '$WANT_REL' (exit 101)"
+        else
+            fail "runtime/$NAME --release unexpected result (rc=$REL_RC, out=$REL_OUT)"
+        fi
     fi
 done
 
