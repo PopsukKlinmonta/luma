@@ -1,0 +1,51 @@
+fn mod_pow(b: i64, e: i64, m: i64): i64 {
+    let mut result = 1;
+    let mut base = b % m;
+    let mut exp = e;
+    while (exp > 0) {
+        if (exp % 2 == 1) {
+            result = (result * base) % m;
+        }
+        base = (base * base) % m;
+        exp = exp / 2;
+    }
+    return result;
+}
+
+fn flip(n: i64): i64 {
+    let mut x = 0;
+    let mut y = 1;
+    let mut i = 0;
+    while (i < 26) {
+        x = 1000000007 - y - 1;
+        y = n * -1;
+        i += 1;
+    }
+    return x + y % 1000;
+}
+
+fn nested(n: i64): i64 {
+    let mut total = 0;
+    let mut i = 0;
+    while (i < n) {
+        let mut j = 0;
+        let mut acc = i;
+        while (j < 3) {
+            acc = acc * 2 - 1;
+            j += 1;
+        }
+        total = (total + acc) % 1000;
+        i += 1;
+    }
+    return total;
+}
+
+fn main() {
+    println(mod_pow(2, 10, 1000000007));
+    println(mod_pow(-3, 5, 1000000007));
+    println(mod_pow(123456789, 987654321, 1000000007));
+    println(flip(1000000006));
+    println(flip(-1));
+    println(nested(10));
+    println(nested(-5));
+}

@@ -1491,13 +1491,216 @@ cg_loop_enter:
     call cg_scan_bc
     shl rax, 32
     or rbx, rax
+    mov eax, dword ptr [r12 + NODE_OFF_KIND]
+    cmp eax, NODE_WHILE
+    je 4f
+    cmp eax, NODE_FOR
+    je 5f
     mov edi, ebx
     call cg_js_forget
-    mov rax, rbx
+    jmp 6f
+5:  mov rdx, qword ptr [r12 + NODE_OFF_C]
+    jmp 7f
+4:  mov rdx, -1
+7:  mov edi, ebx
+    mov rsi, r13
+    call cg_loop_fix
+6:  mov rax, rbx
     pop r13
     pop r12
     pop rbx
     ret
+
+# cg_loop_fix(rdi=frame base, rsi=body, rdx=step statement or -1): give each variable the loop
+# assigns a range that holds at every iteration: one that contains its value on entry and every
+# value an assignment in the loop can store when the variables are in their ranges. Ranges that
+# keep growing are widened to the i64 limit; without a fixpoint the variables are forgotten.
+cg_loop_fix:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    mov rax, qword ptr [rip + cg_js_top]
+    sub rax, rbx
+    jz .Llf_ret
+    add rax, qword ptr [rip + cg_fact_n]
+    cmp rax, CG_FACT_CAP
+    jae .Llf_forget
+    # One undo entry per variable; later rounds write the ranges in place
+    mov r14, rbx
+1:  cmp r14, qword ptr [rip + cg_js_top]
+    jae 2f
+    lea rax, [rip + cg_js_var]
+    mov edi, dword ptr [rax + r14 * 4]
+    lea rax, [rip + cg_fact_lo]
+    mov rsi, qword ptr [rax + rdi * 8]
+    lea rax, [rip + cg_fact_hi]
+    mov rdx, qword ptr [rax + rdi * 8]
+    call cg_fact_put
+    inc r14
+    jmp 1b
+2:  xor r15d, r15d                          # round
+.Llf_round:
+    mov r14, rbx
+1:  cmp r14, qword ptr [rip + cg_js_top]
+    jae 2f
+    lea rax, [rip + cg_js_var]
+    mov ecx, dword ptr [rax + r14 * 4]
+    lea rax, [rip + cg_fact_lo]
+    mov rdx, qword ptr [rax + rcx * 8]
+    lea rax, [rip + cg_js_lo]
+    mov qword ptr [rax + r14 * 8], rdx
+    lea rax, [rip + cg_fact_hi]
+    mov rdx, qword ptr [rax + rcx * 8]
+    lea rax, [rip + cg_js_hi]
+    mov qword ptr [rax + r14 * 8], rdx
+    inc r14
+    jmp 1b
+2:  mov rdi, r12
+    mov rsi, rbx
+    call cg_fix_walk
+    mov rdi, r13
+    mov rsi, rbx
+    call cg_fix_walk
+    xor r8d, r8d                            # changed
+    mov r14, rbx
+1:  cmp r14, qword ptr [rip + cg_js_top]
+    jae 2f
+    lea rax, [rip + cg_js_var]
+    mov ecx, dword ptr [rax + r14 * 4]
+    lea rax, [rip + cg_js_lo]
+    mov rsi, qword ptr [rax + r14 * 8]
+    lea rax, [rip + cg_js_hi]
+    mov rdx, qword ptr [rax + r14 * 8]
+    lea r9, [rip + cg_fact_lo]
+    lea r10, [rip + cg_fact_hi]
+    cmp rsi, qword ptr [r9 + rcx * 8]
+    je 3f
+    mov r8d, 1
+    cmp r15, 2
+    jb 3f
+    mov rsi, 0x8000000000000000
+3:  cmp rdx, qword ptr [r10 + rcx * 8]
+    je 4f
+    mov r8d, 1
+    cmp r15, 2
+    jb 4f
+    mov rdx, 0x7FFFFFFFFFFFFFFF
+4:  mov qword ptr [r9 + rcx * 8], rsi
+    mov qword ptr [r10 + rcx * 8], rdx
+    inc r14
+    jmp 1b
+2:  test r8d, r8d
+    jz .Llf_ret
+    inc r15
+    cmp r15, 5
+    jb .Llf_round
+.Llf_forget:
+    mov rdi, rbx
+    call cg_js_forget
+.Llf_ret:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# cg_fix_walk(rdi=stmt idx, rsi=frame base): widen the frame's ranges (cg_js_lo/hi) by every value
+# the statement may store, mirroring cg_collect_asg
+cg_fix_walk:
+    push rbx
+    push r12
+    push r13
+    mov r13, rsi
+    cmp rdi, -1
+    je 9f
+    mov r12, rdi
+    shl r12, NODE_SHIFT
+    add r12, qword ptr [rip + g_nodes]
+    mov eax, dword ptr [r12 + NODE_OFF_KIND]
+    cmp eax, NODE_BLOCK;     je .Lfw_block
+    cmp eax, NODE_LET;       je .Lfw_var
+    cmp eax, NODE_ASSIGN;    je .Lfw_var
+    cmp eax, NODE_IF;        je .Lfw_if
+    cmp eax, NODE_WHILE;     je .Lfw_b
+    cmp eax, NODE_FOR;       je .Lfw_for
+    cmp eax, NODE_FOR_RANGE; je .Lfw_loopvar
+    cmp eax, NODE_FOR_EACH;  je .Lfw_loopvar
+    jmp 9f
+.Lfw_block:
+    mov rbx, qword ptr [r12 + NODE_OFF_A]
+1:  cmp rbx, -1
+    je 9f
+    mov rdi, rbx
+    mov rsi, r13
+    call cg_fix_walk
+    shl rbx, NODE_SHIFT
+    add rbx, qword ptr [rip + g_nodes]
+    movsxd rbx, dword ptr [rbx + NODE_OFF_NEXT]
+    jmp 1b
+.Lfw_var:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call cg_expr_range
+    mov rsi, rax
+    mov edi, dword ptr [r12 + NODE_OFF_SYM]
+    call .Lfw_join
+    jmp 9f
+.Lfw_for:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov rsi, r13
+    call cg_fix_walk
+    mov rdi, qword ptr [r12 + NODE_OFF_D]
+    mov rsi, r13
+    call cg_fix_walk
+    jmp .Lfw_c
+.Lfw_loopvar:
+    mov edi, dword ptr [r12 + NODE_OFF_SYM]
+    mov rsi, 0x8000000000000000
+    mov rdx, 0x7FFFFFFFFFFFFFFF
+    call .Lfw_join
+    jmp .Lfw_c
+.Lfw_if:
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    mov rsi, r13
+    call cg_fix_walk
+.Lfw_c:
+    mov rdi, qword ptr [r12 + NODE_OFF_C]
+    mov rsi, r13
+    call cg_fix_walk
+    jmp 9f
+.Lfw_b:
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    mov rsi, r13
+    call cg_fix_walk
+9:  pop r13
+    pop r12
+    pop rbx
+    ret
+# edi = var, rsi = lo, rdx = hi, r13 = frame base: widen the var's entry
+.Lfw_join:
+    mov rax, qword ptr [rip + cg_js_top]
+    lea rcx, [rip + cg_js_var]
+    mov r8, r13
+1:  cmp r8, rax
+    jae 9f
+    cmp dword ptr [rcx + r8 * 4], edi
+    je 2f
+    inc r8
+    jmp 1b
+2:  lea rcx, [rip + cg_js_lo]
+    cmp rsi, qword ptr [rcx + r8 * 8]
+    jge 3f
+    mov qword ptr [rcx + r8 * 8], rsi
+3:  lea rcx, [rip + cg_js_hi]
+    cmp rdx, qword ptr [rcx + r8 * 8]
+    jle 9f
+    mov qword ptr [rcx + r8 * 8], rdx
+9:  ret
 
 # cg_loop_leave(rdi=loop node ptr, rsi=cg_loop_enter result): ranges after the loop, pop the frame
 cg_loop_leave:
