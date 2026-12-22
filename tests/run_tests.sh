@@ -15,19 +15,20 @@ fail() { printf "  [FAIL] %s\n" "$1"; FAIL=$((FAIL + 1)); }
 
 echo "=== Luma Pure-ASM Compiler Test Suite ==="
 
-# 1. Verify compiler binary has ZERO dynamic library dependencies (100% pure ASM static ELF)
+# 1. Compiler binary must be static with no dynamic dependencies
 if readelf -d "$LUMA" 2>&1 | grep -q "There is no dynamic section"; then
     ok "Compiler binary is pure static ASM (zero libc/dynamic deps)"
 else
     fail "Compiler binary has unexpected dynamic dependencies"
 fi
 
-# 2. Version & multi-core detection
+# 2. Version & multi-core detection (version must come from the VERSION file)
 VER_OUT="$("$LUMA" --version)"
-if echo "$VER_OUT" | grep -q "pure x86_64 ASM" && echo "$VER_OUT" | grep -q "default multi-core:"; then
-    ok "luma --version reports pure ASM + multi-core default ($VER_OUT)"
+VER_FILE="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+if echo "$VER_OUT" | grep -q "^luma $VER_FILE " && echo "$VER_OUT" | grep -q "default multi-core:"; then
+    ok "luma --version matches VERSION file ($VER_OUT)"
 else
-    fail "luma --version unexpected output: $VER_OUT"
+    fail "luma --version unexpected output: $VER_OUT (VERSION=$VER_FILE)"
 fi
 
 # 3. Direct script mode (Python/Node style) — hello.lm
@@ -149,6 +150,36 @@ if echo "$ERR_VER" | grep -q "error\[E0502\]" && echo "$ERR_TOML" | grep -q "err
     ok "Compiler version enforcement E0502 (@luma directive & luma.toml luma_version)"
 else
     fail "Version enforcement failed:\n$ERR_VER\n$ERR_TOML"
+fi
+
+# 11d. Output must be identical with default multi-core and --single-core
+for SRC in "$ROOT"/tests/run/*.lm; do
+    NAME="$(basename "$SRC" .lm)"
+    EXPECTED="$(cat "${SRC%.lm}.out")"
+    MC_RC=0; MC_OUT="$("$LUMA" "$SRC" 2>&1)" || MC_RC=$?
+    SC_RC=0; SC_OUT="$("$LUMA" "$SRC" --single-core 2>&1)" || SC_RC=$?
+    if [ "$MC_RC" -eq 0 ] && [ "$SC_RC" -eq 0 ] && [ "$MC_OUT" = "$EXPECTED" ] && [ "$SC_OUT" = "$EXPECTED" ]; then
+        ok "run/$NAME: multi-core and single-core output match expected"
+    else
+        fail "run/$NAME mismatch (mc rc=$MC_RC, sc rc=$SC_RC) expected=[$EXPECTED] multi=[$MC_OUT] single=[$SC_OUT]"
+    fi
+done
+
+# 11e. Runtime crashes must produce a non-zero exit code and a message
+CRASH_RC=0; CRASH_OUT="$("$LUMA" "$ROOT/tests/runtime/div_zero_crash.lm" 2>&1)" || CRASH_RC=$?
+if [ "$CRASH_RC" -eq 136 ] && echo "$CRASH_OUT" | grep -q "SIGFPE"; then
+    ok "Runtime crash reported (SIGFPE -> exit 136)"
+else
+    fail "Runtime crash not reported (rc=$CRASH_RC, out=$CRASH_OUT)"
+fi
+
+# 11f. E0304 (more than 6 params) and E0401 (str comparison)
+ERR_NP="$("$LUMA" check "$ROOT/tests/diagnostics/too_many_params_fail.lm" 2>&1 || true)"
+ERR_STR="$("$LUMA" check "$ROOT/tests/diagnostics/str_compare_fail.lm" 2>&1 || true)"
+if echo "$ERR_NP" | grep -q "error\[E0304\]" && echo "$ERR_STR" | grep -q "error\[E0401\]"; then
+    ok "Diagnostics E0304 (parameter limit) and E0401 (str comparison)"
+else
+    fail "Parameter-limit / str-comparison diagnostics failed: $ERR_NP $ERR_STR"
 fi
 
 # 12. 16-bit Real Mode 512-byte MBR boot sector build, signature, and QEMU boot test

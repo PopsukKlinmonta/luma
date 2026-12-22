@@ -321,6 +321,40 @@ run_elf_in_memory:
     js .Lrem_err
 
     mov eax, dword ptr [rbp - 8]
+    mov ecx, eax
+    and ecx, 0x7F
+    jz .Lrem_exited
+
+    # Child was killed by a signal: report it and return 128 + signal (shell convention)
+    mov r12d, ecx
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lsig_msg]
+    call write_cstr
+    mov edi, STDERR_FD
+    mov esi, r12d
+    call write_u64
+    lea rsi, [rip + .Lsig_other]
+    cmp r12d, 4
+    jne 1f
+    lea rsi, [rip + .Lsig_ill]
+1:  cmp r12d, 6
+    jne 2f
+    lea rsi, [rip + .Lsig_abrt]
+2:  cmp r12d, 7
+    jne 3f
+    lea rsi, [rip + .Lsig_bus]
+3:  cmp r12d, 8
+    jne 4f
+    lea rsi, [rip + .Lsig_fpe]
+4:  cmp r12d, 11
+    jne 5f
+    lea rsi, [rip + .Lsig_segv]
+5:  mov edi, STDERR_FD
+    call write_cstr
+    lea eax, [r12d + 128]
+    jmp .Lrem_ret
+
+.Lrem_exited:
     shr eax, 8
     and eax, 0xFF
     jmp .Lrem_ret
@@ -342,3 +376,17 @@ run_elf_in_memory:
     .asciz "luma_run"
 .Lempty_str:
     .asciz ""
+.Lsig_msg:
+    .asciz "error: program terminated by signal "
+.Lsig_ill:
+    .asciz " (SIGILL: illegal instruction)\n"
+.Lsig_abrt:
+    .asciz " (SIGABRT: aborted)\n"
+.Lsig_bus:
+    .asciz " (SIGBUS: bus error)\n"
+.Lsig_fpe:
+    .asciz " (SIGFPE: integer division by zero or overflow)\n"
+.Lsig_segv:
+    .asciz " (SIGSEGV: invalid memory access or stack overflow)\n"
+.Lsig_other:
+    .asciz "\n"

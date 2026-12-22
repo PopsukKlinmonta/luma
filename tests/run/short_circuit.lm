@@ -1,0 +1,19 @@
+// `&&` and `||` must not evaluate the right side when the left side decides the result.
+fn side(): bool {
+    println("rhs evaluated");
+    return true;
+}
+
+fn safe_div_check(a: i64, b: i64): bool {
+    return b != 0 && a / b > 1;
+}
+
+fn main() {
+    let f = false;
+    let t = true;
+    if (f && side()) { println("wrong"); }
+    if (t || side()) { println("or ok"); }
+    if (f || side()) { println("or rhs ok"); }
+    println(safe_div_check(10, 0));
+    println(safe_div_check(10, 2));
+}

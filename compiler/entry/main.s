@@ -80,6 +80,18 @@ _start:
 # --- `luma --version` ---
 .Lshow_version:
     mov edi, STDOUT_FD
+    lea rsi, [rip + .Lver_p0]
+    call write_cstr
+    mov edi, STDOUT_FD
+    lea rsi, [rip + g_luma_version_str]
+    call write_cstr
+    mov edi, STDOUT_FD
+    lea rsi, [rip + .Lver_pe]
+    call write_cstr
+    mov edi, STDOUT_FD
+    lea rsi, [rip + g_luma_edition_str]
+    call write_cstr
+    mov edi, STDOUT_FD
     lea rsi, [rip + .Lver_p1]
     call write_cstr
     mov edi, STDOUT_FD
@@ -464,7 +476,9 @@ do_run_mode:
 .Ldef_main_lm:  .asciz "src/main.lm"
 .Ldef_out:      .asciz "a.out"
 
-.Lver_p1:       .asciz "luma 0.1.0 (edition 2026, pure x86_64 ASM compiler, zero libc, default multi-core: "
+.Lver_p0:       .asciz "luma "
+.Lver_pe:       .asciz " (edition "
+.Lver_p1:       .asciz ", pure x86_64 ASM compiler, zero libc, default multi-core: "
 .Lver_p2:       .asciz " logical CPUs)\n"
 
 .Lhelp_text:

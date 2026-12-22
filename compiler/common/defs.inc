@@ -1,10 +1,8 @@
 # Luma Compiler Shared Definitions (Pure x86_64 Assembly)
 
-# --- Compiler Version & Edition (Single Source of Truth) ---
-.equ LUMA_VER_MAJOR,        0
-.equ LUMA_VER_MINOR,        1
-.equ LUMA_VER_PATCH,        0
-.equ LUMA_EDITION,          2026
+# Compiler version and edition are generated from the VERSION file by the Makefile
+# (LUMA_VER_MAJOR, LUMA_VER_MINOR, LUMA_VER_PATCH, LUMA_EDITION).
+.include "build/gen/version.inc"
 
 # --- Linux x86_64 Syscall Numbers ---
 .equ SYS_READ,              0
@@ -13,6 +11,7 @@
 .equ SYS_CLOSE,             3
 .equ SYS_FSTAT,             5
 .equ SYS_MMAP,              9
+.equ SYS_MPROTECT,          10
 .equ SYS_MUNMAP,            11
 .equ SYS_GETPID,            39
 .equ SYS_CLONE,             56
@@ -205,6 +204,8 @@
 .equ FN_OFF_IS_LEAF,        58   # u8:  1 if zero NODE_CALLs in body
 .equ FN_OFF_TRE_KIND,       59   # u8:  0=none, 1=direct tail rec, 2=additive tail rec
 .equ FN_OFF_IS_PURE,        60   # u8:  1 if side-effect-free (safe for parallel loops)
+.equ FN_OFF_LOOP_CTX,       61   # u8:  1 if (transitively) called repeatedly (from a loop or recursion)
+.equ FN_OFF_SELF_REC,       62   # u8:  1 if the function calls itself
 .equ FN_SIZE,               64
 .equ FN_SHIFT,              6
 

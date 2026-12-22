@@ -2085,12 +2085,59 @@ cg_emit_expr:
     mov r13, qword ptr [r12 + NODE_OFF_A]   # lhs idx
     mov r14, qword ptr [r12 + NODE_OFF_B]   # rhs idx
 
+    cmp ebx, TOK_AND
+    je .Lsc_and
+    cmp ebx, TOK_OR
+    je .Lsc_or
+
     mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     cmp dword ptr [rax + NODE_OFF_KIND], NODE_INT
     je .Lb_rhs_const
     cmp dword ptr [rax + NODE_OFF_KIND], NODE_IDENT
     je .Lb_chk_rhs_reg
     jmp .Lb_general
+
+# --- Short-circuit `&&` / `||` (rhs is evaluated only when needed) ---
+.Lsc_and:
+    mov rdi, r13; call cg_emit_expr
+    # test rax, rax; jz .end  (rax is already 0 on that path)
+    mov edi, 0x48; call emit_u8; mov edi, 0x85; call emit_u8; mov edi, 0xC0; call emit_u8
+    mov edi, 0x0F; call emit_u8; mov edi, 0x84; call emit_u8
+    mov r13, qword ptr [rip + g_code_len]
+    xor edi, edi; call emit_u32
+    mov rdi, r14; call cg_emit_expr
+    # test rax, rax; setne al; movzx rax, al
+    mov edi, 0x48; call emit_u8; mov edi, 0x85; call emit_u8; mov edi, 0xC0; call emit_u8
+    mov edi, 0x0F; call emit_u8; mov edi, 0x95; call emit_u8; mov edi, 0xC0; call emit_u8
+    mov edi, 0x48; call emit_u8; mov edi, 0x0F; call emit_u8; mov edi, 0xB6; call emit_u8; mov edi, 0xC0; call emit_u8
+    jmp .Lsc_patch
+
+.Lsc_or:
+    mov rdi, r13; call cg_emit_expr
+    # test rax, rax; jnz .true  (flags carry ZF=0 into setne)
+    mov edi, 0x48; call emit_u8; mov edi, 0x85; call emit_u8; mov edi, 0xC0; call emit_u8
+    mov edi, 0x0F; call emit_u8; mov edi, 0x85; call emit_u8
+    mov r13, qword ptr [rip + g_code_len]
+    xor edi, edi; call emit_u32
+    mov rdi, r14; call cg_emit_expr
+    mov edi, 0x48; call emit_u8; mov edi, 0x85; call emit_u8; mov edi, 0xC0; call emit_u8
+    # .true: patch jnz here, then normalize to 0/1
+    mov rax, qword ptr [rip + g_code_len]
+    lea rcx, [r13 + 4]
+    sub rax, rcx
+    mov rdx, qword ptr [rip + g_code_buf]
+    mov dword ptr [rdx + r13], eax
+    mov edi, 0x0F; call emit_u8; mov edi, 0x95; call emit_u8; mov edi, 0xC0; call emit_u8
+    mov edi, 0x48; call emit_u8; mov edi, 0x0F; call emit_u8; mov edi, 0xB6; call emit_u8; mov edi, 0xC0; call emit_u8
+    jmp .Lce_ret
+
+.Lsc_patch:
+    mov rax, qword ptr [rip + g_code_len]
+    lea rcx, [r13 + 4]
+    sub rax, rcx
+    mov rdx, qword ptr [rip + g_code_buf]
+    mov dword ptr [rdx + r13], eax
+    jmp .Lce_ret
 
 # --- Constant RHS Fast Paths ---
 .Lb_rhs_const:
@@ -2812,13 +2859,14 @@ cg_try_emit_shrinkwrap:
     jmp 99f
 
 8:
-    # Allocate ONE contiguous mmap block for (T - 1) * 16384 byte worker stacks
+    # Reserve (T - 1) worker stacks of 8 MiB each (lazily committed, MAP_NORESERVE),
+    # with a PROT_NONE guard page at the bottom of each stack.
     lea rsi, [r14 - 1]
-    shl rsi, 14                         # * 16384
+    shl rsi, 23                         # * 8 MiB
     mov qword ptr [r12 + 64], rsi       # stacks_size
     xor edi, edi
     mov edx, 3                          # PROT_READ | PROT_WRITE
-    mov r10d, 0x22                      # MAP_PRIVATE | MAP_ANONYMOUS
+    mov r10d, 0x4022                    # MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
     mov r8, -1
     xor r9d, r9d
     mov eax, 9                          # SYS_MMAP
@@ -2845,9 +2893,17 @@ cg_try_emit_shrinkwrap:
 82:
     cmp r13, qword ptr [r12 + 48]
     jae 85f
+    # Guard page at the lowest address of this worker's stack
+    lea rdi, [r13 - 1]
+    shl rdi, 23
+    add rdi, qword ptr [r12 + 56]
+    mov esi, 4096
+    xor edx, edx                        # PROT_NONE
+    mov eax, 10                         # SYS_MPROTECT
+    syscall
     mov dword ptr [r12 + 200 + r13 * 4], 1
     mov rsi, r13
-    shl rsi, 14
+    shl rsi, 23
     add rsi, qword ptr [r12 + 56]       # stack top for worker tid
     mov qword ptr [rsi - 8], r12        # push state_ptr
     mov qword ptr [rsi - 16], r13       # push tid

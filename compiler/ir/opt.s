@@ -30,6 +30,9 @@ opt_par_acc_id:  .quad 0        # single outer accumulator var_id (-1 set at run
 opt_par_mod_c:   .quad 0        # 0 = plain `+`, >0 = `(acc + x) % C`
 opt_par_inner:   .quad 0        # nesting depth of inner loops inside candidate body
 opt_fn_pure_ok:  .quad 0
+opt_ctx_fn:      .quad 0
+opt_ctx_fnptr:   .quad 0
+opt_ctx_changed: .quad 0
 
 .global g_par_mod_vals
 g_par_mod_vals:  .space 256 * 8
@@ -710,14 +713,23 @@ opt_analyze_parallel_loops:
     dec r14d
     jnz .Lopl_p_outer
 
-    # Pass 4b: Inspect top-level statements of each non-leaf function with <= 5 vars
+    # Mark functions that run repeatedly (called from a loop, from recursion, or from
+    # another repeatedly-run function). Parallel regions inside them would re-spawn
+    # threads on every call or nest inside other regions, so they stay sequential.
+    call opt_compute_loop_ctx
+
+    # Pass 4b: Inspect top-level statements of each function
     xor r12d, r12d
 .Lopl_fn_loop:
     cmp r12, qword ptr [rip + g_fn_count]
     jae .Lopl_ret
     mov r13, r12; shl r13, FN_SHIFT; add r13, qword ptr [rip + g_fns]
-    # Only parallelize when not an additive-TRE function (all outer vars <= 4 fit in callee-saved regs)
+    # Skip tail-recursive functions (r15 is reserved) and repeatedly-run functions
     cmp byte ptr [r13 + FN_OFF_TRE_KIND], 0
+    jne .Lopl_fn_next
+    cmp byte ptr [r13 + FN_OFF_LOOP_CTX], 0
+    jne .Lopl_fn_next
+    cmp byte ptr [r13 + FN_OFF_SELF_REC], 0
     jne .Lopl_fn_next
 
     mov eax, dword ptr [r13 + FN_OFF_NODE]
@@ -738,6 +750,12 @@ opt_analyze_parallel_loops:
     mov rdi, rbx
     call opt_try_mark_par_loop
     pop rax
+    # A parallel loop calls the runtime, which clobbers caller-saved registers.
+    # Force the callee-saved register pool so loop state survives and is
+    # captured in the register snapshot passed to worker threads.
+    test dword ptr [rax + NODE_OFF_FLAGS], FLAG_PAR_LOOP
+    jz .Lopl_stmt_next
+    mov byte ptr [r13 + FN_OFF_IS_LEAF], 0
 
 .Lopl_stmt_next:
     movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
@@ -761,6 +779,8 @@ opt_analyze_parallel_loops:
     jae .Lopl_exit
     mov r13, r12; shl r13, FN_SHIFT; add r13, qword ptr [rip + g_fns]
     cmp byte ptr [r13 + FN_OFF_TRE_KIND], 2
+    jne .Lopl_br_next
+    cmp byte ptr [r13 + FN_OFF_LOOP_CTX], 0
     jne .Lopl_br_next
     cmp byte ptr [r13 + FN_OFF_IS_PURE], 1
     jne .Lopl_br_next
@@ -939,6 +959,170 @@ opt_check_fn_pure:
     mov rdi, qword ptr [r12 + NODE_OFF_D]; call opt_check_fn_pure
 
 .Lcfp_ret:
+    pop r12
+    pop rbx
+    leave
+    ret
+
+# opt_try_mark_par_loop(rdi=for_range_node_idx)
+# opt_compute_loop_ctx() - sets FN_OFF_SELF_REC and FN_OFF_LOOP_CTX for all functions
+opt_compute_loop_ctx:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+
+    xor r12d, r12d
+.Lclc_clr:
+    cmp r12, qword ptr [rip + g_fn_count]
+    jae .Lclc_start
+    mov rax, r12; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
+    mov byte ptr [rax + FN_OFF_LOOP_CTX], 0
+    mov byte ptr [rax + FN_OFF_SELF_REC], 0
+    inc r12
+    jmp .Lclc_clr
+
+.Lclc_start:
+    mov r14d, 64                # fixed-point iteration cap
+.Lclc_iter:
+    mov qword ptr [rip + opt_ctx_changed], 0
+    xor r12d, r12d
+.Lclc_fn:
+    cmp r12, qword ptr [rip + g_fn_count]
+    jae .Lclc_iter_done
+    mov r13, r12; shl r13, FN_SHIFT; add r13, qword ptr [rip + g_fns]
+    mov qword ptr [rip + opt_ctx_fn], r12
+    mov qword ptr [rip + opt_ctx_fnptr], r13
+    mov eax, dword ptr [r13 + FN_OFF_NODE]
+    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov rdi, qword ptr [rax + NODE_OFF_B]
+    xor esi, esi
+    call opt_ctx_walk
+    inc r12
+    jmp .Lclc_fn
+.Lclc_iter_done:
+    cmp qword ptr [rip + opt_ctx_changed], 0
+    je .Lclc_ret
+    dec r14d
+    jnz .Lclc_iter
+.Lclc_ret:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
+# opt_ctx_walk(rdi=node_idx, rsi=loop_depth)
+opt_ctx_walk:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+
+    cmp rdi, -1
+    je .Lcw_ret
+    mov r12, rdi; shl r12, NODE_SHIFT; add r12, qword ptr [rip + g_nodes]
+    mov r13, rsi
+    mov eax, dword ptr [r12 + NODE_OFF_KIND]
+
+    cmp eax, NODE_BLOCK;     je .Lcw_list
+    cmp eax, NODE_LET;       je .Lcw_a
+    cmp eax, NODE_ASSIGN;    je .Lcw_a
+    cmp eax, NODE_RETURN;    je .Lcw_a
+    cmp eax, NODE_EXPR_STMT; je .Lcw_a
+    cmp eax, NODE_UNARY;     je .Lcw_a
+    cmp eax, NODE_BINARY;    je .Lcw_ab
+    cmp eax, NODE_IF;        je .Lcw_abc
+    cmp eax, NODE_WHILE;     je .Lcw_while
+    cmp eax, NODE_FOR;       je .Lcw_for
+    cmp eax, NODE_FOR_RANGE; je .Lcw_range
+    cmp eax, NODE_CALL;      je .Lcw_call
+    jmp .Lcw_ret
+
+.Lcw_list:
+    mov rbx, qword ptr [r12 + NODE_OFF_A]
+.Lcw_list_loop:
+    cmp rbx, -1; je .Lcw_ret
+    mov rdi, rbx; mov rsi, r13; call opt_ctx_walk
+    mov rax, rbx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
+    jmp .Lcw_list_loop
+
+.Lcw_a:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; mov rsi, r13; call opt_ctx_walk
+    jmp .Lcw_ret
+.Lcw_ab:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; mov rsi, r13; call opt_ctx_walk
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; mov rsi, r13; call opt_ctx_walk
+    jmp .Lcw_ret
+.Lcw_abc:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; mov rsi, r13; call opt_ctx_walk
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; mov rsi, r13; call opt_ctx_walk
+    mov rdi, qword ptr [r12 + NODE_OFF_C]; mov rsi, r13; call opt_ctx_walk
+    jmp .Lcw_ret
+.Lcw_while:
+    lea r14, [r13 + 1]
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; mov rsi, r14; call opt_ctx_walk
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; mov rsi, r14; call opt_ctx_walk
+    jmp .Lcw_ret
+.Lcw_for:
+    lea r14, [r13 + 1]
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; mov rsi, r13; call opt_ctx_walk
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; mov rsi, r14; call opt_ctx_walk
+    mov rdi, qword ptr [r12 + NODE_OFF_C]; mov rsi, r14; call opt_ctx_walk
+    mov rdi, qword ptr [r12 + NODE_OFF_D]; mov rsi, r14; call opt_ctx_walk
+    jmp .Lcw_ret
+.Lcw_range:
+    lea r14, [r13 + 1]
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; mov rsi, r13; call opt_ctx_walk
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; mov rsi, r13; call opt_ctx_walk
+    mov rdi, qword ptr [r12 + NODE_OFF_C]; mov rsi, r14; call opt_ctx_walk
+    jmp .Lcw_ret
+
+.Lcw_call:
+    # Walk arguments first
+    mov rbx, qword ptr [r12 + NODE_OFF_A]
+.Lcw_arg_loop:
+    cmp rbx, -1; je .Lcw_mark
+    mov rdi, rbx; mov rsi, r13; call opt_ctx_walk
+    mov rax, rbx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
+    jmp .Lcw_arg_loop
+.Lcw_mark:
+    mov ecx, dword ptr [r12 + NODE_OFF_SYM]
+    cmp rcx, qword ptr [rip + g_fn_count]
+    jae .Lcw_ret                # builtin
+    mov r14, qword ptr [rip + opt_ctx_fnptr]
+    cmp rcx, qword ptr [rip + opt_ctx_fn]
+    jne .Lcw_other
+    cmp byte ptr [r14 + FN_OFF_SELF_REC], 0
+    jne .Lcw_ret
+    mov byte ptr [r14 + FN_OFF_SELF_REC], 1
+    mov qword ptr [rip + opt_ctx_changed], 1
+    jmp .Lcw_ret
+.Lcw_other:
+    test r13, r13
+    jnz .Lcw_set
+    cmp byte ptr [r14 + FN_OFF_LOOP_CTX], 0
+    jne .Lcw_set
+    cmp byte ptr [r14 + FN_OFF_SELF_REC], 0
+    je .Lcw_ret
+.Lcw_set:
+    shl rcx, FN_SHIFT
+    add rcx, qword ptr [rip + g_fns]
+    cmp byte ptr [rcx + FN_OFF_LOOP_CTX], 0
+    jne .Lcw_ret
+    mov byte ptr [rcx + FN_OFF_LOOP_CTX], 1
+    mov qword ptr [rip + opt_ctx_changed], 1
+
+.Lcw_ret:
+    pop r14
+    pop r13
     pop r12
     pop rbx
     leave

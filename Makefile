@@ -7,7 +7,16 @@ LDFLAGS  := -nostdlib -static -z noexecstack --gc-sections
 
 BUILD_DIR := build
 OBJ_DIR   := $(BUILD_DIR)/obj
+GEN_DIR   := $(BUILD_DIR)/gen
 TARGET    := $(BUILD_DIR)/luma
+
+# VERSION is the single source of truth for the compiler version.
+LUMA_VERSION := $(strip $(shell cat VERSION))
+LUMA_EDITION := 2026
+VER_PARTS    := $(subst ., ,$(LUMA_VERSION))
+VER_MAJOR    := $(word 1,$(VER_PARTS))
+VER_MINOR    := $(word 2,$(VER_PARTS))
+VER_PATCH    := $(word 3,$(VER_PARTS))
 
 ASM_SRCS := \
 	compiler/entry/main.s \
@@ -31,7 +40,7 @@ ASM_SRCS := \
 	compiler/backend/formats/pe32plus.s \
 	compiler/project/project.s
 
-OBJS := $(patsubst %.s,$(OBJ_DIR)/%.o,$(ASM_SRCS))
+OBJS := $(patsubst %.s,$(OBJ_DIR)/%.o,$(ASM_SRCS)) $(OBJ_DIR)/gen/version.o
 
 .PHONY: all clean test bench mbr-demo help
 
@@ -40,9 +49,23 @@ all: $(TARGET)
 $(TARGET): $(OBJS)
 	@mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) -o $@ $(OBJS)
-	@printf "Built %s (%s bytes, pure x86_64 ASM, zero libc)\n" "$@" "$$(stat -c%s $@)"
+	@printf "Built %s (%s bytes, luma %s)\n" "$@" "$$(stat -c%s $@)" "$(LUMA_VERSION)"
 
-$(OBJ_DIR)/%.o: %.s compiler/common/defs.inc
+$(GEN_DIR)/version.inc: VERSION Makefile
+	@mkdir -p $(dir $@)
+	@printf '.equ LUMA_VER_MAJOR, %s\n.equ LUMA_VER_MINOR, %s\n.equ LUMA_VER_PATCH, %s\n.equ LUMA_EDITION, %s\n' \
+		"$(VER_MAJOR)" "$(VER_MINOR)" "$(VER_PATCH)" "$(LUMA_EDITION)" > $@
+
+$(GEN_DIR)/version.s: VERSION Makefile
+	@mkdir -p $(dir $@)
+	@printf '.section .rodata\n.global g_luma_version_str\ng_luma_version_str: .asciz "%s"\n.global g_luma_edition_str\ng_luma_edition_str: .asciz "%s"\n' \
+		"$(LUMA_VERSION)" "$(LUMA_EDITION)" > $@
+
+$(OBJ_DIR)/gen/version.o: $(GEN_DIR)/version.s
+	@mkdir -p $(dir $@)
+	$(AS) $(ASFLAGS) -o $@ $<
+
+$(OBJ_DIR)/%.o: %.s compiler/common/defs.inc $(GEN_DIR)/version.inc
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) -o $@ $<
 
@@ -61,9 +84,9 @@ clean:
 	rm -rf $(BUILD_DIR) tests/.tmp
 
 help:
-	@echo "Luma Pure-ASM Build Targets:"
-	@echo "  make           Build the pure-ASM Luma compiler (build/luma)"
-	@echo "  make test      Run unit, safety, diagnostic, CLI, and MBR tests"
+	@echo "Luma build targets:"
+	@echo "  make           Build the compiler (build/luma)"
+	@echo "  make test      Run the test suite"
 	@echo "  make bench     Benchmark compile speed and output binary size"
 	@echo "  make mbr-demo  Compile the 512-byte bootable MBR example"
 	@echo "  make clean     Remove build artifacts"

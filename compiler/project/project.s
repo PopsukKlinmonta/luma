@@ -52,6 +52,17 @@ write_subpath_file:
     ret
 
 # project_new(rdi=name_cstr, rsi=template_cstr_or_null) -> rax (0 ok, -1 err)
+# toml_append(rsi=a_cstr, rdx=b_cstr): appends a + b to p_toml_buf
+toml_append:
+    push rsi
+    push rdx
+    lea rdi, [rip + p_toml_buf]
+    call cstr_len
+    pop rdx
+    pop rsi
+    lea rdi, [rip + p_toml_buf]
+    add rdi, rax
+    jmp cstr_concat
 .global project_new
 project_new:
     push rbp
@@ -118,21 +129,18 @@ project_new:
     mov rdx, r12
     call cstr_concat
 
-    lea rdi, [rip + p_toml_buf]
-    call cstr_len
-    lea rdi, [rip + p_toml_buf]
-    add rdi, rax
-    lea rsi, [rip + .Ltoml_p2]
+    lea rsi, [rip + .Ltoml_p2a]
+    lea rdx, [rip + g_luma_edition_str]
+    call toml_append
+    lea rsi, [rip + .Ltoml_p2b]
+    lea rdx, [rip + g_luma_version_str]
+    call toml_append
+    lea rsi, [rip + .Ltoml_p2c]
     mov rdx, rbx
-    call cstr_concat
-
-    lea rdi, [rip + p_toml_buf]
-    call cstr_len
-    lea rdi, [rip + p_toml_buf]
-    add rdi, rax
+    call toml_append
     lea rsi, [rip + .Ltoml_p3]
     lea rdx, [rip + .Lempty_t]
-    call cstr_concat
+    call toml_append
 
     mov rdi, r12; lea rsi, [rip + .Lf_toml];   lea rdx, [rip + p_toml_buf]; call write_subpath_file
     mov rdi, r12; lea rsi, [rip + .Lf_main];   mov rdx, r14;                call write_subpath_file
@@ -294,6 +302,8 @@ project_load_manifest:
     pop rsi
     mov edi, STDERR_FD; call sys_write
     mov edi, STDERR_FD; lea rsi, [rip + .Lver_err2]; call write_cstr
+    mov edi, STDERR_FD; lea rsi, [rip + g_luma_version_str]; call write_cstr
+    mov edi, STDERR_FD; lea rsi, [rip + .Lver_err3]; call write_cstr
     mov rax, -2
     jmp .Lplm_ret
 
@@ -402,7 +412,8 @@ project_prepare_outpath:
 .Lk_target:     .asciz "target = \""
 .Lk_luma_ver:   .asciz "luma_version = \""
 .Lver_err1:     .asciz "error[E0502]: luma.toml requires a newer Luma compiler (>= "
-.Lver_err2:     .asciz "), but installed compiler is 0.1.0\n  caused by: 'luma_version' in luma.toml exceeds the current compiler version\n  help / what you can do: upgrade Luma or lower 'luma_version' in luma.toml if compatible\n"
+.Lver_err2:     .asciz "), but installed compiler is "
+.Lver_err3:     .asciz "\n  caused by: 'luma_version' in luma.toml exceeds the current compiler version\n  help / what you can do: upgrade Luma or lower 'luma_version' in luma.toml if compatible\n"
 .Ldir_build:    .asciz "build"
 .Ldir_b_dbg:    .asciz "build/debug"
 .Ldir_b_rel:    .asciz "build/release"
@@ -412,8 +423,10 @@ project_prepare_outpath:
 .Lempty_t:      .asciz ""
 
 .Ltoml_p1:      .asciz "[package]\nname = \""
-.Ltoml_p2:      .asciz "\"\nversion = \"0.1.0\"\nedition = \"2026\"\nluma_version = \"0.1.0\"\n\n[build]\ntarget = \""
-.Ltoml_p3:      .asciz "\"\nmulticore = true\n\n[dependencies.native]\n# Example: mylib = { path = \"libs/libmylib.so\", abi = \"C\" }\n"
+.Ltoml_p2a:     .asciz "\"\nversion = \"0.1.0\"\nedition = \""
+.Ltoml_p2b:     .asciz "\"\nluma_version = \""
+.Ltoml_p2c:     .asciz "\"\n\n[build]\ntarget = \""
+.Ltoml_p3:      .asciz "\"\nmulticore = true\n\n# [dependencies.native] (planned, not supported in this version)\n"
 
 .Lgi_body:      .asciz "build/\n*.o\n*.bin\n"
 .Llibs_body:    .asciz "# Native & Luma Libraries\nPlace C/Rust shared or static libraries (.so, .dll, .a) or local Luma modules here.\n"

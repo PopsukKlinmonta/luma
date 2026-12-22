@@ -1,0 +1,8 @@
+// Expected compile failure: E0304 (more than 6 parameters)
+fn s7(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64): i64 {
+    return a + b + c + d + e + f + g;
+}
+
+fn main() {
+    println(s7(1, 2, 3, 4, 5, 6, 7));
+}

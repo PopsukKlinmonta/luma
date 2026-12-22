@@ -318,6 +318,20 @@ sema_run:
     mov dword ptr [r15 + FN_OFF_USE_TOK], -1
     mov dword ptr [r15 + FN_OFF_CALLED], 0
 
+    # v0.1 passes arguments only in the 6 SysV registers; reject larger signatures
+    cmp dword ptr [r15 + FN_OFF_NPARAMS], 6
+    jbe .Ls1_np_ok
+    mov rdi, r14
+    lea rsi, [rip + .Le_np_code]
+    lea rdx, [rip + .Le_np_title]
+    lea rcx, [rip + .Le_np_cause]
+    lea r8, [rip + .Le_np_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+.Ls1_np_ok:
+
     # Copy up to 8 param types
     mov rcx, qword ptr [r13 + NODE_OFF_A]   # first param node idx
     xor edx, edx
@@ -966,7 +980,7 @@ sema_expr:
 
     mov ecx, dword ptr [r12 + NODE_OFF_EXTRA]
     cmp ecx, TOK_EQ
-    jae .Lse_bin_bool
+    jae .Lse_bin_cmp
     # Arithmetic (+ - * / %): reject str operands
     cmp r13d, TY_STR
     je .Lse_bin_tyerr
@@ -988,6 +1002,22 @@ sema_expr:
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
     mov eax, TY_I64
     jmp .Lse_ret
+.Lse_bin_cmp:
+    # Comparisons and logical ops on str would compare addresses; reject until supported
+    cmp r13d, TY_STR
+    je .Lse_bin_strerr
+    cmp r14d, TY_STR
+    jne .Lse_bin_bool
+.Lse_bin_strerr:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_ty_strcmp_title]
+    lea rcx, [rip + .Le_ty_strcmp_cause]
+    lea r8, [rip + .Le_ty_strcmp_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
 .Lse_bin_bool:
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_BOOL
     mov eax, TY_BOOL
@@ -1261,6 +1291,13 @@ sema_expr:
 .Le_ty_op_cause:     .asciz "arithmetic operators (+, -, *, /, %) require integer operands, not strings"
 .Le_ty_op_help:      .asciz "use numeric i64 operands for arithmetic expressions"
 .Le_ty_arg_title:    .asciz "argument type mismatch in function call"
+.Le_ty_strcmp_title: .asciz "comparison and logical operators are not supported on 'str' values yet"
+.Le_ty_strcmp_cause: .asciz "str values are string-literal pointers in v0.1; comparing them would compare addresses, not contents"
+.Le_ty_strcmp_help:  .asciz "compare integers or bools instead; string comparison is planned for a later version"
+.Le_np_code:         .asciz "E0304"
+.Le_np_title:        .asciz "function has more than 6 parameters"
+.Le_np_cause:        .asciz "v0.1 passes arguments only in the 6 System V registers (rdi, rsi, rdx, rcx, r8, r9)"
+.Le_np_help:         .asciz "reduce the parameter count to 6 or fewer, e.g. by splitting the function"
 .Le_ty_arg_cause:    .asciz "the argument expression type does not match the parameter type in the callee signature"
 .Le_ty_arg_help:     .asciz "pass a value matching the callee's parameter type shown at 'defined at'"
 .Le_ty_range_title:  .asciz "range bounds in 'for .. of' must be integers"
@@ -1272,5 +1309,5 @@ sema_expr:
 .Le_loop_help:       .asciz "move this statement inside a loop, or use 'return' to exit a function"
 .Le_ver_code:        .asciz "E0502"
 .Le_ver_title:       .asciz "source file requires a newer Luma compiler version"
-.Le_ver_cause:       .asciz "the '@luma(\"...\")' minimum version requirement exceeds installed compiler version 0.1.0"
+.Le_ver_cause:       .asciz "the '@luma(\"...\")' minimum version requirement is newer than this compiler (check 'luma --version')"
 .Le_ver_help:        .asciz "upgrade the Luma compiler or lower the '@luma(\"...\")' version requirement if compatible"
