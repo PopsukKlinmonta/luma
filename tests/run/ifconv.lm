@@ -1,0 +1,46 @@
+fn step(n: i64): i64 {
+    let mut x = n;
+    if (x % 2 == 0) {
+        x = x / 2;
+    } else {
+        x = 3 * x + 1;
+    }
+    return x;
+}
+
+fn bump(n: i64, k: i64): i64 {
+    let mut x = n;
+    if (k > 0) {
+        x = x + k * 1000;
+    }
+    return x;
+}
+
+fn clamp(n: i64): i64 {
+    let mut x = 0;
+    if (n < 100) {
+        x = n * 4;
+    } else {
+        x = n - 100;
+    }
+    return x;
+}
+
+fn main() {
+    println(step(10));
+    println(step(7));
+    println(step(9223372036854775806));
+    println(step(-7));
+    println(bump(5, 0));
+    println(bump(5, 3));
+    println(bump(9223372036854775807, -1));
+    println(clamp(9223372036854775807));
+    println(clamp(-2305843009213693952));
+    let mut i = 0;
+    let mut s = 0;
+    while (i < 20) {
+        s += step(i) + clamp(i * 10);
+        i += 1;
+    }
+    println(s);
+}

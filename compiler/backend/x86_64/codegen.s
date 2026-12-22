@@ -63,6 +63,8 @@ cg_fn_loc:           .quad 0        # packed location of the current function (r
 cg_trap_tab:         .space CG_TRAP_CAP * 32
 cg_trap_cnt:         .quad 0
 cg_px_buf:           .space 32
+cg_spec_budget:      .quad 0
+cg_guard:            .quad 0        # 0, or the jcc byte (0x84 jz / 0x85 jnz) that skips a trap on sil
 
 # Known value ranges of i64 variables, scoped by an undo log of (var, old lo, old hi)
 cg_fact_lo:          .space CG_MAX_VARS * 8
@@ -933,6 +935,20 @@ cg_emit_skip_trap_px:
     movdqu xmmword ptr [rdi], xmm0
     mov qword ptr [rip + g_code_len], r13
 
+    # A guarded trap first runs `test sil, sil; jz/jnz resume`: it only fires on its own path
+    mov rax, qword ptr [rip + cg_guard]
+    test eax, eax
+    jz 1f
+    lea rdi, [rip + cg_px_buf]
+    movdqu xmm0, xmmword ptr [rdi]
+    movdqu xmmword ptr [rdi + 9], xmm0
+    mov dword ptr [rdi], 0x0FF68440
+    mov byte ptr [rdi + 4], al
+    mov dword ptr [rdi + 5], 0
+    add r14d, 9
+    cmp r14d, 15
+    ja .Lst_inline
+1:
     mov rax, qword ptr [rip + cg_trap_cnt]
     cmp rax, CG_TRAP_CAP
     jae .Lst_inline
@@ -955,7 +971,11 @@ cg_emit_skip_trap_px:
     or eax, dword ptr [rip + cg_trap_loc]
 .Lst_px:
     mov dword ptr [r15 + 4], eax
-    mov byte ptr [r15 + 16], r14b
+    mov eax, r14d
+    cmp qword ptr [rip + cg_guard], 0
+    je 1f
+    or eax, 0x80                            # guarded: never shared, resume patched at flush
+1:  mov byte ptr [r15 + 16], al
     lea rsi, [rip + cg_px_buf]
     mov ecx, r14d
     lea rdi, [r15 + 17]
@@ -968,7 +988,11 @@ cg_emit_skip_trap_px:
     xor edi, edi; call emit_u32
     jmp .Lst_ret
 .Lst_inline:
-    mov edi, ebx; call emit_u8
+    cmp qword ptr [rip + cg_guard], 0
+    je 1f
+    lea eax, [r14d - 9 + TRAP_STUB_LEN]     # the guard resumes after the inline stub
+    mov dword ptr [rip + cg_px_buf + 5], eax
+1:  mov edi, ebx; call emit_u8
     lea edi, [r14d + TRAP_STUB_LEN]; call emit_u8
     test r14d, r14d
     jz 1f
@@ -1005,6 +1029,8 @@ cg_flush_traps:
     add r12, rax
     lea r8, [rip + cg_trap_tab]
     xor ecx, ecx
+    test byte ptr [r12 + 16], 0x80
+    jnz .Lft_new
 .Lft_dup:
     cmp rcx, rbx
     jae .Lft_new
@@ -1026,10 +1052,19 @@ cg_flush_traps:
 .Lft_new:
     mov r13, qword ptr [rip + g_code_len]
     movzx esi, byte ptr [r12 + 16]
+    and esi, 0x7F
     test esi, esi
     jz 1f
     lea rdi, [r12 + 17]
     call emit_bytes
+    test byte ptr [r12 + 16], 0x80
+    jz 1f
+    mov eax, dword ptr [r12]
+    add eax, 4                              # resume right after the hot-path jcc
+    lea rcx, [r13 + 9]
+    sub eax, ecx
+    mov rdx, qword ptr [rip + g_code_buf]
+    mov dword ptr [rdx + r13 + 5], eax
 1:  mov edi, 0xBF; call emit_u8
     mov edi, dword ptr [r12 + 4]; call emit_u32
     cmp qword ptr [rip + g_release], 0
@@ -1788,6 +1823,398 @@ cg_try_lea:
 8:  pop r13
     pop rbx
 9:  ret
+
+# cg_spec_ok(rdi=expr idx) -> eax = 1 when the expression may run on a path where it is not
+# wanted: no calls, memory or division that can fault, its traps can be guarded, and it is small
+cg_spec_ok:
+    xor eax, eax
+    cmp rdi, -1
+    je 9f
+    dec qword ptr [rip + cg_spec_budget]
+    js 9f
+    shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    mov ecx, dword ptr [rdi + NODE_OFF_KIND]
+    cmp ecx, NODE_INT
+    je 8f
+    cmp ecx, NODE_BOOL
+    je 8f
+    cmp ecx, NODE_IDENT
+    je .Lso_ident
+    cmp ecx, NODE_UNARY
+    je .Lso_unary
+    cmp ecx, NODE_BINARY
+    jne 9f
+    mov ecx, dword ptr [rdi + NODE_OFF_EXTRA]
+    cmp ecx, TOK_SLASH
+    je .Lso_div
+    cmp ecx, TOK_PERCENT
+    je .Lso_div
+    cmp ecx, TOK_PLUS
+    jb 9f
+    cmp ecx, TOK_GE
+    jbe .Lso_ab
+    cmp ecx, TOK_AMP
+    jb 9f
+    cmp ecx, TOK_CARET
+    jbe .Lso_ab
+    cmp ecx, TOK_SHL
+    je .Lso_ab
+    cmp ecx, TOK_SHR
+    je .Lso_ab
+    cmp ecx, TOK_PLUS_WRAP
+    jb 9f
+    cmp ecx, TOK_STAR_SAT
+    ja 9f
+    jmp .Lso_ab
+.Lso_div:
+    mov rax, qword ptr [rdi + NODE_OFF_B]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_INT
+    mov eax, 0
+    jne 9f
+    mov rcx, qword ptr [rdi + NODE_OFF_B]
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    mov rcx, qword ptr [rcx + NODE_OFF_A]
+    cmp rcx, 1                              # a constant divisor >= 1 never faults
+    jl 9f
+    lea rax, [rcx - 1]
+    test rax, rcx
+    mov eax, 0
+    jz .Lso_ab
+    sub qword ptr [rip + cg_spec_budget], 3 # a multiply-and-shift division costs more
+    js 9f
+.Lso_ab:
+    push rdi
+    mov rdi, qword ptr [rdi + NODE_OFF_A]
+    call cg_spec_ok
+    pop rdi
+    test eax, eax
+    jz 9f
+    mov rdi, qword ptr [rdi + NODE_OFF_B]
+    jmp cg_spec_ok
+.Lso_unary:
+    mov ecx, dword ptr [rdi + NODE_OFF_EXTRA]
+    cmp ecx, TOK_MINUS
+    je 1f
+    cmp ecx, TOK_BANG
+    je 1f
+    cmp ecx, TOK_TILDE
+    jne 9f
+1:  mov rdi, qword ptr [rdi + NODE_OFF_A]
+    jmp cg_spec_ok
+.Lso_ident:
+    mov edi, dword ptr [rdi + NODE_OFF_SYM]
+    call cg_var_type
+    movzx ecx, al
+    xor eax, eax
+    cmp ecx, TY_STR
+    je 9f
+    cmp ecx, TY_VOID
+    je 9f
+    cmp ecx, TY_SLICE_BASE
+    jae 9f
+8:  mov eax, 1
+9:  ret
+
+# cg_cond_cheap(rdi=cond idx) -> eax = 1 for a comparison of variables and constants, or
+# `x % 2 == k`: testing it again only reads registers or the stack and sets flags (and rax)
+cg_cond_cheap:
+    xor eax, eax
+    shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    cmp dword ptr [rdi + NODE_OFF_KIND], NODE_BINARY
+    jne 9f
+    mov ecx, dword ptr [rdi + NODE_OFF_EXTRA]
+    cmp ecx, TOK_EQ
+    jb 9f
+    cmp ecx, TOK_GE
+    ja 9f
+    mov rsi, qword ptr [rdi + NODE_OFF_B]
+    shl rsi, NODE_SHIFT
+    add rsi, qword ptr [rip + g_nodes]
+    mov edx, dword ptr [rsi + NODE_OFF_KIND]
+    cmp edx, NODE_INT
+    je 1f
+    cmp edx, NODE_IDENT
+    jne 9f
+1:  mov rdi, qword ptr [rdi + NODE_OFF_A]
+    shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    mov eax, dword ptr [rdi + NODE_OFF_KIND]
+    cmp eax, NODE_INT
+    je 8f
+    cmp eax, NODE_IDENT
+    je 8f
+    xor eax, eax
+    cmp ecx, TOK_NEQ                        # x % 2 ==/!= 0
+    ja 9f
+    cmp edx, NODE_INT
+    jne 9f
+    cmp qword ptr [rsi + NODE_OFF_A], 0
+    jne 9f
+    cmp dword ptr [rdi + NODE_OFF_KIND], NODE_BINARY
+    jne 9f
+    cmp dword ptr [rdi + NODE_OFF_EXTRA], TOK_PERCENT
+    jne 9f
+    mov rsi, qword ptr [rdi + NODE_OFF_B]
+    shl rsi, NODE_SHIFT
+    add rsi, qword ptr [rip + g_nodes]
+    cmp dword ptr [rsi + NODE_OFF_KIND], NODE_INT
+    jne 9f
+    cmp qword ptr [rsi + NODE_OFF_A], 2
+    jne 9f
+    mov rsi, qword ptr [rdi + NODE_OFF_A]
+    shl rsi, NODE_SHIFT
+    add rsi, qword ptr [rip + g_nodes]
+    cmp dword ptr [rsi + NODE_OFF_KIND], NODE_IDENT
+    jne 9f
+8:  mov eax, 1
+9:  ret
+
+# cg_emit_cond_cc(rdi=cond idx) -> eax = condition code that holds when cond is true
+cg_emit_cond_cc:
+    call cg_emit_branch_if_false
+    mov rcx, qword ptr [rip + g_code_buf]
+    movzx edx, byte ptr [rcx + rax - 1]
+    sub rax, 2
+    mov qword ptr [rip + g_code_len], rax
+    mov eax, edx
+    and eax, 15
+    xor eax, 1
+    ret
+
+# emit_cmov_hw(edi=cc, esi=dst hardware reg, edx=src hardware reg) -> cmovcc dst, src
+emit_cmov_hw:
+    push rbx
+    push r12
+    push r13
+    mov ebx, edi
+    mov r12d, esi
+    mov r13d, edx
+    mov eax, r12d
+    shr eax, 3
+    shl eax, 2
+    mov edi, r13d
+    shr edi, 3
+    or edi, eax
+    or edi, 0x48
+    call emit_u8
+    mov edi, 0x0F; call emit_u8
+    lea edi, [rbx + 0x40]; call emit_u8
+    mov eax, r12d
+    and eax, 7
+    mov edi, r13d
+    and edi, 7
+    lea edi, [rdi + rax * 8 + 0xC0]
+    call emit_u8
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# cg_if_single_asg(rdi=block idx, esi=var id or -1) -> rax = rhs idx of the block's only statement
+# when it is `var = rhs` (any var when esi = -1, returned in edx), else -1
+cg_if_single_asg:
+    mov rax, -1
+    cmp rdi, -1
+    je 9f
+    shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    cmp dword ptr [rdi + NODE_OFF_KIND], NODE_BLOCK
+    jne 9f
+    mov rdi, qword ptr [rdi + NODE_OFF_A]
+    cmp rdi, -1
+    je 9f
+    shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    cmp dword ptr [rdi + NODE_OFF_KIND], NODE_ASSIGN
+    jne 9f
+    cmp dword ptr [rdi + NODE_OFF_NEXT], -1
+    jne 9f
+    mov edx, dword ptr [rdi + NODE_OFF_SYM]
+    cmp esi, -1
+    je 1f
+    cmp edx, esi
+    jne 9f
+1:  mov rax, qword ptr [rdi + NODE_OFF_A]
+9:  ret
+
+# cg_try_ifconv(rdi=NODE_IF ptr) -> eax = 1 after emitting `if (c) { v = a; } else { v = b; }`
+# (or without the else) as a conditional move: c goes to sil, a to rdi and b to v, then
+# `test sil, sil; cmovnz v, rdi`. A trap in a or b fires only when its own side was chosen.
+cg_try_ifconv:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 32                             # [rsp] lo_a, [rsp+8] hi_a, [rsp+16] lo_b, [rsp+24] hi_b
+    mov r12, rdi
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    mov esi, -1
+    call cg_if_single_asg
+    cmp rax, -1
+    je .Lic_no
+    mov r13, rax                            # a
+    mov ebx, edx                            # v
+    mov r14, -1                             # b (-1: v keeps its value)
+    mov rdi, qword ptr [r12 + NODE_OFF_C]
+    cmp rdi, -1
+    je 1f
+    mov esi, ebx
+    call cg_if_single_asg
+    cmp rax, -1
+    je .Lic_no
+    mov r14, rax
+1:  mov edi, ebx
+    call cg_var_type
+    cmp eax, TY_I64
+    jne .Lic_no
+    mov edi, ebx
+    call cg_get_var_loc
+    test eax, eax
+    js .Lic_no
+    lea rcx, [rip + .Lreg_hw]
+    movzx r15d, byte ptr [rcx + rax]        # v's hardware register
+    mov qword ptr [rip + cg_spec_budget], 6
+    mov rdi, r13
+    call cg_spec_ok
+    test eax, eax
+    jz .Lic_no
+    cmp r14, -1
+    je 2f
+    mov qword ptr [rip + cg_spec_budget], 6
+    mov rdi, r14
+    call cg_spec_ok
+    test eax, eax
+    jz .Lic_no
+2:
+    # c -> sil (setcc on the negation of the jcc that skips a true branch)
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call cg_emit_cond_cc
+    push rax
+    mov edi, 0x40; call emit_u8
+    mov edi, 0x0F; call emit_u8
+    pop rdi
+    or edi, 0x90
+    call emit_u8
+    mov edi, 0xC6; call emit_u8             # setcc sil
+
+    # a -> rdi, with the facts of c
+    push qword ptr [rip + cg_fact_n]
+    push rax
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    xor esi, esi
+    call cg_fact_cond
+    mov rdi, r13
+    call cg_expr_range
+    mov qword ptr [rsp + 16], rax
+    mov qword ptr [rsp + 24], rdx
+    mov qword ptr [rip + cg_guard], 0x84
+    mov rdi, r13
+    call cg_emit_expr
+    mov qword ptr [rip + cg_guard], 0
+    mov edi, 7
+    call cg_rax_take
+    pop rax
+    pop rdi
+    push rdi
+    push rax
+    call cg_fact_undo
+
+    # b -> v, with the facts of !c
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov esi, 1
+    call cg_fact_cond
+    cmp r14, -1
+    jne 3f
+    lea rcx, [rip + cg_fact_lo]
+    mov rax, qword ptr [rcx + rbx * 8]
+    lea rcx, [rip + cg_fact_hi]
+    mov rdx, qword ptr [rcx + rbx * 8]
+    mov qword ptr [rsp + 32], rax
+    mov qword ptr [rsp + 40], rdx
+    jmp 4f
+3:  mov rdi, r14
+    call cg_expr_range
+    mov qword ptr [rsp + 32], rax
+    mov qword ptr [rsp + 40], rdx
+    mov qword ptr [rip + cg_guard], 0x85
+    mov rdi, r14
+    call cg_emit_expr
+    mov qword ptr [rip + cg_guard], 0
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call cg_cond_cheap
+    test eax, eax
+    jz 5f
+    mov edi, 2
+    call cg_rax_take                        # b -> rdx
+    jmp 4f
+5:  mov edi, ebx
+    call cg_store_var_rax
+4:  pop rax
+    pop rdi
+    call cg_fact_undo
+
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call cg_cond_cheap
+    test eax, eax
+    jz 6f
+    # c is cheap to test again; then the move waits only on c's operands
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call cg_emit_cond_cc
+    mov edi, eax
+    cmp r14, -1
+    je 7f
+    mov esi, 2
+    mov edx, 7
+    call emit_cmov_hw                       # cmovcc rdx, rdi
+    mov edi, r15d
+    mov esi, 2
+    call emit_mov_hw                        # mov v, rdx
+    jmp .Lic_facts
+7:  mov esi, r15d
+    mov edx, 7
+    call emit_cmov_hw                       # cmovcc v, rdi
+    jmp .Lic_facts
+6:  # test sil, sil; cmovnz v, rdi
+    mov edi, 0x40; call emit_u8
+    mov edi, 0x84; call emit_u8
+    mov edi, 0xF6; call emit_u8
+    mov edi, r15d
+    shr edi, 3
+    lea edi, [rdi * 4 + 0x48]
+    call emit_u8
+    mov edi, 0x0F; call emit_u8
+    mov edi, 0x45; call emit_u8
+    mov edi, r15d
+    and edi, 7
+    lea edi, [rdi * 8 + 0xC7]
+    call emit_u8
+.Lic_facts:
+    mov rsi, qword ptr [rsp]
+    cmp rsi, qword ptr [rsp + 16]
+    cmovg rsi, qword ptr [rsp + 16]
+    mov rdx, qword ptr [rsp + 8]
+    cmp rdx, qword ptr [rsp + 24]
+    cmovl rdx, qword ptr [rsp + 24]
+    mov edi, ebx
+    call cg_fact_put
+    mov eax, 1
+    jmp .Lic_ret
+.Lic_no:
+    xor eax, eax
+.Lic_ret:
+    add rsp, 32
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
 
 # cg_is_square(rdi=binary node ptr) -> eax = 1 for `x * x`, which is never negative
 cg_is_square:
@@ -4026,6 +4453,10 @@ cg_emit_stmt:
 # Facts learned inside a branch stay there; variables assigned in it get the union of the
 # ranges at the end of each branch that falls through
 .Lcs_if:
+    mov rdi, r12
+    call cg_try_ifconv
+    test eax, eax
+    jnz .Lcs_ret
     mov rax, qword ptr [rip + cg_js_top]
     push rax
     push rax                                # [rsp] = frame base
