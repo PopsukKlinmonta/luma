@@ -511,6 +511,45 @@ cg_rax_take:
 9:  pop rbx
     ret
 
+# cg_arg_simple(rdi=expr idx) -> eax = 1 for a constant or a variable in a register that is not
+# an argument register: moving it into an argument register needs no other register
+cg_arg_simple:
+    shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    mov ecx, dword ptr [rdi + NODE_OFF_KIND]
+    mov eax, 1
+    cmp ecx, NODE_INT
+    je 9f
+    cmp ecx, NODE_BOOL
+    je 9f
+    xor eax, eax
+    cmp ecx, NODE_IDENT
+    jne 9f
+    mov edi, dword ptr [rdi + NODE_OFF_SYM]
+    call cg_get_var_loc
+    test eax, eax
+    js 8f
+    lea rcx, [rip + .Lreg_hw]
+    movzx ecx, byte ptr [rcx + rax]
+    mov eax, 1
+    cmp ecx, 8
+    je 8f
+    cmp ecx, 9
+    jne 9f
+8:  xor eax, eax
+9:  ret
+
+# emit_pop_hw(edi=hardware reg) -> pop reg
+emit_pop_hw:
+    push rdi
+    cmp edi, 8
+    jb 1f
+    mov edi, 0x41; call emit_u8
+1:  pop rdi
+    and edi, 7
+    or edi, 0x58
+    jmp emit_u8
+
 # cg_rax_push(): push rax where rax is dead afterwards
 cg_rax_push:
     cmp qword ptr [rip + cg_rax_kind], 2
@@ -6265,6 +6304,80 @@ cg_emit_expr:
     jmp .Lcc_as_loop
 
 .Lcc_args_stack:
+    # Arguments up to the last one that needs code are evaluated in order: all but that last
+    # one are pushed, it goes straight to its register. The rest are variables in registers
+    # or constants and are moved into place after the pops.
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 6
+    ja .Lcc_args_push_all
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    xor r14d, r14d
+    xor r15d, r15d                          # number of arguments up to the last complex one
+1:  cmp r13, -1
+    je 2f
+    inc r14d
+    mov rdi, r13
+    call cg_arg_simple
+    test eax, eax
+    jnz 3f
+    mov r15d, r14d
+3:  shl r13, NODE_SHIFT
+    add r13, qword ptr [rip + g_nodes]
+    movsxd r13, dword ptr [r13 + NODE_OFF_NEXT]
+    jmp 1b
+2:  mov r13, qword ptr [r12 + NODE_OFF_A]
+    xor r14d, r14d
+4:  cmp r14d, r15d
+    jae 5f
+    mov rdi, r13
+    call cg_emit_expr
+    lea eax, [r14 + 1]
+    cmp eax, r15d
+    je 6f
+    call cg_rax_push
+    jmp 7f
+6:  lea rcx, [rip + .Labi_hw]
+    movzx edi, byte ptr [rcx + r14]
+    call cg_rax_take
+7:  inc r14d
+    shl r13, NODE_SHIFT
+    add r13, qword ptr [rip + g_nodes]
+    movsxd r13, dword ptr [r13 + NODE_OFF_NEXT]
+    jmp 4b
+5:  lea r14d, [r15 - 2]
+1:  test r14d, r14d
+    js 2f
+    lea rcx, [rip + .Labi_hw]
+    movzx edi, byte ptr [rcx + r14]
+    call emit_pop_hw
+    dec r14d
+    jmp 1b
+2:  mov r14d, r15d
+1:  cmp r13, -1
+    je .Lcc_emit_call
+    lea rcx, [rip + .Labi_hw]
+    movzx edi, byte ptr [rcx + r14]
+    mov rax, r13
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_IDENT
+    je 3f
+    mov rsi, qword ptr [rax + NODE_OFF_A]
+    call emit_mov_hw_imm
+    jmp 4f
+3:  push rdi
+    mov edi, dword ptr [rax + NODE_OFF_SYM]
+    call cg_get_var_loc
+    lea rcx, [rip + .Lreg_hw]
+    movzx esi, byte ptr [rcx + rax]
+    pop rdi
+    call emit_mov_hw
+4:  inc r14d
+    shl r13, NODE_SHIFT
+    add r13, qword ptr [rip + g_nodes]
+    movsxd r13, dword ptr [r13 + NODE_OFF_NEXT]
+    jmp 1b
+
+.Lcc_args_push_all:
     mov r13, qword ptr [r12 + NODE_OFF_A]
     xor r14d, r14d
 .Lcc_push_loop:
@@ -7505,6 +7618,7 @@ cg_emit_par_binrec_wrapper:
 .Lreg_hw:       .byte 10, 11, 8, 9, 3, 12, 13, 14, 15
 # SysV ABI incoming param regs: rdi(7,0), rsi(6,0), rdx(2,0), rcx(1,0), r8(0,1), r9(1,1)
 .Labi_r3:       .byte 7, 6, 2, 1, 0, 1
+.Labi_hw:       .byte 7, 6, 2, 1, 8, 9
 .Labi_hi:       .byte 0, 0, 0, 0, 1, 1
 
 # Allocation pools
