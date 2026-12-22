@@ -7232,6 +7232,7 @@ cg_try_emit_shrinkwrap:
     push r13
     push r14
 
+    push rdi                                # [rbp - 40] body block
     cmp rdi, -1; je .Lsw_ret
     mov rax, rdi; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     mov r12, qword ptr [rax + NODE_OFF_A]   # first stmt
@@ -7322,14 +7323,172 @@ cg_try_emit_shrinkwrap:
     sub rax, rcx
     mov rdx, qword ptr [rip + g_code_buf]
     mov dword ptr [rdx + r13], eax
+    cmp ebx, TOK_EQ
+    je .Lsw_ret
+    mov rdi, qword ptr [rbp - 40]
+    mov esi, ebx
+    mov rdx, r14
+    mov rcx, r12
+    call cg_sw_second
 
 .Lsw_ret:
+    mov r14, qword ptr [rbp - 32]
+    mov r13, qword ptr [rbp - 24]
+    mov r12, qword ptr [rbp - 16]
+    mov rbx, qword ptr [rbp - 8]
+    leave
+    ret
+
+# cg_sw_second(rdi=body block, esi=TOK_LE/TOK_LT, rdx=k, rcx=base return expr ptr): after the
+# shrink-wrap test, for `return f(n - c1) + f(n - c2);` handle the n where both calls reach the
+# base case before the prologue as well: their sum is computed without a call or a push. Such n
+# lie in a small range just above k, where nothing can overflow.
+cg_sw_second:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdx                            # K: n <= K takes the base case
+    cmp esi, TOK_LT
+    jne 1f
+    dec r12
+1:  mov r13, rcx
+    cmp qword ptr [rip + cg_cur_tre_kind], 2
+    jne 9f
+    cmp qword ptr [rip + cg_cur_nparams], 1
+    jne 9f
+    xor edi, edi
+    call cg_var_type
+    cmp eax, TY_I64
+    jne 9f
+    mov rax, qword ptr [rip + cg_cur_fn_idx]
+    shl rax, FN_SHIFT
+    add rax, qword ptr [rip + g_fns]
+    mov eax, dword ptr [rax + FN_OFF_NODE]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov rdi, qword ptr [rax + NODE_OFF_B]
+    call cg_tre_shape
+    test rax, rax
+    jz 9f
+    mov rax, qword ptr [rax + NODE_OFF_A]   # f(n - c1) + f(n - c2)
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_EXTRA], TOK_PLUS
+    jne 9f
+    cmp dword ptr [rax + NODE_OFF_AUX], TY_I64
+    jne 9f
+    push rax
+    mov rdi, qword ptr [rax + NODE_OFF_A]
+    call cg_sw_self_minus
+    mov r14, rax                            # c1
+    pop rax
+    test r14, r14
+    jz 9f
+    mov rdi, qword ptr [rax + NODE_OFF_B]
+    call cg_sw_self_minus
+    mov r15, rax                            # c2
+    test r15, r15
+    jz 9f
+    mov rbx, r14                            # n lies in [K + 1, K + min(c1, c2)]
+    cmp r15, rbx
+    cmovl rbx, r15
+    add rbx, r12
+    cmp rbx, 127
+    jg 9f
+    # cmp rdi, hi; jg prologue
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x83; call emit_u8
+    mov edi, 0xFF; call emit_u8
+    mov edi, ebx;  call emit_u8
+    mov edi, 0x7F; call emit_u8
+    push qword ptr [rip + g_code_len]
+    xor edi, edi;  call emit_u8
+    cmp dword ptr [r13 + NODE_OFF_KIND], NODE_INT
+    je 3f
+    lea rcx, [r12 + 1]
+    cmp rcx, rbx
+    jne 2f
+    lea rdi, [rcx + rcx]                    # one n: (n - c1) + (n - c2) is a constant
+    sub rdi, r14
+    sub rdi, r15
+    call emit_load_imm_rax
+    jmp 4f
+2:  # lea rax, [rdi + rdi + disp8] with disp8 = -(c1 + c2)
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x8D; call emit_u8
+    mov edi, 0x44; call emit_u8
+    mov edi, 0x3F; call emit_u8
+    mov edi, r14d
+    add edi, r15d
+    neg edi
+    call emit_u8
+    jmp 4f
+3:  mov rdi, qword ptr [r13 + NODE_OFF_A]   # base(n) is a constant: the sum is twice it
+    test dword ptr [r13 + NODE_OFF_FLAGS], FLAG_LIT_BIG | FLAG_LIT_NEGBIG
+    jnz 5f
+    add rdi, rdi
+    jo 5f
+    call emit_load_imm_rax
+4:  mov edi, 0xC3; call emit_u8
+    mov qword ptr [rip + cg_rax_end], -1
+    pop rcx
+    mov rax, qword ptr [rip + g_code_len]
+    lea rdx, [rcx + 1]
+    sub rax, rdx
+    mov rdx, qword ptr [rip + g_code_buf]
+    mov byte ptr [rdx + rcx], al
+    jmp 9f
+5:  pop rcx                                 # drop the test again
+    sub rcx, 5
+    mov qword ptr [rip + g_code_len], rcx
+9:  pop r15
     pop r14
     pop r13
     pop r12
     pop rbx
-    leave
     ret
+
+# cg_sw_self_minus(rdi=expr idx) -> rax = c when the expression is `f(n - c)`, a call of the
+# current function with its first variable minus a constant 1..64; else 0
+cg_sw_self_minus:
+    xor eax, eax
+    shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    cmp dword ptr [rdi + NODE_OFF_KIND], NODE_CALL
+    jne 9f
+    mov ecx, dword ptr [rdi + NODE_OFF_SYM]
+    cmp rcx, qword ptr [rip + cg_cur_fn_idx]
+    jne 9f
+    cmp dword ptr [rdi + NODE_OFF_EXTRA], 1
+    jne 9f
+    mov rdi, qword ptr [rdi + NODE_OFF_A]
+    shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    cmp dword ptr [rdi + NODE_OFF_KIND], NODE_BINARY
+    jne 9f
+    cmp dword ptr [rdi + NODE_OFF_EXTRA], TOK_MINUS
+    jne 9f
+    mov rcx, qword ptr [rdi + NODE_OFF_A]
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rcx + NODE_OFF_KIND], NODE_IDENT
+    jne 9f
+    cmp dword ptr [rcx + NODE_OFF_SYM], 0
+    jne 9f
+    mov rcx, qword ptr [rdi + NODE_OFF_B]
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rcx + NODE_OFF_KIND], NODE_INT
+    jne 9f
+    mov rcx, qword ptr [rcx + NODE_OFF_A]
+    cmp rcx, 1
+    jl 9f
+    cmp rcx, 64
+    jg 9f
+    mov rax, rcx
+9:  ret
 
 .Lpar_snap_save_start:
     sub rsp, 48

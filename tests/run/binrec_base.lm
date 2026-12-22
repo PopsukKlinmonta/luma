@@ -1,0 +1,35 @@
+fn fib(n: i64): i64 {
+    if (n <= 1) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn count(n: i64): i64 {
+    if (n < 2) {
+        return 1;
+    }
+    return count(n - 1) + count(n - 2);
+}
+
+fn skip(n: i64): i64 {
+    if (n <= 0) {
+        return n;
+    }
+    return skip(n - 3) + skip(n - 2);
+}
+
+fn low(n: i64): i64 {
+    if (n < -5) {
+        return n;
+    }
+    return low(n - 2) + low(n - 4);
+}
+
+fn main() {
+    let mut i = -3;
+    while (i <= 12) {
+        println(fib(i) * 1000000 + count(i) * 10000 + skip(i) * 100 + low(i));
+        i += 1;
+    }
+}
