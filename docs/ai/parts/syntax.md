@@ -76,10 +76,10 @@ fn fib(n: i64): i64 {
     return fib(n - 1) + fib(n - 2);
 }
 ```
-- At most 6 argument registers; a slice parameter uses two (`E0304` otherwise).
-- `unsafe fn` may only be called inside `unsafe { }`.
-- Functions are private to their file; `export fn` lets other files `import` them (see [modules.md](modules.md)).
-- **Not supported:** `extern`, default parameters, closures, generics.
+- At most 6 argument registers for Luma functions (a slice uses two, `E0304` otherwise); `extern "C"` declarations support up to 16 scalar System V arguments.
+- `unsafe fn` and `extern "C" fn` may only be called inside `unsafe { }`.
+- Functions are private to their file; `export fn` lets other files `import` them (see [modules.md](modules.md)), and `export "C" fn` / `export fn` emits `STB_GLOBAL` symbols when building `.o` with `--obj` or `--target linux-kernel`.
+- **Not supported:** default parameters, closures, generics.
 
 ## Top-Level Scripts
 Top-level statements without `fn main()` are wrapped in an implicit `main()`.
@@ -98,11 +98,12 @@ for (let mut i = 0; i < 10; i += 2) { ... }
 ## Directives
 - `@luma("0.2.0")`: minimum compiler version (`E0502` if older).
 - `@singleCore`: disable automatic parallelization (`@single_core` still accepted).
-- `@target("x86_64")` (default) / `@target("mbr")` (print-only 512-byte boot sector).
+- `@target("x86_64")` (default) / `@target("obj")` / `@target("linux-kernel")` (freestanding `.o`) / `@target("mbr")` (print-only 512-byte boot sector).
 
 ## Builtins
 - `print(x)`, `println(x)`: integers, `bool`, `str`.
 - `memRead(addr)`, `memWrite(addr, val)`: **unsafe** 64-bit raw memory access.
+- `memRead8/16/32(addr)`, `memWrite8/16/32(addr, val)`: **unsafe** 8/16/32-bit raw memory access (`memRead8/16/32` return `u8`/`u16`/`u32`).
 
 ## Error Handling
 - Compile-time errors: see `errors.md`.

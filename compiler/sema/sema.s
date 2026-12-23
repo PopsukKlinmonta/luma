@@ -603,9 +603,16 @@ sema_run:
     jmp .Ls1_pt_loop
 
 .Ls1_pt_done:
-    # Arguments are passed only in the 6 System V registers
+    # Luma functions pass up to 6 register args; extern "C" functions support up to 16 scalar args
+    test dword ptr [r15 + FN_OFF_FLAGS], FLAG_EXTERN
+    jnz .Ls1_pt_extern_chk
     cmp ebx, 6
     jbe .Ls1_next
+    jmp .Ls1_pt_too_many
+.Ls1_pt_extern_chk:
+    cmp ebx, 16
+    jbe .Ls1_next
+.Ls1_pt_too_many:
     mov rdi, r14
     lea rsi, [rip + .Le_np_code]
     lea rdx, [rip + .Le_np_title]
@@ -634,6 +641,10 @@ sema_run:
     add r13, qword ptr [rip + g_fns]        # r13 = FnSym ptr
     movzx edi, byte ptr [r13 + FN_OFF_MOD]
     call mod_set
+
+    # Extern declarations have no body to check
+    test dword ptr [r13 + FN_OFF_FLAGS], FLAG_EXTERN
+    jnz .Ls2_next
 
     # Set current enclosing function for rich 'used by:' diagnostics
     mov eax, dword ptr [r13 + FN_OFF_DEF_TOK]
@@ -700,6 +711,7 @@ sema_run:
     and rax, -16
     mov dword ptr [r13 + FN_OFF_FRAME], eax
 
+.Ls2_next:
     inc r12
     jmp .Ls2_loop
 
@@ -2360,6 +2372,21 @@ sema_expr:
     mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_mem_write]
     call slice_eq_cstr; test eax, eax; jnz .Lse_bi_mem_write
 
+    # Table-driven unsafe builtins (memRead8/16/32, memWrite8/16/32)
+    lea rbx, [rip + .Lbi_unsafe_tab]
+.Lse_bi_utab:
+    mov rdx, qword ptr [rbx]
+    test rdx, rdx
+    jz .Lse_bi_utab_done
+    mov rdi, r14
+    mov rsi, r15
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lse_bi_unsafe_hit
+    add rbx, 24
+    jmp .Lse_bi_utab
+.Lse_bi_utab_done:
+
     # User-defined function
     mov rdi, r14
     mov rsi, r15
@@ -2452,6 +2479,31 @@ sema_expr:
 .Lse_bmw_arity:
     cmp dword ptr [r12 + NODE_OFF_EXTRA], 2
     je .Lse_ret_void
+    jmp .Lse_arity_err_bi
+
+.Lse_bi_unsafe_hit:
+    # rbx -> { name_cstr(8), id(4), arity(4), ret_type(4), pad(4) }
+    mov eax, dword ptr [rbx + 8]
+    mov dword ptr [r12 + NODE_OFF_SYM], eax
+    mov eax, dword ptr [rbx + 16]
+    mov dword ptr [r12 + NODE_OFF_TYPE], eax
+    cmp qword ptr [rip + s_in_unsafe], 0
+    jne .Lse_buh_arity
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_unsafe_code]
+    lea rdx, [rip + .Le_unsafe_op_title]
+    lea rcx, [rip + .Le_unsafe_op_cause]
+    lea r8, [rip + .Le_unsafe_op_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+.Lse_buh_arity:
+    mov eax, dword ptr [rbx + 12]
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], eax
+    jne .Lse_arity_err_bi
+    mov eax, dword ptr [rbx + 16]
+    jmp .Lse_ret
 
 .Lse_arity_err_bi:
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
@@ -2507,16 +2559,26 @@ sema_expr:
     jmp .Lse_cu_ret
 
 .Lse_cu_ptypes:
-    # Verify argument types match parameter types
+    # Verify argument types match parameter types (walk NODE_PARAM list to support >8 extern params)
     mov r13, qword ptr [r12 + NODE_OFF_A]
-    xor r14d, r14d
+    mov eax, dword ptr [rbx + FN_OFF_NODE]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov r15, qword ptr [rax + NODE_OFF_A]   # current NODE_PARAM idx
 .Lse_pt_loop:
     cmp r13, -1
     je .Lse_cu_ret
-    movzx esi, byte ptr [rbx + FN_OFF_PTYPES + r14]
-    cmp esi, TY_SLICE_BASE
+    cmp r15, -1
+    je .Lse_cu_ret
+    mov rax, r15
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov esi, dword ptr [rax + NODE_OFF_TYPE]
+    movsxd r15, dword ptr [rax + NODE_OFF_NEXT]
+    movzx ecx, sil
+    cmp ecx, TY_SLICE_BASE
     jb .Lse_pt_scalar
-    cmp esi, TY_ARRAY_BASE
+    cmp ecx, TY_ARRAY_BASE
     jae .Lse_pt_scalar
     mov rdi, r13
     call sema_slice_arg
@@ -2547,7 +2609,6 @@ sema_expr:
     add rsp, 8
     pop rax
 .Lse_pt_next:
-    inc r14d
     movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
     jmp .Lse_pt_loop
 
@@ -2586,6 +2647,22 @@ g_ty_size:  .byte 0, 8, 1, 8, 8, 1, 2, 4, 1, 2, 4, 8     # bytes per array eleme
 .Lbi_println:       .asciz "println"
 .Lbi_mem_read:      .asciz "memRead"
 .Lbi_mem_write:     .asciz "memWrite"
+.Lbi_mem_read8:     .asciz "memRead8"
+.Lbi_mem_read16:    .asciz "memRead16"
+.Lbi_mem_read32:    .asciz "memRead32"
+.Lbi_mem_write8:    .asciz "memWrite8"
+.Lbi_mem_write16:   .asciz "memWrite16"
+.Lbi_mem_write32:   .asciz "memWrite32"
+
+.align 8
+.Lbi_unsafe_tab:
+    .quad .Lbi_mem_read8;    .long BUILTIN_MEM_READ8,      1, TY_U8,   0
+    .quad .Lbi_mem_read16;   .long BUILTIN_MEM_READ16,     1, TY_U16,  0
+    .quad .Lbi_mem_read32;   .long BUILTIN_MEM_READ32,     1, TY_U32,  0
+    .quad .Lbi_mem_write8;   .long BUILTIN_MEM_WRITE8,     2, TY_VOID, 0
+    .quad .Lbi_mem_write16;  .long BUILTIN_MEM_WRITE16,    2, TY_VOID, 0
+    .quad .Lbi_mem_write32;  .long BUILTIN_MEM_WRITE32,    2, TY_VOID, 0
+    .quad 0, 0, 0
 
 .Le_unsafe_code:     .asciz "E0101"
 .Le_unsafe_op_title: .asciz "memory safety violation: unsafe operation in safe context"

@@ -104,9 +104,8 @@ opt_run:
     mov r13, r12
     shl r13, FN_SHIFT
     add r13, qword ptr [rip + g_fns]
-    # Skip exported functions (external callers could pass any value) and functions with
-    # slice parameters (their parameter variable ids no longer match parameter positions)
-    test dword ptr [r13 + FN_OFF_FLAGS], FLAG_EXPORT | FLAG_FN_SLICE_PARAMS
+    # Skip exported/extern functions and functions with slice parameters
+    test dword ptr [r13 + FN_OFF_FLAGS], FLAG_EXPORT | FLAG_EXTERN | FLAG_FN_SLICE_PARAMS
     jnz .Lo2_fn_next
 
     # Seed opt_vconst_flag from constant params (var_id == param_idx)
@@ -165,6 +164,9 @@ opt_run:
     mov r13, r12
     shl r13, FN_SHIFT
     add r13, qword ptr [rip + g_fns]
+
+    test dword ptr [r13 + FN_OFF_FLAGS], FLAG_EXTERN
+    jnz .Lo3_next
 
     mov qword ptr [rip + opt_cur_fn], r12
     mov qword ptr [rip + opt_call_cnt], 0

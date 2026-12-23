@@ -223,10 +223,10 @@ _start:
     test eax, eax
     jnz .Lexit_fail
 
-    # Determine output file mode (0755 for ELF, 0644 for flat MBR)
+    # Determine output file mode (0755 for ELF exec, 0644 for MBR/.o images)
     mov ecx, 0755
-    cmp qword ptr [rip + g_target], TARGET_MBR
-    jne .Lcb_write
+    cmp qword ptr [rip + g_target], TARGET_X86_64
+    je .Lcb_write
     mov ecx, 0644
 .Lcb_write:
     mov rdi, qword ptr [rip + m_out_file]
@@ -242,6 +242,8 @@ _start:
     mov edi, STDOUT_FD; lea rsi, [rip + .Lb_ok2]; call write_cstr
     mov edi, STDOUT_FD; mov rsi, qword ptr [rip + g_out_len]; call write_u64
     mov edi, STDOUT_FD; lea rsi, [rip + .Lb_ok3]; call write_cstr
+    cmp qword ptr [rip + g_target], TARGET_X86_64
+    jne .Lcb_sc_msg
     cmp qword ptr [rip + g_single_core], 0
     jne .Lcb_sc_msg
     mov edi, STDOUT_FD; lea rsi, [rip + .Lb_mc]; call write_cstr
@@ -346,6 +348,8 @@ parse_common_flags:
     mov rdi, rbx; lea rsi, [rip + .Lf_sc];      call cstr_eq; test eax, eax; jnz .Lpcf_sc
     mov rdi, rbx; lea rsi, [rip + .Lf_target];  call cstr_eq; test eax, eax; jnz .Lpcf_target
     mov rdi, rbx; lea rsi, [rip + .Lf_out];     call cstr_eq; test eax, eax; jnz .Lpcf_out
+    mov rdi, rbx; lea rsi, [rip + .Lf_obj];     call cstr_eq; test eax, eax; jnz .Lpcf_obj
+    mov rdi, rbx; lea rsi, [rip + .Lf_c];       call cstr_eq; test eax, eax; jnz .Lpcf_obj
     mov rdi, rbx; lea rsi, [rip + .Lf_j];       call cstr_eq; test eax, eax; jnz .Lpcf_j
 
     cmp byte ptr [rbx], '-'
@@ -362,6 +366,9 @@ parse_common_flags:
     jmp .Lpcf_next
 .Lpcf_sc:
     mov qword ptr [rip + g_single_core], 1
+    jmp .Lpcf_next
+.Lpcf_obj:
+    mov qword ptr [rip + m_cli_target], TARGET_OBJ
     jmp .Lpcf_next
 .Lpcf_j:
     inc r12
@@ -483,6 +490,13 @@ resolve_input_and_output:
     jmp .Lriao_ok
 .Lriao_def_out:
     lea rax, [rip + .Ldef_out]
+    cmp qword ptr [rip + g_target], TARGET_OBJ
+    je .Lriao_def_obj
+    cmp qword ptr [rip + g_target], TARGET_KERNEL
+    jne .Lriao_set_def
+.Lriao_def_obj:
+    lea rax, [rip + .Ldef_out_o]
+.Lriao_set_def:
     mov qword ptr [rip + m_out_file], rax
 .Lriao_ok:
     xor eax, eax
@@ -541,6 +555,11 @@ sema_and_opt_worker:
     call sema_run
     test rax, rax
     jnz .Lsow_done
+    mov rax, qword ptr [rip + m_cli_target]
+    cmp rax, -1
+    je .Lsow_opt
+    mov qword ptr [rip + g_target], rax
+.Lsow_opt:
     call opt_run
 .Lsow_done:
     ret
@@ -592,6 +611,8 @@ do_run_mode:
 .Lf_sc:         .asciz "--single-core"
 .Lf_target:     .asciz "--target"
 .Lf_out:        .asciz "-o"
+.Lf_obj:        .asciz "--obj"
+.Lf_c:          .asciz "-c"
 .Lf_j:          .asciz "-j"
 .Lf_template:   .asciz "--template"
 .Ls_one:        .asciz "1"
@@ -603,6 +624,7 @@ do_run_mode:
 
 .Ldef_main_lm:  .asciz "src/main.lm"
 .Ldef_out:      .asciz "a.out"
+.Ldef_out_o:    .asciz "a.o"
 
 .Lf_vv1:        .asciz "-vV"
 .Lf_vv2:        .asciz "-Vv"
@@ -657,16 +679,17 @@ do_run_mode:
     .ascii "Usage: luma new <name> [--template <template>]\n\n"
     .ascii "Create a project directory <name> with luma.toml and src/main.lm.\n\n"
     .ascii "Options:\n"
-    .ascii "    --template <template>    app (default), lib, mbr\n"
-    .asciz "                             kernel, uefi, embedded (created, but they do not build yet)\n"
+    .ascii "    --template <template>    app (default), lib, mbr, kernel\n"
+    .asciz "                             uefi, embedded (created, but they do not build yet)\n"
 
 .Lhelp_build:
     .ascii "Usage: luma build [options] [FILE]\n\n"
     .ascii "Compile FILE, or src/main.lm when run inside a project.\n\n"
     .ascii "Options:\n"
-    .ascii "    -o <path>          output file (default: a.out, or build/debug/ in a project)\n"
+    .ascii "    -o <path>          output file (default: a.out, a.o with --obj, or build/debug/)\n"
+    .ascii "    --obj, -c          emit relocatable ELF64 .o for linking with C/system libraries\n"
     .ascii "    --release          smaller binary; runtime errors name the function, not the line\n"
-    .ascii "    --target <target>  x86_64 (default, Linux ELF64) or mbr (512-byte boot sector)\n"
+    .ascii "    --target <target>  x86_64 (default), obj, linux-kernel (.o), or mbr (512B boot sector)\n"
     .ascii "    --single-core      do not run loops on several cores\n"
     .asciz "    -j 1               same as --single-core\n"
 

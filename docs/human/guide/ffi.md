@@ -1,22 +1,36 @@
-# Using C, Rust & Native Libraries (`.so` / `.dll` / `.a`)
+# Using C, Rust & Native Libraries
 
-> **Planned, not implemented in v0.2.3.** `extern "C"` and `luma.toml` native dependencies are not supported yet; the examples below show the intended design.
+Luma supports `extern "C" fn` declarations, `export "C" fn` definitions, and relocatable ELF64 `.o` emission (`luma build --obj` / `-c`, or `--target linux-kernel` for freestanding kernel objects).
 
-Luma projects include a `libs/` directory for native shared or static libraries built in C, Rust, or Luma itself.
+## Calling C Libraries
 
-1. Drop `libfoo.so` (Linux) or `foo.dll` (Windows) into `libs/`.
-2. Reference it in `luma.toml`:
-   ```toml
-   [dependencies.native]
-   foo = { path = "libs/libfoo.so", abi = "C" }
-   ```
-3. Declare its C ABI signature and call it inside an `unsafe { ... }` block:
-   ```ts
-   extern "C" fn foo_compute(x: i64): i64;
+Declare foreign C functions with `extern "C"` (up to 16 scalar System V AMD64 arguments) and call them inside `unsafe { ... }`:
 
-   fn safe_compute(x: i64): i64 {
-       unsafe {
-           return foo_compute(x);
-       }
-   }
-   ```
+```ts
+extern "C" fn puts(s: str): i32;
+
+fn main() {
+    unsafe {
+        puts("Hello from C!");
+    }
+}
+```
+
+Compile to `.o` and link with `cc` (or `gcc`/`clang`):
+
+```bash
+./build/luma build --obj app.lm -o app.o
+cc app.o -o app
+```
+
+## Exporting Luma Functions to C
+
+```ts
+export "C" fn lumaAdd(a: i64, b: i64): i64 {
+    return a + b;
+}
+```
+
+Compile with `--obj` (hosted Linux) or `--target linux-kernel` (freestanding, zero syscalls, `ud2` traps) and link the `.o` into your C project.
+
+> Automatic `[dependencies.native]` resolution in `luma.toml` and direct `.so`/`.dll` emission (`luma build --lib`) are still planned.

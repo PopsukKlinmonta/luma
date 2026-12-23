@@ -48,6 +48,7 @@ ASM_SRCS := \
 	compiler/backend/targets.s \
 	compiler/backend/x86_64/codegen.s \
 	compiler/backend/formats/elf64.s \
+	compiler/backend/formats/elf64_obj.s \
 	compiler/backend/x86_16/mbr.s \
 	compiler/backend/formats/flat.s \
 	compiler/backend/arm/target.s \

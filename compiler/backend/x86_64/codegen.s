@@ -4009,6 +4009,12 @@ x86_64_codegen:
     mov esi, MOD_MAX * 4
     call mem_zero
 
+    # Relocatable object targets (--obj / --target linux-kernel) emit no _start and don't require main()
+    cmp qword ptr [rip + g_target], TARGET_OBJ
+    je .Lcg_emit_fns
+    cmp qword ptr [rip + g_target], TARGET_KERNEL
+    je .Lcg_emit_fns
+
     lea rdi, [rip + .Lcg_main]
     mov esi, 4
     call sema_find_fn
@@ -4056,14 +4062,23 @@ x86_64_codegen:
 .Lcg_fn_loop:
     cmp r12, qword ptr [rip + g_fn_count]
     jae .Lcg_emit_helpers
+    mov rax, r12
+    shl rax, FN_SHIFT
+    add rax, qword ptr [rip + g_fns]
+    test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXTERN
+    jnz .Lcg_fn_next
     mov rdi, r12
     call cg_emit_fn
+.Lcg_fn_next:
     inc r12
     jmp .Lcg_fn_loop
 
 .Lcg_emit_helpers:
     mov rbx, qword ptr [rip + g_used_helpers]
     lea r12, [rip + g_helper_offs]
+
+    cmp qword ptr [rip + g_target], TARGET_KERNEL
+    je .Lcg_emit_helpers_kernel
 
     test rbx, HBIT_PRINT_STR
     jz .Lcg_h1
@@ -4209,6 +4224,50 @@ x86_64_codegen:
     mov edx, eax
     xor ecx, ecx
     call patch_add
+    jmp .Lcg_patch
+
+.Lcg_emit_helpers_kernel:
+    test rbx, HBIT_PRINT_STR | HBIT_PRINT_NL | HBIT_PRINT_I64 | HBIT_PRINT_BOOL | HBIT_PRINT_U64
+    jz .Lcg_kh1
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lcg_kern_print_err]
+    call write_cstr
+    inc qword ptr [rip + g_err_count]
+    mov rax, -1
+    jmp .Lcg_ret
+.Lcg_kh1:
+    test rbx, HBIT_MEM_READ
+    jz .Lcg_kh2
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_MEM_READ * 8], rax
+    lea rdi, [rip + .Lrt_mem_read_start]
+    mov esi, (.Lrt_mem_read_end - .Lrt_mem_read_start)
+    call emit_bytes
+.Lcg_kh2:
+    test rbx, HBIT_MEM_WRITE
+    jz .Lcg_kh3
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_MEM_WRITE * 8], rax
+    lea rdi, [rip + .Lrt_mem_write_start]
+    mov esi, (.Lrt_mem_write_end - .Lrt_mem_write_start)
+    call emit_bytes
+.Lcg_kh3:
+    test rbx, HBIT_TRAP
+    jz .Lcg_patch
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_TRAP * 8], rax
+    # Point all per-module trap entries (multi-file builds) to the same ud2
+    lea rcx, [rip + cg_mod_trap]
+    lea edx, [eax + 1]
+    xor r8d, r8d
+1:  cmp r8, qword ptr [rip + g_mod_count]
+    jae 2f
+    mov dword ptr [rcx + r8 * 4], edx
+    inc r8
+    jmp 1b
+2:  # Freestanding kernel trap: ud2 (0F 0B), zero syscalls
+    mov edi, 0x0F; call emit_u8
+    mov edi, 0x0B; call emit_u8
 
 .Lcg_patch:
     xor r12d, r12d
@@ -4229,6 +4288,7 @@ x86_64_codegen:
     cmp edx, PATCH_RODATA;  je .Lcg_p_rodata
     cmp edx, PATCH_HELPER;  je .Lcg_p_helper
     cmp edx, PATCH_TRAP_MOD; je .Lcg_p_trap
+    cmp edx, PATCH_EXTERN;  je .Lcg_p_extern
     jmp .Lcg_p_next
 .Lcg_p_trap:
     lea r9, [rip + cg_mod_trap]
@@ -4239,10 +4299,25 @@ x86_64_codegen:
     mov rax, r8; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
     mov eax, dword ptr [rax + FN_OFF_CODE_OFF]; jmp .Lcg_p_apply
 .Lcg_p_rodata:
+    cmp qword ptr [rip + g_target], TARGET_OBJ
+    je .Lcg_p_next
+    cmp qword ptr [rip + g_target], TARGET_KERNEL
+    je .Lcg_p_next
     lea rax, [r15 + r8]; jmp .Lcg_p_apply
 .Lcg_p_helper:
     lea r9, [rip + g_helper_offs]
-    mov rax, qword ptr [r9 + r8 * 8]
+    mov rax, qword ptr [r9 + r8 * 8]; jmp .Lcg_p_apply
+.Lcg_p_extern:
+    cmp qword ptr [rip + g_target], TARGET_OBJ
+    je .Lcg_p_next
+    cmp qword ptr [rip + g_target], TARGET_KERNEL
+    je .Lcg_p_next
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lcg_ext_err]
+    call write_cstr
+    inc qword ptr [rip + g_err_count]
+    mov rax, -1
+    jmp .Lcg_ret
 .Lcg_p_apply:
     lea r9, [rcx + 4]
     sub rax, r9
@@ -6648,21 +6723,220 @@ cg_emit_expr:
 # --- Function & Builtin Calls (Fast Direct Arg Loading) ---
 .Lce_call:
     mov ebx, dword ptr [r12 + NODE_OFF_SYM]
-    cmp ebx, BUILTIN_PRINT;     je .Lcc_print
-    cmp ebx, BUILTIN_PRINTLN;   je .Lcc_println
-    cmp ebx, BUILTIN_MEM_READ;  je .Lcc_mem_read
-    cmp ebx, BUILTIN_MEM_WRITE; je .Lcc_mem_write
+    cmp ebx, BUILTIN_PRINT;       je .Lcc_print
+    cmp ebx, BUILTIN_PRINTLN;     je .Lcc_println
+    cmp ebx, BUILTIN_MEM_READ;    je .Lcc_mem_read
+    cmp ebx, BUILTIN_MEM_WRITE;   je .Lcc_mem_write
+    cmp ebx, BUILTIN_MEM_READ8;   je .Lcc_mem_read8
+    cmp ebx, BUILTIN_MEM_READ16;  je .Lcc_mem_read16
+    cmp ebx, BUILTIN_MEM_READ32;  je .Lcc_mem_read32
+    cmp ebx, BUILTIN_MEM_WRITE8;  je .Lcc_mem_write8
+    cmp ebx, BUILTIN_MEM_WRITE16; je .Lcc_mem_write16
+    cmp ebx, BUILTIN_MEM_WRITE32; je .Lcc_mem_write32
 
     mov rax, rbx
     shl rax, FN_SHIFT
     add rax, qword ptr [rip + g_fns]
     test dword ptr [rax + FN_OFF_FLAGS], FLAG_FN_SLICE_PARAMS
     jnz .Lcc_args_slices
+    test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXTERN
+    jnz .Lcc_extern_call
     mov eax, dword ptr [r12 + NODE_OFF_EXTRA]
     cmp eax, 0; je .Lcc_emit_call
     cmp eax, 1; je .Lcc_arg1_fast
     cmp eax, 2; je .Lcc_arg2_try
     jmp .Lcc_args_stack
+
+# --- System V C-ABI Call for extern "C" (0..16 scalar args, 16B aligned throughout) ---
+.Lcc_extern_call:
+    mov r14d, dword ptr [r12 + NODE_OFF_EXTRA]  # N = arg count
+    test r14d, r14d
+    jz .Lcc_ext_do_call
+
+    # k = max(0, N - 6); k_even = (k + 1) & ~1; reg_cnt = min(N, 6); reg_even = (reg_cnt + 1) & ~1
+    # total_bytes = (k_even + reg_even) * 8 (always a multiple of 16)
+    xor ecx, ecx
+    mov eax, r14d
+    sub eax, 6
+    cmovg ecx, eax                          # ecx = k
+    lea r15d, [ecx + 1]
+    and r15d, -2                            # r15d = k_even
+    mov edx, r14d
+    cmp edx, 6
+    jbe 1f
+    mov edx, 6
+1:  lea eax, [edx + 1]
+    and eax, -2                             # eax = reg_even
+    add eax, r15d
+    shl eax, 3                              # eax = total_bytes (16B aligned)
+
+    push rcx                                # save k
+    push rdx                                # save reg_cnt
+    push rax                                # save total_bytes
+
+    # Emit: sub rsp, total_bytes
+    cmp eax, 128
+    jae .Lcc_ext_sub32
+    push rax
+    mov edi, 0x48; call emit_u8; mov edi, 0x83; call emit_u8; mov edi, 0xEC; call emit_u8
+    pop rdi; call emit_u8
+    jmp .Lcc_ext_eval_init
+.Lcc_ext_sub32:
+    push rax
+    mov edi, 0x48; call emit_u8; mov edi, 0x81; call emit_u8; mov edi, 0xEC; call emit_u8
+    pop rdi; call emit_u32
+
+.Lcc_ext_eval_init:
+    # Evaluate args left-to-right with rsp 16-byte aligned for every nested call
+    # i < 6 -> [rsp + (k_even + i) * 8]; i >= 6 -> [rsp + (i - 6) * 8]
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    xor r14d, r14d                          # i = 0
+.Lcc_ext_eval_loop:
+    cmp r13, -1
+    je .Lcc_ext_load_regs
+    push r14
+    mov rdi, r13
+    call cg_emit_expr
+    pop r14
+    cmp r14d, 6
+    jb .Lcc_ext_off_reg
+    lea eax, [r14d - 6]
+    jmp .Lcc_ext_store
+.Lcc_ext_off_reg:
+    lea eax, [r15d + r14d]
+.Lcc_ext_store:
+    shl eax, 3
+    cmp eax, 128
+    jae .Lcc_ext_st32
+    push rax
+    # mov qword ptr [rsp + disp8], rax (48 89 44 24 <disp8>)
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8
+    mov edi, 0x44; call emit_u8; mov edi, 0x24; call emit_u8
+    pop rdi; call emit_u8
+    jmp .Lcc_ext_enext
+.Lcc_ext_st32:
+    push rax
+    # mov qword ptr [rsp + disp32], rax (48 89 84 24 <disp32>)
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8
+    mov edi, 0x84; call emit_u8; mov edi, 0x24; call emit_u8
+    pop rdi; call emit_u32
+.Lcc_ext_enext:
+    inc r14d
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
+    jmp .Lcc_ext_eval_loop
+
+.Lcc_ext_load_regs:
+    pop r13                                 # total_bytes
+    pop r14                                 # reg_cnt (1..6)
+    pop rax                                 # k
+    push rax                                # keep k on stack
+    push r13                                # keep total_bytes on stack
+
+    xor ecx, ecx                            # i = 0 .. reg_cnt - 1
+.Lcc_ext_ld_loop:
+    cmp ecx, r14d
+    jae .Lcc_ext_pre_call
+    push rcx
+    lea eax, [r15d + ecx]
+    shl eax, 3                              # disp = (k_even + i) * 8
+    push rax
+    lea rdx, [rip + .Lext_reg_rex]
+    movzx edi, byte ptr [rdx + rcx]
+    call emit_u8
+    mov edi, 0x8B; call emit_u8
+    pop rax
+    pop rcx
+    push rcx
+    push rax
+    lea rdx, [rip + .Lext_reg_mod]
+    movzx edi, byte ptr [rdx + rcx]
+    cmp eax, 128
+    jb 1f
+    add edi, 0x40
+1:  call emit_u8
+    mov edi, 0x24; call emit_u8
+    pop rax
+    cmp eax, 128
+    jae 2f
+    mov edi, eax; call emit_u8
+    jmp 3f
+2:  mov edi, eax; call emit_u32
+3:  pop rcx
+    inc ecx
+    jmp .Lcc_ext_ld_loop
+
+.Lcc_ext_pre_call:
+    pop r13                                 # total_bytes
+    pop r14                                 # k
+    test r14d, r14d
+    jnz .Lcc_ext_call_with_stack
+    # No stack args: reclaim temp area before `call`
+    cmp r13d, 128
+    jae 1f
+    mov edi, 0x48; call emit_u8; mov edi, 0x83; call emit_u8; mov edi, 0xC4; call emit_u8
+    mov edi, r13d; call emit_u8
+    jmp .Lcc_ext_do_call
+1:  mov edi, 0x48; call emit_u8; mov edi, 0x81; call emit_u8; mov edi, 0xC4; call emit_u8
+    mov edi, r13d; call emit_u32
+    jmp .Lcc_ext_do_call
+
+.Lcc_ext_call_with_stack:
+    # xor eax, eax (al = 0 XMM regs for variadic C ABI)
+    mov edi, 0x31; call emit_u8; mov edi, 0xC0; call emit_u8
+    mov edi, 0xE8; call emit_u8
+    mov r14, qword ptr [rip + g_code_len]
+    xor edi, edi; call emit_u32
+    mov edi, r14d; mov esi, PATCH_EXTERN; mov edx, ebx; xor ecx, ecx
+    call patch_add
+    # Reclaim stack args + temp area
+    cmp r13d, 128
+    jae 1f
+    mov edi, 0x48; call emit_u8; mov edi, 0x83; call emit_u8; mov edi, 0xC4; call emit_u8
+    mov edi, r13d; call emit_u8
+    jmp .Lcc_ext_ret_ext
+1:  mov edi, 0x48; call emit_u8; mov edi, 0x81; call emit_u8; mov edi, 0xC4; call emit_u8
+    mov edi, r13d; call emit_u32
+    jmp .Lcc_ext_ret_ext
+
+.Lcc_ext_do_call:
+    mov edi, 0x31; call emit_u8; mov edi, 0xC0; call emit_u8
+    mov edi, 0xE8; call emit_u8
+    mov r14, qword ptr [rip + g_code_len]
+    xor edi, edi; call emit_u32
+    mov edi, r14d; mov esi, PATCH_EXTERN; mov edx, ebx; xor ecx, ecx
+    call patch_add
+
+.Lcc_ext_ret_ext:
+    # Sign- or zero-extend narrow C ABI return values into 64-bit rax
+    mov rax, rbx; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
+    mov eax, dword ptr [rax + FN_OFF_RET_TYPE]
+    cmp eax, TY_I8;   je .Lce_ret_i8
+    cmp eax, TY_I16;  je .Lce_ret_i16
+    cmp eax, TY_I32;  je .Lce_ret_i32
+    cmp eax, TY_U8;   je .Lce_ret_u8
+    cmp eax, TY_BOOL; je .Lce_ret_u8
+    cmp eax, TY_U16;  je .Lce_ret_u16
+    cmp eax, TY_U32;  je .Lce_ret_u32
+    jmp .Lce_ret
+.Lce_ret_i8:
+    mov edi, 0x48; call emit_u8; mov edi, 0x0F; call emit_u8; mov edi, 0xBE; call emit_u8; mov edi, 0xC0; call emit_u8
+    jmp .Lce_ret
+.Lce_ret_i16:
+    mov edi, 0x48; call emit_u8; mov edi, 0x0F; call emit_u8; mov edi, 0xBF; call emit_u8; mov edi, 0xC0; call emit_u8
+    jmp .Lce_ret
+.Lce_ret_i32:
+    mov edi, 0x48; call emit_u8; mov edi, 0x63; call emit_u8; mov edi, 0xC0; call emit_u8
+    jmp .Lce_ret
+.Lce_ret_u8:
+    mov edi, 0x0F; call emit_u8; mov edi, 0xB6; call emit_u8; mov edi, 0xC0; call emit_u8
+    jmp .Lce_ret
+.Lce_ret_u16:
+    mov edi, 0x0F; call emit_u8; mov edi, 0xB7; call emit_u8; mov edi, 0xC0; call emit_u8
+    jmp .Lce_ret
+.Lce_ret_u32:
+    mov edi, 0x89; call emit_u8; mov edi, 0xC0; call emit_u8
+    jmp .Lce_ret
 
 .Lcc_arg1_fast:
     # 1-arg zero-push call: eval arg0 -> mov rdi, rax -> call
@@ -6871,8 +7145,16 @@ cg_emit_expr:
 .Lcc_call_patch:
     mov r13, qword ptr [rip + g_code_len]
     xor edi, edi;  call emit_u32
-    mov edi, r13d; mov esi, PATCH_CALL_FN; mov edx, ebx; xor ecx, ecx
+    mov rax, rbx; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
+    mov esi, PATCH_CALL_FN
+    test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXTERN
+    jz 1f
+    mov esi, PATCH_EXTERN
+1:  mov edi, r13d; mov edx, ebx; xor ecx, ecx
     call patch_add
+    mov rax, rbx; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
+    test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXTERN
+    jnz .Lcc_ext_ret_ext
     jmp .Lce_ret
 
 .Lcc_print:
@@ -6922,6 +7204,54 @@ cg_emit_expr:
     mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC6; call emit_u8
     mov edi, 0x5F; call emit_u8
     mov edi, HELPER_MEM_WRITE; mov esi, HBIT_MEM_WRITE; call emit_call_helper
+    jmp .Lce_ret
+
+.Lcc_mem_read8:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call cg_emit_expr
+    mov edi, 0x0F; call emit_u8; mov edi, 0xB6; call emit_u8; mov edi, 0x00; call emit_u8
+    jmp .Lce_ret
+
+.Lcc_mem_read16:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call cg_emit_expr
+    mov edi, 0x0F; call emit_u8; mov edi, 0xB7; call emit_u8; mov edi, 0x00; call emit_u8
+    jmp .Lce_ret
+
+.Lcc_mem_read32:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call cg_emit_expr
+    mov edi, 0x8B; call emit_u8; mov edi, 0x00; call emit_u8
+    jmp .Lce_ret
+
+.Lcc_mem_write8:
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    mov rdi, r13; call cg_emit_expr
+    mov edi, 0x50; call emit_u8
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    call cg_emit_expr
+    mov edi, 0x5F; call emit_u8
+    mov edi, 0x88; call emit_u8; mov edi, 0x07; call emit_u8
+    jmp .Lce_ret
+
+.Lcc_mem_write16:
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    mov rdi, r13; call cg_emit_expr
+    mov edi, 0x50; call emit_u8
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    call cg_emit_expr
+    mov edi, 0x5F; call emit_u8
+    mov edi, 0x66; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0x07; call emit_u8
+    jmp .Lce_ret
+
+.Lcc_mem_write32:
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    mov rdi, r13; call cg_emit_expr
+    mov edi, 0x50; call emit_u8
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    call cg_emit_expr
+    mov edi, 0x5F; call emit_u8
+    mov edi, 0x89; call emit_u8; mov edi, 0x07; call emit_u8
 
 .Lce_ret:
     pop r15
@@ -8229,3 +8559,12 @@ cg_emit_par_binrec_wrapper:
 .Lpool_leaf9:    .byte 0, 1, 2, 3, 4, 5, 6, 7, 8
 .Lpool_leaf7:    .byte 0, 1, 4, 5, 6, 7, 8
 .Lpool_nonleaf5: .byte 4, 5, 6, 7, 8
+
+# SysV ABI C call reg load encodings: mov <rdi,rsi,rdx,rcx,r8,r9>, [rsp + disp8/32]
+.Lext_reg_rex:   .byte 0x48, 0x48, 0x48, 0x48, 0x4C, 0x4C
+.Lext_reg_mod:   .byte 0x7C, 0x74, 0x54, 0x4C, 0x44, 0x4C
+
+.Lcg_ext_err:
+    .asciz "error[E0501]: extern \"C\" calls require object output (--obj or --target linux-kernel)\n  caused by: static ELF64 mode has no dynamic linker to resolve foreign symbols\n  help / what you can do: compile an object file with 'luma build --obj file.lm -o file.o' and link with 'cc file.o -l<lib>'\n"
+.Lcg_kern_print_err:
+    .asciz "error[E0501]: print/println cannot be used with freestanding --target linux-kernel\n  caused by: kernel object files cannot invoke Linux userspace write syscalls\n  help / what you can do: remove print/println for '--target linux-kernel', or use '--obj' for hosted Linux C linking\n"

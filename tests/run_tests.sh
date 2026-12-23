@@ -305,5 +305,152 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1; then
     fi
 fi
 
+# 13. Relocatable ELF64 .o (--target linux-kernel & --obj) and C FFI (extern "C" / export "C")
+"$LUMA" build --target linux-kernel "$ROOT/examples/mini_os/src/main.lm" -o "$TMP/mini_os.o" >/dev/null
+if readelf -h "$TMP/mini_os.o" | grep -q "REL (Relocatable file)" \
+   && readelf -S "$TMP/mini_os.o" | grep -q ".note.GNU-stack" \
+   && ! objdump -d "$TMP/mini_os.o" | grep -qw "syscall"; then
+    ok "linux-kernel target emits freestanding ELF64 .o with zero syscalls"
+else
+    fail "linux-kernel ELF64 .o validation failed"
+fi
+
+(
+    cd "$TMP"
+    "$LUMA" new demo_kern --template kernel >/dev/null
+    cd demo_kern
+    "$LUMA" build >/dev/null
+    "$LUMA" build --release >/dev/null
+    [ -f build/debug/demo_kern.o ] && [ -f build/release/demo_kern.o ]
+) && ok "Kernel project workflow (luma new --template kernel / build / build --release -> .o)" \
+  || fail "Kernel project workflow failed"
+
+cat > "$TMP/kern_print_fail.lm" <<'EOF'
+@target("linux-kernel")
+fn main() { println("nope"); }
+EOF
+ERR_KP="$("$LUMA" build "$TMP/kern_print_fail.lm" -o "$TMP/kp.o" 2>&1 || true)"
+if echo "$ERR_KP" | grep -q "error\[E0501\]"; then
+    ok "linux-kernel rejects userspace print/println with E0501"
+else
+    fail "Expected E0501 for print in linux-kernel target (got: $ERR_KP)"
+fi
+
+cat > "$TMP/ffi_safety_fail.lm" <<'EOF'
+extern "C" fn c_ping(x: i64): i64;
+fn main() {
+    let a = c_ping(1);
+    memWrite32(a, 0);
+    let b = memRead32(a);
+    println(b);
+}
+EOF
+ERR_FS="$("$LUMA" check "$TMP/ffi_safety_fail.lm" 2>&1 || true)"
+FS_CNT="$(echo "$ERR_FS" | grep -c "error\[E0101\]" || true)"
+if [ "$FS_CNT" -ge 3 ]; then
+    ok "Safety E0101 rejects extern \"C\" calls and memRead32/memWrite32 outside unsafe { }"
+else
+    fail "Expected >=3 E0101 errors for extern/mem32 outside unsafe (got $FS_CNT):\n$ERR_FS"
+fi
+
+cat > "$TMP/ffi_static_fail.lm" <<'EOF'
+extern "C" fn puts(s: str): i32;
+fn main() { unsafe { puts("hi"); } }
+EOF
+ERR_ST="$("$LUMA" build "$TMP/ffi_static_fail.lm" -o "$TMP/st_bin" 2>&1 || true)"
+if echo "$ERR_ST" | grep -q "error\[E0501\]"; then
+    ok "Static ELF64 build rejects extern \"C\" with E0501 hint to use --obj"
+else
+    fail "Expected E0501 for extern \"C\" in static build (got: $ERR_ST)"
+fi
+
+if command -v cc >/dev/null 2>&1; then
+    cat > "$TMP/ffi_roundtrip.lm" <<'EOF'
+extern "C" fn sum9(
+    a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64,
+    a7: i64, a8: i64, a9: i64,
+): i64;
+extern "C" fn neg32(): i32;
+extern "C" fn hi8(): u8;
+extern "C" fn c_puts(s: str): i32;
+extern "C" fn malloc(n: usize): i64;
+extern "C" fn free(p: i64);
+
+export "C" fn lumaMulAdd(a: i64, b: i64, c: i64): i64 {
+    return a * b + c;
+}
+
+fn main() {
+    let mut s = 0;
+    let mut n: i32 = 0;
+    let mut u: u8 = 0;
+    let mut m32: u32 = 0;
+    let mut m16: u16 = 0;
+    let mut m8: u8 = 0;
+    unsafe {
+        c_puts("C_FFI_OK");
+        // Nested C calls inside >6-arg call verify 16-byte stack alignment throughout
+        s = sum9(1, neg32(), 3, 4, 5, 6, hi8(), 8, 9);
+        n = neg32();
+        u = hi8();
+        let buf = malloc(16);
+        memWrite32(buf, 0xCAFEBABE);
+        memWrite16(buf + 4, 0x1234);
+        memWrite8(buf + 6, 0xAB);
+        m32 = memRead32(buf);
+        m16 = memRead16(buf + 4);
+        m8 = memRead8(buf + 6);
+        free(buf);
+    }
+    println(s);
+    println(n);
+    println(u);
+    println(m32);
+    println(m16);
+    println(m8);
+}
+EOF
+    cat > "$TMP/ffi_helper.c" <<'EOF'
+#include <stdio.h>
+#include <stdint.h>
+extern int64_t lumaMulAdd(int64_t a, int64_t b, int64_t c);
+int64_t sum9(int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8, int64_t a9) {
+    return a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + lumaMulAdd(10, 10, 0);
+}
+int32_t neg32(void) { return -42; }
+uint8_t hi8(void) { return 250; }
+int32_t c_puts(const char *s) { int r = puts(s); fflush(stdout); return r; }
+EOF
+    "$LUMA" build --obj "$TMP/ffi_roundtrip.lm" -o "$TMP/ffi_roundtrip.o" >/dev/null
+    cc -Wall -Wextra -Werror "$TMP/ffi_roundtrip.o" "$TMP/ffi_helper.c" -o "$TMP/ffi_bin"
+    FFI_OUT="$("$TMP/ffi_bin")"
+    # sum9 = 1 + (-42) + 3 + 4 + 5 + 6 + 250 + 8 + 9 + 100 = 344
+    FFI_EXP="$(printf 'C_FFI_OK\n344\n-42\n250\n3405691582\n4660\n171')"
+    if [ "$FFI_OUT" = "$FFI_EXP" ]; then
+        ok "C FFI roundtrip (9-arg stack ABI, export callback, str, narrow returns, mem8/16/32)"
+    else
+        fail "C FFI roundtrip mismatch: got=[$FFI_OUT] expected=[$FFI_EXP]"
+    fi
+
+    # Freestanding linux-kernel overflow traps with ud2 (SIGILL = 132) and zero syscalls
+    cat > "$TMP/kern_trap.lm" <<'EOF'
+@target("linux-kernel")
+export "C" fn addU8(a: u8, b: u8): u8 { return a + b; }
+EOF
+    cat > "$TMP/kern_caller.c" <<'EOF'
+#include <stdint.h>
+extern uint8_t addU8(uint8_t a, uint8_t b);
+int main(void) { return (int)addU8(250, 10); }
+EOF
+    "$LUMA" build --target linux-kernel "$TMP/kern_trap.lm" -o "$TMP/kern_trap.o" >/dev/null
+    cc "$TMP/kern_trap.o" "$TMP/kern_caller.c" -o "$TMP/kern_trap_bin"
+    KT_RC=0; bash -c '"$1" >/dev/null 2>&1' _ "$TMP/kern_trap_bin" 2>/dev/null || KT_RC=$?
+    if [ "$KT_RC" -eq 132 ]; then
+        ok "linux-kernel freestanding overflow traps with ud2 (SIGILL, exit 132)"
+    else
+        fail "Expected exit 132 (SIGILL) from kernel ud2 trap (got $KT_RC)"
+    fi
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

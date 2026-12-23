@@ -1,6 +1,6 @@
 # Luma ABI, Native Libraries (.so / .dll / .a), and FFI
 
-> **Design document. Not implemented in v0.2.3.** Today the compiler emits only the System V calling convention for Luma-to-Luma calls (up to 6 integer arguments). `extern "C"`, `export "C"`, native dependencies, and `luma build --lib` are planned.
+> **Partially implemented.** `extern "C" fn` (up to 16 scalar System V args, `unsafe` gated), `export "C" fn` (`STB_GLOBAL`), and relocatable ELF64 `.o` output (`luma build --obj` / `-c` or `--target linux-kernel`) work today and link directly with `cc`/`ld` against C libraries. `[dependencies.native]` in `luma.toml` and `luma build --lib` (`.so`/`.dll`) are still planned.
 
 The goal is for Luma to both **consume** and **build** native libraries interoperable with C, Rust, Zig, and OS kernels.
 

@@ -335,10 +335,12 @@ parser_module:
     jmp .Ltop_sync
 1:
 
-    # Function: [export] [unsafe] fn ...
+    # Function: [extern ["C"] | export ["C"]] [unsafe] fn ...
     cmp eax, TOK_FN
     je .Ltop_fn
     cmp eax, TOK_EXPORT
+    je .Ltop_fn
+    cmp eax, TOK_EXTERN
     je .Ltop_fn
     cmp eax, TOK_UNSAFE
     jne .Ltop_stmt
@@ -715,10 +717,25 @@ parse_fn:
 
     xor r12d, r12d          # flags
     call peek_kind
+    cmp eax, TOK_EXTERN
+    je .Lpfn_extern
     cmp eax, TOK_EXPORT
     jne .Lpfn_chk_unsafe
     or r12d, FLAG_EXPORT
     call advance
+    call peek_kind
+    cmp eax, TOK_STRING
+    jne .Lpfn_chk_unsafe
+    call advance            # optional ABI string, e.g. export "C" fn ...
+    call peek_kind
+    jmp .Lpfn_chk_unsafe
+.Lpfn_extern:
+    or r12d, FLAG_EXTERN | FLAG_UNSAFE
+    call advance
+    call peek_kind
+    cmp eax, TOK_STRING
+    jne .Lpfn_chk_unsafe
+    call advance            # optional ABI string, e.g. extern "C" fn ...
     call peek_kind
 .Lpfn_chk_unsafe:
     cmp eax, TOK_UNSAFE
@@ -786,6 +803,9 @@ parse_fn:
     cmp eax, TOK_COMMA
     jne .Lpfn_end_params
     call advance
+    call peek_kind
+    cmp eax, TOK_RPAREN
+    je .Lpfn_end_params     # allow trailing comma in parameter list
     jmp .Lpfn_param_loop
 
 .Lpfn_end_params:
@@ -803,6 +823,8 @@ parse_fn:
     mov r14d, eax
 
 .Lpfn_body:
+    test r12d, FLAG_EXTERN
+    jnz .Lpfn_extern_semi
     push r14                # save ret type
     xor edi, edi            # block flags = 0
     call parse_block
@@ -810,7 +832,17 @@ parse_fn:
     cmp rax, -1
     je .Lpfn_err
     mov r8, rax             # body block idx
-
+    jmp .Lpfn_make_node
+.Lpfn_extern_semi:
+    push r14
+    mov edi, TOK_SEMI
+    lea rsi, [rip + .Lerr_exp_semi]
+    call expect
+    pop r14
+    cmp eax, -1
+    je .Lpfn_err
+    mov r8, -1              # no body for extern declarations
+.Lpfn_make_node:
     push r8
     mov edi, NODE_FN
     mov esi, ebx

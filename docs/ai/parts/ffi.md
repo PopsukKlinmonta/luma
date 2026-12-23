@@ -1,9 +1,12 @@
 # Luma FFI (`docs/ai/parts/ffi.md`)
 
-> **Not implemented in v0.2.3.** The syntax below is the planned design. Do not generate it for v0.2.3 code: `extern "C"` currently fails with `E0002`.
+Implemented for Linux `x86_64` via relocatable ELF64 `.o` output (`luma build --obj` / `-c` or `--target linux-kernel`):
+
+- Foreign functions: `extern "C" fn name(a: T, ...): R;` (up to 16 scalar args, System V AMD64 ABI including stack args > 6 and narrow return sign/zero-extension). Must be called inside `unsafe { ... }`.
+- Exported functions: `export "C" fn name(...): R { ... }` (or `export fn ...`) emits `STB_GLOBAL` symbols in `.symtab`.
+- Raw typed memory access inside `unsafe { ... }`: `memRead`/`memWrite` (64-bit), `memRead8/16/32` (`u8`/`u16`/`u32`), and `memWrite8/16/32`.
+- Link the emitted `.o` with `cc app.o -l<lib> -o app`.
 
 Planned:
-- Native libraries (C, Rust, or other languages) in `libs/` as `.so`, `.dll`, or `.a`.
-- Declared in `luma.toml` under `[dependencies.native]`.
-- Foreign functions bound with `extern "C" fn name(...): T;` and called only inside `unsafe { ... }`.
-- Luma functions exported with `export "C" fn ...` and built with `luma build --lib`.
+- Automatic native library linking via `[dependencies.native]` in `luma.toml`.
+- Direct `.so` / `.dll` emission via `luma build --lib`.
