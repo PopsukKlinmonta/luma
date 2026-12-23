@@ -93,7 +93,7 @@ fn main() {
 
 `try { } catch (e) { }` is only syntax on top of `Result`. There are no hidden exceptions, no stack unwinding and no runtime cost, so it still works for kernels and microcontrollers.
 
-## 2. Status (as of v0.2.2)
+## 2. Status (as of v0.2.3)
 
 | Area | Item | Today | Planned |
 | :--- | :--- | :--- | :--- |
@@ -117,7 +117,8 @@ fn main() {
 | | Parse / split / format / builder | ❌ | v0.4 |
 | | Args, env, exit codes, time | exit code only | v0.4 |
 | | Threads, channels, atomics | automatic parallel loops only | v0.5 |
-| **Tooling** | Build system + package manager | `luma new/build/run/check`, no packages | packages v0.5 |
+| **Tooling** | Modules / imports | ✅ v0.2.3: `export fn`, `import { f as g } from "./file.lm";` | — |
+| | Build system + package manager | `luma new/build/run/check`, no packages | packages v0.5 |
 | | Formatter (`luma fmt`) | ❌ | v0.5 |
 | | Test runner (`luma test`) | ❌ | v0.5 |
 | | LSP | ❌ | v0.5 |
@@ -131,7 +132,8 @@ fn main() {
 ```mermaid
 flowchart LR
     A["v0.2 Types and Arrays (done)"] --> P["v0.2.2 Single-core speed (done)"]
-    P --> B["v0.3 Floats, Structs, Enums, Errors"]
+    P --> M["v0.2.3 Modules (done)"]
+    M --> B["v0.3 Floats, Structs, Enums, Errors"]
     B --> C["v0.4 Strings, Memory, I/O"]
     C --> D["v0.5 Tooling and Collections"]
     D --> E["v0.6 FFI and Targets"]
@@ -142,9 +144,10 @@ flowchart LR
 | **v0.2 Types & arrays** ✅ released | real `i8`–`u64`, `isize`/`usize`, `MIN`/`MAX`, `as` casts, overflow traps + `+%`/`+\|`, fixed arrays with bounds checks, slices, `for (let v of xs)`, bitwise ops, `%=`, `true`/`false` printing, runtime errors with file:line, camelCase builtins |
 | **v0.2.1 Faster checks** ✅ released | error paths moved out of the hot code, checks the compiler can prove safe are dropped (e.g. `n - 1` after `if (n <= 1) return`), cheaper `x * c` checks, rotated loops, 16-byte aligned functions and loop bodies, shared per-function error paths with `--release` |
 | **v0.2.2 Single-core speed** ✅ released | single-core benchmark level with `gcc -O3` and ahead of Rust `-O3` with every check still on: value ranges for mutable variables and across loops, one-compare `x * c` checks, branchless if/else selects, one level of inlining for binary recursion, base cases answered before the prologue, register argument passing, dead last-iteration assignments skipped |
+| **v0.2.3 Modules** ✅ released | one module per file, `export fn`, `import { a, b as c } from "./file.lm";`, private functions per file, each file loaded once (cycles allowed), compile and runtime errors name the file they come from |
 | **v0.3 Data & errors** | `f32`/`f64`, structs, enums with data, `match`, `T?` + `null` + narrowing, `Result`, `?`, `try/catch`, `panic("msg")` |
 | **v0.4 Strings, memory, I/O** | UTF-8 `str` slices, `String` builder, `parse`/`toString`/format, allocator + ownership rules, files, stdin, args, env, time |
-| **v0.5 Tooling & collections** | modules/imports, `luma test`, `luma fmt`, `Vec`/`Map`/`Set`, threads/channels/atomics, packages in `luma.toml`, LSP |
+| **v0.5 Tooling & collections** | `luma test`, `luma fmt`, `Vec`/`Map`/`Set`, threads/channels/atomics, packages in `luma.toml`, LSP |
 | **v0.6 FFI & targets** | `extern "C"`, `export "C"`, `.so`/`.a`, inline asm, UEFI, ARM Cortex-M, RISC-V, Xtensa, Linux kernel module |
 
 > [!WARNING]

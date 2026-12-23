@@ -1,0 +1,52 @@
+# Luma Modules and Imports (`docs/ai/parts/modules.md`)
+
+Status: v0.2.3. Every `.lm` file is a module. A program is the file passed to the compiler plus every file it imports.
+
+## Exporting and importing
+```ts
+// lib/math.lm
+export fn gcd(a: i64, b: i64): i64 {
+    let mut x = a;
+    let mut y = b;
+    while (y != 0) {
+        let t = x % y;
+        x = y;
+        y = t;
+    }
+    return x;
+}
+
+fn helper(x: i64): i64 {      // private: only lib/math.lm can call it
+    return x * 2;
+}
+```
+
+```ts
+// main.lm
+import { gcd } from "./lib/math.lm";
+import { gcd as greatestCommon } from "./lib/math";   // `.lm` may be left out
+
+println(gcd(84, 36));
+println(greatestCommon(10, 4));
+```
+
+## Rules
+- Functions are private to their file. Mark a function `export fn` to let other files import it.
+- `import { a, b as c } from "path";` makes `a` and `c` callable in the importing file only. Imports are not re-exported.
+- Paths are relative to the importing file's directory (`"./x"`, `"../x"`, `"lib/x"`), or absolute (`"/opt/lib/x.lm"`). `.lm` is added when missing.
+- Each file is loaded once, however many files import it and by whichever path. Import cycles are allowed.
+- Two files may each have a private function with the same name. In one file, a function and an imported name must not clash (`E0202`); use `as` to rename.
+- Only the main file may have top-level statements (its implicit `main`). An imported file holds imports, functions and directives.
+- `main` is always taken from the main file.
+- Directives in any file (`@singleCore`, `@luma("x.y.z")`, ...) apply to the whole program.
+- `from` is only special inside an import; it stays a normal name elsewhere. `import` is a keyword.
+
+## Errors
+| Code | When |
+| :--- | :--- |
+| `E0305` | The imported file cannot be read. The message shows the resolved path. |
+| `E0306` | The imported file has no function with that name, or the function is not `export fn` (`defined at:` points to it). |
+| `E0202` | An imported name clashes with a function or another import in the same file. |
+| `E0002` | A top-level statement in an imported file, or a malformed `import`. |
+
+Compile errors and runtime errors name the file they happen in, e.g. `error: integer overflow at lib/math.lm:5:18`, or with `--release`, `... in function 'grow' (defined at lib/math.lm:3)`.

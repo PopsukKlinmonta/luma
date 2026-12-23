@@ -1,6 +1,11 @@
-(* Luma Formal Grammar v0.2 - EBNF *)
+(* Luma Formal Grammar v0.2.3 - EBNF *)
 
-program        = { directive | function_decl | stmt } EOF ;
+program        = { directive | import_decl | function_decl | stmt } EOF ;
+                 (* stmt only in the main file *)
+
+import_decl    = "import" "{" [ import_name { "," import_name } [ "," ] ] "}"
+                 "from" STRING ";" ;      (* "from" is not a reserved word *)
+import_name    = IDENT [ "as" IDENT ] ;
 
 directive      = "@" IDENT [ "(" ( STRING | IDENT | INT ) ")" ] ;
 

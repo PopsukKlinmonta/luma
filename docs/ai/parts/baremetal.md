@@ -4,6 +4,7 @@
 - Origin: `0x7C00` (16-bit real mode, `CS=DS=ES=SS=0x0000`, `SP=0x7C00`).
 - Output size: **Exact 512 bytes**, ending in `0x55 0xAA`.
 - Builtin `println("...")` emits BIOS `int 0x10` teletype output (`AH=0x0E`).
+- Only `print`/`println` of string literals is supported on this target. Variables, integer printing, arrays and loops are not.
 - Example build:
   ```bash
   luma build --target mbr examples/mbr_boot/src/main.lm -o boot.bin

@@ -1,6 +1,6 @@
 # luma ![WIP](https://img.shields.io/badge/status-WIP-yellow)
 
-> **Work In Progress** — Luma is in early development (`v0.2.2`, edition `2026`). Syntax, compiler internals, and backends will change. Many features described in the design docs are not implemented yet; see [Current Status](#current-status-v022) and the [roadmap](docs/architecture/roadmap.md).
+> **Work In Progress** — Luma is in early development (`v0.2.3`, edition `2026`). Syntax, compiler internals, and backends will change. Many features described in the design docs are not implemented yet; see [Current Status](#current-status-v023) and the [roadmap](docs/architecture/roadmap.md).
 
 Empowering humans and machines to build small, fast, and clear software.
 
@@ -37,7 +37,7 @@ fn main() {
 - **Small, freestanding output**: native ELF64 and 512-byte MBR boot sectors today; UEFI, Linux kernel, ARM Cortex-M, RISC-V, and Xtensa are planned.
 - **Detailed diagnostics**: file, line, column, source highlight, cause, declaration site, enclosing function, and a suggested fix.
 
-## Current Status (v0.2.2)
+## Current Status (v0.2.3)
 
 ### Working
 
@@ -48,6 +48,7 @@ fn main() {
 | Operators | `+ - * / %`, wrapping `+% -% *%`, saturating `+\| -\| *\|`, bitwise `& \| ^ ~ << >>`, comparisons, `&& \|\|` (short-circuit), `!`, all compound assignments (`+= ... >>=`), `++ --` |
 | Arrays | literals `[1, 2, 3]` and `[0; 100]`, indexing, element assignment, `.len()`, `for (let v of xs)`, passing to functions as slices |
 | Functions | typed params (6 argument registers, a slice uses 2) and scalar return types, recursion, `unsafe fn`, implicit `main` for top-level scripts |
+| Modules | one module per file, `export fn`, `import { a, b as c } from "./file.lm";` relative to the importing file, private functions per file, errors located in the right file |
 | Control flow | `if / else if / else`, `while`, C-style `for`, `for (let i of a..b)` and `a..=b`, `for (let v of xs)`, `break`, `continue`, `return` |
 | Safety | immutable-by-default bindings, `let mut`, `unsafe { }` / `unsafe let` / `unsafe fn` gates; runtime checks for overflow, division by zero, shift range and array bounds |
 | Errors | compile-time diagnostics `E0001`–`E0502`; runtime errors print `error: <what> at file:line:col` and exit with 101 |
@@ -61,7 +62,7 @@ fn main() {
 - String operations (comparison, concatenation, parsing), dynamic arrays, returning arrays, nested arrays
 - Ownership/borrowing beyond slices (see [docs/architecture/memory-safety.md](docs/architecture/memory-safety.md))
 - FFI: `extern "C"`, `export "C"`, linking `.so`/`.dll`/`.a`, `luma build --lib`
-- Modules/imports, generics, closures, formatter, test runner, LSP
+- Generics, closures, formatter, test runner, LSP, packages
 - UEFI, Linux kernel, ARM, RISC-V, and Xtensa backends
 
 ## Performance

@@ -1,6 +1,6 @@
 # Luma AI/LLM Documentation Index
 
-> Compact, exact reference for LLMs and coding agents. Describes v0.2.2 as implemented.
+> Compact, exact reference for LLMs and coding agents. Describes v0.2.3 as implemented.
 
 ## Core Invariants
 - **File extension**: `.lm`
@@ -11,12 +11,14 @@
 - **Safety**: immutable by default; overflow, division by zero, bad shifts and out-of-bounds indexing stop the program with a located error (exit 101). `memRead`/`memWrite`, `unsafe let` and `unsafe fn` calls require `unsafe { ... }`.
 - **Concurrency**: pure `for .. of` reductions and pure binary recursion are parallelized automatically; opt out with `@singleCore` or `--single-core`. Output is identical either way.
 - **Targets that work**: `x86_64` (Linux ELF64), `mbr` (512-byte boot sector). Others report `E0501`.
-- **Not available yet**: floats, structs, enums, `match`, `T?`, `Result`/`try`, string operations, dynamic arrays, FFI, modules.
+- **Modules**: one per file; `export fn` + `import { f, g as h } from "./file.lm";`. See [parts/modules.md](parts/modules.md).
+- **Not available yet**: floats, structs, enums, `match`, `T?`, `Result`/`try`, string operations, dynamic arrays, FFI, packages.
 
 ## Reference Parts
 - [skills.md](skills.md): rules for writing and debugging Luma.
 - [grammar.ebnf](grammar.ebnf): formal grammar.
 - [parts/syntax.md](parts/syntax.md): types, operators, arrays, functions, control flow, directives, builtins.
+- [parts/modules.md](parts/modules.md): `export fn`, `import`, path rules, per-file privacy.
 - [parts/safety.md](parts/safety.md): safe-by-default rules and `unsafe` boundaries.
 - [parts/baremetal.md](parts/baremetal.md): MBR target and planned bare-metal targets.
 - [parts/ffi.md](parts/ffi.md): planned FFI design (not implemented).

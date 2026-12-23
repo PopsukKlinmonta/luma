@@ -1,6 +1,6 @@
 # Using C, Rust & Native Libraries (`.so` / `.dll` / `.a`)
 
-> **Planned, not implemented in v0.2.2.** `extern "C"` and `luma.toml` native dependencies are not supported yet; the examples below show the intended design.
+> **Planned, not implemented in v0.2.3.** `extern "C"` and `luma.toml` native dependencies are not supported yet; the examples below show the intended design.
 
 Luma projects include a `libs/` directory for native shared or static libraries built in C, Rust, or Luma itself.
 

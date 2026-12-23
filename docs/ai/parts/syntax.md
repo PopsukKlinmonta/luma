@@ -1,6 +1,6 @@
 # Luma Syntax Reference (`docs/ai/parts/syntax.md`)
 
-Status: v0.2.1. Everything on this page compiles today unless marked **Not supported**.
+Status: v0.2.3. Everything on this page compiles today unless marked **Not supported**.
 
 ## Naming
 `camelCase` for functions and variables, `PascalCase` for types (when structs/enums arrive).
@@ -22,6 +22,7 @@ Status: v0.2.1. Everything on this page compiles today unless marked **Not suppo
 | `[T]`, `mut [T]` | slices (pointer + length); function parameters only |
 | `void` | no return value |
 
+- Integer literals: decimal `1_000_000` or hex `0xFF_FF`. **Not supported:** binary `0b...` and octal `0o...` (`E0002`).
 - `let x = 1;` infers `i64`. Integer literals adapt to the expected type and are range checked: `let a: u8 = 300;` is `E0402`.
 - Smaller types widen implicitly only when no value can be lost (`u8` → `i16`, `i32` → `i64`). Signed → unsigned and narrowing need `as`.
 - Limits: `i8.MIN`, `i32.MAX`, `u64.MAX`, ...
@@ -77,8 +78,8 @@ fn fib(n: i64): i64 {
 ```
 - At most 6 argument registers; a slice parameter uses two (`E0304` otherwise).
 - `unsafe fn` may only be called inside `unsafe { }`.
-- `export fn` is parsed but has no effect yet.
-- **Not supported:** `extern`, default parameters, closures, generics, modules/imports.
+- Functions are private to their file; `export fn` lets other files `import` them (see [modules.md](modules.md)).
+- **Not supported:** `extern`, default parameters, closures, generics.
 
 ## Top-Level Scripts
 Top-level statements without `fn main()` are wrapped in an implicit `main()`.
