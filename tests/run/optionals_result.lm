@@ -30,6 +30,13 @@ function unwrapOrDouble(p: i64?): i64 {
     return p * 2;
 }
 
+function coalesceParam(port: u16?): u16 {
+    if (port != null) {
+        println(port + 1);
+    }
+    return port ?? 8080;
+}
+
 function checkElseBranch(p: i64?): i64 {
     if (p == null) {
         return 0;
@@ -159,6 +166,8 @@ function main() {
     const miss = find(arr, 99);
     println(unwrapOrDouble(hit));
     println(unwrapOrDouble(miss));
+    println(coalesceParam(null));
+    println(coalesceParam(443));
     println(checkElseBranch(hit));
     println(checkElseBranch(miss));
     println(checkRevAndGuard(a));

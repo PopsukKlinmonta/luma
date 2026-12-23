@@ -10960,8 +10960,6 @@ cg_emit_expr:
 .Lce_coalesce:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call cg_emit_expr                       # rax = opt_ptr
-    mov edi, dword ptr [r12 + NODE_OFF_SYM]
-    call cg_store_var_rax
     # cmp qword ptr [rax], 0 (48 83 38 00); je .fallback (0F 84 <rel32>)
     mov edi, 0x48; call emit_u8; mov edi, 0x83; call emit_u8
     mov edi, 0x38; call emit_u8; xor edi, edi;  call emit_u8
@@ -13132,7 +13130,7 @@ cg_patch_darwin_sys:
     syscall
     mov edi, 101
 .Lrt_panic_sys_e:
-    mov eax, 60
+    mov eax, 231                    # exit_group: stop every thread
     syscall
 .Lrp_pfx: .asciz "error: panic: "
 .Lrt_panic_end:

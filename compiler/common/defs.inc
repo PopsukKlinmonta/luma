@@ -59,6 +59,7 @@
 .equ SYS_CHMOD,             90
 .equ SYS_FUTEX,             202
 .equ SYS_SCHED_GETAFFINITY, 204
+.equ SYS_EXIT_GROUP,        231
 .equ SYS_OPENAT,            257
 .equ SYS_MEMFD_CREATE,      319
 .equ SYS_EXECVEAT,          322

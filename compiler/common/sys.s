@@ -119,10 +119,10 @@ sys_unlink:
     syscall
     ret
 
-# sys_exit(rdi=code) -> noreturn
+# sys_exit(rdi=code) -> noreturn (exit_group so worker threads cannot override exit status)
 .global sys_exit
 sys_exit:
-    mov eax, SYS_EXIT
+    mov eax, SYS_EXIT_GROUP
     syscall
     ud2
 
