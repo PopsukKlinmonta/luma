@@ -4312,6 +4312,7 @@ sema_expr:
     cmp ebx, BUILTIN_OS_EXIT;        je .Lsbo_exit
     cmp ebx, BUILTIN_UEFI_ARCH;      je .Lsbu_str
     cmp ebx, BUILTIN_UEFI_VENDOR;    je .Lsbu_str
+    cmp ebx, BUILTIN_UEFI_CMDLINE;   je .Lsbu_str
     cmp ebx, BUILTIN_UEFI_SPEC_MAJ;  je .Lsbu_i64
     cmp ebx, BUILTIN_UEFI_SPEC_MIN;  je .Lsbu_i64
     cmp ebx, BUILTIN_UEFI_FW_REV;    je .Lsbu_i64
@@ -4327,6 +4328,10 @@ sema_expr:
     cmp ebx, BUILTIN_UEFI_EN_CURSOR; je .Lsbu_void_bool
     cmp ebx, BUILTIN_UEFI_SETCOLOR;  je .Lsbu_void_2i64
     cmp ebx, BUILTIN_UEFI_SETCURSOR; je .Lsbu_void_2i64
+    cmp ebx, BUILTIN_UEFI_FEXISTS;   je .Lsbu_bool_str
+    cmp ebx, BUILTIN_UEFI_FSIZE;     je .Lsbu_i64_str
+    cmp ebx, BUILTIN_UEFI_READFILE;  je .Lsbu_optstr_str
+    cmp ebx, BUILTIN_UEFI_BOOTIMG;   je .Lsbu_i64_2str
     jmp .Lse_arity_err_bi
 
 # (port: i64) OR (ip: str, port: i64) -> i64
@@ -5066,6 +5071,53 @@ sema_expr:
     mov esi, TY_I64; call sema_coerce
     cmp eax, -1; je .Lsbn_tyerr
     mov eax, TY_VOID
+    jmp .Lse_ret
+
+# uefi.fileExists(path: str): bool
+.Lsbu_bool_str:
+    call .Lsbu_check_uefi
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_BOOL
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov eax, TY_BOOL
+    jmp .Lse_ret
+
+# uefi.fileSize(path: str): i64
+.Lsbu_i64_str:
+    call .Lsbu_check_uefi
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov eax, TY_I64
+    jmp .Lse_ret
+
+# uefi.readFile(path: str): str?
+.Lsbu_optstr_str:
+    call .Lsbu_check_uefi
+    mov r15d, TY_OPT_BASE + TY_STR
+    mov dword ptr [r12 + NODE_OFF_TYPE], r15d
+    mov edi, r15d; call sema_alloc_temp_var
+    mov qword ptr [r12 + NODE_OFF_D], rax
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbf_tyerr_r15
+    mov eax, r15d
+    jmp .Lse_ret
+
+# uefi.bootImage(path: str, cmdline: str): i64
+.Lsbu_i64_2str:
+    call .Lsbu_check_uefi
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp r13d, 2; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov eax, TY_I64
     jmp .Lse_ret
 
 .Lsbf_tyerr_r15:
@@ -6086,6 +6138,11 @@ SEC_RELRO
     .quad .Lbi_uefi_slp;     .long BUILTIN_UEFI_SLEEP_MS,  0
     .quad .Lbi_uefi_reb;     .long BUILTIN_UEFI_REBOOT,    0
     .quad .Lbi_uefi_shd;     .long BUILTIN_UEFI_SHUTDOWN,  0
+    .quad .Lbi_uefi_fex;     .long BUILTIN_UEFI_FEXISTS,   0
+    .quad .Lbi_uefi_fsz;     .long BUILTIN_UEFI_FSIZE,     0
+    .quad .Lbi_uefi_rf;      .long BUILTIN_UEFI_READFILE,  0
+    .quad .Lbi_uefi_cmd;     .long BUILTIN_UEFI_CMDLINE,   0
+    .quad .Lbi_uefi_boot;    .long BUILTIN_UEFI_BOOTIMG,   0
     .quad 0, 0
 
 SEC_RODATA
@@ -6346,6 +6403,11 @@ SEC_RODATA
 .Lbi_uefi_slp:       .asciz "sleepMs"
 .Lbi_uefi_reb:       .asciz "reboot"
 .Lbi_uefi_shd:       .asciz "shutdown"
+.Lbi_uefi_fex:       .asciz "fileExists"
+.Lbi_uefi_fsz:       .asciz "fileSize"
+.Lbi_uefi_rf:        .asciz "readFile"
+.Lbi_uefi_cmd:       .asciz "cmdline"
+.Lbi_uefi_boot:      .asciz "bootImage"
 .Le_uefi_title:      .asciz "'uefi' module requires a UEFI target"
 .Le_uefi_cause:      .asciz "UEFI firmware queries (SystemTable, BootServices, ConOut) only exist on UEFI PE32+ targets"
 .Le_uefi_help:       .asciz "compile with '--target uefi' (x86_64) or '--target uefi-arm64' (AArch64)"

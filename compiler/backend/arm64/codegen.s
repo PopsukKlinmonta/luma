@@ -3801,6 +3801,11 @@ a64_emit_expr:
     cmp ebx, BUILTIN_UEFI_SLEEP_MS;   je .Lac_uefi_sleep_ms
     cmp ebx, BUILTIN_UEFI_REBOOT;     je .Lac_uefi_reboot
     cmp ebx, BUILTIN_UEFI_SHUTDOWN;   je .Lac_uefi_shutdown
+    cmp ebx, BUILTIN_UEFI_FEXISTS;    je .Lac_uefi_fexists
+    cmp ebx, BUILTIN_UEFI_FSIZE;      je .Lac_uefi_fsize
+    cmp ebx, BUILTIN_UEFI_READFILE;   je .Lac_uefi_readfile
+    cmp ebx, BUILTIN_UEFI_CMDLINE;    je .Lac_uefi_cmdline
+    cmp ebx, BUILTIN_UEFI_BOOTIMG;    je .Lac_uefi_bootimg
     cmp ebx, BUILTIN_ADDR_OF;         je .Lac_addr_of
     cmp ebx, BUILTIN_FN_PTR;          je .Lac_fn_ptr
     cmp ebx, BUILTIN_ASM;             je .Lac_asm
@@ -4371,6 +4376,40 @@ a64_emit_expr:
     mov edi, HELPER_UEFI_RESET; mov esi, HBIT2_UEFI_RESET; call a64_emit_bl_helper2
     jmp .Lae_ret
 
+.Lac_uefi_fexists:
+    mov r14d, 0xD2800002                    # mov x2, #0
+    jmp .Lac_uefi_fs_1arg
+.Lac_uefi_fsize:
+    mov r14d, 0xD2800022                    # mov x2, #1
+.Lac_uefi_fs_1arg:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call a64_emit_expr
+    mov edi, r14d; call a64_emit32
+    mov edi, HELPER_UEFI_FS; mov esi, HBIT2_UEFI_FS; call a64_emit_bl_helper2
+    jmp .Lae_ret
+
+.Lac_uefi_readfile:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call a64_emit_expr
+    mov edi, dword ptr [r12 + NODE_OFF_D]; mov esi, 1; call a64_lea_var   # x1 = &out_opt
+    mov edi, 0xD2800042; call a64_emit32    # mov x2, #2
+    mov edi, HELPER_UEFI_FS; mov esi, HBIT2_UEFI_FS; call a64_emit_bl_helper2
+    jmp .Lae_ret
+
+.Lac_uefi_cmdline:
+    mov edi, 0xD2800062; call a64_emit32    # mov x2, #3
+    mov edi, HELPER_UEFI_FS; mov esi, HBIT2_UEFI_FS; call a64_emit_bl_helper2
+    jmp .Lae_ret
+
+.Lac_uefi_bootimg:
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    mov rdi, r13; call a64_emit_expr; call a64_push_x0                    # push path
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    call a64_emit_expr
+    mov edi, 0xAA0003E1; call a64_emit32    # mov x1, x0 (cmdline)
+    xor edi, edi; call a64_pop              # pop x0 (path)
+    mov edi, HELPER_UEFI_BOOT; mov esi, HBIT2_UEFI_BOOT; call a64_emit_bl_helper2
+    jmp .Lae_ret
+
 .Lac_addr_of:
     mov r13, qword ptr [r12 + NODE_OFF_A]
     shl r13, NODE_SHIFT
@@ -4869,8 +4908,14 @@ a64_emit_runtime_helpers:
     jz 6f
     call a64_emit_uefi_stall_helper
 6:  test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_RESET
-    jz .Larh_done
+    jz 7f
     call a64_emit_uefi_reset_helper
+7:  test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_FS
+    jz 8f
+    call a64_emit_uefi_fs_helper
+8:  test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_BOOT
+    jz .Larh_done
+    call a64_emit_uefi_boot_helper
 
 .Larh_done:
     call a64_emit_str_helpers
@@ -5822,6 +5867,567 @@ a64_emit_uefi_reset_helper:
     pop r13
     pop r12
     pop rbx
+    ret
+
+# a64_emit_uefi_guid_sp(rdi=q0, rsi=q1): stores 16-byte GUID at [sp+0..15] using x9, x10
+a64_emit_uefi_guid_sp:
+    push rsi
+    mov rsi, rdi
+    mov edi, 9; call a64_mov_imm64
+    pop rsi
+    mov edi, 10; call a64_mov_imm64
+    mov edi, 0xF90003E9; call a64_emit32    # str x9, [sp, #0]
+    mov edi, 0xF90007EA; jmp a64_emit32     # str x10, [sp, #8]
+
+# a64_emit_uefi_fs_helper(): __rt_uefi_fs(x0=path, x1=out_opt, x2=op)
+#   op 0: fileExists, op 1: fileSize, op 2: readFile -> str?, op 3: cmdline -> str
+a64_emit_uefi_fs_helper:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 192
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+
+    mov rax, qword ptr [rip + g_code_len]
+    lea rcx, [rip + g_helper_offs]
+    mov qword ptr [rcx + HELPER_UEFI_FS * 8], rax
+
+    mov edi, 0xA9BB7BFD; call a64_emit32    # stp x29, x30, [sp, #-80]!
+    mov edi, 0xA90153F3; call a64_emit32    # stp x19, x20, [sp, #16]
+    mov edi, 0xA9025BF5; call a64_emit32    # stp x21, x22, [sp, #32]
+    mov edi, 0xA90363F7; call a64_emit32    # stp x23, x24, [sp, #48]
+    mov edi, 0xA9046BF9; call a64_emit32    # stp x25, x26, [sp, #64]
+    mov edi, 0xD11203FF; call a64_emit32    # sub sp, sp, #1152
+
+    mov edi, 0xAA0203F3; call a64_emit32    # mov x19, x2 (op)
+    mov edi, 0xAA0003F4; call a64_emit32    # mov x20, x0 (path)
+    mov edi, 0xAA0103F5; call a64_emit32    # mov x21, x1 (out_opt)
+
+    mov rbx, qword ptr [rip + g_code_len]
+    mov edi, 0x90000008; call a64_emit32    # adrp x8, data_page
+    mov edi, ebx; mov esi, PATCH_DATA; xor edx, edx; xor ecx, ecx; call patch_add
+    mov edi, 0xF9400116; call a64_emit32    # ldr x22, [x8, #0] (ImageHandle)
+    mov edi, 22; call a64_emit_cbz_ph; mov qword ptr [rbp - 8], rax
+    mov edi, 0xF9400509; call a64_emit32    # ldr x9, [x8, #8] (SystemTable)
+    mov edi, 9; call a64_emit_cbz_ph; mov qword ptr [rbp - 16], rax
+    mov edi, 0xF9403137; call a64_emit32    # ldr x23, [x9, #0x60] (BootServices)
+    mov edi, 23; call a64_emit_cbz_ph; mov qword ptr [rbp - 24], rax
+
+    # HandleProtocol(ImageHandle, LOADED_IMAGE_GUID, &li)
+    mov rdi, 0x11D295625B1B31A1
+    mov rsi, 0x3B7269C9A0003F8E
+    call a64_emit_uefi_guid_sp
+    mov edi, 0xF9000BFF; call a64_emit32    # str xzr, [sp, #16]
+    mov edi, 0xAA1603E0; call a64_emit32    # mov x0, x22
+    mov edi, 0x910003E1; call a64_emit32    # mov x1, sp
+    mov edi, 0x910043E2; call a64_emit32    # add x2, sp, #16
+    mov edi, 0xF9404EE8; call a64_emit32    # ldr x8, [x23, #0x98] (HandleProtocol)
+    mov edi, 0xD63F0100; call a64_emit32    # blr x8
+    xor edi, edi; call a64_emit_cbnz_ph; mov qword ptr [rbp - 32], rax
+    mov edi, 0xF9400BE9; call a64_emit32    # ldr x9, [sp, #16] (li)
+    mov edi, 9; call a64_emit_cbz_ph; mov qword ptr [rbp - 40], rax
+
+    # op == 3: cmdline() from LoadedImage->LoadOptions
+    mov edi, 0xF1000E7F; call a64_emit32    # cmp x19, #3
+    mov edi, 1; call a64_emit_bcond_ph; mov r14, rax # b.ne .Lopen_vol
+    mov edi, 0xB9403139; call a64_emit32    # ldr w25, [x9, #48] (LoadOptionsSize)
+    mov edi, 0xF9401D3A; call a64_emit32    # ldr x26, [x9, #56] (LoadOptions)
+    mov edi, 0xD341FF39; call a64_emit32    # lsr x25, x25, #1 (nchars)
+    mov edi, 25; call a64_emit_cbz_ph; mov qword ptr [rbp - 48], rax
+    mov edi, 26; call a64_emit_cbz_ph; mov qword ptr [rbp - 56], rax
+    mov edi, 0xF9000FFF; call a64_emit32    # str xzr, [sp, #24]
+    mov edi, 0xD2800040; call a64_emit32    # mov x0, #2
+    mov edi, 0x91000721; call a64_emit32    # add x1, x25, #1
+    mov edi, 0x910063E2; call a64_emit32    # add x2, sp, #24
+    mov edi, 0xF94022E8; call a64_emit32    # ldr x8, [x23, #0x40] (AllocatePool)
+    mov edi, 0xD63F0100; call a64_emit32    # blr x8
+    xor edi, edi; call a64_emit_cbnz_ph; mov qword ptr [rbp - 64], rax
+    mov edi, 0xF9400FE0; call a64_emit32    # ldr x0, [sp, #24]
+    xor edi, edi; call a64_emit_cbz_ph; mov qword ptr [rbp - 72], rax
+    mov edi, 0xAA0003E9; call a64_emit32    # mov x9, x0
+    mov edi, 0xD280000A; call a64_emit32    # mov x10, #0
+    mov r12, qword ptr [rip + g_code_len]
+    mov edi, 0xEB19015F; call a64_emit32    # cmp x10, x25
+    mov edi, 2; call a64_emit_bcond_ph; mov r13, rax
+    mov edi, 0x786A7B4B; call a64_emit32    # ldrh w11, [x26, x10, lsl #1]
+    mov edi, 11; call a64_emit_cbz_ph; mov r15, rax
+    mov edi, 0x3800152B; call a64_emit32    # strb w11, [x9], #1
+    mov edi, 0x9100054A; call a64_emit32    # add x10, x10, #1
+    call a64_emit_b_ph; mov edi, eax; mov esi, r12d; call a64_patch_b26
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, r13d; call a64_patch_b19
+    mov edi, r15d; call a64_patch_b19
+    mov edi, 0x3900013F; call a64_emit32    # strb wzr, [x9]
+    call a64_emit_b_ph; mov qword ptr [rbp - 160], rax # b .Lret
+
+    # .Lopen_vol:
+    mov edi, r14d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, 0xF9400D38; call a64_emit32    # ldr x24, [x9, #24] (DeviceHandle)
+    mov edi, 24; call a64_emit_cbz_ph; mov qword ptr [rbp - 80], rax
+    mov rdi, 0x11D26459964E5B22             # SFS_GUID
+    mov rsi, 0x3B7269C9A000398E
+    call a64_emit_uefi_guid_sp
+    mov edi, 0xF9000FFF; call a64_emit32    # str xzr, [sp, #24]
+    mov edi, 0xAA1803E0; call a64_emit32    # mov x0, x24
+    mov edi, 0x910003E1; call a64_emit32    # mov x1, sp
+    mov edi, 0x910063E2; call a64_emit32    # add x2, sp, #24
+    mov edi, 0xF9404EE8; call a64_emit32    # ldr x8, [x23, #0x98] (HandleProtocol)
+    mov edi, 0xD63F0100; call a64_emit32    # blr x8
+    xor edi, edi; call a64_emit_cbnz_ph; mov qword ptr [rbp - 88], rax
+    mov edi, 0xF9400FE9; call a64_emit32    # ldr x9, [sp, #24] (sfs)
+    mov edi, 9; call a64_emit_cbz_ph; mov qword ptr [rbp - 96], rax
+    mov edi, 0xF90013FF; call a64_emit32    # str xzr, [sp, #32]
+    mov edi, 0xAA0903E0; call a64_emit32    # mov x0, x9
+    mov edi, 0x910083E1; call a64_emit32    # add x1, sp, #32
+    mov edi, 0xF9400528; call a64_emit32    # ldr x8, [x9, #8] (OpenVolume)
+    mov edi, 0xD63F0100; call a64_emit32    # blr x8
+    xor edi, edi; call a64_emit_cbnz_ph; mov qword ptr [rbp - 104], rax
+    mov edi, 0xF94013F8; call a64_emit32    # ldr x24, [sp, #32] (root)
+    mov edi, 24; call a64_emit_cbz_ph; mov qword ptr [rbp - 112], rax
+
+    # Convert path (x20) -> UTF-16LE at [sp + 64], '/' -> '\'
+    mov edi, 0x910103E9; call a64_emit32    # add x9, sp, #64
+    mov edi, 0x9107F92A; call a64_emit32    # add x10, x9, #510
+    mov r12, qword ptr [rip + g_code_len]
+    mov edi, 0x3840168B; call a64_emit32    # ldrb w11, [x20], #1
+    mov edi, 11; call a64_emit_cbz_ph; mov r13, rax
+    mov edi, 0xEB0A013F; call a64_emit32    # cmp x9, x10
+    mov edi, 2; call a64_emit_bcond_ph; mov r14, rax
+    mov edi, 0x7100BD7F; call a64_emit32    # cmp w11, #47 ('/')
+    mov edi, 1; call a64_emit_bcond_ph; mov r15, rax
+    mov edi, 0x52800B8B; call a64_emit32    # mov w11, #92 ('\')
+    mov edi, r15d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, 0x7800252B; call a64_emit32    # strh w11, [x9], #2
+    call a64_emit_b_ph; mov edi, eax; mov esi, r12d; call a64_patch_b26
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, r13d; call a64_patch_b19
+    mov edi, r14d; call a64_patch_b19
+    mov edi, 0x7900013F; call a64_emit32    # strh wzr, [x9]
+
+    # root->Open(root, &file, path16, READ=1, 0)
+    mov edi, 0xF90017FF; call a64_emit32    # str xzr, [sp, #40]
+    mov edi, 0xAA1803E0; call a64_emit32    # mov x0, x24
+    mov edi, 0x9100A3E1; call a64_emit32    # add x1, sp, #40
+    mov edi, 0x910103E2; call a64_emit32    # add x2, sp, #64
+    mov edi, 0xD2800023; call a64_emit32    # mov x3, #1
+    mov edi, 0xD2800004; call a64_emit32    # mov x4, #0
+    mov edi, 0xF9400708; call a64_emit32    # ldr x8, [x24, #8] (Open)
+    mov edi, 0xD63F0100; call a64_emit32    # blr x8
+    xor edi, edi; call a64_emit_cbnz_ph; mov qword ptr [rbp - 120], rax
+    mov edi, 0xF94017F9; call a64_emit32    # ldr x25, [sp, #40] (file)
+    mov edi, 25; call a64_emit_cbz_ph; mov qword ptr [rbp - 128], rax
+
+    # op == 0: fileExists -> close file & root, return 1
+    mov edi, 0xF100027F; call a64_emit32    # cmp x19, #0
+    mov edi, 1; call a64_emit_bcond_ph; mov r14, rax
+    mov edi, 0xAA1903E0; call a64_emit32; mov edi, 0xF9400B28; call a64_emit32; mov edi, 0xD63F0100; call a64_emit32
+    mov edi, 0xAA1803E0; call a64_emit32; mov edi, 0xF9400B08; call a64_emit32; mov edi, 0xD63F0100; call a64_emit32
+    mov edi, 0xD2800020; call a64_emit32    # mov x0, #1
+    call a64_emit_b_ph; mov qword ptr [rbp - 168], rax
+
+    # GetInfo(file, EFI_FILE_INFO_ID, &infoSz=512, sp+576)
+    mov edi, r14d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov rdi, 0x11D26D3F09576E92             # EFI_FILE_INFO_ID
+    mov rsi, 0x3B7269C9A000398E
+    call a64_emit_uefi_guid_sp
+    mov edi, 0xD2804009; call a64_emit32    # mov x9, #512
+    mov edi, 0xF9001BE9; call a64_emit32    # str x9, [sp, #48]
+    mov edi, 0xAA1903E0; call a64_emit32    # mov x0, x25
+    mov edi, 0x910003E1; call a64_emit32    # mov x1, sp
+    mov edi, 0x9100C3E2; call a64_emit32    # add x2, sp, #48
+    mov edi, 0x910903E3; call a64_emit32    # add x3, sp, #576
+    mov edi, 0xF9402328; call a64_emit32    # ldr x8, [x25, #0x40] (GetInfo)
+    mov edi, 0xD63F0100; call a64_emit32    # blr x8
+    xor edi, edi; call a64_emit_cbnz_ph; mov qword ptr [rbp - 136], rax
+    mov edi, 0xF94127FA; call a64_emit32    # ldr x26, [sp, #584] (FileSize)
+
+    # op == 1: fileSize -> close file & root, return x26
+    mov edi, 0xF100067F; call a64_emit32    # cmp x19, #1
+    mov edi, 1; call a64_emit_bcond_ph; mov r14, rax
+    mov edi, 0xAA1903E0; call a64_emit32; mov edi, 0xF9400B28; call a64_emit32; mov edi, 0xD63F0100; call a64_emit32
+    mov edi, 0xAA1803E0; call a64_emit32; mov edi, 0xF9400B08; call a64_emit32; mov edi, 0xD63F0100; call a64_emit32
+    mov edi, 0xAA1A03E0; call a64_emit32    # mov x0, x26
+    call a64_emit_b_ph; mov qword ptr [rbp - 176], rax
+
+    # op == 2: AllocatePool(2, x26 + 1, sp+56) & file->Read
+    mov edi, r14d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, 0xF9001FFF; call a64_emit32    # str xzr, [sp, #56]
+    mov edi, 0xD2800040; call a64_emit32    # mov x0, #2
+    mov edi, 0x91000741; call a64_emit32    # add x1, x26, #1
+    mov edi, 0x9100E3E2; call a64_emit32    # add x2, sp, #56
+    mov edi, 0xF94022E8; call a64_emit32    # ldr x8, [x23, #0x40] (AllocatePool)
+    mov edi, 0xD63F0100; call a64_emit32    # blr x8
+    xor edi, edi; call a64_emit_cbnz_ph; mov qword ptr [rbp - 144], rax
+    mov edi, 0xF9401FF6; call a64_emit32    # ldr x22, [sp, #56] (str_buf)
+    mov edi, 22; call a64_emit_cbz_ph; mov qword ptr [rbp - 152], rax
+    mov edi, 0xF9001BFA; call a64_emit32    # str x26, [sp, #48]
+    mov edi, 26; call a64_emit_cbz_ph; mov r14, rax # if fsize == 0 skip Read
+    mov edi, 0xAA1903E0; call a64_emit32    # mov x0, x25 (file)
+    mov edi, 0x9100C3E1; call a64_emit32    # add x1, sp, #48
+    mov edi, 0xAA1603E2; call a64_emit32    # mov x2, x22
+    mov edi, 0xF9401328; call a64_emit32    # ldr x8, [x25, #0x20] (Read)
+    mov edi, 0xD63F0100; call a64_emit32    # blr x8
+    xor edi, edi; call a64_emit_cbz_ph; mov r15, rax # cbz x0, .Lread_ok
+    mov edi, 0xAA1603E0; call a64_emit32; mov edi, 0xF94026E8; call a64_emit32; mov edi, 0xD63F0100; call a64_emit32 # FreePool
+    call a64_emit_b_ph; mov r12, rax        # b .Lclose_both_fail
+
+    # .Lread_ok:
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, r14d; call a64_patch_b19
+    mov edi, r15d; call a64_patch_b19
+    mov edi, 0xF9401BE9; call a64_emit32    # ldr x9, [sp, #48]
+    mov edi, 0x38296ADF; call a64_emit32    # strb wzr, [x22, x9]
+    mov edi, 0xAA1903E0; call a64_emit32; mov edi, 0xF9400B28; call a64_emit32; mov edi, 0xD63F0100; call a64_emit32
+    mov edi, 0xAA1803E0; call a64_emit32; mov edi, 0xF9400B08; call a64_emit32; mov edi, 0xD63F0100; call a64_emit32
+    mov edi, 0xD2800029; call a64_emit32    # mov x9, #1
+    mov edi, 0xF90002A9; call a64_emit32    # str x9, [x21, #0]
+    mov edi, 0xF90006B6; call a64_emit32    # str x22, [x21, #8]
+    mov edi, 0xAA1503E0; call a64_emit32    # mov x0, x21
+    call a64_emit_b_ph; mov qword ptr [rbp - 184], rax
+
+    # .Lclose_both_fail:
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 136]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 144]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 152]; call a64_patch_b19
+    mov edi, r12d; call a64_patch_b26
+    mov edi, 0xAA1903E0; call a64_emit32; mov edi, 0xF9400B28; call a64_emit32; mov edi, 0xD63F0100; call a64_emit32
+
+    # .Lclose_root_fail:
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 120]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 128]; call a64_patch_b19
+    mov edi, 0xAA1803E0; call a64_emit32; mov edi, 0xF9400B08; call a64_emit32; mov edi, 0xD63F0100; call a64_emit32
+
+    # .Lfail:
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 8];   call a64_patch_b19
+    mov edi, dword ptr [rbp - 16];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 24];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 32];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 40];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 48];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 56];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 64];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 72];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 80];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 88];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 96];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 104]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 112]; call a64_patch_b19
+    mov edi, 0xF100027F; call a64_emit32    # cmp x19, #0
+    mov edi, 1; call a64_emit_bcond_ph; mov r12, rax
+    mov edi, 0xD2800000; call a64_emit32    # mov x0, #0
+    call a64_emit_b_ph; mov r13, rax
+    mov edi, r12d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, 0xF100067F; call a64_emit32    # cmp x19, #1
+    mov edi, 1; call a64_emit_bcond_ph; mov r12, rax
+    mov edi, 0x92800000; call a64_emit32    # mov x0, #-1
+    call a64_emit_b_ph; mov r14, rax
+    mov edi, r12d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, 0xF1000E7F; call a64_emit32    # cmp x19, #3
+    mov edi, 1; call a64_emit_bcond_ph; mov r12, rax
+    mov rbx, qword ptr [rip + g_code_len]
+    mov edi, 0x90000008; call a64_emit32    # adrp x8, data_page
+    mov edi, ebx; mov esi, PATCH_DATA; xor edx, edx; xor ecx, ecx; call patch_add
+    mov edi, 0x9103FD00; call a64_emit32    # add x0, x8, #255 (always NUL)
+    call a64_emit_b_ph; mov r15, rax
+    mov edi, r12d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, 0xF90002BF; call a64_emit32    # str xzr, [x21, #0]
+    mov edi, 0xF90006BF; call a64_emit32    # str xzr, [x21, #8]
+    mov edi, 0xAA1503E0; call a64_emit32    # mov x0, x21
+
+    # .Lret:
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 160]; call a64_patch_b26
+    mov edi, dword ptr [rbp - 168]; call a64_patch_b26
+    mov edi, dword ptr [rbp - 176]; call a64_patch_b26
+    mov edi, dword ptr [rbp - 184]; call a64_patch_b26
+    mov edi, r13d; call a64_patch_b26
+    mov edi, r14d; call a64_patch_b26
+    mov edi, r15d; call a64_patch_b26
+    mov edi, 0x911203FF; call a64_emit32    # add sp, sp, #1152
+    mov edi, 0xA9446BF9; call a64_emit32    # ldp x25, x26, [sp, #64]
+    mov edi, 0xA94363F7; call a64_emit32    # ldp x23, x24, [sp, #48]
+    mov edi, 0xA9425BF5; call a64_emit32    # ldp x21, x22, [sp, #32]
+    mov edi, 0xA94153F3; call a64_emit32    # ldp x19, x20, [sp, #16]
+    mov edi, 0xA8C57BFD; call a64_emit32    # ldp x29, x30, [sp], #80
+    mov edi, 0xD65F03C0; call a64_emit32    # ret
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
+# a64_emit_uefi_boot_helper(): __rt_uefi_boot(x0=path, x1=cmdline) -> x0 = EFI_STATUS
+a64_emit_uefi_boot_helper:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 128
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+
+    mov rax, qword ptr [rip + g_code_len]
+    lea rcx, [rip + g_helper_offs]
+    mov qword ptr [rcx + HELPER_UEFI_BOOT * 8], rax
+
+    mov edi, 0xA9BB7BFD; call a64_emit32    # stp x29, x30, [sp, #-80]!
+    mov edi, 0xA90153F3; call a64_emit32    # stp x19, x20, [sp, #16]
+    mov edi, 0xA9025BF5; call a64_emit32    # stp x21, x22, [sp, #32]
+    mov edi, 0xA90363F7; call a64_emit32    # stp x23, x24, [sp, #48]
+    mov edi, 0xA9046BF9; call a64_emit32    # stp x25, x26, [sp, #64]
+    mov edi, 0xD10A03FF; call a64_emit32    # sub sp, sp, #640
+
+    mov edi, 0xAA0003F3; call a64_emit32    # mov x19, x0 (path)
+    mov edi, 0xAA0103F4; call a64_emit32    # mov x20, x1 (cmdline)
+
+    mov rbx, qword ptr [rip + g_code_len]
+    mov edi, 0x90000008; call a64_emit32    # adrp x8, data_page
+    mov edi, ebx; mov esi, PATCH_DATA; xor edx, edx; xor ecx, ecx; call patch_add
+    mov edi, 0xF9400116; call a64_emit32    # ldr x22, [x8, #0] (ImageHandle)
+    mov edi, 22; call a64_emit_cbz_ph; mov qword ptr [rbp - 8], rax
+    mov edi, 0xF9400509; call a64_emit32    # ldr x9, [x8, #8] (SystemTable)
+    mov edi, 9; call a64_emit_cbz_ph; mov qword ptr [rbp - 16], rax
+    mov edi, 0xF9403137; call a64_emit32    # ldr x23, [x9, #0x60] (BootServices)
+    mov edi, 23; call a64_emit_cbz_ph; mov qword ptr [rbp - 24], rax
+
+    # 1. HandleProtocol(ImageHandle, LOADED_IMAGE_GUID, sp+16) -> DeviceHandle
+    mov rdi, 0x11D295625B1B31A1
+    mov rsi, 0x3B7269C9A0003F8E
+    call a64_emit_uefi_guid_sp
+    mov edi, 0xF9000BFF; call a64_emit32    # str xzr, [sp, #16]
+    mov edi, 0xAA1603E0; call a64_emit32
+    mov edi, 0x910003E1; call a64_emit32
+    mov edi, 0x910043E2; call a64_emit32
+    mov edi, 0xF9404EE8; call a64_emit32    # HandleProtocol
+    mov edi, 0xD63F0100; call a64_emit32
+    xor edi, edi; call a64_emit_cbnz_ph; mov qword ptr [rbp - 64], rax # -> .Ldone
+    mov edi, 0xF9400BE9; call a64_emit32    # ldr x9, [sp, #16] (li)
+    mov edi, 9; call a64_emit_cbz_ph; mov qword ptr [rbp - 32], rax
+    mov edi, 0xF9400D38; call a64_emit32    # ldr x24, [x9, #24] (DeviceHandle)
+    mov edi, 24; call a64_emit_cbz_ph; mov qword ptr [rbp - 40], rax
+
+    # 2. HandleProtocol(DeviceHandle, DEVPATH_GUID, sp+24) -> baseDp
+    mov rdi, 0x11D26D3F09576E91             # DEVPATH_GUID
+    mov rsi, 0x3B7269C9A000398E
+    call a64_emit_uefi_guid_sp
+    mov edi, 0xF9000FFF; call a64_emit32    # str xzr, [sp, #24]
+    mov edi, 0xAA1803E0; call a64_emit32
+    mov edi, 0x910003E1; call a64_emit32
+    mov edi, 0x910063E2; call a64_emit32
+    mov edi, 0xF9404EE8; call a64_emit32    # HandleProtocol
+    mov edi, 0xD63F0100; call a64_emit32
+    xor edi, edi; call a64_emit_cbnz_ph; mov qword ptr [rbp - 72], rax
+    mov edi, 0xF9400FF8; call a64_emit32    # ldr x24, [sp, #24] (baseDp)
+    mov edi, 24; call a64_emit_cbz_ph; mov qword ptr [rbp - 48], rax
+
+    # 3. Walk baseDp (x24) -> x26 = baseLen
+    mov edi, 0xD2800009; call a64_emit32    # mov x9, #0
+    mov r12, qword ptr [rip + g_code_len]
+    mov edi, 0x38696B0A; call a64_emit32    # ldrb w10, [x24, x9]
+    mov edi, 0x7101FD5F; call a64_emit32    # cmp w10, #0x7F
+    mov edi, 1; call a64_emit_bcond_ph; mov r13, rax
+    mov edi, 0x9100052B; call a64_emit32    # add x11, x9, #1
+    mov edi, 0x386B6B0A; call a64_emit32    # ldrb w10, [x24, x11]
+    mov edi, 0x7103FD5F; call a64_emit32    # cmp w10, #0xFF
+    mov edi, 0; call a64_emit_bcond_ph; mov r14, rax # b.eq .Ldp_found
+    mov edi, r13d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, 0x9100092B; call a64_emit32    # add x11, x9, #2
+    mov edi, 0x786B6B0A; call a64_emit32    # ldrh w10, [x24, x11]
+    mov edi, 0x7100115F; call a64_emit32    # cmp w10, #4
+    mov edi, 3; call a64_emit_bcond_ph; mov r15, rax # b.lo .Ldp_found
+    mov edi, 0x8B0A0129; call a64_emit32    # add x9, x9, x10
+    call a64_emit_b_ph; mov edi, eax; mov esi, r12d; call a64_patch_b26
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, r14d; call a64_patch_b19
+    mov edi, r15d; call a64_patch_b19
+    mov edi, 0xAA0903FA; call a64_emit32    # mov x26, x9 (baseLen)
+
+    # 4. Convert path (x19) -> UTF-16LE at [sp + 64], '/' -> '\', x21 = pathBytes (incl. NUL)
+    mov edi, 0x910103E9; call a64_emit32    # add x9, sp, #64
+    mov edi, 0xAA0903EC; call a64_emit32    # mov x12, x9 (start)
+    mov edi, 0x9107F92A; call a64_emit32    # add x10, x9, #510
+    mov r12, qword ptr [rip + g_code_len]
+    mov edi, 0x3840166B; call a64_emit32    # ldrb w11, [x19], #1
+    mov edi, 11; call a64_emit_cbz_ph; mov r13, rax
+    mov edi, 0xEB0A013F; call a64_emit32    # cmp x9, x10
+    mov edi, 2; call a64_emit_bcond_ph; mov r14, rax
+    mov edi, 0x7100BD7F; call a64_emit32    # cmp w11, #47 ('/')
+    mov edi, 1; call a64_emit_bcond_ph; mov r15, rax
+    mov edi, 0x52800B8B; call a64_emit32    # mov w11, #92 ('\')
+    mov edi, r15d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, 0x7800252B; call a64_emit32    # strh w11, [x9], #2
+    call a64_emit_b_ph; mov edi, eax; mov esi, r12d; call a64_patch_b26
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, r13d; call a64_patch_b19
+    mov edi, r14d; call a64_patch_b19
+    mov edi, 0x7900013F; call a64_emit32    # strh wzr, [x9]
+    mov edi, 0xCB0C0135; call a64_emit32    # sub x21, x9, x12
+    mov edi, 0x91000AB5; call a64_emit32    # add x21, x21, #2 (pathBytes)
+
+    # 5. AllocatePool(2, x26 + x21 + 8, sp+32) -> x25 = dpBuf
+    mov edi, 0xF90013FF; call a64_emit32    # str xzr, [sp, #32]
+    mov edi, 0xD2800040; call a64_emit32    # mov x0, #2
+    mov edi, 0x8B150341; call a64_emit32    # add x1, x26, x21
+    mov edi, 0x91002021; call a64_emit32    # add x1, x1, #8
+    mov edi, 0x910083E2; call a64_emit32    # add x2, sp, #32
+    mov edi, 0xF94022E8; call a64_emit32    # AllocatePool
+    mov edi, 0xD63F0100; call a64_emit32
+    xor edi, edi; call a64_emit_cbnz_ph; mov qword ptr [rbp - 80], rax
+    mov edi, 0xF94013F9; call a64_emit32    # ldr x25, [sp, #32] (dpBuf)
+    mov edi, 25; call a64_emit_cbz_ph; mov qword ptr [rbp - 56], rax
+
+    # Copy baseDp + MEDIA_FILEPATH_DP + End node
+    mov edi, 0xAA1903E0; call a64_emit32    # mov x0, x25
+    mov edi, 0xAA1803E1; call a64_emit32    # mov x1, x24
+    mov edi, 0xAA1A03E2; call a64_emit32    # mov x2, x26
+    call a64_emit_memcpy_x0_x1_x2
+    mov edi, 0x8B1A0329; call a64_emit32    # add x9, x25, x26
+    mov edi, 0x5280008A; call a64_emit32    # mov w10, #4
+    mov edi, 0x3900012A; call a64_emit32    # strb w10, [x9, #0]
+    mov edi, 0x3900052A; call a64_emit32    # strb w10, [x9, #1]
+    mov edi, 0x110012AA; call a64_emit32    # add w10, w21, #4
+    mov edi, 0x7900052A; call a64_emit32    # strh w10, [x9, #2]
+    mov edi, 0x91001120; call a64_emit32    # add x0, x9, #4
+    mov edi, 0x910103E1; call a64_emit32    # add x1, sp, #64
+    mov edi, 0xAA1503E2; call a64_emit32    # mov x2, x21
+    call a64_emit_memcpy_x0_x1_x2
+    mov edi, 0x91001129; call a64_emit32    # add x9, x9, #4
+    mov edi, 0x8B150129; call a64_emit32    # add x9, x9, x21
+    mov edi, 0x52800FEA; call a64_emit32    # mov w10, #0x7F
+    mov edi, 0x3900012A; call a64_emit32    # strb w10, [x9, #0]
+    mov edi, 0x52801FEA; call a64_emit32    # mov w10, #0xFF
+    mov edi, 0x3900052A; call a64_emit32    # strb w10, [x9, #1]
+    mov edi, 0x5280008A; call a64_emit32    # mov w10, #4
+    mov edi, 0x7900052A; call a64_emit32    # strh w10, [x9, #2]
+
+    # 6. LoadImage(0, ImageHandle, dpBuf, NULL, 0, sp+40) & FreePool(dpBuf)
+    mov edi, 0xF90017FF; call a64_emit32    # str xzr, [sp, #40]
+    mov edi, 0xD2800000; call a64_emit32    # mov x0, #0
+    mov edi, 0xAA1603E1; call a64_emit32    # mov x1, x22
+    mov edi, 0xAA1903E2; call a64_emit32    # mov x2, x25
+    mov edi, 0xD2800003; call a64_emit32    # mov x3, #0
+    mov edi, 0xD2800004; call a64_emit32    # mov x4, #0
+    mov edi, 0x9100A3E5; call a64_emit32    # add x5, sp, #40
+    mov edi, 0xF94066E8; call a64_emit32    # ldr x8, [x23, #0xC8] (LoadImage)
+    mov edi, 0xD63F0100; call a64_emit32
+    mov edi, 0xAA0003FA; call a64_emit32    # mov x26, x0 (status)
+    mov edi, 0xAA1903E0; call a64_emit32    # mov x0, x25
+    mov edi, 0xF94026E8; call a64_emit32    # FreePool
+    mov edi, 0xD63F0100; call a64_emit32
+    mov edi, 26; call a64_emit_cbz_ph; mov r12, rax
+    mov edi, 0xAA1A03E0; call a64_emit32    # mov x0, x26
+    call a64_emit_b_ph; mov qword ptr [rbp - 88], rax
+
+    # 7. Optional LoadOptions from cmdline (x20)
+    mov edi, r12d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, 0xF94017F9; call a64_emit32    # ldr x25, [sp, #40] (childHandle)
+    mov edi, 0xD2800018; call a64_emit32    # mov x24, #0 (optBuf = NULL)
+    mov edi, 20; call a64_emit_cbz_ph; mov qword ptr [rbp - 96], rax
+    mov edi, 0x39400289; call a64_emit32    # ldrb w9, [x20]
+    mov edi, 9; call a64_emit_cbz_ph; mov qword ptr [rbp - 104], rax
+    mov edi, 0xD2800009; call a64_emit32    # mov x9, #0
+    mov r12, qword ptr [rip + g_code_len]
+    mov edi, 0x38696A8A; call a64_emit32    # ldrb w10, [x20, x9]
+    mov edi, 10; call a64_emit_cbz_ph; mov r13, rax
+    mov edi, 0x91000529; call a64_emit32    # add x9, x9, #1
+    call a64_emit_b_ph; mov edi, eax; mov esi, r12d; call a64_patch_b26
+    mov edi, r13d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, 0x9100053A; call a64_emit32    # add x26, x9, #1
+    mov edi, 0xD37FFB5A; call a64_emit32    # lsl x26, x26, #1 (cmdBytes)
+    mov edi, 0xF9001BFF; call a64_emit32    # str xzr, [sp, #48]
+    mov edi, 0xD2800040; call a64_emit32    # mov x0, #2
+    mov edi, 0xAA1A03E1; call a64_emit32    # mov x1, x26
+    mov edi, 0x9100C3E2; call a64_emit32    # add x2, sp, #48
+    mov edi, 0xF94022E8; call a64_emit32    # AllocatePool
+    mov edi, 0xD63F0100; call a64_emit32
+    xor edi, edi; call a64_emit_cbnz_ph; mov qword ptr [rbp - 112], rax
+    mov edi, 0xF9401BF8; call a64_emit32    # ldr x24, [sp, #48] (optBuf)
+    mov edi, 24; call a64_emit_cbz_ph; mov qword ptr [rbp - 120], rax
+    mov edi, 0xD2800009; call a64_emit32    # mov x9, #0
+    mov r12, qword ptr [rip + g_code_len]
+    mov edi, 0x38696A8A; call a64_emit32    # ldrb w10, [x20, x9]
+    mov edi, 0x78297B0A; call a64_emit32    # strh w10, [x24, x9, lsl #1]
+    mov edi, 0x91000529; call a64_emit32    # add x9, x9, #1
+    mov edi, 10; call a64_emit_cbnz_ph; mov edi, eax; mov esi, r12d; call a64_patch_b19
+    mov rdi, 0x11D295625B1B31A1             # LOADED_IMAGE_GUID
+    mov rsi, 0x3B7269C9A0003F8E
+    call a64_emit_uefi_guid_sp
+    mov edi, 0xF9001FFF; call a64_emit32    # str xzr, [sp, #56]
+    mov edi, 0xAA1903E0; call a64_emit32    # mov x0, x25 (childHandle)
+    mov edi, 0x910003E1; call a64_emit32    # mov x1, sp
+    mov edi, 0x9100E3E2; call a64_emit32    # add x2, sp, #56
+    mov edi, 0xF9404EE8; call a64_emit32    # HandleProtocol
+    mov edi, 0xD63F0100; call a64_emit32
+    xor edi, edi; call a64_emit_cbnz_ph; mov r13, rax
+    mov edi, 0xF9401FE9; call a64_emit32    # ldr x9, [sp, #56]
+    mov edi, 9; call a64_emit_cbz_ph; mov r14, rax
+    mov edi, 0xB900313A; call a64_emit32    # str w26, [x9, #48] (LoadOptionsSize)
+    mov edi, 0xF9001D38; call a64_emit32    # str x24, [x9, #56] (LoadOptions)
+
+    # 8. StartImage(childHandle, NULL, NULL)
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 96];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 104]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 112]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 120]; call a64_patch_b19
+    mov edi, r13d; call a64_patch_b19
+    mov edi, r14d; call a64_patch_b19
+    mov edi, 0xAA1903E0; call a64_emit32    # mov x0, x25
+    mov edi, 0xD2800001; call a64_emit32    # mov x1, #0
+    mov edi, 0xD2800002; call a64_emit32    # mov x2, #0
+    mov edi, 0xF9406AE8; call a64_emit32    # ldr x8, [x23, #0xD0] (StartImage)
+    mov edi, 0xD63F0100; call a64_emit32
+    mov edi, 0xAA0003FA; call a64_emit32    # mov x26, x0 (status)
+    mov edi, 24; call a64_emit_cbz_ph; mov r12, rax
+    mov edi, 0xAA1803E0; call a64_emit32    # mov x0, x24
+    mov edi, 0xF94026E8; call a64_emit32    # FreePool
+    mov edi, 0xD63F0100; call a64_emit32
+    mov edi, r12d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, 0xAA1A03E0; call a64_emit32    # mov x0, x26
+    call a64_emit_b_ph; mov r15, rax
+
+    # .Lerr:
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 8];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 16]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 24]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 32]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 40]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 48]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 56]; call a64_patch_b19
+    mov edi, 0x92800000; call a64_emit32    # mov x0, #-1
+
+    # .Ldone:
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 64]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 72]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 80]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 88]; call a64_patch_b26
+    mov edi, r15d; call a64_patch_b26
+    mov edi, 0x910A03FF; call a64_emit32    # add sp, sp, #640
+    mov edi, 0xA9446BF9; call a64_emit32
+    mov edi, 0xA94363F7; call a64_emit32
+    mov edi, 0xA9425BF5; call a64_emit32
+    mov edi, 0xA94153F3; call a64_emit32
+    mov edi, 0xA8C57BFD; call a64_emit32
+    mov edi, 0xD65F03C0; call a64_emit32    # ret
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
     ret
 
 # a64_emit_net_helpers(): emits strEq and POSIX TCP/UDP network helpers on demand

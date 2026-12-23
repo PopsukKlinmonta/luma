@@ -941,6 +941,97 @@ PYEOF
     fi
 fi
 
+# 14d. UEFI Tier 3 ESP filesystem, cmdline, and image chainloading (x86_64 + AArch64)
+if command -v python3 >/dev/null 2>&1 \
+   && command -v qemu-system-x86_64 >/dev/null 2>&1 && [ -n "$OVMF_CODE" ] \
+   && command -v qemu-system-aarch64 >/dev/null 2>&1 && [ -n "$AAVMF_CODE" ]; then
+    cat > "$TMP/uefi_t3_child.lm" <<'EOF'
+import * as uefi from "uefi";
+
+function main() {
+    println("CHILD_CMD=" + uefi.cmdline());
+    println("CHILD_CFG=" + (uefi.readFile("/boot.cfg") ?? "ERR"));
+    const empty = uefi.readFile("/empty.txt") ?? "ERR_EMPTY";
+    print("CHILD_EMPTY="); println(empty.len());
+    const big = uefi.readFile("/big.txt") ?? "ERR_BIG";
+    print("CHILD_BIG="); println(big.len());
+}
+EOF
+    cat > "$TMP/uefi_t3_parent.lm" <<'EOF'
+import * as uefi from "uefi";
+
+function main() {
+    print("EX_OK="); println(uefi.fileExists("/boot.cfg"));
+    print("EX_NO="); println(uefi.fileExists("/missing.txt"));
+    print("SZ_CFG="); println(uefi.fileSize("/boot.cfg"));
+    print("SZ_BIG="); println(uefi.fileSize("/big.txt"));
+    println("READ_OK=" + (uefi.readFile("/boot.cfg") ?? "ERR"));
+    println("READ_NO=" + (uefi.readFile("/missing.txt") ?? "NONE"));
+    const st = uefi.bootImage("/EFI/BOOT/child.efi", "root=/dev/vda2 initrd=\\initrd.img quiet");
+    print("CHAIN_OK="); println(st);
+    const bad = uefi.bootImage("/EFI/BOOT/nope.efi", "");
+    print("CHAIN_BAD="); println(bad != 0);
+    uefi.shutdown();
+}
+EOF
+    "$LUMA" build --target uefi "$TMP/uefi_t3_child.lm" -o "$TMP/uefi_t3_child_x64.efi" >/dev/null
+    "$LUMA" build --target uefi "$TMP/uefi_t3_parent.lm" -o "$TMP/uefi_t3_parent_x64.efi" >/dev/null
+    "$LUMA" build --target uefi-arm64 "$TMP/uefi_t3_child.lm" -o "$TMP/uefi_t3_child_a64.efi" >/dev/null
+    "$LUMA" build --target uefi-arm64 "$TMP/uefi_t3_parent.lm" -o "$TMP/uefi_t3_parent_a64.efi" >/dev/null
+    if python3 - "$TMP/uefi_t3_parent_x64.efi" "$TMP/uefi_t3_child_x64.efi" \
+                 "$TMP/uefi_t3_parent_a64.efi" "$TMP/uefi_t3_child_a64.efi" \
+                 "$OVMF_CODE" "$OVMF_VARS" "$AAVMF_CODE" "$AAVMF_VARS" <<'PYEOF'
+import os, shutil, subprocess, sys, tempfile
+
+px64, cx64, pa64, ca64, ovmf_c, ovmf_v, aavmf_c, aavmf_v = sys.argv[1:9]
+
+def run_one(arch, parent_efi, child_efi):
+    esp = tempfile.mkdtemp()
+    try:
+        os.makedirs(f"{esp}/EFI/BOOT")
+        shutil.copy(parent_efi, f"{esp}/EFI/BOOT/{'BOOTX64.EFI' if arch == 'x64' else 'BOOTAA64.EFI'}")
+        shutil.copy(child_efi, f"{esp}/EFI/BOOT/child.efi")
+        open(f"{esp}/boot.cfg", "wb").write(b"hello-uefi-fs")
+        open(f"{esp}/empty.txt", "wb").write(b"")
+        open(f"{esp}/big.txt", "wb").write(b"A" * 5000)
+        if arch == "x64":
+            cmd = ["qemu-system-x86_64", "-machine", "q35", "-nographic", "-monitor", "none", "-serial", "stdio",
+                   "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_c}",
+                   "-drive", f"if=pflash,format=raw,snapshot=on,file={ovmf_v}",
+                   "-drive", f"format=raw,file=fat:rw:{esp}", "-net", "none"]
+            if os.access("/dev/kvm", os.R_OK | os.W_OK):
+                cmd.insert(1, "-enable-kvm")
+        else:
+            cmd = ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a57", "-m", "256M",
+                   "-nographic", "-monitor", "none", "-serial", "stdio",
+                   "-drive", f"if=pflash,format=raw,readonly=on,file={aavmf_c}"]
+            if aavmf_v:
+                cmd += ["-drive", f"if=pflash,format=raw,snapshot=on,file={aavmf_v}"]
+            cmd += ["-drive", f"format=raw,file=fat:rw:{esp}", "-net", "none"]
+        res = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=25)
+        txt = res.stdout.decode("latin1").replace("\r", "")
+        assert res.returncode == 0, f"{arch} rc={res.returncode}"
+        for pat in (
+            "EX_OK=true", "EX_NO=false", "SZ_CFG=13", "SZ_BIG=5000",
+            "READ_OK=hello-uefi-fs", "READ_NO=NONE",
+            "CHILD_CMD=root=/dev/vda2 initrd=\\initrd.img quiet",
+            "CHILD_CFG=hello-uefi-fs", "CHILD_EMPTY=0", "CHILD_BIG=5000",
+            "CHAIN_OK=0", "CHAIN_BAD=true",
+        ):
+            assert pat in txt, f"{arch} missing {pat} in:\n{txt}"
+    finally:
+        shutil.rmtree(esp, ignore_errors=True)
+
+run_one("x64", px64, cx64)
+run_one("a64", pa64, ca64)
+PYEOF
+    then
+        ok "QEMU x86_64 + AArch64 UEFI ESP filesystem (fileExists/fileSize/readFile), cmdline, and bootImage chainload"
+    else
+        fail "QEMU UEFI Tier 3 filesystem/chainload test failed"
+    fi
+fi
+
 # 15. Pure-ASM ARM64 (linux-arm64 ELF64) & macOS signed Mach-O 64-bit (macos-arm64, macos-x86_64)
 "$LUMA" build --target linux-arm64 "$ROOT/examples/scripts/sort.lm" -o "$TMP/sort_a64" >/dev/null
 if readelf -h "$TMP/sort_a64" | grep -q "AArch64"; then
