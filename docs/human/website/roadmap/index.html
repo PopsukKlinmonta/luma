@@ -34,7 +34,7 @@
   <main id="main" class="wrap">
     <div class="page-head">
       <h1>Roadmap</h1>
-      <p class="lede">Luma is at version 0.2.3. This page is the honest version of where it stands: what works, what's next, and the order it's coming in.</p>
+      <p class="lede">Luma is at version 0.3.0. This page is the honest version of where it stands: what works, what's next, and the order it's coming in.</p>
     </div>
 
     <div class="with-toc">
@@ -65,8 +65,8 @@
               <tr><td>Automatic parallelism for pure loops and recursion</td><td class="status-yes">Done</td></tr>
               <tr><td><code>luma new</code>, <code>build</code>, <code>run</code>, <code>check</code></td><td class="status-yes">Done</td></tr>
               <tr><td>Linux x86_64/ARM64 ELF64, signed macOS ARM64/x86_64 Mach-O, UEFI PE32+, 512-byte MBR, C FFI / <code>linux-kernel</code> <code>.o</code></td><td class="status-yes">Done</td></tr>
-              <tr><td>Floats, structs, enums, <code>switch</code></td><td class="status-no">0.3</td></tr>
-              <tr><td>Optional values (<code>T?</code>), <code>Result</code>, <code>?</code>, <code>try</code>/<code>catch</code></td><td class="status-no">0.3</td></tr>
+              <tr><td>Native <code>f32</code>/<code>f64</code> floats, <code>struct</code> (C-ABI + <code>@packed</code>), tagged-union <code>enum</code>, exhaustive <code>switch</code></td><td class="status-yes">Done</td></tr>
+              <tr><td>Optional values (<code>T?</code>), <code>Result</code>, <code>?</code>, <code>try</code>/<code>catch</code></td><td class="status-no">0.3.1</td></tr>
               <tr><td>UTF-8 strings, files, input, command-line arguments</td><td class="status-no">0.4</td></tr>
               <tr><td><code>Vec</code>/<code>Map</code>/<code>Set</code>, threads and channels</td><td class="status-no">0.5</td></tr>
               <tr><td><code>luma fmt</code>, <code>luma test</code>, packages, editor support (LSP)</td><td class="status-no">0.5</td></tr>
@@ -77,8 +77,8 @@
 
         <h2 id="versions"><a class="anchor" href="#versions">Upcoming versions</a></h2>
 
-        <h3 id="v0-3">0.3: Data and errors</h3>
-        <p><code>f32</code> and <code>f64</code>; structs; enums that carry data, with <code>switch</code>; optional types with <code>null</code> and TypeScript-style narrowing; <code>Result</code>, the <code>?</code> operator and <code>try</code>/<code>catch</code>; <code>panic("message")</code>.</p>
+        <h3 id="v0-3">0.3.0 (shipped) &amp; 0.3.1: Data and errors</h3>
+        <p><strong>Shipped in 0.3.0:</strong> native <code>f32</code> and <code>f64</code> (x86_64 SSE2 + ARM64 FP); <code>struct</code> with natural C-ABI alignment, <code>@packed</code>, <code>T.SIZE</code>, and nested aggregates; unit and data-carrying <code>enum</code> tagged unions; exhaustive <code>switch</code> (<code>E0404</code>) with payload destructuring.<br><strong>Next in 0.3.1:</strong> optional types (<code>T?</code>) with <code>null</code> and TypeScript-style narrowing; built-in <code>Result</code>, <code>?</code>, <code>try</code>/<code>catch</code>, and <code>panic("message")</code>.</p>
 
         <h3 id="v0-4">0.4: Strings, memory and I/O</h3>
         <p>UTF-8 string slices and a <code>String</code> builder; parsing and formatting; an allocator and ownership rules; files, standard input, arguments, environment variables and time.</p>
@@ -91,8 +91,8 @@
 
         <p class="note">Every one of these is written in x86_64 assembly. Floating point, generics and an editor language server are each big jobs at that level, so expect this to take months, not weeks.</p>
 
-        <h2 id="preview"><a class="anchor" href="#preview">Planned syntax</a></h2>
-        <p>A sketch of what Luma code should look like once 0.3 and 0.4 land. <strong>None of this compiles yet</strong>, and details may change.</p>
+        <h2 id="preview"><a class="anchor" href="#preview">Syntax preview (0.3.0 + upcoming 0.3.1)</a></h2>
+        <p>The first half (<code>struct</code>, <code>enum</code>, <code>f64</code>, <code>switch</code>) compiles today in 0.3.0; <code>T?</code>, <code>Result</code>, <code>?</code>, and <code>try</code>/<code>catch</code> are planned for 0.3.1.</p>
 <pre><code class="lang-luma">struct Point { x: f64, y: f64 }
 
 enum Shape {

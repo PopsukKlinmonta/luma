@@ -34,7 +34,7 @@
   <main id="main" class="wrap">
     <div class="page-head">
       <h1>Benchmarks &amp; safety checks</h1>
-      <p class="lede">Luma 0.2.3 measured against C (GCC 16.2), Rust (1.99.1), Go (1.27.4) and Python (3.14.10) on an AMD Ryzen 9 5950X (16 cores / 32 threads, Linux x86_64). Every benchmark verifies identical output across all languages.</p>
+      <p class="lede">Luma 0.3.0 measured against C (GCC 16.2), Rust (1.99.1), Go (1.27.4) and Python (3.14.10) on an AMD Ryzen 9 5950X (16 cores / 32 threads, Linux x86_64). Every benchmark verifies identical output across all languages.</p>
     </div>
 
     <div class="with-toc">
@@ -177,7 +177,7 @@
             </tbody>
           </table>
         </div>
-        <p class="note"><strong>Honest status for v0.2.3:</strong> Luma does not yet have a heap allocator, dynamic collections (<code>Vec</code>/<code>Map</code>), or an ownership/borrow checker (those are planned for 0.4&ndash;0.5). Today's memory model is strictly deterministic stack-allocated fixed arrays, non-escaping slice views (<code>T[]</code> / <code>readonly T[]</code>), and an on-demand lock-free static <code>.bss</code> receive ring buffer when <code>net.recv</code> is used.</p>
+        <p class="note"><strong>Honest status for v0.3.0:</strong> Luma does not yet have a heap allocator, dynamic collections (<code>Vec</code>/<code>Map</code>), or an ownership/borrow checker (those are planned for 0.4&ndash;0.5). Today's memory model is strictly deterministic stack-allocated fixed arrays, structs/enums with value semantics, non-escaping slice views (<code>T[]</code> / <code>readonly T[]</code>), and an on-demand lock-free static <code>.bss</code> receive ring buffer when <code>net.recv</code> is used.</p>
 
         <h2 id="http"><a class="anchor" href="#http">HTTP/1.1 &amp; socket loopback</a></h2>
         <p>Minimal HTTP/1.1 servers returning the same 95-byte <code>200 OK</code> response (<code>Connection: close</code>) over loopback <code>127.0.0.1</code>, driven by a C <code>pthread</code> load generator (5,000 requests at 1 connection and 5,000 requests at 8 concurrent connections, verifying every body). Peak RSS is read from <code>/proc/&lt;pid&gt;/status</code> (<code>VmHWM</code>) after load.</p>

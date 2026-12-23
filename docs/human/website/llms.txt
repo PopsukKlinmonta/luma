@@ -1,17 +1,18 @@
 # Luma
 
-> Luma is a small, low-level programming language with TypeScript-shaped syntax, checked integer arithmetic and a compiler written entirely in x86_64 assembly. This file describes version 0.2.3 (edition 2026) as it is actually implemented. Source files use the `.lm` extension.
+> Luma is a small, low-level programming language with TypeScript-shaped syntax, checked integer arithmetic and a compiler written entirely in x86_64 assembly. This file describes version 0.3.0 (edition 2026) as it is actually implemented. Source files use the `.lm` extension.
 
 Key facts for generating correct Luma code:
 
 - Syntax follows TypeScript: `const x = 1;`, `let n = 0;`, `function add(a: i64, b: i64): i64 { return a + b; }` (`fn` is also accepted as a transition alias), `if (x > 0) { ... }`, `for (const i of 0..10) { ... }`. Semicolons are required, and bodies always need braces.
 - `const` bindings are immutable; `let` bindings are mutable (do not write `let mut`). Name functions and variables in `camelCase`.
-- Types available: `i8`-`i64`, `u8`-`u64`, `bool`, `str` (literals only), fixed arrays `T[N]`, and slices `readonly T[]` / `T[]` as function parameters only.
+- Types available: `i8`-`i64`, `u8`-`u64`, `f32`, `f64`, `bool`, `str` (literals), `struct` (C-ABI or `@packed`, `Struct.SIZE`, nested structs/enums), `enum` (unit + data-carrying tagged unions with up to 4 scalar fields), fixed arrays `T[N]`, and slices `readonly T[]` / `T[]` as function parameters only.
+- Control flow: `if`/`else`, `switch` (scalars, `bool`, and exhaustive enum/tagged-union payload destructuring with `E0404`; arms never fall through), `while`, `for (const i of a..b)` / `a..=b` / `xs`, classic `for`, `break`, `continue`, `return`.
 - Integer overflow, division by zero, bad shifts and out-of-bounds indexing stop the program with `error: ... at file:line:col` and exit code 101 (both debug and `--release`). Use `+%` to wrap, `+|` to saturate, or `--no-overflow-checks` to opt out of overflow traps while keeping bounds/div0/shift checks ON. Convert types with `as`.
 - `memRead`/`memWrite` (8/16/32/64), `unsafe const`/`let`, `unsafe function`, and `extern "C" function` calls must be inside `unsafe { ... }`.
 - Modules: one per file; mark functions `export function` and import them with `import { a, b as c } from "./file.lm";` or `import * as ns from ...;`. Built-in `"net"` module provides zero-libc TCP/UDP/HTTP sockets (`tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `close`, `udpBind`, `udpSendTo`, `udpRecv`), and `strEq(a, b)` compares strings.
 - Targets: `x86_64` (Linux ELF64), `linux-arm64` (AArch64 Linux ELF64), `macos-arm64` / `macos-x86_64` (ad-hoc signed Mach-O 64-bit), `obj` / `linux-kernel` (relocatable ELF64 `.o` with C FFI), `uefi` (x86_64 PE32+ `.efi`), `mbr` (512-byte boot sector).
-- NOT available yet, so do not generate them: floats, `char`, structs, enums, `switch`, `null`/`T?`, `Result`/`?`/`try`, string operations, dynamic or nested arrays, returning arrays, closures, generics, packages, binary literals (`0b...`).
+- NOT available yet, so do not generate them: `char`, `null`/`T?`, built-in `Result`/`?`/`try`/`catch`, string concatenation/slicing, dynamic or nested arrays, returning arrays, closures, generics, packages, binary literals (`0b...`).
 - Run a file with `luma file.lm`. Check without running: `luma check file.lm`. Projects: `luma new NAME`, `luma build`, `luma run`.
 
 ## Docs

@@ -1,9 +1,9 @@
 # Luma Syntax Reference (`docs/ai/parts/syntax.md`)
 
-Status: v0.2.3. Everything on this page compiles today unless marked **Not supported**.
+Status: v0.3.0. Everything on this page compiles today unless marked **Not supported**.
 
 ## Naming
-`camelCase` for functions and variables, `PascalCase` for types (when structs/enums arrive).
+`camelCase` for functions and variables, `PascalCase` for types (`struct` and `enum`).
 
 ## Comments
 ```ts
@@ -16,17 +16,20 @@ Status: v0.2.3. Everything on this page compiles today unless marked **Not suppo
 | :--- | :--- |
 | `i8` `i16` `i32` `i64` | signed integers; `isize` = `i64` |
 | `u8` `u16` `u32` `u64` | unsigned integers; `usize` = `u64` |
+| `f32` `f64` | IEEE-754 floating-point (x86_64 SSE2 & ARM64 FP); float literals default to `f64` and adapt to `f32` |
 | `bool` | `true` / `false` (prints as `true` / `false`) |
-| `str` | string literals only (escapes `\n \r \t \0 \" \\`); can be printed and stored in arrays |
-| `T[N]` | fixed-size array of `N` elements (1..65535), stored inline |
+| `str` | string literals only (escapes `\n \r \t \0 \" \\`); can be printed and stored in arrays/structs/enums |
+| `struct` | value-typed record with C-ABI alignment (or `@packed`), `StructName.SIZE`, nested structs & enums |
+| `enum` | unit enum (64-bit tag, supports `==`/`!=`) or data-carrying tagged union (up to 4 scalar fields per variant) |
+| `T[N]` | fixed-size array of `N` elements (1..65535) of scalars/floats, stored inline |
 | `readonly T[]`, `T[]` | slices (pointer + length); function parameters only (`readonly T[]` is read-only, `T[]` is mutable) |
 | `void` | no return value |
 
-- Integer literals: decimal `1_000_000` or hex `0xFF_FF`. **Not supported:** binary `0b...` and octal `0o...` (`E0002`).
-- `const x = 1;` / `let x = 1;` infers `i64`. Integer literals adapt to the expected type and are range checked: `const a: u8 = 300;` is `E0402`.
-- Smaller types widen implicitly only when no value can be lost (`u8` → `i16`, `i32` → `i64`). Signed → unsigned and narrowing need `as`.
-- Limits: `i8.MIN`, `i32.MAX`, `u64.MAX`, ...
-- **Not supported:** floats, `char`, structs, enums, tuples, `null`, string comparison or concatenation.
+- Integer literals: decimal `1_000_000` or hex `0xFF_FF`. Float literals: `3.14`, `1_000.5`, `2.5e-4`. **Not supported:** binary `0b...` and octal `0o...` (`E0002`).
+- `const x = 1;` infers `i64`; `const f = 1.5;` infers `f64`. Numeric literals adapt to the expected type and integer literals are range checked (`E0402`).
+- Smaller integer types widen implicitly only when no value can be lost (`u8` → `i16`, `i32` → `i64`). Int ↔ float, `f32` ↔ `f64`, signed → unsigned, and narrowing need explicit `as`.
+- Limits & sizes: `i8.MIN`, `i32.MAX`, `u64.MAX`, `f32.MAX`, `f64.MIN`, `StructName.SIZE`.
+- **Not supported:** `char`, tuples, `null`/`T?`, string concatenation or slicing.
 
 ## Variables
 ```ts
@@ -69,6 +72,33 @@ function sort(xs: i64[]) { ... }              // mutable slice parameter; caller
 - Assigning one array variable to another copies the elements.
 - **Not supported:** returning arrays, slice variables (`const s = xs[1..3]`), nested arrays, dynamic arrays.
 
+## Structs and Enums
+```ts
+struct Point { x: f64, y: f64 }
+
+@packed
+struct Header { ver: u8, flags: u8, len: u16, seq: u32 }
+
+enum Shape {
+    Point,
+    Circle(f64),
+    Rect(f64, f64),
+}
+
+function area(s: Shape): f64 {
+    switch (s) {
+        case Shape.Point: return 0.0;
+        case Shape.Circle(r): return 3.14159 * r * r;
+        case Shape.Rect(w, h): return w * h;
+    }
+    return 0.0;
+}
+```
+- Struct literals require every declared field (in any order): `const p = Point { y: 4.0, x: 3.0 };`.
+- Field mutation (`p.x += 1.0;`, `box.origin.x = 2.0;`) requires the root struct variable to be declared with `let` (`E0201` on `const` or parameters).
+- Structs and tagged-union enums use value semantics (copied on assignment, passed by read-only reference, returned via hidden `sret` pointer; max 5 user params on `sret` functions).
+- `switch` arms never fall through (an optional trailing `break;` is accepted). Enum switches require all variants to be covered unless a `default:` arm is present (`E0404`); both qualified (`Shape.Circle(r)`) and shorthand (`Circle(r)`) patterns and `_` wildcards work.
+
 ## Functions
 ```ts
 function fib(n: i64): i64 {
@@ -88,21 +118,23 @@ Top-level statements without `function main()` are wrapped in an implicit `main(
 ## Control Flow
 ```ts
 if (x > 0) { ... } else if (x == 0) { ... } else { ... }
+switch (val) { case 0: ... case 1: { ... } default: ... }
 while (n > 1) { ... }
 for (const i of 0..10) { ... }     // 0..9, `i` is immutable (`let i` for mutable)
 for (const i of 1..=5) { ... }     // inclusive
 for (const v of xs) { ... }        // array or slice elements
 for (let i = 0; i < 10; i += 2) { ... }
 ```
-`break` and `continue` work in all loops. **Not supported:** `switch`, `do-while`, labeled `break`.
+`break` and `continue` work in all loops. **Not supported:** `do-while`, labeled `break`.
 
 ## Directives
-- `@luma("0.2.0")`: minimum compiler version (`E0502` if older).
+- `@luma("0.3.0")`: minimum compiler version (`E0502` if older).
+- `@packed`: pack struct fields with 1-byte alignment (placed immediately before `struct`).
 - `@singleCore`: disable automatic parallelization (`@single_core` still accepted).
 - `@target("x86_64")` (default) / `@target("linux-arm64")` / `@target("macos-arm64")` / `@target("macos-x86_64")` / `@target("obj")` / `@target("linux-kernel")` (freestanding `.o`) / `@target("uefi")` (x86_64 PE32+ `.efi`) / `@target("mbr")` (print-only 512-byte boot sector).
 
 ## Builtins
-- `print(x)`, `println(x)`: integers, `bool`, `str`.
+- `print(x)`, `println(x)`: integers, `f32`/`f64`, `bool`, `str`.
 - `strEq(a, b)`: compares two `str` values by content (`bool`).
 - Built-in `"net"` module (`import * as net from "net"` or named `import { ... } from "net"`): `tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `close`, `udpBind`, `udpSendTo`, `udpRecv`.
 - `memRead(addr)`, `memWrite(addr, val)`: **unsafe** 64-bit raw memory access.

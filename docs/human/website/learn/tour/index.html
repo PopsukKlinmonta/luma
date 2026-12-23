@@ -35,7 +35,7 @@
     <div class="page-head">
       <p class="crumbs"><a href="/learn/">Learn</a> /</p>
       <h1>A tour of Luma</h1>
-      <p class="lede">The whole language as it exists in version 0.2.3, one short example at a time. Every example on this page compiles and prints what the comments say. It takes about twenty minutes to read.</p>
+      <p class="lede">The whole language as it exists in version 0.3.0, one short example at a time. Every example on this page compiles and prints what the comments say. It takes about twenty minutes to read.</p>
     </div>
 
     <div class="with-toc">
@@ -356,7 +356,7 @@ println(fib(30));   // 832040</code></pre>
           <table>
             <thead><tr><th scope="col">Directive</th><th scope="col">Meaning</th></tr></thead>
             <tbody>
-              <tr><td><code>@luma("0.2.3")</code></td><td>This file needs at least this compiler version.</td></tr>
+              <tr><td><code>@luma("0.3.0")</code></td><td>This file needs at least this compiler version.</td></tr>
               <tr><td><code>@singleCore</code></td><td>Don't parallelize anything in this file.</td></tr>
               <tr><td><code>@target("...")</code></td><td>Pick an output target: <code>x86_64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x86_64</code>, <code>uefi</code>, <code>linux-kernel</code> or <code>mbr</code>. See the <a href="/learn/bare-metal/">bare-metal guide</a>.</td></tr>
             </tbody>

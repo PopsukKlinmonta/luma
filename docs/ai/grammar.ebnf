@@ -1,6 +1,6 @@
-(* Luma Formal Grammar v0.2.3 - EBNF *)
+(* Luma Formal Grammar v0.3.0 - EBNF *)
 
-program        = { directive | import_decl | function_decl | stmt } EOF ;
+program        = { directive | import_decl | enum_decl | struct_decl | function_decl | stmt } EOF ;
                  (* stmt only in the main file *)
 
 import_decl    = "import" ( "{" [ import_name { "," import_name } [ "," ] ] "}"
@@ -11,27 +11,38 @@ import_name    = IDENT [ "as" IDENT ] ;
 
 directive      = "@" IDENT [ "(" ( STRING | IDENT | INT ) ")" ] ;
 
+enum_decl      = [ "export" ] "enum" IDENT "{"
+                 enum_variant { "," enum_variant } [ "," ] "}" ;
+enum_variant   = IDENT [ "(" [ type_name { "," type_name } [ "," ] ] ")" ] ;
+
+struct_decl    = [ "@packed" ] [ "export" ] "struct" IDENT "{"
+                 struct_field { ( "," | ";" ) struct_field } [ "," | ";" ] "}" ;
+struct_field   = IDENT ":" type_name ;
+
 function_decl  = [ ( "export" | "extern" ) [ STRING ] ] [ "unsafe" ] ( "function" | "fn" ) IDENT
                  "(" [ param_list ] ")" [ ":" type_name ] ( block | ";" ) ;
 
 param_list     = param { "," param } [ "," ] ;
 param          = IDENT ":" type_name ;
 
-scalar_type    = "i8" | "i16" | "i32" | "i64" | "isize"
+base_type      = "i8" | "i16" | "i32" | "i64" | "isize"
                | "u8" | "u16" | "u32" | "u64" | "usize"
-               | "bool" | "str" | "void" | "ptr" ;
-type_name      = scalar_type
-               | scalar_type "[" INT "]"              (* fixed-size array: T[N] *)
-               | scalar_type "[" "]"                  (* mutable slice, parameters only: T[] *)
-               | "readonly" scalar_type "[" "]" ;     (* read-only slice, parameters only: readonly T[] *)
+               | "f32" | "f64" | "bool" | "str" | "void" | "ptr"
+               | IDENT ;                              (* declared struct or enum *)
+type_name      = base_type
+               | base_type "[" INT "]"                (* fixed-size array: T[N] *)
+               | base_type "[" "]"                    (* mutable slice, parameters only: T[] *)
+               | "readonly" base_type "[" "]" ;       (* read-only slice, parameters only: readonly T[] *)
 
 block          = [ "unsafe" ] "{" { stmt } "}" ;
 
 stmt           = let_stmt
                | assign_stmt
                | index_assign_stmt
+               | field_assign_stmt
                | return_stmt
                | if_stmt
+               | switch_stmt
                | while_stmt
                | for_stmt
                | break_stmt
@@ -46,8 +57,14 @@ assign_op      = "=" | "+=" | "-=" | "*=" | "/=" | "%="
                | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
 assign_stmt    = IDENT ( assign_op ( expr | array_lit ) | "++" | "--" ) ";" ;
 index_assign_stmt = IDENT "[" expr "]" ( assign_op expr | "++" | "--" ) ";" ;
+field_assign_stmt = expr "." IDENT ( assign_op expr | "++" | "--" ) ";" ;
 return_stmt    = "return" [ expr ] ";" ;
 if_stmt        = "if" "(" expr ")" block [ "else" ( if_stmt | block ) ] ;
+switch_stmt    = "switch" "(" expr ")" "{" { switch_case } [ "default" ":" case_body ] "}" ;
+switch_case    = "case" case_pat ":" case_body ;
+case_pat       = [ "-" ] INT | "true" | "false"
+               | [ IDENT "." ] IDENT [ "(" [ IDENT { "," IDENT } ] ")" ] ;
+case_body      = block [ "break" ";" ] | { stmt } [ "break" ";" ] ;
 while_stmt     = "while" "(" expr ")" block ;
 for_stmt       = "for" "(" ( "const" | "let" ) IDENT "of" expr ( ".." | "..=" ) expr ")" block
                | "for" "(" ( "const" | "let" ) IDENT "of" IDENT ")" block  (* array or slice *)
@@ -73,15 +90,18 @@ shift          = term { ( "<<" | ">>" ) term } ;
 term           = factor { ( "+" | "-" | "+%" | "-%" | "+|" | "-|" ) factor } ;
 factor         = cast { ( "*" | "/" | "%" | "*%" | "*|" ) cast } ;
 cast           = unary { "as" type_name } ;
-unary          = ( "-" | "!" | "~" ) unary | primary ;
+unary          = ( "-" | "!" | "~" ) unary | postfix ;
+postfix        = primary { "." IDENT } ;
 
-primary        = INT
-               | STRING
+primary        = INT | FLOAT | STRING
                | "true" | "false"
-               | IDENT "." ( "MIN" | "MAX" )          (* integer type limits, e.g. i32.MAX *)
+               | IDENT "." ( "MIN" | "MAX" | "SIZE" ) (* type limits & struct size *)
+               | IDENT "." IDENT [ "(" [ arg_list ] ")" ] (* enum val or qualified call *)
+               | IDENT "{" [ field_init { "," field_init } [ "," ] ] "}" (* struct literal *)
                | IDENT "." "len" "(" ")"
                | IDENT "[" expr "]"
                | IDENT [ "(" [ arg_list ] ")" ]
                | "(" expr ")" ;
 
+field_init     = IDENT ":" expr ;
 arg_list       = expr { "," expr } ;

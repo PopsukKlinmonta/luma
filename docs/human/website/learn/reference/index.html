@@ -35,7 +35,7 @@
     <div class="page-head">
       <p class="crumbs"><a href="/learn/">Learn</a> /</p>
       <h1>Reference</h1>
-      <p class="lede">Everything you might need to look up, on one page. Written for version 0.2.3. For explanations, read the <a href="/learn/tour/">tour</a> first.</p>
+      <p class="lede">Everything you might need to look up, on one page. Written for version 0.3.0. For explanations, read the <a href="/learn/tour/">tour</a> first.</p>
     </div>
 
     <div class="with-toc">
@@ -97,7 +97,7 @@ luma help [COMMAND]            # short help, or help for one command</code></pre
 name = "hello_app"
 version = "0.1.0"
 edition = "2026"
-luma_version = "0.2.3"
+luma_version = "0.3.0"
 
 [build]
 target = "x86_64"
@@ -122,8 +122,11 @@ multicore = true</code></pre>
             <tbody>
               <tr><td><code>i8</code> <code>i16</code> <code>i32</code> <code>i64</code></td><td>Signed integers. <code>isize</code> is the same as <code>i64</code>.</td></tr>
               <tr><td><code>u8</code> <code>u16</code> <code>u32</code> <code>u64</code></td><td>Unsigned integers. <code>usize</code> is the same as <code>u64</code>.</td></tr>
+              <tr><td><code>f32</code> <code>f64</code></td><td>IEEE-754 floating-point (x86_64 SSE2 and ARM64 FP). Literals default to <code>f64</code> and adapt to <code>f32</code>.</td></tr>
               <tr><td><code>bool</code></td><td><code>true</code> or <code>false</code>.</td></tr>
               <tr><td><code>str</code></td><td>String literals. Escapes: <code>\n \r \t \0 \" \\</code>.</td></tr>
+              <tr><td><code>struct</code></td><td>Value-typed record with C-ABI layout (or <code>@packed</code>), <code>Struct.SIZE</code>, nested structs and enums.</td></tr>
+              <tr><td><code>enum</code></td><td>Unit enum (<code>==</code>/<code>!=</code>) or data-carrying tagged union; matched with exhaustive <code>switch</code>.</td></tr>
               <tr><td><code>T[N]</code></td><td>Fixed-size array of <code>N</code> values, 1 to 65535.</td></tr>
               <tr><td><code>readonly T[]</code>, <code>T[]</code></td><td>Slice (pointer and length). Only as a function parameter (read-only vs mutable).</td></tr>
               <tr><td><code>void</code></td><td>No value. The default return type.</td></tr>
@@ -173,7 +176,7 @@ import * as net from "net";</code></pre>
           <table>
             <thead><tr><th scope="col">Function</th><th scope="col">What it does</th></tr></thead>
             <tbody>
-              <tr><td><code>print(x)</code></td><td>Write an integer, <code>bool</code> or <code>str</code> to standard output.</td></tr>
+              <tr><td><code>print(x)</code></td><td>Write an integer, <code>f32</code>/<code>f64</code>, <code>bool</code> or <code>str</code> to standard output.</td></tr>
               <tr><td><code>println(x)</code></td><td>The same, followed by a newline.</td></tr>
               <tr><td><code>strEq(a, b)</code></td><td>Compare two <code>str</code> values by content (returns <code>bool</code>).</td></tr>
               <tr><td><code>xs.len()</code></td><td>Number of elements in an array or slice.</td></tr>
@@ -189,7 +192,8 @@ import * as net from "net";</code></pre>
           <table>
             <thead><tr><th scope="col">Directive</th><th scope="col">Meaning</th></tr></thead>
             <tbody>
-              <tr><td><code>@luma("0.2.3")</code></td><td>Minimum compiler version for this file (<code>E0502</code> otherwise).</td></tr>
+              <tr><td><code>@luma("0.3.0")</code></td><td>Minimum compiler version for this file (<code>E0502</code> otherwise).</td></tr>
+              <tr><td><code>@packed</code></td><td>Pack fields of the following <code>struct</code> with 1-byte alignment.</td></tr>
               <tr><td><code>@singleCore</code></td><td>Turn off automatic parallelism.</td></tr>
               <tr><td><code>@target("x86_64")</code></td><td>Linux x86_64 ELF64 executable. The default.</td></tr>
               <tr><td><code>@target("linux-arm64")</code></td><td>Linux AArch64 ELF64 executable.</td></tr>
@@ -231,6 +235,7 @@ import * as net from "net";</code></pre>
               <tr id="E0401"><td><code>E0401</code></td><td>Type mismatch: in an assignment, an operator, a call, a return or a cast.</td><td>Make the types match, or convert with <code>as</code>.</td></tr>
               <tr id="E0402"><td><code>E0402</code></td><td>Integer literal doesn't fit its type, like <code>const a: u8 = 300;</code></td><td>Use a wider type.</td></tr>
               <tr id="E0403"><td><code>E0403</code></td><td>Constant array index out of range.</td><td>Use an index between 0 and length minus 1.</td></tr>
+              <tr id="E0404"><td><code>E0404</code></td><td>Non-exhaustive <code>switch</code> on an enum.</td><td>Handle every variant or add a <code>default:</code> arm.</td></tr>
               <tr id="E0501"><td><code>E0501</code></td><td>Target or feature not available.</td><td>Use a supported target (<code>x86_64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x86_64</code>, <code>obj</code>, <code>linux-kernel</code>, <code>uefi</code>, <code>mbr</code>).</td></tr>
               <tr id="E0502"><td><code>E0502</code></td><td>The project or file needs a newer compiler.</td><td>Update Luma.</td></tr>
             </tbody>

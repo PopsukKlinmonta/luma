@@ -1,6 +1,6 @@
 # luma ![WIP](https://img.shields.io/badge/status-WIP-yellow)
 
-> **Work In Progress** — Luma is in early development (`v0.2.3`, edition `2026`). Syntax, compiler internals, and backends will change. Many features described in the design docs are not implemented yet; see [Current Status](#current-status-v023) and the [roadmap](docs/architecture/roadmap.md).
+> **Work In Progress** — Luma is in early development (`v0.3.0`, edition `2026`). Syntax, compiler internals, and backends will change. Many features described in the design docs are not implemented yet; see [Current Status](#current-status-v030) and the [roadmap](docs/architecture/roadmap.md).
 
 Empowering humans and machines to build small, fast, and clear software.
 
@@ -37,22 +37,23 @@ function main() {
 - **Small, freestanding output**: native Linux `x86_64`/`arm64` ELF64, signed macOS `arm64`/`x86_64` Mach-O, relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` UEFI PE32+ (`.efi`), and 512-byte MBR boot sectors today; ARM Cortex-M, RISC-V, and Xtensa are planned.
 - **Detailed diagnostics**: file, line, column, source highlight, cause, declaration site, enclosing function, and a suggested fix.
 
-## Current Status (v0.2.3)
+## Current Status (v0.3.0)
 
 ### Working
 
 | Area | What exists |
 | :--- | :--- |
 | Comments | `// line`, `/* block */` (not nestable) |
-| Types | `i8` `i16` `i32` `i64` `u8` `u16` `u32` `u64` (plus `isize`/`usize`), `bool`, `str` literals, fixed arrays `T[N]`, slice parameters `readonly T[]` / `T[]`. Type inference with `const`/`let`, `T.MIN` / `T.MAX`, `as` casts, lossless implicit widening. |
-| Operators | `+ - * / %`, wrapping `+% -% *%`, saturating `+\| -\| *\|`, bitwise `& \| ^ ~ << >>`, comparisons, `&& \|\|` (short-circuit), `!`, all compound assignments (`+= ... >>=`), `++ --` |
+| Types | `i8` `i16` `i32` `i64` `u8` `u16` `u32` `u64` (plus `isize`/`usize`), `f32` `f64` (IEEE-754 SSE2 / ARM64 FP), `bool`, `str` literals, `struct` (`@packed` & C-ABI layout, `T.SIZE`, nested aggregates), `enum` (unit + data-carrying tagged unions), fixed arrays `T[N]`, slice parameters `readonly T[]` / `T[]`. Type inference with `const`/`let`, `T.MIN` / `T.MAX`, `as` casts, lossless implicit integer widening. |
+| Operators | `+ - * / %` (float `+ - * /`), wrapping `+% -% *%`, saturating `+\| -\| *\|`, bitwise `& \| ^ ~ << >>`, comparisons (NaN-safe float, unit-enum `==`/`!=`), `&& \|\|` (short-circuit), `!`, all compound assignments (`+= ... >>=`), `++ --` |
 | Arrays | literals `[1, 2, 3]` and `[0; 100]`, indexing, element assignment, `.len()`, `for (const v of xs)`, passing to functions as slices (`readonly T[]` or `T[]`) |
-| Functions | `function` (`fn` alias accepted), typed params (6 argument registers, a slice uses 2) and scalar return types, recursion, `unsafe function`, implicit `main` for top-level scripts |
+| Structs & Enums | `struct Name { field: Type, ... }`, `@packed struct`, out-of-order struct literals, chained `.field` reads & compound mutations, unit & tagged-union `enum Name { A, B(T0, T1) }`, value copy semantics, aggregate parameters & `sret` return values |
+| Functions | `function` (`fn` alias accepted), typed params (6 argument registers, a slice uses 2) and scalar/struct/enum return types, recursion, `unsafe function`, implicit `main` for top-level scripts |
 | Modules | one module per file, `export function`, `import { a, b as c } from "./file.lm";`, namespace `import * as ns from ...;`, built-in `"net"` module (`tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `close`, `udpBind`, `udpSendTo`, `udpRecv`) |
-| Control flow | `if / else if / else`, `while`, C-style `for`, `for (const i of a..b)` and `a..=b`, `for (const v of xs)`, `break`, `continue`, `return` |
+| Control flow | `if / else if / else`, `switch` (scalars, bools, and exhaustive enum/tagged-union payload destructuring with `E0404`), `while`, C-style `for`, `for (const i of a..b)` and `a..=b`, `for (const v of xs)`, `break`, `continue`, `return` |
 | Safety | `const` (immutable) and `let` (mutable), `readonly T[]` slices, `unsafe { }` / `unsafe const` / `unsafe let` / `unsafe function` gates; runtime checks for overflow (ON by default, opt-out via `--no-overflow-checks`), division by zero, shift range and array bounds |
-| Builtins | `print`, `println`, `strEq(a, b)`, `xs.len()`, `memRead`/`memWrite` (8/16/32/64, `unsafe`) |
-| Errors | compile-time diagnostics `E0001`–`E0502`; runtime errors print `error: <what> at file:line:col` and exit with 101 |
+| Builtins | `print`, `println` (ints, floats, bool, str), `strEq(a, b)`, `xs.len()`, `memRead`/`memWrite` (8/16/32/64, `unsafe`) |
+| Errors | compile-time diagnostics `E0001`–`E0502` (including `E0404` non-exhaustive enum `switch`); runtime errors print `error: <what> at file:line:col` and exit with 101 |
 | Targets | Linux `x86_64` & `linux-arm64` ELF64, signed macOS `macos-arm64` & `macos-x86_64` Mach-O, relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` UEFI PE32+ (`.efi`), 16-bit real-mode 512-byte MBR (`print`/`println` of string literals only) |
 | FFI | `extern "C" function` (up to 16 scalar args, System V ABI, `unsafe` gated), `export "C" function` (`STB_GLOBAL`), `memRead8/16/32` & `memWrite8/16/32`, link `.o` with `cc`/`ld` |
 | Optimizer | register allocation (leaf + call-free non-leaf), constant folding/propagation, strength reduction, constant div/mod via multiply, tail-recursion & do-while fusion, persistent lock-free work-stealing pool for pure `for .. of` reductions, binary recursion, divide-and-conquer slice recursion, and multi-worker `net.tcpAccept` loops |
@@ -60,8 +61,8 @@ function main() {
 
 ### Not implemented yet
 
-- Floats, `char`, structs, enums, `switch`, `null` / `T?`, `Result` / `?` / `try`-`catch` (planned for v0.3)
-- String operations (comparison, concatenation, parsing), dynamic arrays, returning arrays, nested arrays
+- `char`, `null` / `T?`, built-in `Result` / `?` / `try`-`catch` / `panic("msg")` (planned for v0.3.1)
+- String operations (concatenation, slicing, parsing), dynamic arrays, returning arrays, nested arrays
 - Ownership/borrowing beyond slices (see [docs/architecture/memory-safety.md](docs/architecture/memory-safety.md))
 - Automatic native library linking via `luma.toml` (`[dependencies.native]`), `.so`/`.dll` emission (`luma build --lib`)
 - Generics, closures, formatter, test runner, LSP, packages

@@ -93,20 +93,20 @@ function main() {
 
 `try { } catch (e) { }` is only syntax on top of `Result`. There are no hidden exceptions, no stack unwinding and no runtime cost, so it still works for kernels and microcontrollers.
 
-## 2. Status (as of v0.2.3)
+## 2. Status (as of v0.3.0)
 
 | Area | Item | Today | Planned |
 | :--- | :--- | :--- | :--- |
 | **Types** | `i8`–`u64` with real widths | ✅ v0.2.0 | — |
-| | `f32`, `f64` | ❌ | v0.3 |
+| | `f32`, `f64` (SSE2 + ARM64 FP) | ✅ v0.3.0 | — |
 | | `isize`, `usize` | ✅ v0.2.0 (aliases of `i64` / `u64`) | — |
-| | `T.MIN` / `T.MAX` | ✅ v0.2.0 | — |
+| | `T.MIN` / `T.MAX` / `Struct.SIZE` | ✅ v0.2.0 / v0.3.0 | — |
 | | Fixed arrays, slice parameters | ✅ v0.2.0 | — |
-| | Structs | ❌ | v0.3 |
+| | Structs (C-ABI + `@packed` + nested) | ✅ v0.3.0 | — |
 | | UTF-8 strings + slices | literals only | v0.4 |
-| | Enums with data + `switch` | ❌ | v0.3 |
-| | No implicit null (`T?`) | no null at all | v0.3 |
-| | `Result<T, E>`, `?`, `try/catch` | ❌ | v0.3 |
+| | Enums with data + exhaustive `switch` | ✅ v0.3.0 | — |
+| | No implicit null (`T?`) | no null at all | v0.3.1 |
+| | `Result<T, E>`, `?`, `try/catch` | tagged-union enums work; built-in `Result`/`?`/`try` next | v0.3.1 |
 | | `const` immutable / `let` mutable | ✅ | — |
 | **Safety** | Bounds checking | ✅ v0.2.0 | — |
 | | Overflow trap + `+%` / `+\|` | ✅ v0.2.0, cheaper checks in v0.2.1 | — |
@@ -133,8 +133,9 @@ function main() {
 flowchart LR
     A["v0.2 Types and Arrays (done)"] --> P["v0.2.2 Single-core speed (done)"]
     P --> M["v0.2.3 Modules (done)"]
-    M --> B["v0.3 Floats, Structs, Enums, Errors"]
-    B --> C["v0.4 Strings, Memory, I/O"]
+    M["v0.2.3 Modules (done)"] --> B["v0.3.0 Floats, Structs, Enums, Switch (done)"]
+    B --> B2["v0.3.1 Optionals & Error Syntax"]
+    B2 --> C["v0.4 Strings, Memory, I/O"]
     C --> D["v0.5 Tooling and Collections"]
     D --> E["v0.6 FFI and Targets"]
 ```
@@ -145,7 +146,8 @@ flowchart LR
 | **v0.2.1 Faster checks** ✅ released | error paths moved out of the hot code, checks the compiler can prove safe are dropped (e.g. `n - 1` after `if (n <= 1) return`), cheaper `x * c` checks, rotated loops, 16-byte aligned functions and loop bodies, shared per-function error paths with `--release` |
 | **v0.2.2 Single-core speed** ✅ released | single-core benchmark level with `gcc -O3` and ahead of Rust `-O3` with every check still on: value ranges for mutable variables and across loops, one-compare `x * c` checks, branchless if/else selects, one level of inlining for binary recursion, base cases answered before the prologue, register argument passing, dead last-iteration assignments skipped |
 | **v0.2.3 Modules** ✅ released | one module per file, `export function`, `import { a, b as c } from "./file.lm";`, private functions per file, each file loaded once (cycles allowed), compile and runtime errors name the file they come from |
-| **v0.3 Data & errors** | `f32`/`f64`, structs, enums with data, `switch`, `T?` + `null` + narrowing, `Result`, `?`, `try/catch`, `panic("msg")` |
+| **v0.3.0 Core data & types** ✅ released | native `f32`/`f64` (x86_64 SSE2 + ARM64 FP, NaN-safe comparisons, casts, decimal/scientific formatting), `struct` (natural C-ABI layout, `@packed`, `Struct.SIZE`, nested structs & enums, field compound ops), `enum` (unit + data-carrying tagged unions, value semantics, `sret` aggregate returns), exhaustive `switch` (`E0404`) with payload destructuring |
+| **v0.3.1 Optionals & error syntax** | `T?` + `null` + narrowing, built-in `Result`, `?`, `try/catch`, `panic("msg")` |
 | **v0.4 Strings, memory, I/O** | UTF-8 `str` slices, `String` builder, `parse`/`toString`/format, allocator + ownership rules, files, stdin, args, env, time |
 | **v0.5 Tooling & collections** | `luma test`, `luma fmt`, `Vec`/`Map`/`Set`, threads/channels/atomics, packages in `luma.toml`, LSP |
 | **v0.6 FFI & targets** | direct `.so`/`.a` linking, inline asm, UEFI AArch64, ARM Cortex-M, RISC-V, Xtensa (`extern "C"`/`export "C"`, `--obj`, `linux-kernel`, `linux-arm64`, `macos-arm64`, `macos-x86_64`, and UEFI x86_64 already work) |
