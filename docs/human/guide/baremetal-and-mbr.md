@@ -54,9 +54,19 @@ Compile and boot in QEMU (`tools/run_uefi_qemu.sh` auto-detects x86_64 vs AArch6
 ./tools/run_uefi_qemu.sh uefi_hello_arm64.efi
 ```
 
-Unlike the print-only 16-bit MBR target, `--target uefi` and `--target uefi-arm64` (`uefi-aarch64`) run full Luma programs (functions, loops, arrays, slices, integer/float arithmetic, overflow/bounds checks, `panic`, and `memRead`/`memWrite`). `print`/`println` write through `SystemTable->ConOut->OutputString` (converting UTF-8 to UTF-16LE and expanding `\n` to `\r\n`), and runtime traps print the error and return `EFI_ABORTED` cleanly.
+Unlike the print-only 16-bit MBR target, `--target uefi` and `--target uefi-arm64` (`uefi-aarch64`) run full Luma programs — functions, loops, arrays, slices, integer & `f64` arithmetic, strings, heap collections (`Vec<T>`, `Map<K, V>`, `Set<T>`, `StringBuilder`, `str.split` backed by `BootServices->AllocatePool`/`FreePool`), overflow/bounds checks, `panic`, `memRead`/`memWrite`, and inline `asm`. `print`/`println` write through `SystemTable->ConOut->OutputString` (converting UTF-8 to UTF-16LE and expanding `\n` to `\r\n`), and runtime traps print the error and return `EFI_ABORTED` cleanly.
 
-The built-in `"uefi"` module exposes firmware and machine info on both x86_64 and AArch64 UEFI targets: `uefi.arch()`, `uefi.vendor()`, `uefi.specMajor()`, `uefi.specMinor()`, `uefi.firmwareRev()`, `uefi.memoryBytes()`, and (inside `unsafe { ... }`) `uefi.systemTable()` and `uefi.imageHandle()`.
+The built-in `"uefi"` module (`import * as uefi from "uefi";`) provides full bootloader & firmware capabilities identically on both `x86_64` and `AArch64`:
+
+| Category | Functions |
+| --- | --- |
+| System info | `arch()`, `vendor()`, `specMajor()`, `specMinor()`, `firmwareRev()`, `memoryBytes()` |
+| Console & input | `clear()`, `setColor(fg, bg)`, `setCursor(col, row)`, `enableCursor(visible)`, `readKey()`, `waitKey()` |
+| Timer & power | `sleepMs(ms)`, `reboot()`, `shutdown()` |
+| ESP filesystem & boot | `fileExists(path)`, `fileSize(path)`, `readFile(path)` (`str?`), `cmdline()`, `bootImage(path, cmdline)` |
+| GOP graphics | `gopWidth()`, `gopHeight()`, `gopStride()`, `gopPixelFormat()`, `gopSize()`, `gopFillRect(x, y, w, h, rgb)` |
+| RTC clock | `timeYear()`, `timeMonth()`, `timeDay()`, `timeHour()`, `timeMinute()`, `timeSecond()` |
+| Low-level (`unsafe`) | `systemTable()`, `imageHandle()`, `gopFramebuffer()`, `allocatePages(pages)`, `freePages(addr, pages)`, `exitBootServices()`, `locateProtocol(guidLo, guidHi)` |
 
 Or scaffold a project directly:
 ```bash
