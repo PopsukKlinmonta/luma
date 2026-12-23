@@ -357,7 +357,7 @@ luma 0.2.3 (d159b59 2026-12-23)</code></pre>
           <div class="perf-notes">
             <p>Measured on an AMD Ryzen 9 5950X (16 cores, 32 threads) against GCC 16.2, Rust 1.99.1, Go 1.27.4 and Python 3.14.10.</p>
             <p>In default multi-core mode, Luma finishes in <strong>7.13&nbsp;ms</strong> (6.87&nbsp;ms with <code>--no-overflow-checks</code>) &mdash; 2&times; faster than Go goroutines and 3.3&ndash;3.9&times; faster than C pthreads and Rust threads with zero threading code. On one core, Luma beats <code>gcc -O3</code> (46.35&nbsp;ms vs 47.77&nbsp;ms) and stays at 48.35&nbsp;ms with overflow checks ON.</p>
-            <p>Luma also leads in sorting (<strong>10.87&nbsp;ms</strong> vs Rust 17.02&nbsp;ms / C 17.57&nbsp;ms) and HTTP/1.1 loopback (<strong>97,002&nbsp;req/s</strong> vs Go goroutines 78,364&nbsp;req/s). <a href="/benchmarks/">See full benchmarks (sorting, safety matrix &amp; HTTP/1.1).</a></p>
+            <p>Luma also leads in sorting (<strong>10.87&nbsp;ms</strong> vs Rust 17.02&nbsp;ms / C 17.57&nbsp;ms), single-core systems algorithms (<strong>19.54&nbsp;ms</strong> with bounds &amp; overflow ON vs Rust 21.30&nbsp;ms / C 26.82&nbsp;ms / Go 34.74&nbsp;ms), and HTTP/1.1 loopback (<strong>97,002&nbsp;req/s</strong> vs Go goroutines 78,364&nbsp;req/s). <a href="/benchmarks/">See full benchmarks (sorting, algorithms, safety matrix &amp; HTTP/1.1).</a></p>
           </div>
         </div>
       </div>

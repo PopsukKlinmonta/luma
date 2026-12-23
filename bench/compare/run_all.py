@@ -556,20 +556,80 @@ def run_http_bench(reqs_seq: int, reqs_conc: int) -> dict[str, dict]:
     return results
 
 
+def run_algo_bench(runs: int) -> dict[str, dict]:
+    section("2b. SYSTEMS ALGORITHMS (Sieve 20x60k, Binary Search 400k, SplitMix64 4M, 64x64 Matmul)")
+    adir = ROOT / "algorithms"
+    builds = [
+        ("Luma (ovf ON)", [str(LUMA), "build", "--release", str(adir / "algo.lm"), "-o", str(TMP / "algo_luma_ovf")], [str(TMP / "algo_luma_ovf")], TMP / "algo_luma_ovf", "bounds + overflow ON (default)"),
+        ("Luma (ovf OFF)", [str(LUMA), "build", "--release", "--no-overflow-checks", str(adir / "algo.lm"), "-o", str(TMP / "algo_luma_noovf")], [str(TMP / "algo_luma_noovf")], TMP / "algo_luma_noovf", "bounds ON, --no-overflow-checks"),
+        ("C (gcc -O3)", ["gcc", "-O3", str(adir / "algo.c"), "-o", str(TMP / "algo_c")], [str(TMP / "algo_c")], TMP / "algo_c", "no bounds/overflow checks"),
+        ("Rust (-O3)", ["rustc", "-C", "opt-level=3", str(adir / "algo.rs"), "-o", str(TMP / "algo_rs")], [str(TMP / "algo_rs")], TMP / "algo_rs", "bounds ON, overflow OFF"),
+        ("Rust (-O3 +ovf)", ["rustc", "-C", "opt-level=3", "-C", "overflow-checks=on", str(adir / "algo.rs"), "-o", str(TMP / "algo_rs_ovf")], [str(TMP / "algo_rs_ovf")], TMP / "algo_rs_ovf", "bounds + overflow ON"),
+        ("Go", ["go", "build", "-o", str(TMP / "algo_go"), str(adir / "algo.go")], [str(TMP / "algo_go")], TMP / "algo_go", "bounds ON, wraps on overflow"),
+        ("Python 3", None, [sys.executable, str(adir / "algo.py")], adir / "algo.py", "interpreted"),
+    ]
+    results = {}
+    ref_out = None
+    for name, ccmd, rcmd, bin_path, note in builds:
+        ctime = compile_cmd(ccmd) * 1000.0 if ccmd else 0.0
+        n_runs = min(runs, 3) if "Python" in name else runs
+        times = []
+        out = ""
+        for _ in range(n_runs):
+            sec, rc, stdout, stderr = run_measured(rcmd)
+            if rc != 0:
+                sys.exit(f"{name} failed (rc={rc}): {stderr}")
+            times.append(sec * 1000.0)
+            out = stdout
+        if ref_out is None:
+            ref_out = out
+        elif out != ref_out:
+            sys.exit(f"ALGORITHM OUTPUT MISMATCH for {name}!\nExpected:\n{ref_out}\nGot:\n{out}")
+        rss = measure_rss_kib(rcmd)
+        results[name] = {
+            "median": statistics.median(times),
+            "min": min(times),
+            "compile_ms": ctime,
+            "size": bin_path.stat().st_size,
+            "rss_kib": rss,
+            "note": note,
+        }
+    print(f"Verified identical algorithm checksum across all {len(results)} builds:")
+    for line in (ref_out or "").splitlines():
+        print(f"  {line}")
+    fastest = min(r["median"] for r in results.values())
+    print(f"{'Target':<18} | {'Median ms':>9} | {'Min ms':>8} | {'vs Fast':>7} | {'Compile ms':>10} | {'Size (B)':>10} | {'Peak RSS':>9} | Notes")
+    print("-" * 108)
+    for name, r in sorted(results.items(), key=lambda kv: kv[1]["median"]):
+        cstr = f"{r['compile_ms']:10.2f}" if r["compile_ms"] > 0 else f"{'—':>10}"
+        print(
+            f"{name:<18} | {r['median']:9.2f} | {r['min']:8.2f} | {r['median']/fastest:6.2f}x | "
+            f"{cstr} | {r['size']:10,d} | {r['rss_kib']:6,d} KB | {r['note']}"
+        )
+    return results
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run full Luma cross-language benchmark & safety suite")
     parser.add_argument("-n", "--runs", type=int, default=5, help="Timed runs per benchmark (default: 5)")
     parser.add_argument("--http-reqs", type=int, default=5000, help="HTTP requests per mode (default: 5000)")
+    parser.add_argument("--only", choices=["all", "math", "sort", "algo", "safety", "http"], default="all")
     args = parser.parse_args()
 
     if not LUMA.exists():
         sys.exit(f"Luma compiler not found at {LUMA}. Run `make` first.")
     TMP.mkdir(parents=True, exist_ok=True)
 
-    run_math_bench(args.runs)
-    run_sort_bench(args.runs)
-    run_safety_and_mem_audit()
-    run_http_bench(args.http_reqs, args.http_reqs)
+    if args.only in ("all", "math"):
+        run_math_bench(args.runs)
+    if args.only in ("all", "sort"):
+        run_sort_bench(args.runs)
+    if args.only in ("all", "algo"):
+        run_algo_bench(args.runs)
+    if args.only in ("all", "safety"):
+        run_safety_and_mem_audit()
+    if args.only in ("all", "http"):
+        run_http_bench(args.http_reqs, args.http_reqs)
 
     shutil.rmtree(TMP, ignore_errors=True)
 

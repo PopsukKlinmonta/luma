@@ -76,6 +76,7 @@ Measured on an AMD Ryzen 9 5950X (16 cores / 32 threads, Linux x86_64) against G
 | Math, multi-core (median) | **7.13 ms** (auto-MT) | **6.87 ms** (auto-MT) | 23.72 ms (pthreads) | 27.59 ms (threads) | 14.61 ms (goroutines) | 335.07 ms |
 | Math, single-core (median) | 48.35 ms (`--single-core`) | **46.35 ms** (`--single-core`) | 47.77 ms | 52.69 ms | 76.23 ms | 2637.63 ms |
 | Sorting 40 × 10k `i64` (median) | **10.87 ms** (auto-MT) / 17.85 ms (1C) | **10.86 ms** (auto-MT) / 17.59 ms (1C) | 17.57 ms | 17.02 ms | 19.32 ms | 571.61 ms |
+| Systems algorithms (1C median) | **19.54 ms** (bounds + ovf ON) | **18.92 ms** (bounds ON) | 26.82 ms | 28.03 ms (21.30 ms `+ovf`) | 34.74 ms | 2375.95 ms |
 | HTTP/1.1 loopback (8 conns) | **97,002 req/s** (308 KB RSS) | — | 53,932 req/s | 57,375 req/s | 78,364 req/s (goroutines) | 43,649 req/s |
 
 Overflow, array bounds, division-by-zero and shift-range checks are ON by default in both debug and `--release` builds (exit 101 on violation); `--no-overflow-checks` explicitly opts out of integer overflow traps while keeping bounds, division and shift checks active. Binaries compile in under 1 ms (2.4–7.3 KB, 256 KB peak RSS). Full tables and safety matrix are published at [luma.mindhas403.dev/benchmarks/](https://luma.mindhas403.dev/benchmarks/).

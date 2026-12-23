@@ -44,6 +44,7 @@
           <li><a href="#math-1c">Math (single-core)</a></li>
           <li><a href="#math-mc">Math (multi-core)</a></li>
           <li><a href="#sort">Sorting</a></li>
+          <li><a href="#algorithms">Systems algorithms</a></li>
           <li><a href="#safety">Safety &amp; memory</a></li>
           <li><a href="#http">HTTP/1.1 &amp; sockets</a></li>
           <li><a href="#reproduce">Reproduce</a></li>
@@ -113,6 +114,26 @@
           </table>
         </div>
         <p>All five edge cases and all 40 random rounds pass identically in Luma. Single-threaded, Luma matches <code>gcc -O3</code> (17.59&nbsp;ms vs 17.57&nbsp;ms) while keeping array bounds checks active. In default multi-core mode, Luma automatically parallelizes disjoint divide-and-conquer slice partitions with hardware-checked sub-slice isolation, finishing in <strong>10.87&nbsp;ms</strong> (<strong>1.57&times; faster than Rust <code>-O3</code></strong> and <strong>1.62&times; faster than C <code>-O3</code></strong>) with bounds and overflow checks ON.</p>
+
+        <h2 id="algorithms"><a class="anchor" href="#algorithms">Systems algorithms (single-core)</a></h2>
+        <p>Four mixed systems workloads run sequentially on one thread: Sieve of Eratosthenes (20&times;60,000 over <code>u8[]</code>), 400,000 binary searches over a 16,384-element sorted <code>i64[]</code>, 4,000,000 SplitMix64 <code>u64</code> hashes, and 6 rounds of 64&times;64 <code>i64</code> matrix multiplication (verified checksum <code>1665433786</code>). Median of 7 runs (3 for Python).</p>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr><th scope="col">Target</th><th scope="col" class="num">Median</th><th scope="col" class="num">Compile</th><th scope="col" class="num">Size</th><th scope="col" class="num">Peak RSS</th><th scope="col">Checks</th></tr>
+            </thead>
+            <tbody>
+              <tr class="luma"><td>Luma (<code>--no-overflow-checks</code>)</td><td class="num">18.92 ms</td><td class="num">0.54 ms</td><td class="num">3.3 KB</td><td class="num">256 KB</td><td>bounds on, overflow off</td></tr>
+              <tr class="luma"><td>Luma (default)</td><td class="num">19.54 ms</td><td class="num">0.93 ms</td><td class="num">3.5 KB</td><td class="num">256 KB</td><td>bounds + overflow on (default)</td></tr>
+              <tr><td>Rust, <code>-O3</code> + overflow</td><td class="num">21.30 ms</td><td class="num">179 ms</td><td class="num">523 KB</td><td class="num">2.4 MB</td><td>bounds + overflow on</td></tr>
+              <tr><td>C, <code>gcc -O3</code></td><td class="num">26.82 ms</td><td class="num">96 ms</td><td class="num">16.1 KB</td><td class="num">1.6 MB</td><td>no bounds or overflow checks</td></tr>
+              <tr><td>Rust, <code>-O3</code></td><td class="num">28.03 ms</td><td class="num">170 ms</td><td class="num">523 KB</td><td class="num">2.4 MB</td><td>bounds on, overflow off</td></tr>
+              <tr><td>Go</td><td class="num">34.74 ms</td><td class="num">92 ms</td><td class="num">2.37 MB</td><td class="num">2.7 MB</td><td>bounds on, wraps on overflow</td></tr>
+              <tr><td>Python 3</td><td class="num">2376 ms</td><td class="num">&mdash;</td><td class="num">2.9 KB</td><td class="num">13.4 MB</td><td>interpreted</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Driven by loop-depth-weighted register allocation, branchless two-variable <code>cmov</code>, proven 2-cycle midpoint shifts, 1-byte SIB addressing, and bounds-checked ERMS zero-fill, Luma leads all languages single-threaded even with full bounds and overflow checks ON &mdash; <strong>1.09&times; faster than Rust <code>-O3 +ovf</code></strong>, <strong>1.37&times; faster than C <code>gcc -O3</code></strong>, and <strong>1.78&times; faster than Go</strong> in a 3.5&nbsp;KB static binary (256&nbsp;KB RSS).</p>
 
         <h2 id="safety"><a class="anchor" href="#safety">Memory safety, overflow &amp; memory model</a></h2>
         <p>Each check below compiles and runs a real probe program in all five languages to verify whether bad behavior is caught at compile time, trapped at run time, or silently allowed. Luma's default (both debug and <code>--release</code>) catches all 7; <code>--no-overflow-checks</code> disables only integer overflow traps while keeping bounds, division-by-zero, shift and immutability checks active.</p>
