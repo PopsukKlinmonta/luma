@@ -367,12 +367,24 @@ project_prepare_outpath:
 
 .Lppo_ext:
     cmp qword ptr [rip + g_target], TARGET_MBR
-    jne .Lppo_ret
+    je .Lppo_bin
+    cmp qword ptr [rip + g_target], TARGET_KERNEL
+    je .Lppo_obj
+    cmp qword ptr [rip + g_target], TARGET_OBJ
+    je .Lppo_obj
+    jmp .Lppo_ret
+.Lppo_bin:
+    lea rsi, [rip + .Lext_bin]
+    jmp .Lppo_append_ext
+.Lppo_obj:
+    lea rsi, [rip + .Lext_obj]
+.Lppo_append_ext:
+    push rsi
     lea rdi, [rip + g_proj_outpath]
     call cstr_len
     lea rdi, [rip + g_proj_outpath]
     add rdi, rax
-    lea rsi, [rip + .Lext_bin]
+    pop rsi
     lea rdx, [rip + .Lempty_t]
     call cstr_concat
 
@@ -420,6 +432,7 @@ project_prepare_outpath:
 .Lpref_dbg:     .asciz "build/debug/"
 .Lpref_rel:     .asciz "build/release/"
 .Lext_bin:      .asciz ".bin"
+.Lext_obj:      .asciz ".o"
 .Lempty_t:      .asciz ""
 
 .Ltoml_p1:      .asciz "[package]\nname = \""

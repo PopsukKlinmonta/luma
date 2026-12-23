@@ -16,6 +16,7 @@ target_parse_slice:
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_mbr];      call slice_eq_cstr; test eax, eax; jnz .Lret_mbr
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_uefi];     call slice_eq_cstr; test eax, eax; jnz .Lret_uefi
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_kernel];   call slice_eq_cstr; test eax, eax; jnz .Lret_kern
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_obj];      call slice_eq_cstr; test eax, eax; jnz .Lret_obj
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_arm];      call slice_eq_cstr; test eax, eax; jnz .Lret_arm
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_pico];     call slice_eq_cstr; test eax, eax; jnz .Lret_arm
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_rv32];     call slice_eq_cstr; test eax, eax; jnz .Lret_rv32
@@ -32,7 +33,8 @@ target_parse_slice:
 .Lret_arm:    mov eax, TARGET_ARM_CM;  jmp .Ltp_done
 .Lret_rv32:   mov eax, TARGET_RISCV32; jmp .Ltp_done
 .Lret_rv64:   mov eax, TARGET_RISCV64; jmp .Ltp_done
-.Lret_xtensa: mov eax, TARGET_XTENSA
+.Lret_xtensa: mov eax, TARGET_XTENSA;  jmp .Ltp_done
+.Lret_obj:    mov eax, TARGET_OBJ
 .Ltp_done:
     pop r12
     pop rbx
@@ -58,6 +60,10 @@ backend_emit_for_target:
     je .Lbe_x64
     cmp eax, TARGET_MBR
     je .Lbe_mbr
+    cmp eax, TARGET_KERNEL
+    je .Lbe_obj
+    cmp eax, TARGET_OBJ
+    je .Lbe_obj
     cmp eax, TARGET_UEFI
     je .Lbe_uefi
     cmp eax, TARGET_ARM_CM
@@ -90,6 +96,13 @@ backend_emit_for_target:
     call flat_emit_mbr
     ret
 
+.Lbe_obj:
+    call x86_64_codegen
+    test rax, rax
+    jnz .Lbe_err
+    call elf64_obj_emit
+    ret
+
 .Lbe_uefi:
     call pe32plus_report_status
     mov rax, -1
@@ -119,6 +132,7 @@ backend_emit_for_target:
 .Lt_mbr:    .asciz "mbr"
 .Lt_uefi:   .asciz "uefi"
 .Lt_kernel: .asciz "linux-kernel"
+.Lt_obj:    .asciz "obj"
 .Lt_arm:    .asciz "arm-cortex-m"
 .Lt_pico:   .asciz "pico"
 .Lt_rv32:   .asciz "riscv32"
