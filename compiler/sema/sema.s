@@ -1024,6 +1024,8 @@ sema_stmt:
     je .Lss_brk_cnt
     cmp eax, NODE_INDEX_ASSIGN
     je .Lss_index_assign
+    cmp eax, NODE_FIELD_ASSIGN
+    je .Lss_field_assign
     cmp eax, NODE_FOR_EACH
     je .Lss_for_each
     cmp eax, NODE_SWITCH
@@ -1585,6 +1587,143 @@ sema_stmt:
 .Lss_switch:
     mov rdi, r12
     call sema_switch
+    jmp .Lss_ret
+
+.Lss_field_assign:
+    # Walk base chain (p.a.b) to verify root is a mutable variable
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+.Lss_fa_root:
+    cmp rax, -1
+    je .Lss_fa_notmut
+    mov rbx, rax
+    shl rbx, NODE_SHIFT
+    add rbx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rbx + NODE_OFF_KIND], NODE_FIELD
+    jne .Lss_fa_chk_id
+    mov rax, qword ptr [rbx + NODE_OFF_A]
+    jmp .Lss_fa_root
+.Lss_fa_chk_id:
+    cmp dword ptr [rbx + NODE_OFF_KIND], NODE_IDENT
+    jne .Lss_fa_notmut
+    mov rdi, rbx
+    call sema_var_ref
+    test rax, rax
+    jz .Lss_fa_base
+    test dword ptr [rax + VAR_OFF_FLAGS], FLAG_MUT
+    jnz .Lss_fa_base
+    mov r9d, dword ptr [rax + VAR_OFF_DEF_TOK]
+    inc r9
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_immut_code]
+    lea rdx, [rip + .Le_immut_title]
+    lea rcx, [rip + .Le_immut_cause]
+    lea r8, [rip + .Le_immut_help]
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lss_fa_base
+.Lss_fa_notmut:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_immut_code]
+    lea rdx, [rip + .Le_immut_title]
+    lea rcx, [rip + .Le_immut_cause]
+    lea r8, [rip + .Le_immut_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+.Lss_fa_base:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call sema_expr
+    mov r13d, eax
+    cmp r13d, TY_STRUCT_BASE
+    jb .Lss_fa_nostruct
+    cmp r13d, TY_ENUM_BASE
+    jae .Lss_fa_nostruct
+    mov eax, dword ptr [r12 + NODE_OFF_TOK]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov edi, r13d
+    sub edi, TY_STRUCT_BASE
+    mov rsi, qword ptr [rax + TOK_OFF_PTR]
+    mov edx, dword ptr [rax + TOK_OFF_LEN]
+    call struct_find_field
+    cmp eax, -1
+    je .Lss_fa_unk
+    shl rax, SFIELD_SHIFT
+    lea rcx, [rip + g_sfields]
+    add rax, rcx
+    mov edx, dword ptr [rax + SFIELD_OFF_OFFSET]
+    mov dword ptr [r12 + NODE_OFF_AUX], edx
+    mov r13d, dword ptr [rax + SFIELD_OFF_TYPE]
+    mov dword ptr [r12 + NODE_OFF_TYPE], r13d
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    call sema_expr
+    mov r14d, eax
+    mov ecx, dword ptr [r12 + NODE_OFF_EXTRA]
+    cmp ecx, TOK_ASSIGN
+    je .Lss_fa_coerce
+    mov edi, r13d
+    call ty_is_int
+    test eax, eax
+    jnz 1f
+    mov edi, r13d
+    call ty_is_float
+    test eax, eax
+    jz .Lss_fa_tyerr
+    mov ecx, dword ptr [r12 + NODE_OFF_EXTRA]
+    cmp ecx, TOK_PLUS;  je .Lss_fa_coerce
+    cmp ecx, TOK_MINUS; je .Lss_fa_coerce
+    cmp ecx, TOK_STAR;  je .Lss_fa_coerce
+    cmp ecx, TOK_SLASH; je .Lss_fa_coerce
+    jmp .Lss_fa_tyerr
+1:  mov ecx, dword ptr [r12 + NODE_OFF_EXTRA]
+    cmp ecx, TOK_SHL; je .Lss_fa_shift
+    cmp ecx, TOK_SHR; jne .Lss_fa_coerce
+.Lss_fa_shift:
+    mov edi, r14d
+    call ty_is_int
+    test eax, eax
+    jz .Lss_fa_tyerr
+    jmp .Lss_ret
+.Lss_fa_coerce:
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    mov esi, r13d
+    call sema_coerce
+    cmp eax, -1
+    jne .Lss_ret
+.Lss_fa_tyerr:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_ty_as_title]
+    lea rcx, [rip + .Le_ty_as_cause]
+    lea r8, [rip + .Le_ty_as_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lss_ret
+.Lss_fa_nostruct:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_not_struct_title]
+    lea rcx, [rip + .Le_not_struct_cause]
+    lea r8, [rip + .Le_not_struct_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lss_ret
+.Lss_fa_unk:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_sf_unk_title]
+    lea rcx, [rip + .Le_sf_unk_cause]
+    lea r8, [rip + .Le_sf_unk_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
 
 .Lss_ret:
     pop r14
@@ -2549,6 +2688,10 @@ sema_expr:
     je .Lse_call
     cmp eax, NODE_ENUM_VAL
     je .Lse_enum_val
+    cmp eax, NODE_STRUCT_LIT
+    je .Lse_struct_lit
+    cmp eax, NODE_FIELD
+    je .Lse_field
     jmp .Lse_i64
 
 .Lse_i64:  mov eax, TY_I64;  jmp .Lse_ret
@@ -3525,6 +3668,167 @@ sema_expr:
     mov dword ptr [r12 + NODE_OFF_SYM], eax
 .Lse_ev_done:
     mov eax, dword ptr [r12 + NODE_OFF_TYPE]
+    jmp .Lse_ret
+
+.Lse_struct_lit:
+    mov r13d, dword ptr [r12 + NODE_OFF_TYPE]   # TY_STRUCT_BASE + sid
+    mov eax, r13d
+    sub eax, TY_STRUCT_BASE
+    shl rax, STRUCT_SHIFT
+    lea rcx, [rip + g_structs]
+    mov ebx, dword ptr [rcx + rax + STRUCT_OFF_FSTART]
+    mov edx, dword ptr [rcx + rax + STRUCT_OFF_FCOUNT]
+    push rdx                                    # [rsp+8] = fcount
+    push rbx                                    # [rsp+0] = fstart
+    xor r14d, r14d                              # seen_mask
+    mov r15, qword ptr [r12 + NODE_OFF_A]       # NODE_FIELD_INIT cursor
+.Lse_sl_loop:
+    cmp r15, -1
+    je .Lse_sl_done
+    mov rbx, r15
+    shl rbx, NODE_SHIFT
+    add rbx, qword ptr [rip + g_nodes]          # rbx = NODE_FIELD_INIT ptr
+    mov rdi, qword ptr [rbx + NODE_OFF_A]
+    call sema_expr
+    mov eax, dword ptr [rbx + NODE_OFF_TOK]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov edi, r13d
+    sub edi, TY_STRUCT_BASE
+    mov rsi, qword ptr [rax + TOK_OFF_PTR]
+    mov edx, dword ptr [rax + TOK_OFF_LEN]
+    call struct_find_field
+    cmp eax, -1
+    jne .Lse_sl_found
+    mov edi, dword ptr [rbx + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_sf_unk_title]
+    lea rcx, [rip + .Le_sf_unk_cause]
+    lea r8, [rip + .Le_sf_unk_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lse_sl_next
+.Lse_sl_found:
+    mov ecx, eax
+    sub ecx, dword ptr [rsp + 0]                # fidx = sf_idx - fstart
+    bt r14, rcx
+    jnc 1f
+    push rax
+    mov edi, dword ptr [rbx + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_dup_code]
+    lea rdx, [rip + .Le_sf_dup_title]
+    lea rcx, [rip + .Le_sf_dup_cause]
+    lea r8, [rip + .Le_sf_unk_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    pop rax
+1:  bts r14, rcx
+    shl rax, SFIELD_SHIFT
+    lea rdx, [rip + g_sfields]
+    add rax, rdx
+    mov ecx, dword ptr [rax + SFIELD_OFF_OFFSET]
+    mov dword ptr [rbx + NODE_OFF_EXTRA], ecx
+    mov esi, dword ptr [rax + SFIELD_OFF_TYPE]
+    mov dword ptr [rbx + NODE_OFF_TYPE], esi
+    mov rdi, qword ptr [rbx + NODE_OFF_A]
+    call sema_coerce
+    cmp eax, -1
+    jne .Lse_sl_next
+    mov edi, dword ptr [rbx + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_sf_ty_title]
+    lea rcx, [rip + .Le_sf_ty_cause]
+    lea r8, [rip + .Le_ty_let_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+.Lse_sl_next:
+    movsxd r15, dword ptr [rbx + NODE_OFF_NEXT]
+    jmp .Lse_sl_loop
+.Lse_sl_done:
+    pop rbx                                     # drop fstart
+    pop rcx                                     # fcount
+    mov rax, -1
+    cmp ecx, 64
+    jae 2f
+    mov rax, 1
+    shl rax, cl
+    dec rax
+2:  mov rdx, r14
+    and rdx, rax
+    cmp rdx, rax
+    je .Lse_sl_alloc
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_sf_miss_title]
+    lea rcx, [rip + .Le_sf_miss_cause]
+    lea r8, [rip + .Le_sf_miss_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+.Lse_sl_alloc:
+    mov edi, r13d
+    call sema_alloc_temp_var
+    mov dword ptr [r12 + NODE_OFF_SYM], eax
+    mov eax, r13d
+    jmp .Lse_ret
+
+.Lse_field:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call sema_expr
+    mov r13d, eax
+    cmp r13d, TY_STRUCT_BASE
+    jb .Lse_f_nostruct
+    cmp r13d, TY_ENUM_BASE
+    jae .Lse_f_nostruct
+    mov eax, dword ptr [r12 + NODE_OFF_TOK]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov edi, r13d
+    sub edi, TY_STRUCT_BASE
+    mov rsi, qword ptr [rax + TOK_OFF_PTR]
+    mov edx, dword ptr [rax + TOK_OFF_LEN]
+    call struct_find_field
+    cmp eax, -1
+    je .Lse_f_unk
+    shl rax, SFIELD_SHIFT
+    lea rcx, [rip + g_sfields]
+    add rax, rcx
+    mov edx, dword ptr [rax + SFIELD_OFF_OFFSET]
+    mov dword ptr [r12 + NODE_OFF_EXTRA], edx
+    mov eax, dword ptr [rax + SFIELD_OFF_TYPE]
+    mov dword ptr [r12 + NODE_OFF_TYPE], eax
+    jmp .Lse_ret
+.Lse_f_nostruct:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_not_struct_title]
+    lea rcx, [rip + .Le_not_struct_cause]
+    lea r8, [rip + .Le_not_struct_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    jmp .Lse_i64
+.Lse_f_unk:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_sf_unk_title]
+    lea rcx, [rip + .Le_sf_unk_cause]
+    lea r8, [rip + .Le_sf_unk_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    jmp .Lse_i64
 
 .Lse_ret:
     pop r15
@@ -3759,3 +4063,16 @@ SEC_RODATA
 .Le_ev_arity_title:  .asciz "wrong number of payload values for enum variant"
 .Le_ev_arity_cause:  .asciz "this variant expects a different number of payload arguments"
 .Le_ev_arity_help:   .asciz "pass one argument per field declared on this enum variant"
+.Le_not_struct_title:.asciz "field access on a non-struct value"
+.Le_not_struct_cause:.asciz "only struct values have named fields"
+.Le_not_struct_help: .asciz "declare a struct type or check the expression before '.'"
+.Le_sf_unk_title:    .asciz "unknown field on struct"
+.Le_sf_unk_cause:    .asciz "no field with this name is declared on this struct"
+.Le_sf_unk_help:     .asciz "check the field names in the struct definition"
+.Le_sf_dup_title:    .asciz "duplicate field in struct literal"
+.Le_sf_dup_cause:    .asciz "each field in a struct literal may only be initialized once"
+.Le_sf_ty_title:     .asciz "type mismatch in struct field initializer"
+.Le_sf_ty_cause:     .asciz "the initializer expression does not match the field's declared type"
+.Le_sf_miss_title:   .asciz "missing field in struct literal"
+.Le_sf_miss_cause:   .asciz "every field declared on the struct must be initialized (Luma has no uninitialized fields)"
+.Le_sf_miss_help:    .asciz "provide values for all fields of this struct"

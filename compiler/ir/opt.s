@@ -267,7 +267,11 @@ opt_fold_prop:
     cmp eax, NODE_FOR_RANGE; je .Lofp_for_range
     cmp eax, NODE_INDEX;     je .Lofp_child_a
     cmp eax, NODE_INDEX_ASSIGN; je .Lofp_while
+    cmp eax, NODE_FIELD;     je .Lofp_child_a
+    cmp eax, NODE_FIELD_INIT; je .Lofp_child_a
+    cmp eax, NODE_FIELD_ASSIGN; je .Lofp_while
     cmp eax, NODE_ARRAY_LIT; je .Lofp_list_a
+    cmp eax, NODE_STRUCT_LIT; je .Lofp_list_a
     cmp eax, NODE_FOR_EACH;  je .Lofp_for_each
     cmp eax, NODE_SWITCH;    je .Lofp_switch
     cmp eax, NODE_CASE;      je .Lofp_case
@@ -509,7 +513,11 @@ opt_collect_call_args:
     cmp eax, NODE_FOR_RANGE; je .Loca_abc
     cmp eax, NODE_INDEX;     je .Loca_a
     cmp eax, NODE_INDEX_ASSIGN; je .Loca_ab
+    cmp eax, NODE_FIELD;     je .Loca_a
+    cmp eax, NODE_FIELD_INIT; je .Loca_a
+    cmp eax, NODE_FIELD_ASSIGN; je .Loca_ab
     cmp eax, NODE_ARRAY_LIT; je .Loca_list_a
+    cmp eax, NODE_STRUCT_LIT; je .Loca_list_a
     cmp eax, NODE_FOR_EACH;  je .Loca_abc
     cmp eax, NODE_FOR;       je .Loca_abcd
     cmp eax, NODE_SWITCH;    je .Loca_switch
@@ -643,7 +651,11 @@ opt_analyze_fn:
     cmp eax, NODE_FOR_RANGE; je .Loaf_abc
     cmp eax, NODE_INDEX;     je .Loaf_a
     cmp eax, NODE_INDEX_ASSIGN; je .Loaf_ab
+    cmp eax, NODE_FIELD;     je .Loaf_a
+    cmp eax, NODE_FIELD_INIT; je .Loaf_a
+    cmp eax, NODE_FIELD_ASSIGN; je .Loaf_ab
     cmp eax, NODE_ARRAY_LIT; je .Loaf_list_a
+    cmp eax, NODE_STRUCT_LIT; je .Loaf_list_a
     cmp eax, NODE_FOR_EACH;  je .Loaf_abc
     cmp eax, NODE_FOR;       je .Loaf_abcd
     cmp eax, NODE_SWITCH;    je .Loaf_switch
@@ -1029,7 +1041,11 @@ opt_check_fn_pure:
     cmp eax, NODE_FOR_RANGE; je .Lcfp_abc
     cmp eax, NODE_INDEX;     je .Lcfp_a
     cmp eax, NODE_INDEX_ASSIGN; je .Lcfp_ab
+    cmp eax, NODE_FIELD;     je .Lcfp_a
+    cmp eax, NODE_FIELD_INIT; je .Lcfp_a
+    cmp eax, NODE_FIELD_ASSIGN; je .Lcfp_ab
     cmp eax, NODE_ARRAY_LIT; je .Lcfp_list_a
+    cmp eax, NODE_STRUCT_LIT; je .Lcfp_list_a
     cmp eax, NODE_FOR_EACH;  je .Lcfp_abc
     cmp eax, NODE_FOR;       je .Lcfp_abcd
     cmp eax, NODE_SWITCH;    je .Lcfp_switch
@@ -1180,7 +1196,11 @@ opt_ctx_walk:
     cmp eax, NODE_FOR_RANGE; je .Lcw_range
     cmp eax, NODE_INDEX;     je .Lcw_a
     cmp eax, NODE_INDEX_ASSIGN; je .Lcw_ab
+    cmp eax, NODE_FIELD;     je .Lcw_a
+    cmp eax, NODE_FIELD_INIT; je .Lcw_a
+    cmp eax, NODE_FIELD_ASSIGN; je .Lcw_ab
     cmp eax, NODE_ARRAY_LIT; je .Lcw_list
+    cmp eax, NODE_STRUCT_LIT; je .Lcw_list
     cmp eax, NODE_FOR_EACH;  je .Lcw_range
     cmp eax, NODE_SWITCH;    je .Lcw_switch
     cmp eax, NODE_CASE;      je .Lcw_case
@@ -1369,6 +1389,7 @@ opt_check_par_body:
     cmp eax, NODE_FOR;       je .Lcpb_for
     cmp eax, NODE_FOR_RANGE; je .Lcpb_for_range
     cmp eax, NODE_INDEX_ASSIGN; je .Lcpb_bad
+    cmp eax, NODE_FIELD_ASSIGN; je .Lcpb_bad
     cmp eax, NODE_FOR_EACH;  je .Lcpb_bad
     cmp eax, NODE_SWITCH;    je .Lcpb_bad
     cmp eax, NODE_EXPR_STMT; je .Lcpb_expr_stmt
@@ -1542,6 +1563,8 @@ opt_check_par_expr:
     cmp eax, NODE_INDEX;  je .Lcpe_bad
     cmp eax, NODE_LEN;    je .Lcpe_bad
     cmp eax, NODE_ENUM_VAL; je .Lcpe_bad
+    cmp eax, NODE_STRUCT_LIT; je .Lcpe_bad
+    cmp eax, NODE_FIELD;  je .Lcpe_bad
     jmp .Lcpe_ret
 
 .Lcpe_ident:

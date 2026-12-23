@@ -4414,6 +4414,25 @@ cg_emit_rep_movsq:
     mov edi, 0xA5; call emit_u8
     ret
 
+# cg_emit_rep_movsb(edi=exact_byte_size): copies [rsi] -> [rdi] exact bytes
+cg_emit_rep_movsb:
+    push rdi
+    mov edi, 0xB9; call emit_u8
+    pop rdi;       call emit_u32
+    mov edi, 0xF3; call emit_u8
+    mov edi, 0xA4; call emit_u8
+    ret
+
+# cg_emit_add_rax_imm32(edi=offset): add rax, offset (no-op if 0)
+cg_emit_add_rax_imm32:
+    test edi, edi
+    jz 1f
+    push rdi
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x05; call emit_u8
+    pop rdi;       call emit_u32
+1:  ret
+
 # cg_emit_switch(rdi=NODE_SWITCH ptr)
 cg_emit_switch:
     push rbp
@@ -4987,6 +5006,8 @@ cg_node_has_call:
     je .Lnhc_list_a
     cmp eax, NODE_ARRAY_LIT
     je .Lnhc_list_a
+    cmp eax, NODE_STRUCT_LIT
+    je .Lnhc_list_a
     cmp eax, NODE_ENUM_VAL
     je .Lnhc_list_a
     cmp eax, NODE_SWITCH
@@ -5007,6 +5028,8 @@ cg_node_has_call:
     je .Lnhc_ab
     cmp eax, NODE_INDEX_ASSIGN
     je .Lnhc_ab
+    cmp eax, NODE_FIELD_ASSIGN
+    je .Lnhc_ab
     cmp eax, NODE_LET
     je .Lnhc_a
     cmp eax, NODE_ASSIGN
@@ -5020,6 +5043,10 @@ cg_node_has_call:
     cmp eax, NODE_CAST
     je .Lnhc_a
     cmp eax, NODE_INDEX
+    je .Lnhc_a
+    cmp eax, NODE_FIELD
+    je .Lnhc_a
+    cmp eax, NODE_FIELD_INIT
     je .Lnhc_a
     xor eax, eax
     jmp .Lnhc_ret
@@ -5207,6 +5234,8 @@ cg_mark_subtree_cl:
     je .Lmsc_list_a
     cmp eax, NODE_ARRAY_LIT
     je .Lmsc_list_a
+    cmp eax, NODE_STRUCT_LIT
+    je .Lmsc_list_a
     cmp eax, NODE_ENUM_VAL
     je .Lmsc_list_a
     cmp eax, NODE_SWITCH
@@ -5221,6 +5250,8 @@ cg_mark_subtree_cl:
     je .Lmsc_ab
     cmp eax, NODE_BINARY
     je .Lmsc_ab
+    cmp eax, NODE_FIELD_ASSIGN
+    je .Lmsc_ab
     cmp eax, NODE_RETURN
     je .Lmsc_a
     cmp eax, NODE_EXPR_STMT
@@ -5228,6 +5259,10 @@ cg_mark_subtree_cl:
     cmp eax, NODE_UNARY
     je .Lmsc_a
     cmp eax, NODE_CAST
+    je .Lmsc_a
+    cmp eax, NODE_FIELD
+    je .Lmsc_a
+    cmp eax, NODE_FIELD_INIT
     je .Lmsc_a
     jmp .Lmsc_ret
 .Lmsc_sym_only:
@@ -5425,6 +5460,7 @@ cg_mark_var_reads:
     cmp eax, NODE_FOR;          je .Lmvr_for
     cmp eax, NODE_BLOCK;        je .Lmvr_list
     cmp eax, NODE_ARRAY_LIT;    je .Lmvr_list
+    cmp eax, NODE_STRUCT_LIT;   je .Lmvr_list
     cmp eax, NODE_CALL;         je .Lmvr_list
     cmp eax, NODE_ENUM_VAL;     je .Lmvr_list
     cmp eax, NODE_SWITCH;       je .Lmvr_switch
@@ -5435,7 +5471,10 @@ cg_mark_var_reads:
     cmp eax, NODE_EXPR_STMT;    je .Lmvr_a
     cmp eax, NODE_UNARY;        je .Lmvr_a
     cmp eax, NODE_CAST;         je .Lmvr_a
+    cmp eax, NODE_FIELD;        je .Lmvr_a
+    cmp eax, NODE_FIELD_INIT;   je .Lmvr_a
     cmp eax, NODE_BINARY;       je .Lmvr_ab
+    cmp eax, NODE_FIELD_ASSIGN; je .Lmvr_ab
     cmp eax, NODE_IF;           je .Lmvr_abc
     jmp .Lmvr_ret
 .Lmvr_sym:
@@ -8050,6 +8089,7 @@ cg_emit_stmt:
     cmp eax, NODE_BREAK;     je .Lcs_break
     cmp eax, NODE_CONTINUE;  je .Lcs_continue
     cmp eax, NODE_INDEX_ASSIGN; je .Lcs_index_assign
+    cmp eax, NODE_FIELD_ASSIGN; je .Lcs_field_assign
     cmp eax, NODE_FOR_EACH;  je .Lcs_for_each
     cmp eax, NODE_SWITCH;    je .Lcs_switch
     cmp eax, NODE_EXPR_STMT; je .Lcs_expr
@@ -10040,6 +10080,47 @@ cg_emit_stmt:
     call cg_emit_store_rsi
     jmp .Lcs_ret
 
+.Lcs_field_assign:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call cg_emit_expr                       # rax = base struct ptr
+    mov edi, dword ptr [r12 + NODE_OFF_AUX]
+    call cg_emit_add_rax_imm32              # rax = &base.field
+    mov edi, 0x50; call emit_u8             # push field addr
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    call cg_emit_expr                       # rax = rhs value or agg ptr
+    mov edi, 0x5E; call emit_u8             # pop rsi (= &base.field)
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    call ty_agg_size
+    test eax, eax
+    jnz .Lcs_fa_agg
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], TOK_ASSIGN
+    je .Lcs_fa_store
+    # Compound assignment on scalar field: rcx = rhs, rax = old value
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC1; call emit_u8
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    call cg_emit_load_rsi
+    mov rdi, r12
+    call cg_set_loc
+    mov edi, dword ptr [r12 + NODE_OFF_EXTRA]
+    mov esi, dword ptr [r12 + NODE_OFF_TYPE]
+    call cg_emit_binop_rc
+.Lcs_fa_store:
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    cmp edi, TY_ENUM_BASE
+    jb 1f
+    mov edi, TY_I64
+1:  call cg_emit_store_rsi
+    jmp .Lcs_ret
+.Lcs_fa_agg:
+    # mov rdi, rsi (48 89 F7); mov rsi, rax (48 89 C6); rep movsb
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xF7; call emit_u8
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC6; call emit_u8
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    call ty_exact_size
+    mov edi, eax
+    call cg_emit_rep_movsb
+    jmp .Lcs_ret
+
 # --- `for (let v of xs) { body }` ---
 .Lcs_for_each:
     mov rdi, r12
@@ -10284,6 +10365,8 @@ cg_emit_expr:
     cmp eax, NODE_INDEX;  je .Lce_index
     cmp eax, NODE_LEN;    je .Lce_len
     cmp eax, NODE_ENUM_VAL; je .Lce_enum_val
+    cmp eax, NODE_STRUCT_LIT; je .Lce_struct_lit
+    cmp eax, NODE_FIELD;  je .Lce_field
     jmp .Lce_ret
 
 .Lce_index:
@@ -10518,6 +10601,72 @@ cg_emit_expr:
     xor edi, edi
     mov esi, r13d
     call cg_emit_lea_rbp                    # return &temp_slot in rax
+    jmp .Lce_ret
+
+.Lce_struct_lit:
+    mov edi, dword ptr [r12 + NODE_OFF_SYM]
+    call cg_get_var_loc
+    mov r13d, eax                           # temp slot disp32 from rbp
+    mov r14, qword ptr [r12 + NODE_OFF_A]   # NODE_FIELD_INIT list
+.Lce_sl_loop:
+    cmp r14, -1
+    je .Lce_sl_done
+    mov r15, r14
+    shl r15, NODE_SHIFT
+    add r15, qword ptr [rip + g_nodes]
+    mov rdi, qword ptr [r15 + NODE_OFF_A]
+    call cg_emit_expr                       # rax = field value or nested agg ptr
+    mov ebx, dword ptr [r15 + NODE_OFF_TYPE]
+    mov edi, ebx
+    call ty_agg_size
+    test eax, eax
+    jnz .Lce_sl_agg
+    mov esi, r13d
+    add esi, dword ptr [r15 + NODE_OFF_EXTRA]
+    mov edi, 6                              # lea rsi, [rbp + temp + foff]
+    call cg_emit_lea_rbp
+    mov edi, ebx
+    cmp edi, TY_ENUM_BASE
+    jb 1f
+    mov edi, TY_I64
+1:  call cg_emit_store_rsi
+    jmp .Lce_sl_next
+.Lce_sl_agg:
+    # mov rsi, rax (48 89 C6); lea rdi, [rbp + temp + foff]; rep movsb
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC6; call emit_u8
+    mov esi, r13d
+    add esi, dword ptr [r15 + NODE_OFF_EXTRA]
+    mov edi, 7                              # rdi = dst field addr
+    call cg_emit_lea_rbp
+    mov edi, ebx
+    call ty_exact_size
+    mov edi, eax
+    call cg_emit_rep_movsb
+.Lce_sl_next:
+    movsxd r14, dword ptr [r15 + NODE_OFF_NEXT]
+    jmp .Lce_sl_loop
+.Lce_sl_done:
+    xor edi, edi
+    mov esi, r13d
+    call cg_emit_lea_rbp                    # return &temp_slot in rax
+    jmp .Lce_ret
+
+.Lce_field:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call cg_emit_expr                       # rax = struct ptr
+    mov edi, dword ptr [r12 + NODE_OFF_EXTRA]
+    call cg_emit_add_rax_imm32              # rax = &struct.field
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    call ty_agg_size
+    test eax, eax
+    jnz .Lce_ret                            # nested aggregate: return pointer in rax
+    # mov rsi, rax (48 89 C6)
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC6; call emit_u8
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    cmp edi, TY_ENUM_BASE
+    jb 1f
+    mov edi, TY_I64
+1:  call cg_emit_load_rsi
     jmp .Lce_ret
 
 .Lce_unary:

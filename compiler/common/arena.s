@@ -350,6 +350,66 @@ struct_find:
     pop rbx
     ret
 
+# struct_find_field(edi=struct_id, rsi=ptr, rdx=len) -> eax (sfield_idx in g_sfields, or -1)
+.global struct_find_field
+struct_find_field:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rsi
+    mov r13, rdx
+    mov eax, edi
+    shl rax, STRUCT_SHIFT
+    lea rcx, [rip + g_structs]
+    mov ebx, dword ptr [rcx + rax + STRUCT_OFF_FSTART]
+    mov r14d, dword ptr [rcx + rax + STRUCT_OFF_FCOUNT]
+    add r14d, ebx
+1:  cmp ebx, r14d
+    jae 2f
+    mov rax, rbx
+    shl rax, SFIELD_SHIFT
+    lea rcx, [rip + g_sfields]
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, qword ptr [rcx + rax + SFIELD_OFF_NAME_PTR]
+    mov ecx, dword ptr [rcx + rax + SFIELD_OFF_NAME_LEN]
+    call slice_eq
+    test eax, eax
+    jnz 3f
+    inc ebx
+    jmp 1b
+3:  mov eax, ebx
+    jmp 4f
+2:  mov eax, -1
+4:  pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# ty_exact_size(edi=type) -> eax: exact byte size for structs/data-enums (not rounded up to 8)
+.global ty_exact_size
+ty_exact_size:
+    test edi, VMETA_BYREF
+    jnz 2f
+    movzx ecx, dil
+    cmp ecx, TY_STRUCT_BASE
+    jb 2f
+    cmp ecx, TY_UNKNOWN
+    jae 2f
+    cmp ecx, TY_ENUM_BASE
+    jae ty_agg_size
+    sub ecx, TY_STRUCT_BASE
+    cmp rcx, qword ptr [rip + g_struct_count]
+    jae 2f
+    shl rcx, STRUCT_SHIFT
+    lea rax, [rip + g_structs]
+    mov eax, dword ptr [rax + rcx + STRUCT_OFF_SIZE]
+    ret
+2:  xor eax, eax
+    ret
+
 # node_alloc(rdi=kind, rsi=tok_idx) -> rax (new node idx), rdx (node ptr)
 .global node_alloc
 node_alloc:

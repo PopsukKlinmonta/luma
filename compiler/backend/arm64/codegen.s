@@ -1484,6 +1484,7 @@ a64_emit_stmt:
     cmp eax, NODE_LET;         je .Las_let
     cmp eax, NODE_ASSIGN;      je .Las_assign
     cmp eax, NODE_INDEX_ASSIGN;je .Las_idx_assign
+    cmp eax, NODE_FIELD_ASSIGN;je .Las_field_assign
     cmp eax, NODE_IF;          je .Las_if
     cmp eax, NODE_WHILE;       je .Las_while
     cmp eax, NODE_FOR;         je .Las_for
@@ -1959,6 +1960,53 @@ a64_emit_stmt:
     call a64_emit_switch
     jmp .Las_ret
 
+.Las_field_assign:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call a64_emit_expr                      # x0 = base struct ptr
+    xor edi, edi
+    mov esi, dword ptr [r12 + NODE_OFF_AUX]
+    call a64_add_reg_imm                    # x0 = &base.field
+    call a64_push_x0                        # save field addr
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    call a64_emit_expr                      # x0 = rhs value or agg ptr
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    call ty_agg_size
+    test eax, eax
+    jnz .Las_fa_agg
+    mov r14d, dword ptr [r12 + NODE_OFF_EXTRA]
+    cmp r14d, TOK_ASSIGN
+    jne .Las_fa_compound
+    mov edi, 3; call a64_pop                # x3 = &base.field
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    cmp edi, TY_ENUM_BASE
+    jb 1f
+    mov edi, TY_I64
+1:  call a64_store_x3
+    jmp .Las_ret
+.Las_fa_compound:
+    mov edi, 0xAA0003E1; call a64_emit32    # mov x1, x0 (rhs)
+    mov edi, 3; call a64_pop                # x3 = &base.field
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    call a64_load_x3                        # x0 = old value
+    mov edi, 0xF81F0FE3; call a64_emit32    # str x3, [sp, #-16]!
+    mov rdi, r12
+    call a64_set_loc
+    mov edi, dword ptr [r12 + NODE_OFF_EXTRA]
+    mov esi, dword ptr [r12 + NODE_OFF_TYPE]
+    call a64_emit_binop                     # x0 = result
+    mov edi, 3; call a64_pop                # x3 = &base.field
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    call a64_store_x3
+    jmp .Las_ret
+.Las_fa_agg:
+    mov edi, 0xAA0003E1; call a64_emit32    # mov x1, x0 (src agg ptr)
+    mov edi, 2; call a64_pop                # x2 = &base.field
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    call ty_exact_size
+    mov edi, eax
+    call a64_emit_agg_copy_bytes
+    jmp .Las_ret
+
 .Las_expr:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call a64_emit_expr
@@ -1988,6 +2036,43 @@ a64_emit_agg_copy:
     mov edi, 0xF1000463; call a64_emit32    # subs x3, x3, #1
     mov edi, 0x54FFFFA1; call a64_emit32    # b.ne -12
     ret
+
+# a64_emit_agg_copy_bytes(edi=exact_byte_size): copies [x1] -> [x2] byte-by-byte using x3, w4
+a64_emit_agg_copy_bytes:
+    mov esi, edi
+    mov edi, 3
+    call a64_mov_imm64                      # x3 = bytes
+    mov edi, 0x38401424; call a64_emit32    # ldrb w4, [x1], #1
+    mov edi, 0x38001444; call a64_emit32    # strb w4, [x2], #1
+    mov edi, 0xF1000463; call a64_emit32    # subs x3, x3, #1
+    mov edi, 0x54FFFFA1; call a64_emit32    # b.ne -12
+    ret
+
+# a64_add_reg_imm(edi=reg 0..30, esi=unsigned byte offset): x<reg> += offset
+a64_add_reg_imm:
+    test esi, esi
+    jz 9f
+    cmp esi, 4095
+    ja 1f
+    shl esi, 10
+    mov eax, edi
+    shl eax, 5
+    or eax, edi
+    or eax, esi
+    or eax, 0x91000000                      # add x<r>, x<r>, #imm12
+    mov edi, eax
+    jmp a64_emit32
+1:  push rdi
+    mov edi, 9
+    call a64_mov_imm64                      # x9 = offset
+    pop rdi
+    mov eax, edi
+    shl eax, 5
+    or eax, edi
+    or eax, 0x8B090000                      # add x<r>, x<r>, x9
+    mov edi, eax
+    jmp a64_emit32
+9:  ret
 
 # a64_emit_switch(rdi=NODE_SWITCH ptr)
 a64_emit_switch:
@@ -2273,6 +2358,8 @@ a64_emit_expr:
     cmp eax, NODE_INDEX;      je .Lae_index
     cmp eax, NODE_LEN;        je .Lae_arr_len
     cmp eax, NODE_ENUM_VAL;   je .Lae_enum_val
+    cmp eax, NODE_STRUCT_LIT; je .Lae_struct_lit
+    cmp eax, NODE_FIELD;      je .Lae_field
 .Lae_zero:
     mov edi, 0xD2800000; call a64_emit32
     jmp .Lae_ret
@@ -2350,6 +2437,73 @@ a64_emit_expr:
     mov edi, r13d
     xor esi, esi
     call a64_lea_var                        # return &temp_slot in x0
+    jmp .Lae_ret
+
+.Lae_struct_lit:
+    mov r13d, dword ptr [r12 + NODE_OFF_SYM] # temp slot var_id
+    mov r14, qword ptr [r12 + NODE_OFF_A]    # NODE_FIELD_INIT list
+.Lae_sl_loop:
+    cmp r14, -1
+    je .Lae_sl_done
+    mov r15, r14
+    shl r15, NODE_SHIFT
+    add r15, qword ptr [rip + g_nodes]
+    mov rdi, qword ptr [r15 + NODE_OFF_A]
+    call a64_emit_expr                      # x0 = val or nested agg ptr
+    mov ebx, dword ptr [r15 + NODE_OFF_TYPE]
+    mov edi, ebx
+    call ty_agg_size
+    test eax, eax
+    jnz .Lae_sl_agg
+    mov edi, r13d
+    mov esi, 3
+    call a64_lea_var                        # x3 = &temp_slot
+    mov edi, 3
+    mov esi, dword ptr [r15 + NODE_OFF_EXTRA]
+    call a64_add_reg_imm                    # x3 = &temp_slot + foff
+    mov edi, ebx
+    cmp edi, TY_ENUM_BASE
+    jb 1f
+    mov edi, TY_I64
+1:  call a64_store_x3
+    jmp .Lae_sl_next
+.Lae_sl_agg:
+    mov edi, 0xAA0003E1; call a64_emit32    # mov x1, x0 (src agg ptr)
+    mov edi, r13d
+    mov esi, 2
+    call a64_lea_var                        # x2 = &temp_slot
+    mov edi, 2
+    mov esi, dword ptr [r15 + NODE_OFF_EXTRA]
+    call a64_add_reg_imm                    # x2 = &temp_slot + foff
+    mov edi, ebx
+    call ty_exact_size
+    mov edi, eax
+    call a64_emit_agg_copy_bytes
+.Lae_sl_next:
+    movsxd r14, dword ptr [r15 + NODE_OFF_NEXT]
+    jmp .Lae_sl_loop
+.Lae_sl_done:
+    mov edi, r13d
+    xor esi, esi
+    call a64_lea_var                        # return &temp_slot in x0
+    jmp .Lae_ret
+
+.Lae_field:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call a64_emit_expr                      # x0 = struct ptr
+    xor edi, edi
+    mov esi, dword ptr [r12 + NODE_OFF_EXTRA]
+    call a64_add_reg_imm                    # x0 = &struct.field
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    call ty_agg_size
+    test eax, eax
+    jnz .Lae_ret                            # nested aggregate: return pointer in x0
+    mov edi, 0xAA0003E3; call a64_emit32    # mov x3, x0
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    cmp edi, TY_ENUM_BASE
+    jb 1f
+    mov edi, TY_I64
+1:  call a64_load_x3
     jmp .Lae_ret
 
 .Lae_unary:

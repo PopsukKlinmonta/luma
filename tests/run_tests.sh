@@ -851,6 +851,13 @@ if command -v qemu-aarch64 >/dev/null 2>&1; then
     else
         fail "enum + tagged union + switch suite mismatch on qemu-aarch64"
     fi
+
+    "$LUMA" build --target linux-arm64 "$ROOT/tests/run/structs.lm" -o "$TMP/structs_a64" >/dev/null
+    if [ "$(qemu-aarch64 "$TMP/structs_a64")" = "$(cat "$ROOT/tests/run/structs.out")" ]; then
+        ok "struct + @packed + nested aggregate suite matches expected output on qemu-aarch64"
+    else
+        fail "struct + @packed + nested aggregate suite mismatch on qemu-aarch64"
+    fi
 fi
 
 # Float diagnostics: reject int+float mix, float modulo, and bitwise not on float
@@ -890,6 +897,29 @@ if [ "$ENUM_ERR_OK" -eq 1 ]; then
     ok "Enum/switch diagnostics enforce exhaustiveness (E0404), payload arity, immutability, and enum match"
 else
     fail "Enum/switch diagnostics missed an invalid enum/switch case"
+fi
+
+# Struct diagnostics: const/param field immutability (E0201), missing/unknown/duplicate fields
+STRUCT_ERR_OK=1
+printf 'struct P { x: i64, y: i64 }\nfunction main() { const p = P { x: 1, y: 2 }; p.x = 3; }\n' > "$TMP/st_immut.lm"
+ST_IMM_OUT="$("$LUMA" check "$TMP/st_immut.lm" 2>&1 || true)"
+echo "$ST_IMM_OUT" | grep -q "error\[E0201\]" || STRUCT_ERR_OK=0
+
+for snippet in \
+    'struct P { x: i64, y: i64 } function f(p: P) { p.x = 1; }' \
+    'struct P { x: i64, y: i64 } function main() { const p = P { x: 1 }; }' \
+    'struct P { x: i64, y: i64 } function main() { const p = P { x: 1, z: 2 }; }' \
+    'struct P { x: i64, y: i64 } function main() { const p = P { x: 1, x: 2, y: 3 }; }' \
+    'struct P { x: i64 } function main() { const p = P { x: 1 }; println(p.z); }'; do
+    printf '%s\n' "$snippet" > "$TMP/st_bad.lm"
+    if "$LUMA" check "$TMP/st_bad.lm" >/dev/null 2>&1; then
+        STRUCT_ERR_OK=0
+    fi
+done
+if [ "$STRUCT_ERR_OK" -eq 1 ]; then
+    ok "Struct diagnostics enforce const/param immutability (E0201) and missing/unknown/duplicate fields"
+else
+    fail "Struct diagnostics missed an invalid struct program"
 fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="

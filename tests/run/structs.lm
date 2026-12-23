@@ -1,0 +1,140 @@
+// Structs: natural C-ABI alignment, @packed layout, mixed widths, nested structs & enums,
+// literals (out-of-order fields), field reads/mutations/compound ops, value copy, params & sret returns.
+
+enum Tag {
+    Idle,
+    Active,
+    Done,
+}
+
+enum Payload {
+    Empty,
+    Num(i64),
+    Pair(f64, f64),
+}
+
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+struct Padded {
+    a: u8,
+    b: u32,
+    c: u8,
+}
+
+@packed
+struct PackedHdr {
+    version: u8,
+    flags: u8,
+    length: u16,
+    seq: u32,
+    tag: u8,
+}
+
+export struct Rect {
+    origin: Point;
+    width: f64;
+    height: f64;
+    state: Tag;
+    extra: Payload;
+}
+
+function makePoint(x: f64, y: f64): Point {
+    return Point { y: y, x: x };
+}
+
+function addPoints(a: Point, b: Point): Point {
+    return Point { x: a.x + b.x, y: a.y + b.y };
+}
+
+function distSq(p: Point): f64 {
+    return p.x * p.x + p.y * p.y;
+}
+
+function rectArea(r: Rect): f64 {
+    return r.width * r.height;
+}
+
+function main() {
+    // 1. Compile-time C-ABI vs @packed sizes
+    println(Point.SIZE);
+    println(Padded.SIZE);
+    println(PackedHdr.SIZE);
+
+    // 2. Basic struct literal, out-of-order fields, passing & returning via sret, postfix .field
+    const p1 = makePoint(3.0, 4.0);
+    const p2 = Point { x: 1.5, y: 2.5 };
+    const p3 = addPoints(p1, p2);
+    println(p3.x);
+    println(p3.y);
+    println(distSq(p1));
+    println(makePoint(7.0, 8.0).y);
+
+    // 3. Value semantics (copy on assign) & field mutations (+=, -=, ++, =)
+    let m = p1;
+    m.x += 10.0;
+    m.y -= 1.0;
+    println(p1.x);
+    println(p1.y);
+    println(m.x);
+    println(m.y);
+
+    // 4. Mixed widths & @packed unaligned field reads/writes
+    let hdr = PackedHdr {
+        version: 4,
+        flags: 0xAB,
+        length: 1500,
+        seq: 1000000,
+        tag: 9,
+    };
+    hdr.flags = 0x55;
+    hdr.length += 24;
+    hdr.seq++;
+    println(hdr.version);
+    println(hdr.flags);
+    println(hdr.length);
+    println(hdr.seq);
+    println(hdr.tag);
+
+    let pad = Padded { a: 250, b: 70000, c: 5 };
+    pad.a += 5;
+    pad.c++;
+    println(pad.a);
+    println(pad.b);
+    println(pad.c);
+
+    // 5. Nested struct + unit enum + tagged union enum fields, chained mutation & switch
+    let r = Rect {
+        origin: Point { x: 1.0, y: 2.0 },
+        width: 5.0,
+        height: 4.0,
+        state: Tag.Active,
+        extra: Payload.Pair(10.5, 20.5),
+    };
+    println(rectArea(r));
+    println(r.origin.x);
+    println(r.origin.y);
+    println(r.state == Tag.Active);
+
+    r.origin.x += 9.0;
+    r.origin = makePoint(r.origin.x, 99.0);
+    r.state = Tag.Done;
+    println(r.origin.x);
+    println(r.origin.y);
+    println(r.state == Tag.Done);
+
+    switch (r.extra) {
+        case Payload.Empty: println(0);
+        case Payload.Num(n): println(n);
+        case Payload.Pair(a, b): println(a + b);
+    }
+
+    r.extra = Payload.Num(1234);
+    switch (r.extra) {
+        case Payload.Empty: println(0);
+        case Payload.Num(n): println(n);
+        case Payload.Pair(a, b): println(a + b);
+    }
+}

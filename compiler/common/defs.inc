@@ -335,6 +335,10 @@
 .equ NODE_ARRAY_LIT,        31   # A = first element (linked by NEXT) or repeated value, EXTRA = count
 .equ NODE_FLOAT,            32   # A = IEEE-754 f64 (or f32 low 32 bits) raw bits
 .equ NODE_ENUM_VAL,         33   # A = payload args/-1, D = argc, EXTRA = tag, AUX = ev_idx, SYM = temp slot var_id
+.equ NODE_STRUCT_LIT,       34   # A = NODE_FIELD_INIT list/-1, D = count, TYPE = TY_STRUCT_BASE+sid, SYM = temp slot
+.equ NODE_FIELD,            35   # TOK = field name, A = base expr, EXTRA = field byte off, TYPE = field type
+.equ NODE_FIELD_ASSIGN,     36   # TOK = field name, A = base expr, B = rhs, EXTRA = op, AUX = field off, TYPE = field type
+.equ NODE_FIELD_INIT,       37   # TOK = field name, A = val expr, EXTRA = field byte off, TYPE = field type
 
 # --- Node Struct (64 bytes = 1 << 6) ---
 .equ NODE_OFF_KIND,         0
