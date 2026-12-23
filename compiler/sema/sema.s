@@ -4284,12 +4284,25 @@ sema_expr:
     cmp ebx, BUILTIN_FS_READ_BYTES;  je .Lsbf_read_bytes
     cmp ebx, BUILTIN_FS_WRITE_BYTES; je .Lsbf_write_bytes
     cmp ebx, BUILTIN_FS_WRITE_EXEC;  je .Lsbf_write_bytes
+    cmp ebx, BUILTIN_FS_MKDIR;       je .Lsbf_remove
+    cmp ebx, BUILTIN_FS_RMDIR;       je .Lsbf_remove
+    cmp ebx, BUILTIN_FS_IS_DIR;      je .Lsbf_exists
+    cmp ebx, BUILTIN_FS_IS_FILE;     je .Lsbf_exists
+    cmp ebx, BUILTIN_FS_FILE_SIZE;   je .Lsbf_remove
+    cmp ebx, BUILTIN_FS_RENAME;      je .Lsbf_write_file
+    cmp ebx, BUILTIN_FS_LIST_DIR;    je .Lsbf_list_dir
     cmp ebx, BUILTIN_OS_ARGC;        je .Lsbo_argc
     cmp ebx, BUILTIN_OS_ARG;         je .Lsbo_arg
     cmp ebx, BUILTIN_OS_ARG_STR;     je .Lsbo_arg_str
     cmp ebx, BUILTIN_OS_ENV;         je .Lsbo_env
     cmp ebx, BUILTIN_OS_NOW_MS;      je .Lsbo_now_ms
     cmp ebx, BUILTIN_OS_EXIT;        je .Lsbo_exit
+    cmp ebx, BUILTIN_OS_PID;         je .Lsbo_now_ms
+    cmp ebx, BUILTIN_OS_SLEEP_MS;    je .Lsbo_exit
+    cmp ebx, BUILTIN_OS_CWD;         je .Lsbo_cwd
+    cmp ebx, BUILTIN_OS_CHDIR;       je .Lsbf_remove
+    cmp ebx, BUILTIN_OS_EXEC;        je .Lsbo_exec
+    cmp ebx, BUILTIN_OS_EXEC_OUT;    je .Lsbo_exec_out
     jmp .Lse_arity_err_bi
 
 # (port: i64) OR (ip: str, port: i64) -> i64
@@ -4453,6 +4466,19 @@ sema_expr:
     mov edi, r15d; call sema_alloc_temp_var
     mov qword ptr [r12 + NODE_OFF_D], rax
     cmp r13d, 0; jne .Lse_arity_err_bi
+    mov eax, r15d
+    jmp .Lse_ret
+
+# fs.listDir(path: str): Vec<str>
+.Lsbf_list_dir:
+    call .Lsbf_check_hosted
+    mov r15d, TY_VEC_BASE + TY_STR
+    mov dword ptr [r12 + NODE_OFF_TYPE], r15d
+    mov edi, r15d; call sema_alloc_temp_var
+    mov qword ptr [r12 + NODE_OFF_D], rax
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbf_tyerr_r15
     mov eax, r15d
     jmp .Lse_ret
 
@@ -4922,7 +4948,7 @@ sema_expr:
     mov eax, TY_I64
     jmp .Lse_ret
 
-# os.exit(code: i64): void
+# os.exit(code: i64): void / os.sleepMs(ms: i64): void
 .Lsbo_exit:
     call .Lsbf_check_hosted
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
@@ -4931,6 +4957,30 @@ sema_expr:
     cmp eax, -1; je .Lsbn_tyerr
     mov eax, TY_VOID
     jmp .Lse_ret
+
+# os.cwd(): str
+.Lsbo_cwd:
+    call .Lsbf_check_hosted
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_STR
+    cmp r13d, 0; jne .Lse_arity_err_bi
+    mov eax, TY_STR
+    jmp .Lse_ret
+
+# os.exec(cmd: str): i64
+.Lsbo_exec:
+    call .Lsbf_check_hosted
+    mov qword ptr [rip + g_os_used], 1
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov eax, TY_I64
+    jmp .Lse_ret
+
+# os.execOutput(cmd: str): Result<str, i64>
+.Lsbo_exec_out:
+    mov qword ptr [rip + g_os_used], 1
+    jmp .Lsbf_read_file
 
 .Lsbf_tyerr_r15:
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
@@ -5923,6 +5973,13 @@ SEC_RELRO
     .quad .Lbi_fs_ex;        .long BUILTIN_FS_EXISTS,      0
     .quad .Lbi_fs_rm;        .long BUILTIN_FS_REMOVE,      0
     .quad .Lbi_fs_rl;        .long BUILTIN_FS_READ_LINE,   0
+    .quad .Lbi_fs_mk;        .long BUILTIN_FS_MKDIR,       0
+    .quad .Lbi_fs_rd;        .long BUILTIN_FS_RMDIR,       0
+    .quad .Lbi_fs_id;        .long BUILTIN_FS_IS_DIR,      0
+    .quad .Lbi_fs_if;        .long BUILTIN_FS_IS_FILE,     0
+    .quad .Lbi_fs_sz;        .long BUILTIN_FS_FILE_SIZE,   0
+    .quad .Lbi_fs_rn;        .long BUILTIN_FS_RENAME,      0
+    .quad .Lbi_fs_ld;        .long BUILTIN_FS_LIST_DIR,    0
     .quad 0, 0
 .Lbi_os_tab:
     .quad .Lbi_os_ac;        .long BUILTIN_OS_ARGC,        0
@@ -5931,6 +5988,12 @@ SEC_RELRO
     .quad .Lbi_os_ev;        .long BUILTIN_OS_ENV,         0
     .quad .Lbi_os_nm;        .long BUILTIN_OS_NOW_MS,      0
     .quad .Lbi_os_ex;        .long BUILTIN_OS_EXIT,        0
+    .quad .Lbi_os_pd;        .long BUILTIN_OS_PID,         0
+    .quad .Lbi_os_sl;        .long BUILTIN_OS_SLEEP_MS,    0
+    .quad .Lbi_os_cw;        .long BUILTIN_OS_CWD,         0
+    .quad .Lbi_os_cd;        .long BUILTIN_OS_CHDIR,       0
+    .quad .Lbi_os_xc;        .long BUILTIN_OS_EXEC,        0
+    .quad .Lbi_os_xo;        .long BUILTIN_OS_EXEC_OUT,    0
     .quad 0, 0
 
 SEC_RODATA
@@ -6146,6 +6209,13 @@ SEC_RODATA
 .Lbi_fs_ex:          .asciz "exists"
 .Lbi_fs_rm:          .asciz "remove"
 .Lbi_fs_rl:          .asciz "readLine"
+.Lbi_fs_mk:          .asciz "mkdir"
+.Lbi_fs_rd:          .asciz "rmdir"
+.Lbi_fs_id:          .asciz "isDir"
+.Lbi_fs_if:          .asciz "isFile"
+.Lbi_fs_sz:          .asciz "fileSize"
+.Lbi_fs_rn:          .asciz "rename"
+.Lbi_fs_ld:          .asciz "listDir"
 .Lbi_m_push:         .asciz "push"
 .Lbi_m_pop:          .asciz "pop"
 .Lbi_m_cap:          .asciz "cap"
@@ -6170,6 +6240,12 @@ SEC_RODATA
 .Lbi_os_ev:          .asciz "env"
 .Lbi_os_nm:          .asciz "nowMs"
 .Lbi_os_ex:          .asciz "exit"
+.Lbi_os_pd:          .asciz "pid"
+.Lbi_os_sl:          .asciz "sleepMs"
+.Lbi_os_cw:          .asciz "cwd"
+.Lbi_os_cd:          .asciz "chdir"
+.Lbi_os_xc:          .asciz "exec"
+.Lbi_os_xo:          .asciz "execOutput"
 .Le_fsos_code:       .asciz "E0501"
 .Le_fsos_title:      .asciz "'fs' and 'os' modules require a hosted OS target"
 .Le_fsos_cause:      .asciz "freestanding targets (linux-kernel, mbr, uefi) have no hosted filesystem or process environment"
