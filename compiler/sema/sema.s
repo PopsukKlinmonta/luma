@@ -923,10 +923,11 @@ sema_run:
     and edx, FLAG_MUT
     test edx, edx
     jz 1f
-    # `mut` parameters are supported for struct, Vec<T>, and StringBuilder types (pass-by-mutable-reference)
-    cmp esi, TY_SB
+    # `mut` parameters are supported for struct, Vec<T>, StringBuilder, Map<K, V>, and Set<T>
+    movzx eax, sil
+    cmp eax, TY_SB
     jb 2f
-    cmp esi, TY_SLICE_BASE
+    cmp eax, TY_SLICE_BASE
     jb 1f
     cmp esi, TY_STRUCT_BASE
     jb 2f
@@ -1538,8 +1539,10 @@ sema_stmt:
     je .Lss_ia_str_immut
     cmp ecx, TY_VEC_BASE + 1
     jb .Lss_ia_notidx
-    cmp ecx, TY_SLICE_BASE
+    cmp ecx, TY_MAP
     jb .Lss_ia_array                        # Vec<T>: mutable check + element index
+    cmp ecx, TY_SLICE_BASE
+    jb .Lss_ia_notidx                       # Map<K,V>/Set<T> are not []-indexable
     # read-only slice
 .Lss_ia_str_immut:
     mov r9d, dword ptr [rbx + VAR_OFF_DEF_TOK]
@@ -1648,6 +1651,10 @@ sema_stmt:
     mov r13d, eax
     movzx ecx, al
     cmp ecx, TY_VEC_BASE + 1
+    jb .Lss_fe_bad
+    cmp ecx, TY_MAP
+    jb .Lss_fe_ok
+    cmp ecx, TY_SLICE_BASE
     jb .Lss_fe_bad
     cmp ecx, TY_ARRAY_BASE + 16
     jb .Lss_fe_ok
@@ -2457,16 +2464,17 @@ sema_coerce:
     je .Lco_res_ctor
     cmp eax, NODE_RES_ERR
     je .Lco_res_ctor
-    # Contextual `Vec.new()` constructor: adopt expected Vec<T> type
+    # Contextual `Vec.new()` / `Map.new()` / `Set.new()` constructor: adopt expected collection type
     cmp eax, NODE_CALL
     jne .Lco_not_vnew
     cmp dword ptr [rbx + NODE_OFF_SYM], BUILTIN_VEC_NEW
     jne .Lco_not_vnew
     cmp dword ptr [rbx + NODE_OFF_TYPE], TY_UNKNOWN
     jne .Lco_not_vnew
-    cmp r12d, TY_VEC_BASE + 1
+    movzx ecx, r12b
+    cmp ecx, TY_VEC_BASE + 1
     jb .Lco_not_vnew
-    cmp r12d, TY_SLICE_BASE
+    cmp ecx, TY_SLICE_BASE
     jae .Lco_not_vnew
     mov dword ptr [rbx + NODE_OFF_TYPE], r12d
     mov dword ptr [rbx + NODE_OFF_AUX], r12d
@@ -2982,9 +2990,13 @@ sema_slice_arg:
     movzx ecx, al
     cmp ecx, TY_VEC_BASE + 1
     jb .Lssa_bad
+    cmp ecx, TY_MAP
+    jb 10f
+    cmp ecx, TY_SLICE_BASE
+    jb .Lssa_bad
     cmp ecx, TY_ARRAY_BASE + 16
     jae .Lssa_bad
-    mov edx, eax
+10: mov edx, eax
     and edx, 15
     mov r8d, r13d
     and r8d, 15
@@ -3154,9 +3166,13 @@ sema_expr:
     movzx ecx, al
     cmp ecx, TY_VEC_BASE + 1
     jb .Lse_noindex
+    cmp ecx, TY_MAP
+    jb 10f
+    cmp ecx, TY_SLICE_BASE
+    jb .Lse_noindex
     cmp ecx, TY_ARRAY_BASE + 16
     jae .Lse_noindex
-    mov rdi, r12
+10: mov rdi, r12
     call sema_index_expr
     mov eax, dword ptr [r12 + NODE_OFF_AUX]
     and eax, 15
@@ -4045,10 +4061,17 @@ sema_expr:
     cmp r13d, TY_SB
     je .Lse_m_sb
 
-    # Vec<T> methods (TY_VEC_BASE+1 .. TY_SLICE_BASE-1)
+    # Map<K, V> & Set<T> methods
+    movzx eax, r13b
+    cmp eax, TY_MAP
+    je .Lse_m_map
+    cmp eax, TY_SET
+    je .Lse_m_set
+
+    # Vec<T> methods (TY_VEC_BASE+1 .. TY_MAP-1)
     cmp r13d, TY_VEC_BASE + 1
     jb .Lse_m_chk_str
-    cmp r13d, TY_SLICE_BASE
+    cmp r13d, TY_MAP
     jb .Lse_m_vec
 
 .Lse_m_chk_str:
@@ -4070,6 +4093,14 @@ sema_expr:
     call slice_eq_cstr; test eax, eax; jnz .Lse_m_str_indexof
     mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_split]
     call slice_eq_cstr; test eax, eax; jnz .Lse_m_str_split
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_trim]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_m_str_trim
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_replace]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_m_str_replace
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_upper]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_m_str_upper
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_lower]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_m_str_lower
 
 .Lse_m_unknown:
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
@@ -4465,6 +4496,155 @@ sema_expr:
     cmp eax, -1; je .Lsbf_tyerr_r15
     mov eax, r15d
     jmp .Lse_ret
+
+# str.trim(): str, str.toUpper(): str, str.toLower(): str, str.replace(from, to): str
+.Lse_m_str_trim:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_TRIM
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_STR
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 0; jne .Lse_arity_err_bi
+    mov eax, TY_STR; jmp .Lse_ret
+.Lse_m_str_upper:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_UPPER
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_STR
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 0; jne .Lse_arity_err_bi
+    mov eax, TY_STR; jmp .Lse_ret
+.Lse_m_str_lower:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_LOWER
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_STR
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 0; jne .Lse_arity_err_bi
+    mov eax, TY_STR; jmp .Lse_ret
+.Lse_m_str_replace:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_REPLACE
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_STR
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 2; jne .Lse_arity_err_bi
+    mov rbx, qword ptr [r12 + NODE_OFF_B]
+    mov rdi, rbx; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je 1f
+    shl rbx, NODE_SHIFT; add rbx, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rbx + NODE_OFF_NEXT]
+    mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; jne 2f
+1:  mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]; lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]; lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d; push qword ptr [rip + g_cur_fn_tok]; call diag_report_tok; add rsp, 8
+2:  mov eax, TY_STR; jmp .Lse_ret
+
+# Map<K, V> methods (r13d = TY_MAP | (K << 16) | (V << 24))
+.Lse_m_map:
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_set]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mm_set
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_get]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mm_get
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_has]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mm_has
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_remove]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mm_remove
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_len]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mv_len
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_isempty]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mv_isempty
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_clear]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mm_clear
+    jmp .Lse_m_unknown
+
+# Set<T> methods (r13d = TY_SET | (T << 16))
+.Lse_m_set:
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_add]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_ms_add
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_has]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mm_has
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_remove]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mm_remove
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_len]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mv_len
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_isempty]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mv_isempty
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_clear]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mm_clear
+    jmp .Lse_m_unknown
+
+.Lse_mm_set:
+    call .Lse_m_req_mut
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_MAP_SET
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    mov r14d, r13d; shr r14d, 16; and r14d, 255         # K
+    mov r15d, r13d; shr r15d, 24; and r15d, 127         # V
+    xor eax, eax; cmp r14d, TY_STR; sete al
+    mov dword ptr [r12 + NODE_OFF_AUX], eax             # is_str_key
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 2; jne .Lse_arity_err_bi
+    mov rbx, qword ptr [r12 + NODE_OFF_B]
+    mov rdi, rbx; mov esi, r14d; call sema_coerce
+    cmp eax, -1; je 1f
+    shl rbx, NODE_SHIFT; add rbx, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rbx + NODE_OFF_NEXT]
+    mov esi, r15d; call sema_coerce
+    cmp eax, -1; jne .Lse_ret_void
+1:  mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]; lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]; lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d; push qword ptr [rip + g_cur_fn_tok]; call diag_report_tok; add rsp, 8
+    jmp .Lse_ret_void
+
+.Lse_mm_get:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_MAP_GET
+    mov r14d, r13d; shr r14d, 16; and r14d, 255         # K
+    mov r15d, r13d; shr r15d, 24; and r15d, 127         # V
+    xor eax, eax; cmp r14d, TY_STR; sete al
+    mov dword ptr [r12 + NODE_OFF_AUX], eax             # is_str_key
+    add r15d, TY_OPT_BASE                               # V?
+    mov dword ptr [r12 + NODE_OFF_TYPE], r15d
+    mov edi, r15d; call sema_alloc_temp_var
+    mov qword ptr [r12 + NODE_OFF_D], rax
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 1; jne .Lse_arity_err_bi
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; mov esi, r14d; call sema_coerce
+    cmp eax, -1; je .Lsbf_tyerr_r15
+    mov eax, r15d; jmp .Lse_ret
+
+.Lse_mm_has:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_MAP_HAS
+    mov r14d, r13d; shr r14d, 16; and r14d, 255         # K
+    xor eax, eax; cmp r14d, TY_STR; sete al
+    mov dword ptr [r12 + NODE_OFF_AUX], eax
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_BOOL
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 1; jne .Lse_arity_err_bi
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; mov esi, r14d; call sema_coerce
+    mov r15d, TY_BOOL
+    cmp eax, -1; je .Lsbf_tyerr_r15
+    mov eax, TY_BOOL; jmp .Lse_ret
+
+.Lse_mm_remove:
+    call .Lse_m_req_mut
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_MAP_REMOVE
+    mov r14d, r13d; shr r14d, 16; and r14d, 255
+    xor eax, eax; cmp r14d, TY_STR; sete al
+    mov dword ptr [r12 + NODE_OFF_AUX], eax
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_BOOL
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 1; jne .Lse_arity_err_bi
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; mov esi, r14d; call sema_coerce
+    mov r15d, TY_BOOL
+    cmp eax, -1; je .Lsbf_tyerr_r15
+    mov eax, TY_BOOL; jmp .Lse_ret
+
+.Lse_ms_add:
+    call .Lse_m_req_mut
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_SET_ADD
+    mov r14d, r13d; shr r14d, 16; and r14d, 255
+    xor eax, eax; cmp r14d, TY_STR; sete al
+    mov dword ptr [r12 + NODE_OFF_AUX], eax
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_BOOL
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 1; jne .Lse_arity_err_bi
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; mov esi, r14d; call sema_coerce
+    mov r15d, TY_BOOL
+    cmp eax, -1; je .Lsbf_tyerr_r15
+    mov eax, TY_BOOL; jmp .Lse_ret
+
+.Lse_mm_clear:
+    call .Lse_m_req_mut
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_MAP_CLEAR
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 0; jne .Lse_arity_err_bi
+    jmp .Lse_ret_void
 
 # Vec<T> methods (r13d = TY_VEC_BASE + elem_ty)
 .Lse_m_vec:
@@ -5866,6 +6046,15 @@ SEC_RODATA
 .Lbi_m_app_byte:     .asciz "appendByte"
 .Lbi_m_app_int:      .asciz "appendInt"
 .Lbi_m_split:        .asciz "split"
+.Lbi_m_set:          .asciz "set"
+.Lbi_m_get:          .asciz "get"
+.Lbi_m_has:          .asciz "has"
+.Lbi_m_add:          .asciz "add"
+.Lbi_m_remove:       .asciz "remove"
+.Lbi_m_trim:         .asciz "trim"
+.Lbi_m_replace:      .asciz "replace"
+.Lbi_m_upper:        .asciz "toUpper"
+.Lbi_m_lower:        .asciz "toLower"
 .Lbi_os_ac:          .asciz "argc"
 .Lbi_os_ag:          .asciz "arg"
 .Lbi_os_ev:          .asciz "env"

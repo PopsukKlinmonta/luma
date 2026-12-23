@@ -1,0 +1,73 @@
+// Map<K, V>, Set<T>, deterministic auto-drop, mut params, and str trim/replace/case.
+function makeMap(): Map<str, i64> {
+    let m = Map<str, i64>.new();
+    m.set("alpha", 10);
+    m.set("beta", 20);
+    return m;
+}
+
+function addEntry(mut m: Map<str, i64>, k: str, v: i64) {
+    m.set(k, v);
+}
+
+function cloneCheck(m: Map<str, i64>): i64 {
+    let copy = m;
+    copy.set("beta", 999);
+    return copy.get("beta") ?? -1;
+}
+
+function main() {
+    let m = makeMap();
+    addEntry(m, "gamma", 30);
+    println(m.len());
+    println(m.isEmpty());
+    println(m.get("al" + "pha") ?? -1);
+    println(m.get("missing") ?? -1);
+    println(m.has("beta"));
+    println(m.has("nope"));
+    println(cloneCheck(m));
+    println(m.get("beta") ?? -1);
+    println(m.remove("beta"));
+    println(m.remove("beta"));
+    println(m.len());
+    println(m.has("beta"));
+
+    let nums: Map<i64, i64> = Map.new();
+    for (const i of 0..100) {
+        nums.set(i * 7, i * i);
+    }
+    println(nums.len());
+    let sum = 0;
+    for (const i of 0..100) {
+        sum += nums.get(i * 7) ?? 0;
+    }
+    println(sum);
+    nums.clear();
+    println(nums.len());
+    println(nums.isEmpty());
+
+    let tags = Set<str>.new();
+    println(tags.add("rust"));
+    println(tags.add("luma"));
+    println(tags.add("luma"));
+    println(tags.len());
+    println(tags.has("lu" + "ma"));
+    println(tags.remove("rust"));
+    println(tags.has("rust"));
+    println(tags.len());
+
+    let ids: Set<i64> = Set.new();
+    for (const i of 0..64) {
+        ids.add(i % 20);
+    }
+    println(ids.len());
+
+    const raw = "  \t Hello, Luma World! \r\n ";
+    println("[" + raw.trim() + "]");
+    println("   ".trim().len());
+    println("Luma v0.6".toUpper());
+    println("Luma v0.6".toLower());
+    println("foo bar foo baz foo".replace("foo", "LUMA"));
+    println("aaa".replace("a", "bb"));
+    println("hello".replace("", "x"));
+}

@@ -147,6 +147,22 @@ parse_type_name:
     pop rdi
     test eax, eax
     jnz .Lpt_vec
+    push rdi
+    push rsi
+    lea rdx, [rip + .Lstr_map]
+    call slice_eq_cstr
+    pop rsi
+    pop rdi
+    test eax, eax
+    jnz .Lpt_map
+    push rdi
+    push rsi
+    lea rdx, [rip + .Lstr_set]
+    call slice_eq_cstr
+    pop rsi
+    pop rdi
+    test eax, eax
+    jnz .Lpt_set
     call type_from_slice
     cmp eax, -1
     jne .Lpt_after_base
@@ -225,6 +241,49 @@ parse_type_name:
     lea rsi, [rip + .Lerr_exp_gt]
     call expect
     lea eax, [rbx + TY_VEC_BASE]
+    jmp .Lpt_ret
+.Lpt_map:
+    # Map<K, V> -> TY_MAP | (K << 16) | (V << 24)
+    mov edi, TOK_LT
+    lea rsi, [rip + .Lerr_exp_lt]
+    call expect
+    cmp eax, -1
+    je .Lpt_err
+    call parse_type_name
+    mov ebx, eax
+    call pt_check_elem
+    mov r12d, ebx                   # K
+    mov edi, TOK_COMMA
+    lea rsi, [rip + .Lerr_exp_comma]
+    call expect
+    call parse_type_name
+    mov ebx, eax
+    call pt_check_elem              # V in ebx
+    mov edi, TOK_GT
+    lea rsi, [rip + .Lerr_exp_gt]
+    call expect
+    shl r12d, 16
+    shl ebx, 24
+    mov eax, TY_MAP
+    or eax, r12d
+    or eax, ebx
+    jmp .Lpt_ret
+.Lpt_set:
+    # Set<T> -> TY_SET | (T << 16)
+    mov edi, TOK_LT
+    lea rsi, [rip + .Lerr_exp_lt]
+    call expect
+    cmp eax, -1
+    je .Lpt_err
+    call parse_type_name
+    mov ebx, eax
+    call pt_check_elem
+    mov edi, TOK_GT
+    lea rsi, [rip + .Lerr_exp_gt]
+    call expect
+    shl ebx, 16
+    mov eax, TY_SET
+    or eax, ebx
     jmp .Lpt_ret
 .Lpt_ret_base:
     mov eax, ebx
@@ -2821,6 +2880,22 @@ parse_primary:
     pop rdi
     test eax, eax
     jnz .Lpp_vec_inferred_ctor
+    push rdi
+    push rsi
+    lea rdx, [rip + .Lstr_map]
+    call slice_eq_cstr
+    pop rsi
+    pop rdi
+    test eax, eax
+    jnz .Lpp_vec_inferred_ctor
+    push rdi
+    push rsi
+    lea rdx, [rip + .Lstr_set]
+    call slice_eq_cstr
+    pop rsi
+    pop rdi
+    test eax, eax
+    jnz .Lpp_vec_inferred_ctor
     call type_from_slice
     cmp eax, -1
     je .Lpp_dot_prop
@@ -2916,15 +2991,29 @@ parse_primary:
     mov dword ptr [rdx + NODE_OFF_AUX], r14d
     jmp .Lpp_postfix
 
-# `Vec<T>.new()` -> NODE_CALL(SYM=BUILTIN_VEC_NEW, AUX=TY_VEC_BASE+T)
+# `Vec<T>.new()`, `Map<K, V>.new()`, `Set<T>.new()` -> NODE_CALL(SYM=BUILTIN_VEC_NEW, AUX=type)
 .Lpp_try_vec_ctor:
     mov rax, rbx; shl rax, TOK_SHIFT; add rax, qword ptr [rip + g_toks]
     mov rdi, qword ptr [rax + TOK_OFF_PTR]
     mov esi, dword ptr [rax + TOK_OFF_LEN]
+    push rdi; push rsi
     lea rdx, [rip + .Lstr_vec]
     call slice_eq_cstr
+    pop rsi; pop rdi
     test eax, eax
-    jz .Lpp_plain_ident
+    jnz .Lpp_do_vec_ctor
+    push rdi; push rsi
+    lea rdx, [rip + .Lstr_map]
+    call slice_eq_cstr
+    pop rsi; pop rdi
+    test eax, eax
+    jnz .Lpp_do_map_ctor
+    lea rdx, [rip + .Lstr_set]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lpp_do_set_ctor
+    jmp .Lpp_plain_ident
+.Lpp_do_vec_ctor:
     call advance            # consume '<'
     call parse_type_name
     push rbx                # preserve ident tok idx
@@ -2936,6 +3025,48 @@ parse_primary:
     lea rsi, [rip + .Lerr_exp_gt]
     call expect
     add r14d, TY_VEC_BASE   # vec_ty
+    mov edi, TOK_DOT
+    lea rsi, [rip + .Lerr_exp_dot]
+    call expect
+    jmp .Lpp_vec_new_finish
+.Lpp_do_map_ctor:
+    call advance            # consume '<'
+    call parse_type_name
+    push rbx
+    mov ebx, eax
+    call pt_check_elem
+    mov r14d, ebx           # K
+    mov edi, TOK_COMMA
+    lea rsi, [rip + .Lerr_exp_comma]
+    call expect
+    call parse_type_name
+    mov ebx, eax
+    call pt_check_elem      # V in ebx
+    shl r14d, 16
+    shl ebx, 24
+    or r14d, ebx
+    or r14d, TY_MAP
+    pop rbx
+    mov edi, TOK_GT
+    lea rsi, [rip + .Lerr_exp_gt]
+    call expect
+    mov edi, TOK_DOT
+    lea rsi, [rip + .Lerr_exp_dot]
+    call expect
+    jmp .Lpp_vec_new_finish
+.Lpp_do_set_ctor:
+    call advance            # consume '<'
+    call parse_type_name
+    push rbx
+    mov ebx, eax
+    call pt_check_elem
+    mov r14d, ebx
+    shl r14d, 16
+    or r14d, TY_SET
+    pop rbx
+    mov edi, TOK_GT
+    lea rsi, [rip + .Lerr_exp_gt]
+    call expect
     mov edi, TOK_DOT
     lea rsi, [rip + .Lerr_exp_dot]
     call expect
@@ -3929,3 +4060,5 @@ SEC_RODATA
 .Lerr_exp_gt:           .asciz "expected '>' to close Result<T, E>"
 .Lerr_exp_comma:        .asciz "expected ',' between Result ok and error types"
 .Lerr_exp_catch:        .asciz "expected 'catch' after 'try { ... }' block"
+.Lstr_map:              .asciz "Map"
+.Lstr_set:              .asciz "Set"

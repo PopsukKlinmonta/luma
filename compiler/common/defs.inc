@@ -237,6 +237,8 @@
 .equ TY_F64,                13
 .equ TY_SB,                 16   # StringBuilder (24 bytes: ptr, len, cap; auto-freed)
 .equ TY_VEC_BASE,           16   # Vec<T> = 16 + elem_ty (17..29, 24 bytes: ptr, len, cap; auto-freed)
+.equ TY_MAP,                30   # Map<K, V> = 30 | (K << 16) | (V << 24) (24 bytes: ptr, len, cap; auto-freed)
+.equ TY_SET,                31   # Set<T>    = 31 | (T << 16) (24 bytes: ptr, len, cap; auto-freed)
 .equ TY_NULL,               254
 .equ TY_UNKNOWN,            255
 # Composite types: low byte = base + element type id, bits 16..31 = array length
@@ -528,6 +530,12 @@
 .equ HELPER_STR_SPLIT,      54
 .equ HELPER_FS_READ_LINE,   55
 .equ HELPER_VEC_CLONE,      56
+.equ HELPER_MAP_SET,        57
+.equ HELPER_MAP_GET,        58
+.equ HELPER_MAP_REMOVE,     59
+.equ HELPER_STR_TRIM,       60
+.equ HELPER_STR_REPLACE,    61
+.equ HELPER_STR_CASE,       62
 
 .equ HBIT_PRINT_STR,        1
 .equ HBIT_PRINT_NL,         2
@@ -652,3 +660,13 @@
 .equ BUILTIN_ASSERT,        0x10038
 .equ BUILTIN_INB,           0x10039
 .equ BUILTIN_OUTB,          0x1003A
+.equ BUILTIN_MAP_SET,       0x1003B
+.equ BUILTIN_MAP_GET,       0x1003C
+.equ BUILTIN_MAP_HAS,       0x1003D
+.equ BUILTIN_MAP_REMOVE,    0x1003E
+.equ BUILTIN_MAP_CLEAR,     0x1003F
+.equ BUILTIN_SET_ADD,       0x10040
+.equ BUILTIN_STR_TRIM,      0x10041
+.equ BUILTIN_STR_REPLACE,   0x10042
+.equ BUILTIN_STR_UPPER,     0x10043
+.equ BUILTIN_STR_LOWER,     0x10044

@@ -1566,5 +1566,33 @@ else
     fail "x86 inb/outb verification failed"
 fi
 
+# Map<K, V> & Set<T> const immutability diagnostics (E0201) + macOS/Windows cross-builds
+MAP_ERR_OK=1
+for snippet in \
+    'function main() { const m = Map<str, i64>.new(); m.set("a", 1); }' \
+    'function main() { const s = Set<i64>.new(); s.add(1); }' \
+    'function main() { const m = Map<i64, i64>.new(); m.remove(1); }' \
+    'function main() { const m = Map<i64, i64>.new(); println(m[0]); }'; do
+    printf '%s\n' "$snippet" > "$TMP/map_bad.lm"
+    if "$LUMA" check "$TMP/map_bad.lm" >/dev/null 2>&1; then
+        MAP_ERR_OK=0
+    fi
+done
+"$LUMA" build tests/run/map_set_str.lm --target macos-arm64 -o "$TMP/ms_maca64" >/dev/null
+"$LUMA" build tests/run/map_set_str.lm --target windows-x86_64 -o "$TMP/ms_win.exe" >/dev/null
+if command -v qemu-aarch64 >/dev/null 2>&1; then
+    "$LUMA" build --target linux-arm64 tests/run/map_set_str.lm -o "$TMP/ms_a64" >/dev/null
+    if [ "$(qemu-aarch64 "$TMP/ms_a64")" = "$(cat tests/run/map_set_str.out)" ]; then
+        ok "Map<K, V> + Set<T> + str trim/replace/case + auto-drop suite matches on qemu-aarch64"
+    else
+        fail "Map/Set/str suite mismatch on qemu-aarch64"
+    fi
+fi
+if [ "$MAP_ERR_OK" -eq 1 ] && [ -s "$TMP/ms_maca64" ] && [ -s "$TMP/ms_win.exe" ]; then
+    ok "Map<K, V> & Set<T> enforce E0201 immutability / non-indexability and cross-compile to macOS ARM64 & Windows PE32+"
+else
+    fail "Map/Set diagnostics or cross-compile failed"
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]
