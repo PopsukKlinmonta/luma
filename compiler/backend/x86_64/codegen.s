@@ -7094,13 +7094,53 @@ x86_64_codegen:
     mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
 .Lcg_uh11:
     test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_MEM
-    jz .Lcg_emit_common_helpers
+    jz .Lcg_uh12
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_UEFI_MEM * 8], r13
     lea rdi, [rip + .Lrt_uefi_mem_start]
     mov esi, .Lrt_uefi_mem_end - .Lrt_uefi_mem_start
     call emit_bytes
     lea edi, [r13 + .Lum_p_systab - .Lrt_uefi_mem_start - 4]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
+.Lcg_uh12:
+    test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_CONCTL
+    jz .Lcg_uh13
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_UEFI_CONCTL * 8], r13
+    lea rdi, [rip + .Lrt_uefi_conctl_start]
+    mov esi, .Lrt_uefi_conctl_end - .Lrt_uefi_conctl_start
+    call emit_bytes
+    lea edi, [r13 + .Lucc_p_conout - .Lrt_uefi_conctl_start - 4]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_CONOUT; xor ecx, ecx; call patch_add
+.Lcg_uh13:
+    test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_KEY
+    jz .Lcg_uh14
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_UEFI_KEY * 8], r13
+    lea rdi, [rip + .Lrt_uefi_key_start]
+    mov esi, .Lrt_uefi_key_end - .Lrt_uefi_key_start
+    call emit_bytes
+    lea edi, [r13 + .Luk_p_systab - .Lrt_uefi_key_start - 4]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
+.Lcg_uh14:
+    test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_STALL
+    jz .Lcg_uh15
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_UEFI_STALL * 8], r13
+    lea rdi, [rip + .Lrt_uefi_stall_start]
+    mov esi, .Lrt_uefi_stall_end - .Lrt_uefi_stall_start
+    call emit_bytes
+    lea edi, [r13 + .Lus_p_systab - .Lrt_uefi_stall_start - 4]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
+.Lcg_uh15:
+    test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_RESET
+    jz .Lcg_emit_common_helpers
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_UEFI_RESET * 8], r13
+    lea rdi, [rip + .Lrt_uefi_reset_start]
+    mov esi, .Lrt_uefi_reset_end - .Lrt_uefi_reset_start
+    call emit_bytes
+    lea edi, [r13 + .Lur_p_systab - .Lrt_uefi_reset_start - 4]
     mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
     jmp .Lcg_emit_common_helpers
 
@@ -13638,6 +13678,15 @@ cg_emit_expr:
     cmp ebx, BUILTIN_UEFI_MEM_BYTES;  je .Lcc_uefi_mem_bytes
     cmp ebx, BUILTIN_UEFI_SYSTAB;     je .Lcc_uefi_systab
     cmp ebx, BUILTIN_UEFI_IMGH;       je .Lcc_uefi_imgh
+    cmp ebx, BUILTIN_UEFI_CLEAR;      je .Lcc_uefi_clear
+    cmp ebx, BUILTIN_UEFI_SETCOLOR;   je .Lcc_uefi_setcolor
+    cmp ebx, BUILTIN_UEFI_SETCURSOR;  je .Lcc_uefi_setcursor
+    cmp ebx, BUILTIN_UEFI_EN_CURSOR;  je .Lcc_uefi_en_cursor
+    cmp ebx, BUILTIN_UEFI_READ_KEY;   je .Lcc_uefi_read_key
+    cmp ebx, BUILTIN_UEFI_WAIT_KEY;   je .Lcc_uefi_wait_key
+    cmp ebx, BUILTIN_UEFI_SLEEP_MS;   je .Lcc_uefi_sleep_ms
+    cmp ebx, BUILTIN_UEFI_REBOOT;     je .Lcc_uefi_reboot
+    cmp ebx, BUILTIN_UEFI_SHUTDOWN;   je .Lcc_uefi_shutdown
     cmp ebx, BUILTIN_ADDR_OF;         je .Lcc_addr_of
     cmp ebx, BUILTIN_FN_PTR;          je .Lcc_fn_ptr
     cmp ebx, BUILTIN_INB;             je .Lcc_inb
@@ -14801,6 +14850,62 @@ cg_emit_expr:
     mov edi, 0x8B; call emit_u8; mov edi, 0x40; call emit_u8; mov edi, 0x20; call emit_u8
     jmp .Lce_ret
 
+.Lcc_uefi_clear:
+    mov edi, 0x31; call emit_u8; mov edi, 0xFF; call emit_u8   # xor edi, edi
+    mov edi, HELPER_UEFI_CONCTL; mov esi, HBIT2_UEFI_CONCTL; call emit_call_helper2
+    jmp .Lce_ret
+
+.Lcc_uefi_setcolor:
+    mov r14d, 1
+    jmp .Lcc_uefi_conctl_2arg
+.Lcc_uefi_setcursor:
+    mov r14d, 2
+.Lcc_uefi_conctl_2arg:
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    mov rdi, r13; call cg_emit_expr
+    mov edi, 0x50; call emit_u8                                # push rax (arg0)
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    call cg_emit_expr
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC2; call emit_u8 # mov rdx, rax
+    mov edi, 0x5E; call emit_u8                                # pop rsi
+    mov edi, 0xBF; call emit_u8; mov edi, r14d; call emit_u32  # mov edi, op
+    mov edi, HELPER_UEFI_CONCTL; mov esi, HBIT2_UEFI_CONCTL; call emit_call_helper2
+    jmp .Lce_ret
+
+.Lcc_uefi_en_cursor:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call cg_emit_expr
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC6; call emit_u8 # mov rsi, rax
+    mov edi, 0xBF; call emit_u8; mov edi, 3; call emit_u32     # mov edi, 3
+    mov edi, HELPER_UEFI_CONCTL; mov esi, HBIT2_UEFI_CONCTL; call emit_call_helper2
+    jmp .Lce_ret
+
+.Lcc_uefi_read_key:
+    mov edi, 0x31; call emit_u8; mov edi, 0xFF; call emit_u8   # xor edi, edi
+    mov edi, HELPER_UEFI_KEY; mov esi, HBIT2_UEFI_KEY; call emit_call_helper2
+    jmp .Lce_ret
+
+.Lcc_uefi_wait_key:
+    mov edi, 0xBF; call emit_u8; mov edi, 1; call emit_u32     # mov edi, 1
+    mov edi, HELPER_UEFI_KEY; mov esi, HBIT2_UEFI_KEY; call emit_call_helper2
+    jmp .Lce_ret
+
+.Lcc_uefi_sleep_ms:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call cg_emit_expr
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC7; call emit_u8 # mov rdi, rax
+    mov edi, HELPER_UEFI_STALL; mov esi, HBIT2_UEFI_STALL; call emit_call_helper2
+    jmp .Lce_ret
+
+.Lcc_uefi_reboot:
+    mov edi, 0x31; call emit_u8; mov edi, 0xFF; call emit_u8   # xor edi, edi (EfiResetCold)
+    mov edi, HELPER_UEFI_RESET; mov esi, HBIT2_UEFI_RESET; call emit_call_helper2
+    jmp .Lce_ret
+
+.Lcc_uefi_shutdown:
+    mov edi, 0xBF; call emit_u8; mov edi, 2; call emit_u32     # mov edi, 2 (EfiResetShutdown)
+    mov edi, HELPER_UEFI_RESET; mov esi, HBIT2_UEFI_RESET; call emit_call_helper2
+    jmp .Lce_ret
+
 # addrOf(lvalue): ptr (x86_64)
 .Lcc_addr_of:
     mov r13, qword ptr [r12 + NODE_OFF_A]
@@ -15831,6 +15936,146 @@ cg_patch_darwin_sys:
     pop rbp
     ret
 .Lrt_uefi_mem_end:
+
+# __rt_uefi_conctl(edi=op, rsi=a1, rdx=a2): 0=ClearScreen, 1=SetAttribute, 2=SetCursorPosition, 3=EnableCursor
+.Lrt_uefi_conctl_start:
+    push rbp
+    mov rbp, rsp
+    and rsp, -16
+    sub rsp, 32
+    mov rcx, qword ptr [rip + .Lucc_p_conout]
+.Lucc_p_conout:
+    test rcx, rcx
+    jz .Lucc_done
+    test edi, edi
+    jnz 1f
+    call qword ptr [rcx + 0x30]             # ConOut->ClearScreen(ConOut)
+    jmp .Lucc_done
+1:  cmp edi, 1
+    jne 2f
+    and esi, 15
+    and edx, 7
+    shl edx, 4
+    or edx, esi
+    call qword ptr [rcx + 0x28]             # ConOut->SetAttribute(ConOut, attr)
+    jmp .Lucc_done
+2:  cmp edi, 2
+    jne 3f
+    mov r8, rdx                             # row
+    mov rdx, rsi                            # col
+    call qword ptr [rcx + 0x38]             # ConOut->SetCursorPosition(ConOut, col, row)
+    jmp .Lucc_done
+3:  xor edx, edx
+    test rsi, rsi
+    setnz dl
+    call qword ptr [rcx + 0x40]             # ConOut->EnableCursor(ConOut, visible)
+.Lucc_done:
+    mov rsp, rbp
+    pop rbp
+    ret
+.Lrt_uefi_conctl_end:
+
+# __rt_uefi_key(edi=blocking 0/1) -> rax = UnicodeChar or (ScanCode << 16) or -1
+.Lrt_uefi_key_start:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    and rsp, -16
+    sub rsp, 64                             # [rsp+0..31] shadow, [rsp+32] key, [rsp+40] ev, [rsp+48] idx
+    mov r13d, edi
+    mov rax, qword ptr [rip + .Luk_p_systab]
+.Luk_p_systab:
+    test rax, rax
+    jz .Luk_none
+    mov rbx, qword ptr [rax + 0x30]         # SystemTable->ConIn
+    test rbx, rbx
+    jz .Luk_none
+    mov r12, qword ptr [rax + 0x60]         # SystemTable->BootServices
+.Luk_retry:
+    mov qword ptr [rsp + 32], 0
+    mov rcx, rbx
+    lea rdx, [rsp + 32]
+    call qword ptr [rbx + 8]                # ConIn->ReadKeyStroke(ConIn, &key)
+    test rax, rax
+    jz .Luk_got
+    test r13d, r13d
+    jz .Luk_none
+    test r12, r12
+    jz .Luk_none
+    mov rax, qword ptr [rbx + 16]           # ConIn->WaitForKey
+    mov qword ptr [rsp + 40], rax
+    mov ecx, 1
+    lea rdx, [rsp + 40]
+    lea r8,  [rsp + 48]
+    call qword ptr [r12 + 0x60]             # BootServices->WaitForEvent
+    jmp .Luk_retry
+.Luk_got:
+    movzx eax, word ptr [rsp + 34]          # UnicodeChar
+    test eax, eax
+    jnz .Luk_done
+    movzx eax, word ptr [rsp + 32]          # ScanCode
+    shl eax, 16
+    jmp .Luk_done
+.Luk_none:
+    mov rax, -1
+.Luk_done:
+    lea rsp, [rbp - 24]
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+.Lrt_uefi_key_end:
+
+# __rt_uefi_stall(rdi=ms) -> BootServices->Stall(ms * 1000)
+.Lrt_uefi_stall_start:
+    test rdi, rdi
+    jle .Lus_ret
+    push rbp
+    mov rbp, rsp
+    and rsp, -16
+    sub rsp, 32
+    mov rax, qword ptr [rip + .Lus_p_systab]
+.Lus_p_systab:
+    test rax, rax
+    jz .Lus_done
+    mov rax, qword ptr [rax + 0x60]         # SystemTable->BootServices
+    test rax, rax
+    jz .Lus_done
+    imul rcx, rdi, 1000
+    call qword ptr [rax + 0xF8]             # BootServices->Stall
+.Lus_done:
+    mov rsp, rbp
+    pop rbp
+.Lus_ret:
+    ret
+.Lrt_uefi_stall_end:
+
+# __rt_uefi_reset(edi=resetType 0=Cold/reboot, 2=Shutdown) -> RuntimeServices->ResetSystem
+.Lrt_uefi_reset_start:
+    push rbp
+    mov rbp, rsp
+    and rsp, -16
+    sub rsp, 32
+    mov rax, qword ptr [rip + .Lur_p_systab]
+.Lur_p_systab:
+    test rax, rax
+    jz .Lur_done
+    mov rax, qword ptr [rax + 0x58]         # SystemTable->RuntimeServices
+    test rax, rax
+    jz .Lur_done
+    mov ecx, edi
+    xor edx, edx
+    xor r8d, r8d
+    xor r9d, r9d
+    call qword ptr [rax + 0x68]             # RuntimeServices->ResetSystem
+.Lur_done:
+    mov rsp, rbp
+    pop rbp
+    ret
+.Lrt_uefi_reset_end:
 
 .Lrt_uefi_print_cstr_start:
     mov rsi, rdi

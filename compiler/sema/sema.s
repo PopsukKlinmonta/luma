@@ -4316,8 +4316,17 @@ sema_expr:
     cmp ebx, BUILTIN_UEFI_SPEC_MIN;  je .Lsbu_i64
     cmp ebx, BUILTIN_UEFI_FW_REV;    je .Lsbu_i64
     cmp ebx, BUILTIN_UEFI_MEM_BYTES; je .Lsbu_i64
+    cmp ebx, BUILTIN_UEFI_READ_KEY;  je .Lsbu_i64
+    cmp ebx, BUILTIN_UEFI_WAIT_KEY;  je .Lsbu_i64
     cmp ebx, BUILTIN_UEFI_SYSTAB;    je .Lsbu_unsafe_i64
     cmp ebx, BUILTIN_UEFI_IMGH;      je .Lsbu_unsafe_i64
+    cmp ebx, BUILTIN_UEFI_CLEAR;     je .Lsbu_void_0
+    cmp ebx, BUILTIN_UEFI_REBOOT;    je .Lsbu_void_0
+    cmp ebx, BUILTIN_UEFI_SHUTDOWN;  je .Lsbu_void_0
+    cmp ebx, BUILTIN_UEFI_SLEEP_MS;  je .Lsbu_void_i64
+    cmp ebx, BUILTIN_UEFI_EN_CURSOR; je .Lsbu_void_bool
+    cmp ebx, BUILTIN_UEFI_SETCOLOR;  je .Lsbu_void_2i64
+    cmp ebx, BUILTIN_UEFI_SETCURSOR; je .Lsbu_void_2i64
     jmp .Lse_arity_err_bi
 
 # (port: i64) OR (ip: str, port: i64) -> i64
@@ -5015,6 +5024,48 @@ sema_expr:
     add rsp, 8
 1:  cmp r13d, 0; jne .Lse_arity_err_bi
     mov eax, TY_I64
+    jmp .Lse_ret
+
+# uefi.clear() / reboot() / shutdown(): void
+.Lsbu_void_0:
+    call .Lsbu_check_uefi
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    cmp r13d, 0; jne .Lse_arity_err_bi
+    mov eax, TY_VOID
+    jmp .Lse_ret
+
+# uefi.sleepMs(ms: i64): void
+.Lsbu_void_i64:
+    call .Lsbu_check_uefi
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov eax, TY_VOID
+    jmp .Lse_ret
+
+# uefi.enableCursor(visible: bool): void
+.Lsbu_void_bool:
+    call .Lsbu_check_uefi
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_BOOL; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov eax, TY_VOID
+    jmp .Lse_ret
+
+# uefi.setColor(fg: i64, bg: i64) / setCursor(col: i64, row: i64): void
+.Lsbu_void_2i64:
+    call .Lsbu_check_uefi
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    cmp r13d, 2; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov eax, TY_VOID
     jmp .Lse_ret
 
 .Lsbf_tyerr_r15:
@@ -6026,6 +6077,15 @@ SEC_RELRO
     .quad .Lbi_uefi_mem;     .long BUILTIN_UEFI_MEM_BYTES, 0
     .quad .Lbi_uefi_st;      .long BUILTIN_UEFI_SYSTAB,    0
     .quad .Lbi_uefi_ih;      .long BUILTIN_UEFI_IMGH,      0
+    .quad .Lbi_uefi_clr;     .long BUILTIN_UEFI_CLEAR,     0
+    .quad .Lbi_uefi_col;     .long BUILTIN_UEFI_SETCOLOR,  0
+    .quad .Lbi_uefi_cur;     .long BUILTIN_UEFI_SETCURSOR, 0
+    .quad .Lbi_uefi_enc;     .long BUILTIN_UEFI_EN_CURSOR, 0
+    .quad .Lbi_uefi_rk;      .long BUILTIN_UEFI_READ_KEY,  0
+    .quad .Lbi_uefi_wk;      .long BUILTIN_UEFI_WAIT_KEY,  0
+    .quad .Lbi_uefi_slp;     .long BUILTIN_UEFI_SLEEP_MS,  0
+    .quad .Lbi_uefi_reb;     .long BUILTIN_UEFI_REBOOT,    0
+    .quad .Lbi_uefi_shd;     .long BUILTIN_UEFI_SHUTDOWN,  0
     .quad 0, 0
 
 SEC_RODATA
@@ -6277,6 +6337,15 @@ SEC_RODATA
 .Lbi_uefi_mem:       .asciz "memoryBytes"
 .Lbi_uefi_st:        .asciz "systemTable"
 .Lbi_uefi_ih:        .asciz "imageHandle"
+.Lbi_uefi_clr:       .asciz "clear"
+.Lbi_uefi_col:       .asciz "setColor"
+.Lbi_uefi_cur:       .asciz "setCursor"
+.Lbi_uefi_enc:       .asciz "enableCursor"
+.Lbi_uefi_rk:        .asciz "readKey"
+.Lbi_uefi_wk:        .asciz "waitKey"
+.Lbi_uefi_slp:       .asciz "sleepMs"
+.Lbi_uefi_reb:       .asciz "reboot"
+.Lbi_uefi_shd:       .asciz "shutdown"
 .Le_uefi_title:      .asciz "'uefi' module requires a UEFI target"
 .Le_uefi_cause:      .asciz "UEFI firmware queries (SystemTable, BootServices, ConOut) only exist on UEFI PE32+ targets"
 .Le_uefi_help:       .asciz "compile with '--target uefi' (x86_64) or '--target uefi-arm64' (AArch64)"

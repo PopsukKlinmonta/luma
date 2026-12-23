@@ -853,6 +853,94 @@ EOF
     fi
 fi
 
+# 14c. UEFI Tier 2 interactive console, keyboard input, sleepMs, and shutdown (x86_64 + AArch64)
+if command -v python3 >/dev/null 2>&1 \
+   && command -v qemu-system-x86_64 >/dev/null 2>&1 && [ -n "$OVMF_CODE" ] \
+   && command -v qemu-system-aarch64 >/dev/null 2>&1 && [ -n "$AAVMF_CODE" ]; then
+    cat > "$TMP/uefi_t2.lm" <<'EOF'
+import * as uefi from "uefi";
+
+function main() {
+    uefi.clear();
+    uefi.enableCursor(false);
+    uefi.setColor(10, 0);
+    uefi.setCursor(0, 0);
+    println("TIER2_START");
+    print("READKEY="); println(uefi.readKey());
+    uefi.sleepMs(20);
+    println("WAITKEY_READY");
+    print("WAITKEY="); println(uefi.waitKey());
+    uefi.enableCursor(true);
+    uefi.setColor(7, 0);
+    println("SHUTTING_DOWN");
+    uefi.shutdown();
+}
+EOF
+    "$LUMA" build --target uefi "$TMP/uefi_t2.lm" -o "$TMP/uefi_t2_x64.efi" >/dev/null
+    "$LUMA" build --target uefi-arm64 "$TMP/uefi_t2.lm" -o "$TMP/uefi_t2_a64.efi" >/dev/null
+    if python3 - "$TMP/uefi_t2_x64.efi" "$TMP/uefi_t2_a64.efi" "$OVMF_CODE" "$OVMF_VARS" "$AAVMF_CODE" "$AAVMF_VARS" <<'PYEOF'
+import os, pty, select, shutil, subprocess, sys, tempfile, time
+
+x64_efi, a64_efi, ovmf_c, ovmf_v, aavmf_c, aavmf_v = sys.argv[1:7]
+
+def run_one(arch, efi):
+    esp = tempfile.mkdtemp()
+    try:
+        os.makedirs(f"{esp}/EFI/BOOT")
+        shutil.copy(efi, f"{esp}/EFI/BOOT/{'BOOTX64.EFI' if arch == 'x64' else 'BOOTAA64.EFI'}")
+        if arch == "x64":
+            cmd = ["qemu-system-x86_64", "-machine", "q35", "-nographic", "-monitor", "none", "-serial", "stdio",
+                   "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_c}",
+                   "-drive", f"if=pflash,format=raw,snapshot=on,file={ovmf_v}",
+                   "-drive", f"format=raw,file=fat:rw:{esp}", "-net", "none"]
+            if os.access("/dev/kvm", os.R_OK | os.W_OK):
+                cmd.insert(1, "-enable-kvm")
+        else:
+            cmd = ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a57", "-m", "256M",
+                   "-nographic", "-monitor", "none", "-serial", "stdio",
+                   "-drive", f"if=pflash,format=raw,readonly=on,file={aavmf_c}"]
+            if aavmf_v:
+                cmd += ["-drive", f"if=pflash,format=raw,snapshot=on,file={aavmf_v}"]
+            cmd += ["-drive", f"format=raw,file=fat:rw:{esp}", "-net", "none"]
+        mfd, sfd = pty.openpty()
+        p = subprocess.Popen(cmd, stdin=sfd, stdout=sfd, stderr=subprocess.DEVNULL)
+        os.close(sfd)
+        buf, sent, t0 = b"", False, time.time()
+        while time.time() - t0 < 20:
+            r, _, _ = select.select([mfd], [], [], 0.1)
+            if r:
+                try:
+                    c = os.read(mfd, 4096)
+                    if not c: break
+                    buf += c
+                except OSError:
+                    break
+            if (not sent) and b"WAITKEY_READY" in buf:
+                os.write(mfd, b"q")
+                sent = True
+            if p.poll() is not None:
+                break
+        if p.poll() is None:
+            p.kill()
+        rc = p.wait()
+        os.close(mfd)
+        txt = buf.decode("latin1").replace("\r", "")
+        assert rc == 0, f"{arch} did not power off cleanly: rc={rc}"
+        for pat in ("TIER2_START", "READKEY=-1", "WAITKEY=113", "SHUTTING_DOWN"):
+            assert pat in txt, f"{arch} missing {pat}"
+    finally:
+        shutil.rmtree(esp, ignore_errors=True)
+
+run_one("x64", x64_efi)
+run_one("a64", a64_efi)
+PYEOF
+    then
+        ok "QEMU x86_64 + AArch64 UEFI console, readKey/waitKey, sleepMs, and clean shutdown (rc=0)"
+    else
+        fail "QEMU UEFI Tier 2 interactive/shutdown test failed"
+    fi
+fi
+
 # 15. Pure-ASM ARM64 (linux-arm64 ELF64) & macOS signed Mach-O 64-bit (macos-arm64, macos-x86_64)
 "$LUMA" build --target linux-arm64 "$ROOT/examples/scripts/sort.lm" -o "$TMP/sort_a64" >/dev/null
 if readelf -h "$TMP/sort_a64" | grep -q "AArch64"; then
