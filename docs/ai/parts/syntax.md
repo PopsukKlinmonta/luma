@@ -1,6 +1,6 @@
 # Luma Syntax Reference (`docs/ai/parts/syntax.md`)
 
-Status: v0.3.1. Everything on this page compiles today unless marked **Not supported**.
+Status: v0.4.0. Everything on this page compiles today unless marked **Not supported**.
 
 ## Naming
 `camelCase` for functions and variables, `PascalCase` for types (`struct` and `enum`).
@@ -18,8 +18,8 @@ Status: v0.3.1. Everything on this page compiles today unless marked **Not suppo
 | `u8` `u16` `u32` `u64` | unsigned integers; `usize` = `u64` |
 | `f32` `f64` | IEEE-754 floating-point (x86_64 SSE2 & ARM64 FP); float literals default to `f64` and adapt to `f32` |
 | `bool` | `true` / `false` (prints as `true` / `false`) |
-| `str` | string literals only (escapes `\n \r \t \0 \" \\`); can be printed and stored in arrays/structs/enums |
-| `struct` | value-typed record with C-ABI alignment (or `@packed`), `StructName.SIZE`, nested structs & enums |
+| `str` | immutable UTF-8 NUL-terminated string; supports `.len()`, `==`/`!=`, `+`, bounds-checked `s[i]: u8`, `.slice(a, b)`, `.startsWith()`, `.endsWith()`, `.contains()`, `.indexOf(): i64?`, `.toString()` |
+| `struct` | value-typed record with C-ABI alignment (or `@packed`), `StructName.SIZE`, nested structs & enums, mutable `mut p: StructName` parameters |
 | `enum` | unit enum (64-bit tag, supports `==`/`!=`) or data-carrying tagged union (up to 4 scalar fields per variant) |
 | `T?` | optional scalar (`i8`..`f64`, `bool`, `str`, `ptr`); holds either a value of type `T` or `null` (16 bytes `[hasVal, val]`) |
 | `Result<T, E>` | built-in tagged union of `ok(T)` or `err(E)` (supports scalar, optional, `struct`, and `enum` payloads) |
@@ -30,8 +30,8 @@ Status: v0.3.1. Everything on this page compiles today unless marked **Not suppo
 - Integer literals: decimal `1_000_000` or hex `0xFF_FF`. Float literals: `3.14`, `1_000.5`, `2.5e-4`. **Not supported:** binary `0b...` and octal `0o...` (`E0002`).
 - `const x = 1;` infers `i64`; `const f = 1.5;` infers `f64`. Numeric literals adapt to the expected type and integer literals are range checked (`E0402`).
 - Smaller integer types widen implicitly only when no value can be lost (`u8` → `i16`, `i32` → `i64`). Int ↔ float, `f32` ↔ `f64`, signed → unsigned, and narrowing need explicit `as`.
-- Limits & sizes: `i8.MIN`, `i32.MAX`, `u64.MAX`, `f32.MAX`, `f64.MIN`, `StructName.SIZE`.
-- **Not supported:** `char`, tuples, string concatenation or slicing.
+- Limits, sizes & parsing: `i8.MIN`, `i32.MAX`, `u64.MAX`, `f32.MAX`, `f64.MIN`, `StructName.SIZE`, `i64.parse(s): Result<i64, str>` (works on all integer types `i8`..`u64`), `x.toString()` / `toString(x)`.
+- **Not supported:** `char`, tuples, `Vec`/`Map`/`Set`.
 
 ## Variables
 ```ts
@@ -99,8 +99,8 @@ function area(s: Shape): f64 {
 }
 ```
 - Struct literals require every declared field (in any order): `const p = Point { y: 4.0, x: 3.0 };`.
-- Field mutation (`p.x += 1.0;`, `box.origin.x = 2.0;`) requires the root struct variable to be declared with `let` (`E0201` on `const` or parameters).
-- Structs and tagged-union enums use value semantics (copied on assignment, passed by read-only reference, returned via hidden `sret` pointer; max 5 user params on `sret` functions).
+- Field mutation (`p.x += 1.0;`, `box.origin.x = 2.0;`) requires the root struct variable to be declared with `let` or a `mut` struct parameter (`function movePt(mut p: Point, dx: f64)` — caller must pass a `let` struct or mutable field, enforced with `E0201`).
+- Structs and tagged-union enums use value semantics (copied on assignment, passed by read-only reference unless `mut`, returned via hidden `sret` pointer; max 5 user params on `sret` functions).
 - `switch` arms never fall through (an optional trailing `break;` is accepted). Enum and `Result` switches require all variants to be covered unless a `default:` arm is present (`E0404`); both qualified (`Shape.Circle(r)`) and shorthand (`Circle(r)`) patterns and `_` wildcards work.
 
 ## Optionals (`T?`), `Result<T, E>`, `?`, `try`/`catch`, and `panic`
@@ -179,19 +179,24 @@ for (let i = 0; i < 10; i += 2) { ... }
 `break` and `continue` work in all loops. **Not supported:** `do-while`, labeled `break`.
 
 ## Directives
-- `@luma("0.3.1")`: minimum compiler version (`E0502` if older).
+- `@luma("0.4.0")`: minimum compiler version (`E0502` if older).
 - `@packed`: pack struct fields with 1-byte alignment (placed immediately before `struct`).
 - `@singleCore`: disable automatic parallelization (`@single_core` still accepted).
-- `@target("x86_64")` (default) / `@target("linux-arm64")` / `@target("macos-arm64")` / `@target("macos-x86_64")` / `@target("obj")` / `@target("linux-kernel")` (freestanding `.o`) / `@target("uefi")` (x86_64 PE32+ `.efi`) / `@target("mbr")` (print-only 512-byte boot sector).
+- `@target("x86_64")` (default) / `@target("linux-arm64")` / `@target("macos-arm64")` / `@target("macos-x86_64")` / `@target("windows-x86_64")` / `@target("obj")` / `@target("linux-kernel")` (freestanding `.o`) / `@target("uefi")` (x86_64 PE32+ `.efi`) / `@target("mbr")` (print-only 512-byte boot sector).
 
 ## Builtins
 - `print(x)`, `println(x)`: integers, `f32`/`f64`, `bool`, `str`.
-- `strEq(a, b)`: compares two `str` values by content (`bool`).
+- `toString(x)` / `x.toString()`: converts integers, `f32`/`f64`, `bool`, or `str` to `str`.
+- `T.parse(s)` (`i8`..`u64`): parses decimal integer string to `Result<T, str>` (checks sign, digits, and type bounds).
+- `strEq(a, b)` (or `a == b` / `a != b`): compares two `str` values by content (`bool`).
 - `ok(v)`, `err(e)`: construct `Result<T, E>` values (typed from context: `return`, typed `const`/`let`, or assignment).
 - `panic(msg: str)`: prints `error: panic: <msg>` to stderr and exits 101 (`ud2` on `linux-kernel`).
+- Built-in `"fs"` module (`import * as fs from "fs"`): `readFile(path): Result<str, i64>`, `writeFile(path, data): Result<i64, i64>`, `exists(path): bool`, `remove(path): Result<i64, i64>` (zero libc; Linux x86_64/ARM64, macOS ARM64/x86_64, Windows x86_64).
+- Built-in `"os"` module (`import * as os from "os"`): `argc(): i64`, `arg(i: i64): str?`, `env(name: str): str?`, `nowMs(): i64`, `exit(code: i64): void`.
 - Built-in `"net"` module (`import * as net from "net"` or named `import { ... } from "net"`): `tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `close`, `udpBind`, `udpSendTo`, `udpRecv`.
 - `memRead(addr)`, `memWrite(addr, val)`: **unsafe** 64-bit raw memory access.
 - `memRead8/16/32(addr)`, `memWrite8/16/32(addr, val)`: **unsafe** 8/16/32-bit raw memory access (`memRead8/16/32` return `u8`/`u16`/`u32`).
+- `addrOf(lvalue): ptr`, `fnPtr(funcName): ptr`: **unsafe** raw memory/function pointer intrinsics for C/Rust/GUI FFI.
 
 ## Error Handling
 - Recoverable errors: `T?` + `null` + narrowing + `??`, and `Result<T, E>` + `ok`/`err` + exhaustive `switch` + `?` + zero-cost `try { ... } catch (e) { ... }`.

@@ -93,7 +93,7 @@ function main() {
 
 `try { } catch (e) { }` is only syntax on top of `Result`. There are no hidden exceptions, no stack unwinding and no runtime cost, so it still works for kernels and microcontrollers.
 
-## 2. Status (as of v0.3.1)
+## 2. Status (as of v0.4.0)
 
 | Area | Item | Today | Planned |
 | :--- | :--- | :--- | :--- |
@@ -102,42 +102,40 @@ function main() {
 | | `isize`, `usize` | ✅ v0.2.0 (aliases of `i64` / `u64`) | — |
 | | `T.MIN` / `T.MAX` / `Struct.SIZE` | ✅ v0.2.0 / v0.3.0 | — |
 | | Fixed arrays, slice parameters | ✅ v0.2.0 | — |
-| | Structs (C-ABI + `@packed` + nested) | ✅ v0.3.0 | — |
-| | UTF-8 strings + slices | literals only | v0.4 |
+| | Structs (C-ABI + `@packed` + nested + `mut` params) | ✅ v0.3.0 / v0.4.0 | — |
+| | UTF-8 strings (`len`, `==`, `+`, `s[i]`, `slice`, `startsWith`/`endsWith`/`contains`/`indexOf`) | ✅ v0.4.0 | `String` builder in v0.5 |
 | | Enums with data + exhaustive `switch` | ✅ v0.3.0 | — |
 | | No implicit null (`T?` + narrowing + `??`) | ✅ v0.3.1 | — |
 | | `Result<T, E>`, `?`, `try/catch`, `panic("msg")` | ✅ v0.3.1 | — |
 | | `const` immutable / `let` mutable | ✅ | — |
-| **Safety** | Bounds checking | ✅ v0.2.0 | — |
+| **Safety** | Bounds checking (arrays & strings) | ✅ v0.2.0 / v0.4.0 | — |
 | | Overflow trap + `+%` / `+\|` | ✅ v0.2.0, cheaper checks in v0.2.1 | — |
-| | `unsafe` boundary | ✅ (`unsafe {}`, `unsafe const`/`let`, `unsafe function`) | inline asm, port I/O in v0.6 |
-| | C FFI | ✅ `extern "C"`, `export "C"`, `--obj`/`-c` (ELF64 `.o`) | `.so`/`.a` direct linking in v0.6 |
-| **Std lib** | Vec / Map / Set | ❌ | v0.4–v0.5 |
-| | Files, stdin/stdout/stderr, paths | stdout print only | v0.4 |
-| | Parse / split / format / builder | ❌ | v0.4 |
-| | Args, env, exit codes, time | exit code only | v0.4 |
+| | `unsafe` boundary | ✅ (`unsafe {}`, `unsafe const`/`let`, `unsafe function`, `addrOf`, `fnPtr`) | inline asm, port I/O in v0.6 |
+| | C / Rust FFI & native linking | ✅ v0.4.0 (`xmm0..7` float ABI, `export "C"` callbacks, `addrOf`, `fnPtr`, `-l`/`-L`/`--link`) | `.so`/`.dll` emission in v0.6 |
+| **Std lib** | Vec / Map / Set + heap allocator | ❌ | v0.5 |
+| | Built-in `"fs"` module (`readFile`, `writeFile`, `exists`, `remove`) | ✅ v0.4.0 (Linux/macOS/Windows) | stdin, dirs in v0.5 |
+| | Parse / format (`T.parse(s)`, `.toString()`, `toString(x)`) | ✅ v0.4.0 | format strings in v0.5 |
+| | Built-in `"os"` module (`argc`, `arg`, `env`, `nowMs`, `exit`) | ✅ v0.4.0 (Linux/macOS/Windows) | processes in v0.5 |
 | | Threads, channels, atomics | automatic parallel loops only | v0.5 |
-| **Tooling** | Modules / imports | ✅ v0.2.3: `export function`, `import { f as g } from "./file.lm";` | — |
-| | Build system + package manager | `luma new/build/run/check`, no packages | packages v0.5 |
+| **Tooling** | Modules / imports | ✅ v0.2.3: `export function`, `import { f as g } from "./file.lm";`, `"fs"`/`"os"`/`"net"` | — |
+| | Build system + VS Code extension | `luma new/build/run/check` + [`luma-vscode`](https://github.com/blueskychan-dev/luma-vscode) | packages v0.5 |
 | | Formatter (`luma fmt`) | ❌ | v0.5 |
 | | Test runner (`luma test`) | ❌ | v0.5 |
-| | LSP | ❌ | v0.5 |
+| | LSP | ❌ (VS Code live `luma check` diagnostics work today) | v0.5 |
 | | Readable errors | ✅ compile time and runtime (file:line:col; function name with `--release`) | — |
 | **Performance** | Single-core speed vs `gcc -O3` / Rust `-O3` | ✅ v0.2.2: level with `gcc -O3`, ~10% faster than Rust `-O3`, checks on | — |
-| **Targets** | Linux x86_64 & ARM64 ELF, macOS ARM64 & x86_64 Mach-O, UEFI PE32+, 16-bit MBR, `linux-kernel` `.o` | ✅ | — |
+| **Targets** | Linux x86_64 & ARM64 ELF, macOS ARM64 & x86_64 Mach-O, Windows x86_64 PE32+ (`.exe`), UEFI PE32+, 16-bit MBR, `linux-kernel` `.o` | ✅ | — |
 | | 32-bit x86, ARM32/Cortex-M, RISC-V, PowerPC, more | ❌ | see section 4 |
 
 ## 3. Milestones
 
 ```mermaid
 flowchart LR
-    A["v0.2 Types and Arrays (done)"] --> P["v0.2.2 Single-core speed (done)"]
-    P --> M["v0.2.3 Modules (done)"]
-    M["v0.2.3 Modules (done)"] --> B["v0.3.0 Floats, Structs, Enums, Switch (done)"]
-    B --> B2["v0.3.1 Optionals & Error Syntax (done)"]
-    B2 --> C["v0.4 Strings, Memory, I/O"]
-    C --> D["v0.5 Tooling and Collections"]
-    D --> E["v0.6 FFI and Targets"]
+    A["v0.2 Types & Arrays (done)"] --> M["v0.2.3 Modules (done)"]
+    M --> B["v0.3 Data, Optionals & Errors (done)"]
+    B --> C["v0.4 Strings, Windows, fs/os, FFI & VS Code (done)"]
+    C --> D["v0.5 Allocator, Collections & Tooling"]
+    D --> E["v0.6 MCU Targets & Inline ASM"]
 ```
 
 | Version | Scope |
@@ -148,9 +146,9 @@ flowchart LR
 | **v0.2.3 Modules** ✅ released | one module per file, `export function`, `import { a, b as c } from "./file.lm";`, private functions per file, each file loaded once (cycles allowed), compile and runtime errors name the file they come from |
 | **v0.3.0 Core data & types** ✅ released | native `f32`/`f64` (x86_64 SSE2 + ARM64 FP, NaN-safe comparisons, casts, decimal/scientific formatting), `struct` (natural C-ABI layout, `@packed`, `Struct.SIZE`, nested structs & enums, field compound ops), `enum` (unit + data-carrying tagged unions, value semantics, `sret` aggregate returns), exhaustive `switch` (`E0404`) with payload destructuring |
 | **v0.3.1 Optionals & error syntax** ✅ released | `T?` + `null` with TypeScript-style control-flow narrowing (`if`/`else`/`while`/`&&`/`||`, early-exit guards, un-narrowing on reassign), short-circuit & chainable `??`, built-in `Result<T, E>` (`ok`/`err`, exhaustive `switch` with `E0404`), postfix `?` propagation, zero-cost `try { ... } catch (e) { ... }` (no exceptions/unwinding), `panic("msg")` (x86_64, ARM64, UEFI, kernel `ud2`) |
-| **v0.4 Strings, memory, I/O** | UTF-8 `str` slices, `String` builder, `parse`/`toString`/format, allocator + ownership rules, files, stdin, args, env, time |
-| **v0.5 Tooling & collections** | `luma test`, `luma fmt`, `Vec`/`Map`/`Set`, threads/channels/atomics, packages in `luma.toml`, LSP |
-| **v0.6 FFI & targets** | direct `.so`/`.a` linking, inline asm, UEFI AArch64, ARM Cortex-M, RISC-V, Xtensa (`extern "C"`/`export "C"`, `--obj`, `linux-kernel`, `linux-arm64`, `macos-arm64`, `macos-x86_64`, and UEFI x86_64 already work) |
+| **v0.4.0 Strings, Windows, I/O, FFI & IDE** ✅ released | UTF-8 `str` (`len`, `==`/`!=`, `+`, bounds-checked `s[i]: u8`, `slice`, `startsWith`/`endsWith`/`contains`/`indexOf: i64?`), `.toString()` / `toString(x)`, `T.parse(s): Result<T, str>`, `mut p: Struct` parameters, standalone `windows-x86_64` PE32+ `.exe` with `kernel32.dll` IAT, zero-libc `"fs"` & `"os"` modules (Linux x86_64/ARM64, macOS ARM64/x86_64, Windows x86_64), System V `xmm0..7` float FFI & `export "C"` callbacks, `addrOf`/`fnPtr`, `.bss` in `.o`, one-command `-l`/`-L`/`--link` linking (plus SDL2 GUI example), and [VS Code extension (`luma-vscode`)](https://github.com/blueskychan-dev/luma-vscode) |
+| **v0.5 Tooling & collections** | heap allocator, `Vec`/`Map`/`Set`, `String` builder, `luma test`, `luma fmt`, threads/channels/atomics, packages in `luma.toml`, LSP |
+| **v0.6 MCU targets & inline ASM** | direct `.so`/`.dll` emission (`--lib`), inline asm, UEFI AArch64, ARM Cortex-M, RISC-V, Xtensa, 32-bit x86 |
 
 > [!WARNING]
 > Everything has to be written in x86_64 assembly. Floats (SSE codegen), generics for `Vec<T>`/`Result<T, E>`, ownership checking and an LSP server are each large pieces of assembly work. This roadmap covers many months of work, not days.
@@ -165,6 +163,7 @@ The compiler itself stays written in x86_64 assembly and runs natively on Linux 
 | x86_64 Linux kernel | 64 | ELF64 `.o` (`linux-kernel`) | ✅ done |
 | AArch64 (ARM64) Linux | 64 | ELF64 (`linux-arm64`) | ✅ done |
 | macOS ARM64 & x86_64 | 64 | Signed Mach-O 64-bit | ✅ done |
+| Windows x86_64 | 64 | PE32+ Console (`.exe`, `kernel32.dll` IAT) | ✅ done |
 | x86 16-bit real mode | 16 | 512-byte MBR | ✅ done |
 | x86 32-bit (i386 / i686) | 32 | ELF32, flat, Multiboot kernels | high |
 | ARM 32-bit (ARMv7-A, Cortex-M Thumb-2) | 32 | ELF32, raw firmware | high |

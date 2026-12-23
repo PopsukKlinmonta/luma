@@ -1,27 +1,28 @@
 # Luma
 
-> Luma is a small, low-level programming language with TypeScript-shaped syntax, checked integer arithmetic and a compiler written entirely in x86_64 assembly. This file describes version 0.3.1 (edition 2026) as it is actually implemented. Source files use the `.lm` extension.
+> Luma is a small, low-level programming language with TypeScript-shaped syntax, checked integer arithmetic and a compiler written entirely in x86_64 assembly. This file describes version 0.4.0 (edition 2026) as it is actually implemented. Source files use the `.lm` extension.
 
 Key facts for generating correct Luma code:
 
 - Syntax follows TypeScript: `const x = 1;`, `let n = 0;`, `function add(a: i64, b: i64): i64 { return a + b; }` (`fn` is also accepted as a transition alias), `if (x > 0) { ... }`, `for (const i of 0..10) { ... }`. Semicolons are required, and bodies always need braces.
 - `const` bindings are immutable; `let` bindings are mutable (do not write `let mut`). Name functions and variables in `camelCase`.
-- Types available: `i8`-`i64`, `u8`-`u64`, `f32`, `f64`, `bool`, `str` (literals), `struct` (C-ABI or `@packed`, `Struct.SIZE`, nested structs/enums), `enum` (unit + data-carrying tagged unions with up to 4 scalar fields), optionals `T?` + `null` with control-flow narrowing and `??`, built-in `Result<T, E>` (`ok`/`err`), fixed arrays `T[N]`, and slices `readonly T[]` / `T[]` as function parameters only.
+- Types available: `i8`-`i64`, `u8`-`u64`, `f32`, `f64`, `bool`, immutable UTF-8 `str` (`.len()`, `==`/`!=`, `+`, bounds-checked `s[i]: u8`, `.slice(a, b)`, `.startsWith()`, `.endsWith()`, `.contains()`, `.indexOf(): i64?`), `struct` (C-ABI or `@packed`, `Struct.SIZE`, nested structs/enums, `mut p: Struct` mutable parameters), `enum` (unit + data-carrying tagged unions with up to 4 scalar fields), optionals `T?` + `null` with control-flow narrowing and `??`, built-in `Result<T, E>` (`ok`/`err`), fixed arrays `T[N]`, slices `readonly T[]` / `T[]` as function parameters, `T.parse(s): Result<T, str>`, and `.toString()` / `toString(x)`.
 - Control flow: `if`/`else`, `switch` (scalars, `bool`, exhaustive enum & `Result` payload destructuring with `E0404`; arms never fall through), zero-cost `try { ... } catch (e) { ... }` over `Result` + postfix `?` (no exceptions or unwinding), `while`, `for (const i of a..b)` / `a..=b` / `xs`, classic `for`, `break`, `continue`, `return`, `panic("msg")` (stderr + exit 101).
-- Integer overflow, division by zero, bad shifts and out-of-bounds indexing stop the program with `error: ... at file:line:col` and exit code 101 (both debug and `--release`). Use `+%` to wrap, `+|` to saturate, or `--no-overflow-checks` to opt out of overflow traps while keeping bounds/div0/shift checks ON. Convert types with `as`.
-- `memRead`/`memWrite` (8/16/32/64), `unsafe const`/`let`, `unsafe function`, and `extern "C" function` calls must be inside `unsafe { ... }`.
-- Modules: one per file; mark functions `export function` and import them with `import { a, b as c } from "./file.lm";` or `import * as ns from ...;`. Built-in `"net"` module provides zero-libc TCP/UDP/HTTP sockets (`tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `close`, `udpBind`, `udpSendTo`, `udpRecv`), and `strEq(a, b)` compares strings.
-- Targets: `x86_64` (Linux ELF64), `linux-arm64` (AArch64 Linux ELF64), `macos-arm64` / `macos-x86_64` (ad-hoc signed Mach-O 64-bit), `obj` / `linux-kernel` (relocatable ELF64 `.o` with C FFI), `uefi` (x86_64 PE32+ `.efi`), `mbr` (512-byte boot sector).
-- NOT available yet, so do not generate them: `char`, string concatenation/slicing, dynamic or nested arrays, returning arrays, closures, user-defined generics, packages, binary literals (`0b...`).
+- Integer overflow, division by zero, bad shifts and out-of-bounds array/string indexing stop the program with `error: ... at file:line:col` and exit code 101 (both debug and `--release`). Use `+%` to wrap, `+|` to saturate, or `--no-overflow-checks` to opt out of overflow traps while keeping bounds/div0/shift checks ON. Convert types with `as`.
+- `memRead`/`memWrite` (8/16/32/64), `addrOf(x)`, `fnPtr(f)`, `unsafe const`/`let`, `unsafe function`, and `extern "C" function` calls must be inside `unsafe { ... }`.
+- Modules: one per file; mark functions `export function` and import them with `import { a, b as c } from "./file.lm";` or `import * as ns from ...;`. Built-in zero-libc modules: `"fs"` (`readFile`, `writeFile`, `exists`, `remove`), `"os"` (`argc`, `arg`, `env`, `nowMs`, `exit`), and `"net"` (`tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `close`, `udpBind`, `udpSendTo`, `udpRecv`).
+- Targets: `x86_64` (Linux ELF64), `linux-arm64` (AArch64 Linux ELF64), `macos-arm64` / `macos-x86_64` (ad-hoc signed Mach-O 64-bit), `windows-x86_64` (Windows PE32+ `.exe` with `kernel32.dll` IAT), `obj` / `linux-kernel` (relocatable ELF64 `.o` with `.bss` & C ABI floats), `uefi` (x86_64 PE32+ `.efi`), `mbr` (512-byte boot sector).
+- FFI & native linking: `extern "C"` (16 int/float System V args in `rdi..r9` + `xmm0..xmm7` + stack, `xmm0` float return), `export "C"` callbacks, `addrOf(lvalue): ptr`, `fnPtr(funcName): ptr`, and `luma build app.lm -l<lib> -L<dir> --link helper.o -o app`.
+- NOT available yet, so do not generate them: `char`, dynamic or nested arrays (`Vec`/`Map`/`Set`), returning arrays, closures, user-defined generics, packages, binary literals (`0b...`).
 - Run a file with `luma file.lm`. Check without running: `luma check file.lm`. Projects: `luma new NAME`, `luma build`, `luma run`.
 
 ## Docs
 
 - [Agent guide](/ai/skills.md): rules for writing, compiling and debugging Luma code, including how to read compiler diagnostics
-- [Syntax](/ai/parts/syntax.md): types, literals, operators and precedence, arrays, slices, functions, control flow, directives, builtins
-- [Modules](/ai/parts/modules.md): `export function`, `import { a, b as c } from "./file.lm";`, path rules and per-file privacy
+- [Syntax](/ai/parts/syntax.md): types, literals, operators and precedence, strings, arrays, slices, functions, control flow, directives, builtins
+- [Modules](/ai/parts/modules.md): `export function`, `import { a, b as c } from "./file.lm";`, built-in `"fs"`/`"os"`/`"net"`, path rules and per-file privacy
 - [Errors](/ai/parts/errors.md): every compile error code (E0001-E0502) with its fix, runtime errors and crash signals
-- [Command line](/ai/parts/cli.md): `luma file.lm`, `luma new/build/run/check`, templates, `luma.toml`
+- [Command line](/ai/parts/cli.md): `luma file.lm`, `luma new/build/run/check`, `-l`/`-L` linking, templates, `luma.toml`
 - [Safety](/ai/parts/safety.md): what is allowed in safe code and what needs `unsafe`
 - [Grammar](/ai/grammar.ebnf): formal EBNF grammar of the language
 
@@ -29,10 +30,11 @@ Key facts for generating correct Luma code:
 
 - [Bare metal](/ai/parts/baremetal.md): the 512-byte MBR boot sector, UEFI PE32+, kernel `.o` and planned MCU targets
 - [A tour of Luma](/learn/tour/): the same material written for humans, with runnable examples (HTML)
-- [Roadmap](/roadmap/): what is planned for versions 0.3 to 0.6, with a preview of syntax that does not compile yet (HTML)
+- [Roadmap](/roadmap/): what shipped through 0.4.0 and what is planned for 0.5-0.6 (HTML)
 
 ## Optional
 
-- [FFI](/ai/parts/ffi.md): `extern "C"` / `export "C"` and relocatable `.o` linking with C libraries
+- [FFI](/ai/parts/ffi.md): `extern "C"` / `export "C"` float ABI, callbacks, `addrOf`/`fnPtr`, and `-l`/`-L` linking with C/Rust/GUI libraries
+- [VS Code Extension](https://github.com/blueskychan-dev/luma-vscode): syntax highlighting, live `luma check` diagnostics, completions, snippets
 - [Everything in one file](/llms-full.txt): all of the documents above concatenated
 - [Source code](https://github.com/PopsukKlinmonta/luma): compiler, examples and tests

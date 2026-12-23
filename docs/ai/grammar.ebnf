@@ -1,4 +1,4 @@
-(* Luma Formal Grammar v0.3.1 - EBNF *)
+(* Luma Formal Grammar v0.4.0 - EBNF *)
 
 program        = { directive | import_decl | enum_decl | struct_decl | function_decl | stmt } EOF ;
                  (* stmt only in the main file *)
@@ -23,7 +23,7 @@ function_decl  = [ ( "export" | "extern" ) [ STRING ] ] [ "unsafe" ] ( "function
                  "(" [ param_list ] ")" [ ":" type_name ] ( block | ";" ) ;
 
 param_list     = param { "," param } [ "," ] ;
-param          = IDENT ":" type_name ;
+param          = [ "mut" ] IDENT ":" type_name ;
 
 base_type      = "i8" | "i16" | "i32" | "i64" | "isize"
                | "u8" | "u16" | "u32" | "u64" | "usize"
@@ -97,7 +97,7 @@ term           = factor { ( "+" | "-" | "+%" | "-%" | "+|" | "-|" ) factor } ;
 factor         = cast { ( "*" | "/" | "%" | "*%" | "*|" ) cast } ;
 cast           = unary { "as" type_name } ;
 unary          = ( "-" | "!" | "~" ) unary | postfix ;
-postfix        = primary { "." IDENT | "?" } ;
+postfix        = primary { "." IDENT [ "(" [ arg_list ] ")" ] | "?" } ;
 
 primary        = INT | FLOAT | STRING
                | "true" | "false" | "null"

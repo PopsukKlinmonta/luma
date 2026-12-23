@@ -34,7 +34,7 @@
   <main id="main" class="wrap">
     <div class="page-head">
       <h1>Roadmap</h1>
-      <p class="lede">Luma is at version 0.3.1. This page is the honest version of where it stands: what works, what's next, and the order it's coming in.</p>
+      <p class="lede">Luma is at version 0.4.0. This page is the honest version of where it stands: what works, what's next, and the order it's coming in.</p>
     </div>
 
     <div class="with-toc">
@@ -64,13 +64,15 @@
               <tr><td>Built-in zero-libc <code>"net"</code> TCP/UDP/HTTP module and <code>strEq(a, b)</code></td><td class="status-yes">Done</td></tr>
               <tr><td>Automatic parallelism for pure loops and recursion</td><td class="status-yes">Done</td></tr>
               <tr><td><code>luma new</code>, <code>build</code>, <code>run</code>, <code>check</code></td><td class="status-yes">Done</td></tr>
-              <tr><td>Linux x86_64/ARM64 ELF64, signed macOS ARM64/x86_64 Mach-O, UEFI PE32+, 512-byte MBR, C FFI / <code>linux-kernel</code> <code>.o</code></td><td class="status-yes">Done</td></tr>
-              <tr><td>Native <code>f32</code>/<code>f64</code> floats, <code>struct</code> (C-ABI + <code>@packed</code>), tagged-union <code>enum</code>, exhaustive <code>switch</code></td><td class="status-yes">Done</td></tr>
+              <tr><td>Linux x86_64/ARM64 ELF64, signed macOS ARM64/x86_64 Mach-O, Windows x86_64 PE32+ (<code>.exe</code>), UEFI PE32+, 512-byte MBR, C FFI / <code>linux-kernel</code> <code>.o</code></td><td class="status-yes">Done</td></tr>
+              <tr><td>Native <code>f32</code>/<code>f64</code> floats, <code>struct</code> (C-ABI + <code>@packed</code> + <code>mut</code> params), tagged-union <code>enum</code>, exhaustive <code>switch</code></td><td class="status-yes">Done</td></tr>
               <tr><td>Optional values (<code>T?</code>) with narrowing, <code>??</code>, <code>Result&lt;T, E&gt;</code>, <code>?</code>, <code>try</code>/<code>catch</code>, <code>panic</code></td><td class="status-yes">Done</td></tr>
-              <tr><td>UTF-8 strings, files, input, command-line arguments</td><td class="status-no">0.4</td></tr>
-              <tr><td><code>Vec</code>/<code>Map</code>/<code>Set</code>, threads and channels</td><td class="status-no">0.5</td></tr>
-              <tr><td><code>luma fmt</code>, <code>luma test</code>, packages, editor support (LSP)</td><td class="status-no">0.5</td></tr>
-              <tr><td>Direct <code>.so</code>/<code>.a</code> linking, inline assembly, ARM Cortex-M, RISC-V, ESP32</td><td class="status-no">0.6</td></tr>
+              <tr><td>UTF-8 strings (<code>len</code>, <code>==</code>, <code>+</code>, <code>s[i]</code>, <code>slice</code>, <code>indexOf</code>, <code>toString</code>, <code>T.parse</code>)</td><td class="status-yes">Done</td></tr>
+              <tr><td>Zero-libc <code>"fs"</code> (files) &amp; <code>"os"</code> (args, env, time, exit) on Linux, macOS, and Windows</td><td class="status-yes">Done</td></tr>
+              <tr><td>C/Rust FFI (<code>xmm0..7</code> floats, <code>export "C"</code> callbacks, <code>addrOf</code>, <code>fnPtr</code>, <code>-l</code>/<code>-L</code> linking) &amp; <a href="https://github.com/blueskychan-dev/luma-vscode">VS Code extension</a></td><td class="status-yes">Done</td></tr>
+              <tr><td>Heap allocator, <code>Vec</code>/<code>Map</code>/<code>Set</code>, threads and channels</td><td class="status-no">0.5</td></tr>
+              <tr><td><code>luma fmt</code>, <code>luma test</code>, packages, full LSP server</td><td class="status-no">0.5</td></tr>
+              <tr><td>Direct <code>.so</code>/<code>.dll</code> emission (<code>--lib</code>), inline assembly, ARM Cortex-M, RISC-V, ESP32</td><td class="status-no">0.6</td></tr>
             </tbody>
           </table>
         </div>
@@ -80,19 +82,19 @@
         <h3 id="v0-3">0.3.0 &amp; 0.3.1 (shipped): Data and errors</h3>
         <p><strong>Shipped in 0.3.0:</strong> native <code>f32</code> and <code>f64</code> (x86_64 SSE2 + ARM64 FP); <code>struct</code> with natural C-ABI alignment, <code>@packed</code>, <code>T.SIZE</code>, and nested aggregates; unit and data-carrying <code>enum</code> tagged unions; exhaustive <code>switch</code> (<code>E0404</code>) with payload destructuring.<br><strong>Shipped in 0.3.1:</strong> optional types (<code>T?</code>) with <code>null</code>, TypeScript-style control-flow narrowing, and short-circuit <code>??</code>; built-in <code>Result&lt;T, E&gt;</code> (<code>ok</code>/<code>err</code>, exhaustive <code>switch</code>), postfix <code>?</code> propagation, zero-cost <code>try</code>/<code>catch</code>, and <code>panic("message")</code> on x86_64, ARM64, UEFI, and <code>linux-kernel</code>.</p>
 
-        <h3 id="v0-4">0.4: Strings, memory and I/O</h3>
-        <p>UTF-8 string slices and a <code>String</code> builder; parsing and formatting; an allocator and ownership rules; files, standard input, arguments, environment variables and time.</p>
+        <h3 id="v0-4">0.4.0 (shipped): Strings, Windows, I/O, FFI &amp; VS Code</h3>
+        <p><strong>Shipped in 0.4.0:</strong> immutable UTF-8 <code>str</code> (<code>.len()</code>, <code>==</code>/<code>!=</code>, <code>+</code>, bounds-checked <code>s[i]: u8</code>, <code>.slice()</code>, <code>.startsWith()</code>, <code>.endsWith()</code>, <code>.contains()</code>, <code>.indexOf(): i64?</code>), <code>.toString()</code> / <code>toString(x)</code>, <code>T.parse(s): Result&lt;T, str&gt;</code>, and <code>mut p: Struct</code> parameters; standalone <code>windows-x86_64</code> PE32+ <code>.exe</code> output with <code>kernel32.dll</code> IAT; zero-libc <code>"fs"</code> and <code>"os"</code> modules across Linux x86_64/ARM64, macOS ARM64/x86_64, and Windows x86_64; System V <code>xmm0..7</code> float ABI in <code>extern "C"</code> and <code>export "C"</code> callbacks, <code>addrOf</code>/<code>fnPtr</code>, <code>.bss</code> relocations in <code>.o</code>, one-command <code>-l</code>/<code>-L</code>/<code>--link</code> native linking (plus an SDL2 GUI example); and the <a href="https://github.com/blueskychan-dev/luma-vscode"><code>luma-vscode</code></a> extension with live diagnostics.</p>
 
-        <h3 id="v0-5">0.5: Tooling and collections</h3>
-        <p><code>luma test</code> and <code>luma fmt</code>; <code>Vec</code>, <code>Map</code> and <code>Set</code>; threads, channels and atomics; packages in <code>luma.toml</code>; a language server for editors.</p>
+        <h3 id="v0-5">0.5: Allocator, collections and tooling</h3>
+        <p>Heap allocator, <code>Vec</code>, <code>Map</code>, <code>Set</code>, and <code>String</code> builder; <code>luma test</code> and <code>luma fmt</code>; threads, channels and atomics; packages in <code>luma.toml</code>; full LSP server.</p>
 
-        <h3 id="v0-6">0.6: Interop and microcontrollers</h3>
-        <p>Direct <code>.so</code> and <code>.a</code> linking without an external linker; inline assembly; ARM Cortex-M, RISC-V and Xtensa microcontroller backends; full Linux kernel module helpers.</p>
+        <h3 id="v0-6">0.6: Microcontrollers and inline assembly</h3>
+        <p>Direct <code>.so</code> and <code>.dll</code> emission (<code>--lib</code>); inline assembly; ARM Cortex-M, RISC-V, Xtensa, and 32-bit x86 backends; WinSock2 for <code>"net"</code> on Windows.</p>
 
-        <p class="note">Every one of these is written in x86_64 assembly. Floating point, generics and an editor language server are each big jobs at that level, so expect this to take months, not weeks.</p>
+        <p class="note">Every one of these is written in x86_64 assembly. Generics, a full borrow checker, and an LSP server are each substantial engineering efforts at that level.</p>
 
-        <h2 id="preview"><a class="anchor" href="#preview">Data &amp; error syntax (live in 0.3.1)</a></h2>
-        <p>Every line of this example compiles and runs today on both x86_64 and ARM64 in Luma 0.3.1.</p>
+        <h2 id="preview"><a class="anchor" href="#preview">Strings, I/O &amp; error syntax (live in 0.4.0)</a></h2>
+        <p>Every line of this example compiles and runs today on x86_64 and ARM64 (and builds for macOS and Windows) in Luma 0.4.0.</p>
 <pre><code class="lang-luma">struct Point { x: f64, y: f64 }
 
 enum Shape {
