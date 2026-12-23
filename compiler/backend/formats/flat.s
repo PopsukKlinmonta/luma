@@ -2,7 +2,7 @@
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
-.section .text
+SEC_TEXT
 
 # flat_emit_mbr() -> packs g_code_buf + g_rodata_buf into exact 512-byte MBR
 # with 0x55 0xAA boot signature at bytes 510..511.
@@ -57,6 +57,6 @@ flat_emit_mbr:
     pop rbx
     ret
 
-.section .rodata
+SEC_RODATA
 .Lfm_too_big:
     .asciz "error[E0501]: MBR boot sector exceeds 510-byte limit\n  caused by: legacy x86 Master Boot Records must fit within 510 bytes plus the 2-byte 0xAA55 signature\n  help / what you can do: shorten strings or load a second-stage kernel from disk\n"

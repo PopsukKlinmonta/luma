@@ -2,7 +2,7 @@
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
-.section .text
+SEC_TEXT
 .global arm_target_report_status
 arm_target_report_status:
     mov edi, STDERR_FD
@@ -10,6 +10,6 @@ arm_target_report_status:
     call write_cstr
     ret
 
-.section .rodata
+SEC_RODATA
 .Larm_msg:
     .asciz "error[E0501]: target 'arm-cortex-m' (Pi Pico / RP2040 / ARM) encoder is scheduled for v0.2\n  caused by: v0.1 currently emits native x86_64 ELF64 and 16-bit x86 MBR flat binaries\n  help / what you can do: run with '--target x86_64' or '--target mbr', or check docs/architecture/overview.md\n"

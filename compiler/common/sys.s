@@ -2,7 +2,53 @@
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
-.section .text
+SEC_TEXT
+
+# Linux x86_64 process entrypoint: [rsp]=argc, [rsp+8]=argv, envp follows argv's NULL
+.global _start
+_start:
+    mov rdi, qword ptr [rsp]
+    lea rsi, [rsp + 8]
+    lea rdx, [rsi + rdi * 8 + 8]
+    and rsp, -16
+    jmp luma_entry
+
+# sys_default_target() -> rax (default host target on Linux x86_64)
+.global sys_default_target
+sys_default_target:
+    mov eax, TARGET_X86_64
+    ret
+
+# sys_is_runnable_target(rdi=target) -> eax (1 if runnable directly on this host)
+.global sys_is_runnable_target
+sys_is_runnable_target:
+    xor eax, eax
+    cmp rdi, TARGET_X86_64
+    sete al
+    ret
+
+# sys_stat_dev_ino(rdi=path, rsi=out_16B) -> rax (0 ok, <0 err)
+# Writes 64-bit st_dev at [rsi+0] and 64-bit st_ino at [rsi+8].
+.global sys_stat_dev_ino
+sys_stat_dev_ino:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 160
+    push rbx
+    mov rbx, rsi
+    lea rsi, [rbp - 160]
+    mov eax, 4                  # SYS_STAT
+    syscall
+    test rax, rax
+    js 1f
+    mov rcx, qword ptr [rbp - 160]
+    mov qword ptr [rbx], rcx
+    mov rcx, qword ptr [rbp - 160 + 8]
+    mov qword ptr [rbx + 8], rcx
+    xor eax, eax
+1:  pop rbx
+    leave
+    ret
 
 # sys_write(rdi=fd, rsi=buf, rdx=len) -> rax
 .global sys_write
@@ -371,7 +417,7 @@ run_elf_in_memory:
     leave
     ret
 
-.section .rodata
+SEC_RODATA
 .Lmemfd_name:
     .asciz "luma_run"
 .Lempty_str:

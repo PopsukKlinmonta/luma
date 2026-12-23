@@ -10,7 +10,7 @@
 .equ ELF_BASE_VADDR, 0x400000
 .equ ELF_HDR_TOTAL,  120        # 64 (Ehdr) + 56 (Phdr)
 
-.section .text
+SEC_TEXT
 
 # elf64_emit() -> writes ELF64 binary into g_out_buf, sets g_out_len, returns 0
 .global elf64_emit
@@ -44,7 +44,11 @@ elf64_emit:
     mov byte ptr [r12 + 7],  0          # ELFOSABI_NONE
 
     mov word ptr [r12 + 16], 2          # e_type = ET_EXEC
-    mov word ptr [r12 + 18], 62         # e_machine = EM_X86_64
+    mov eax, 62                         # EM_X86_64
+    cmp qword ptr [rip + g_target], TARGET_LINUX_ARM64
+    jne 1f
+    mov eax, 183                        # EM_AARCH64
+1:  mov word ptr [r12 + 18], ax         # e_machine
     mov dword ptr [r12 + 20], 1         # e_version = 1
     mov rax, ELF_BASE_VADDR + ELF_HDR_TOTAL
     mov qword ptr [r12 + 24], rax       # e_entry = 0x400078

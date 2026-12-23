@@ -8,8 +8,8 @@
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
-.section .bss
-.align 8
+SEC_BSS
+.p2align 3
 s_cur_ret_type:  .quad 0
 s_cur_stack_off: .quad 0    # grows downward: -8, -16, ...
 s_in_unsafe:     .quad 0    # nesting depth of unsafe blocks/fns
@@ -18,7 +18,7 @@ s_fn_var_total:  .quad 0    # monotonic per-function unique var_id counter
 s_cur_fnsym:     .quad 0    # FnSym of the function being checked
 s_fn_meta_base:  .quad 0    # this function's first entry in g_var_meta
 
-.section .text
+SEC_TEXT
 
 # find_fn(rdi=name_ptr, rsi=name_len) -> rax (fn_idx or -1)
 # Sees the functions of module g_cur_mod and the functions it imports.
@@ -2625,8 +2625,8 @@ sema_expr:
     leave
     ret
 
-.section .rodata
-.align 8
+SEC_RODATA
+.p2align 3
 # Per-type limits and properties, indexed by type id (TY_*)
 .global g_ty_min
 g_ty_min:   .quad 0, 0x8000000000000000, 0, 0, 0, -128, -32768, -2147483648, 0, 0, 0, 0
@@ -2654,7 +2654,8 @@ g_ty_size:  .byte 0, 8, 1, 8, 8, 1, 2, 4, 1, 2, 4, 8     # bytes per array eleme
 .Lbi_mem_write16:   .asciz "memWrite16"
 .Lbi_mem_write32:   .asciz "memWrite32"
 
-.align 8
+SEC_RELRO
+.p2align 3
 .Lbi_unsafe_tab:
     .quad .Lbi_mem_read8;    .long BUILTIN_MEM_READ8,      1, TY_U8,   0
     .quad .Lbi_mem_read16;   .long BUILTIN_MEM_READ16,     1, TY_U16,  0
@@ -2663,6 +2664,8 @@ g_ty_size:  .byte 0, 8, 1, 8, 8, 1, 2, 4, 1, 2, 4, 8     # bytes per array eleme
     .quad .Lbi_mem_write16;  .long BUILTIN_MEM_WRITE16,    2, TY_VOID, 0
     .quad .Lbi_mem_write32;  .long BUILTIN_MEM_WRITE32,    2, TY_VOID, 0
     .quad 0, 0, 0
+
+SEC_RODATA
 
 .Le_unsafe_code:     .asciz "E0101"
 .Le_unsafe_op_title: .asciz "memory safety violation: unsafe operation in safe context"

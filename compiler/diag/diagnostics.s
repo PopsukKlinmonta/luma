@@ -4,7 +4,7 @@
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
-.section .text
+SEC_TEXT
 
 # print_src_line(edi=line_num_1based, esi=col_1based, edx=span_len)
 print_src_line:
@@ -34,7 +34,7 @@ print_src_line:
     je .Lpsl_found
     cmp rcx, r15
     jae .Lpsl_done
-    cmp byte ptr [rbx + rcx], '\n'
+    cmp byte ptr [rbx + rcx], 10        # '\n'
     jne .Lpsl_fnext
     inc eax
 .Lpsl_fnext:
@@ -47,9 +47,9 @@ print_src_line:
     cmp rcx, r15
     jae .Lpsl_emit
     movzx eax, byte ptr [rbx + rcx]
-    cmp al, '\n'
+    cmp al, 10                          # '\n'
     je .Lpsl_emit
-    cmp al, '\r'
+    cmp al, 13                          # '\r'
     je .Lpsl_emit
     inc rcx
     jmp .Lpsl_end
@@ -413,7 +413,7 @@ diag_report_tok:
     leave
     ret
 
-.section .rodata
+SEC_RODATA
 .Ld_err_hdr:     .asciz "error["
 .Ld_err_mid:     .asciz "]: "
 .Ld_arrow:       .asciz "\n  --> "

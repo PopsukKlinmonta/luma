@@ -2,7 +2,7 @@
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
-.section .text
+SEC_TEXT
 
 # target_parse_slice(rdi=ptr, rsi=len) -> rax (TARGET_* or -1)
 .global target_parse_slice
@@ -17,6 +17,10 @@ target_parse_slice:
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_uefi];     call slice_eq_cstr; test eax, eax; jnz .Lret_uefi
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_kernel];   call slice_eq_cstr; test eax, eax; jnz .Lret_kern
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_obj];      call slice_eq_cstr; test eax, eax; jnz .Lret_obj
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_mac_x64];  call slice_eq_cstr; test eax, eax; jnz .Lret_mac_x64
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_mac_arm];  call slice_eq_cstr; test eax, eax; jnz .Lret_mac_arm
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_lin_arm];  call slice_eq_cstr; test eax, eax; jnz .Lret_lin_arm
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_aarch64];  call slice_eq_cstr; test eax, eax; jnz .Lret_lin_arm
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_arm];      call slice_eq_cstr; test eax, eax; jnz .Lret_arm
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_pico];     call slice_eq_cstr; test eax, eax; jnz .Lret_arm
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_rv32];     call slice_eq_cstr; test eax, eax; jnz .Lret_rv32
@@ -33,8 +37,11 @@ target_parse_slice:
 .Lret_arm:    mov eax, TARGET_ARM_CM;  jmp .Ltp_done
 .Lret_rv32:   mov eax, TARGET_RISCV32; jmp .Ltp_done
 .Lret_rv64:   mov eax, TARGET_RISCV64; jmp .Ltp_done
-.Lret_xtensa: mov eax, TARGET_XTENSA;  jmp .Ltp_done
-.Lret_obj:    mov eax, TARGET_OBJ
+.Lret_xtensa: mov eax, TARGET_XTENSA;     jmp .Ltp_done
+.Lret_obj:    mov eax, TARGET_OBJ;        jmp .Ltp_done
+.Lret_mac_x64:mov eax, TARGET_MACOS_X64;  jmp .Ltp_done
+.Lret_mac_arm:mov eax, TARGET_MACOS_ARM64;jmp .Ltp_done
+.Lret_lin_arm:mov eax, TARGET_LINUX_ARM64
 .Ltp_done:
     pop r12
     pop rbx
@@ -66,6 +73,12 @@ backend_emit_for_target:
     je .Lbe_obj
     cmp eax, TARGET_UEFI
     je .Lbe_uefi
+    cmp eax, TARGET_MACOS_X64
+    je .Lbe_mac_x64
+    cmp eax, TARGET_MACOS_ARM64
+    je .Lbe_mac_arm
+    cmp eax, TARGET_LINUX_ARM64
+    je .Lbe_lin_arm
     cmp eax, TARGET_ARM_CM
     je .Lbe_arm
     cmp eax, TARGET_RISCV32
@@ -110,6 +123,29 @@ backend_emit_for_target:
     call pe32plus_emit
     ret
 
+.Lbe_mac_x64:
+    call x86_64_codegen
+    test rax, rax
+    jnz .Lbe_err
+    xor edi, edi
+    call macho64_emit
+    ret
+
+.Lbe_mac_arm:
+    call arm64_codegen
+    test rax, rax
+    jnz .Lbe_err
+    mov edi, 1
+    call macho64_emit
+    ret
+
+.Lbe_lin_arm:
+    call arm64_codegen
+    test rax, rax
+    jnz .Lbe_err
+    call elf64_emit
+    ret
+
 .Lbe_arm:
     call arm_target_report_status
     mov rax, -1
@@ -129,12 +165,16 @@ backend_emit_for_target:
     mov rax, -1
     ret
 
-.section .rodata
+SEC_RODATA
 .Lt_x86_64: .asciz "x86_64"
 .Lt_mbr:    .asciz "mbr"
 .Lt_uefi:   .asciz "uefi"
 .Lt_kernel: .asciz "linux-kernel"
 .Lt_obj:    .asciz "obj"
+.Lt_mac_x64:.asciz "macos-x86_64"
+.Lt_mac_arm:.asciz "macos-arm64"
+.Lt_lin_arm:.asciz "linux-arm64"
+.Lt_aarch64:.asciz "aarch64"
 .Lt_arm:    .asciz "arm-cortex-m"
 .Lt_pico:   .asciz "pico"
 .Lt_rv32:   .asciz "riscv32"

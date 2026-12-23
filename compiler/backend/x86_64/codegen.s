@@ -26,8 +26,8 @@
 .equ CG_FACT_CAP,   4096    # range-fact undo log entries
 .equ CG_JS_CAP,     2048    # assigned-variable frame entries
 
-.section .bss
-.align 8
+SEC_BSS
+.p2align 3
 cg_loop_depth:       .quad 0
 cg_brk_cnt:          .quad 0
 cg_cnt_cnt:          .quad 0
@@ -93,7 +93,7 @@ cg_rax_kind:         .quad 0        # 0 = copy of hardware register cg_rax_val, 
 cg_rax_val:          .quad 0
 cg_rax_disp:         .quad 0
 
-.section .text
+SEC_TEXT
 
 # Low-Level Byte & Register Encoding Primitives
 emit_u8:
@@ -4034,7 +4034,15 @@ x86_64_codegen:
     cmp qword ptr [rip + g_target], TARGET_UEFI
     je .Lcg_uefi_entry
 
-    # Linux _start: call main -> sys_exit
+    # macOS LC_MAIN enters via dyld call (rsp % 16 == 8); align stack before calling main
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    jne 1f
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x83; call emit_u8
+    mov edi, 0xE4; call emit_u8
+    mov edi, 0xF0; call emit_u8
+1:
+    # Linux/macOS _start: call main -> sys_exit
     mov edi, 0xE8; call emit_u8
     mov rbx, qword ptr [rip + g_code_len]
     xor edi, edi;  call emit_u32
@@ -4050,22 +4058,30 @@ x86_64_codegen:
     cmp dword ptr [rax + FN_OFF_RET_TYPE], TY_VOID
     je .Lcg_exit_zero
 
+    mov r13, qword ptr [rip + g_code_len]
     lea rdi, [rip + .Lrt_exit_rax_start]
-    mov esi, (.Lrt_exit_rax_end - .Lrt_exit_rax_start)
+    mov esi, .Lrt_exit_rax_end - .Lrt_exit_rax_start
     call emit_bytes
+    lea rdi, [r13 + (.Lrt_exit_rax_sys - .Lrt_exit_rax_start)]
+    mov esi, 0x02000001
+    call cg_patch_darwin_sys
     jmp .Lcg_emit_fns
 
 .Lcg_exit_zero:
+    mov r13, qword ptr [rip + g_code_len]
     lea rdi, [rip + .Lrt_exit0_start]
-    mov esi, (.Lrt_exit0_end - .Lrt_exit0_start)
+    mov esi, .Lrt_exit0_end - .Lrt_exit0_start
     call emit_bytes
+    lea rdi, [r13 + (.Lrt_exit0_sys - .Lrt_exit0_start)]
+    mov esi, 0x02000001
+    call cg_patch_darwin_sys
     jmp .Lcg_emit_fns
 
 .Lcg_uefi_entry:
     # UEFI efi_main(rcx=ImageHandle, rdx=SystemTable) -> EFI_STATUS in rax
     mov r13, qword ptr [rip + g_code_len]
     lea rdi, [rip + .Lrt_uefi_entry_start]
-    mov esi, (.Lrt_uefi_entry_end - .Lrt_uefi_entry_start)
+    mov esi, .Lrt_uefi_entry_end - .Lrt_uefi_entry_start
     call emit_bytes
     lea edi, [r13 + (.Lue_p_imgh - .Lrt_uefi_entry_start - 4)]
     mov esi, PATCH_DATA; mov edx, UEFI_DATA_IMGH; xor ecx, ecx; call patch_add
@@ -4097,7 +4113,7 @@ x86_64_codegen:
 
 .Lcg_uefi_epilogue:
     lea rdi, [rip + .Lrt_uefi_exit_start]
-    mov esi, (.Lrt_uefi_exit_end - .Lrt_uefi_exit_start)
+    mov esi, .Lrt_uefi_exit_end - .Lrt_uefi_exit_start
     call emit_bytes
 
 .Lcg_emit_fns:
@@ -4127,34 +4143,43 @@ x86_64_codegen:
 
     test rbx, HBIT_PRINT_STR
     jz .Lcg_h1
-    mov rax, qword ptr [rip + g_code_len]
-    mov qword ptr [r12 + HELPER_PRINT_STR * 8], rax
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_STR * 8], r13
     lea rdi, [rip + .Lrt_print_cstr_start]
-    mov esi, (.Lrt_print_cstr_end - .Lrt_print_cstr_start)
+    mov esi, .Lrt_print_cstr_end - .Lrt_print_cstr_start
     call emit_bytes
+    lea rdi, [r13 + (.Lrt_print_cstr_sys - .Lrt_print_cstr_start)]
+    mov esi, 0x02000004
+    call cg_patch_darwin_sys
 .Lcg_h1:
     test rbx, HBIT_PRINT_NL
     jz .Lcg_h2
-    mov rax, qword ptr [rip + g_code_len]
-    mov qword ptr [r12 + HELPER_PRINT_NL * 8], rax
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_NL * 8], r13
     lea rdi, [rip + .Lrt_print_nl_start]
-    mov esi, (.Lrt_print_nl_end - .Lrt_print_nl_start)
+    mov esi, .Lrt_print_nl_end - .Lrt_print_nl_start
     call emit_bytes
+    lea rdi, [r13 + (.Lrt_print_nl_sys - .Lrt_print_nl_start)]
+    mov esi, 0x02000004
+    call cg_patch_darwin_sys
 .Lcg_h2:
     test rbx, HBIT_PRINT_I64
     jz .Lcg_h3
-    mov rax, qword ptr [rip + g_code_len]
-    mov qword ptr [r12 + HELPER_PRINT_I64 * 8], rax
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_I64 * 8], r13
     lea rdi, [rip + .Lrt_print_i64_start]
-    mov esi, (.Lrt_print_i64_end - .Lrt_print_i64_start)
+    mov esi, .Lrt_print_i64_end - .Lrt_print_i64_start
     call emit_bytes
+    lea rdi, [r13 + (.Lrt_print_i64_sys - .Lrt_print_i64_start)]
+    mov esi, 0x02000004
+    call cg_patch_darwin_sys
 .Lcg_h3:
     test rbx, HBIT_MEM_READ
     jz .Lcg_h4
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_MEM_READ * 8], rax
     lea rdi, [rip + .Lrt_mem_read_start]
-    mov esi, (.Lrt_mem_read_end - .Lrt_mem_read_start)
+    mov esi, .Lrt_mem_read_end - .Lrt_mem_read_start
     call emit_bytes
 .Lcg_h4:
     test rbx, HBIT_MEM_WRITE
@@ -4162,7 +4187,7 @@ x86_64_codegen:
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_MEM_WRITE * 8], rax
     lea rdi, [rip + .Lrt_mem_write_start]
-    mov esi, (.Lrt_mem_write_end - .Lrt_mem_write_start)
+    mov esi, .Lrt_mem_write_end - .Lrt_mem_write_start
     call emit_bytes
 .Lcg_h5:
     test rbx, HBIT_PAR_FOR
@@ -4170,7 +4195,7 @@ x86_64_codegen:
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_PAR_FOR * 8], rax
     lea rdi, [rip + .Lrt_par_for_start]
-    mov esi, (.Lrt_par_for_end - .Lrt_par_for_start)
+    mov esi, .Lrt_par_for_end - .Lrt_par_for_start
     call emit_bytes
 .Lcg_h6:
     test rbx, HBIT_PAR_BINREC
@@ -4178,24 +4203,30 @@ x86_64_codegen:
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_PAR_BINREC * 8], rax
     lea rdi, [rip + .Lrt_par_binrec_start]
-    mov esi, (.Lrt_par_binrec_end - .Lrt_par_binrec_start)
+    mov esi, .Lrt_par_binrec_end - .Lrt_par_binrec_start
     call emit_bytes
 .Lcg_h7:
     test rbx, HBIT_PRINT_BOOL
     jz .Lcg_h8
-    mov rax, qword ptr [rip + g_code_len]
-    mov qword ptr [r12 + HELPER_PRINT_BOOL * 8], rax
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_BOOL * 8], r13
     lea rdi, [rip + .Lrt_print_bool_start]
-    mov esi, (.Lrt_print_bool_end - .Lrt_print_bool_start)
+    mov esi, .Lrt_print_bool_end - .Lrt_print_bool_start
     call emit_bytes
+    lea rdi, [r13 + (.Lrt_print_bool_sys - .Lrt_print_bool_start)]
+    mov esi, 0x02000004
+    call cg_patch_darwin_sys
 .Lcg_h8:
     test rbx, HBIT_PRINT_U64
     jz .Lcg_h9
-    mov rax, qword ptr [rip + g_code_len]
-    mov qword ptr [r12 + HELPER_PRINT_U64 * 8], rax
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_U64 * 8], r13
     lea rdi, [rip + .Lrt_print_u64_start]
-    mov esi, (.Lrt_print_u64_end - .Lrt_print_u64_start)
+    mov esi, .Lrt_print_u64_end - .Lrt_print_u64_start
     call emit_bytes
+    lea rdi, [r13 + (.Lrt_print_u64_sys - .Lrt_print_u64_start)]
+    mov esi, 0x02000004
+    call cg_patch_darwin_sys
 .Lcg_h9:
     test rbx, HBIT_TRAP
     jz .Lcg_patch
@@ -4203,8 +4234,14 @@ x86_64_codegen:
     mov qword ptr [r12 + HELPER_TRAP * 8], rax
     mov r13, rax
     lea rdi, [rip + .Lrt_trap_start]
-    mov esi, (.Lrt_trap_end - .Lrt_trap_start)
+    mov esi, .Lrt_trap_end - .Lrt_trap_start
     call emit_bytes
+    lea rdi, [r13 + (.Lrt_trap_sys_w - .Lrt_trap_start)]
+    mov esi, 0x02000004
+    call cg_patch_darwin_sys
+    lea rdi, [r13 + (.Lrt_trap_sys_e - .Lrt_trap_start)]
+    mov esi, 0x02000001
+    call cg_patch_darwin_sys
     cmp qword ptr [rip + g_mod_count], 1
     jbe .Lcg_trap_one
     # More than one file: the path comes in r9 from the file's trap entry
@@ -4286,7 +4323,7 @@ x86_64_codegen:
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_MEM_READ * 8], rax
     lea rdi, [rip + .Lrt_mem_read_start]
-    mov esi, (.Lrt_mem_read_end - .Lrt_mem_read_start)
+    mov esi, .Lrt_mem_read_end - .Lrt_mem_read_start
     call emit_bytes
 .Lcg_kh2:
     test rbx, HBIT_MEM_WRITE
@@ -4294,7 +4331,7 @@ x86_64_codegen:
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_MEM_WRITE * 8], rax
     lea rdi, [rip + .Lrt_mem_write_start]
-    mov esi, (.Lrt_mem_write_end - .Lrt_mem_write_start)
+    mov esi, .Lrt_mem_write_end - .Lrt_mem_write_start
     call emit_bytes
 .Lcg_kh3:
     test rbx, HBIT_TRAP
@@ -4325,7 +4362,7 @@ x86_64_codegen:
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_PRINT_STR * 8], r13
     lea rdi, [rip + .Lrt_uefi_print_cstr_start]
-    mov esi, (.Lrt_uefi_print_cstr_end - .Lrt_uefi_print_cstr_start)
+    mov esi, .Lrt_uefi_print_cstr_end - .Lrt_uefi_print_cstr_start
     call emit_bytes
     lea edi, [r13 + (.Lupc_p_write - .Lrt_uefi_print_cstr_start - 4)]
     mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; xor ecx, ecx; call patch_add
@@ -4335,7 +4372,7 @@ x86_64_codegen:
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_PRINT_NL * 8], r13
     lea rdi, [rip + .Lrt_uefi_print_nl_start]
-    mov esi, (.Lrt_uefi_print_nl_end - .Lrt_uefi_print_nl_start)
+    mov esi, .Lrt_uefi_print_nl_end - .Lrt_uefi_print_nl_start
     call emit_bytes
     lea edi, [r13 + (.Lupnl_p_write - .Lrt_uefi_print_nl_start - 4)]
     mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; xor ecx, ecx; call patch_add
@@ -4345,7 +4382,7 @@ x86_64_codegen:
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_PRINT_I64 * 8], r13
     lea rdi, [rip + .Lrt_uefi_print_i64_start]
-    mov esi, (.Lrt_uefi_print_i64_end - .Lrt_uefi_print_i64_start)
+    mov esi, .Lrt_uefi_print_i64_end - .Lrt_uefi_print_i64_start
     call emit_bytes
     lea edi, [r13 + (.Lupi_p_write - .Lrt_uefi_print_i64_start - 4)]
     mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; xor ecx, ecx; call patch_add
@@ -4355,7 +4392,7 @@ x86_64_codegen:
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_MEM_READ * 8], rax
     lea rdi, [rip + .Lrt_mem_read_start]
-    mov esi, (.Lrt_mem_read_end - .Lrt_mem_read_start)
+    mov esi, .Lrt_mem_read_end - .Lrt_mem_read_start
     call emit_bytes
 .Lcg_uh4:
     test rbx, HBIT_MEM_WRITE
@@ -4363,7 +4400,7 @@ x86_64_codegen:
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_MEM_WRITE * 8], rax
     lea rdi, [rip + .Lrt_mem_write_start]
-    mov esi, (.Lrt_mem_write_end - .Lrt_mem_write_start)
+    mov esi, .Lrt_mem_write_end - .Lrt_mem_write_start
     call emit_bytes
 .Lcg_uh5:
     test rbx, HBIT_PRINT_BOOL
@@ -4371,7 +4408,7 @@ x86_64_codegen:
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_PRINT_BOOL * 8], r13
     lea rdi, [rip + .Lrt_uefi_print_bool_start]
-    mov esi, (.Lrt_uefi_print_bool_end - .Lrt_uefi_print_bool_start)
+    mov esi, .Lrt_uefi_print_bool_end - .Lrt_uefi_print_bool_start
     call emit_bytes
     lea edi, [r13 + (.Lupb_p_write - .Lrt_uefi_print_bool_start - 4)]
     mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; xor ecx, ecx; call patch_add
@@ -4381,7 +4418,7 @@ x86_64_codegen:
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_PRINT_U64 * 8], r13
     lea rdi, [rip + .Lrt_uefi_print_u64_start]
-    mov esi, (.Lrt_uefi_print_u64_end - .Lrt_uefi_print_u64_start)
+    mov esi, .Lrt_uefi_print_u64_end - .Lrt_uefi_print_u64_start
     call emit_bytes
     lea edi, [r13 + (.Lupu_p_write - .Lrt_uefi_print_u64_start - 4)]
     mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; xor ecx, ecx; call patch_add
@@ -4391,7 +4428,7 @@ x86_64_codegen:
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_TRAP * 8], r13
     lea rdi, [rip + .Lrt_uefi_trap_start]
-    mov esi, (.Lrt_uefi_trap_end - .Lrt_uefi_trap_start)
+    mov esi, .Lrt_uefi_trap_end - .Lrt_uefi_trap_start
     call emit_bytes
     lea edi, [r13 + (.Lutr_p_write - .Lrt_uefi_trap_start - 4)]
     mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; xor ecx, ecx; call patch_add
@@ -4467,7 +4504,7 @@ x86_64_codegen:
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_UEFI_WRITE * 8], r13
     lea rdi, [rip + .Lrt_uefi_write_start]
-    mov esi, (.Lrt_uefi_write_end - .Lrt_uefi_write_start)
+    mov esi, .Lrt_uefi_write_end - .Lrt_uefi_write_start
     call emit_bytes
     lea edi, [r13 + (.Luw_p_conout - .Lrt_uefi_write_start - 4)]
     mov esi, PATCH_DATA; mov edx, UEFI_DATA_CONOUT; xor ecx, ecx; call patch_add
@@ -5960,7 +5997,7 @@ cg_emit_stmt:
     #    Push 6 qwords (48 bytes = multiple of 16 -> preserves 16B stack alignment):
     #    sub rsp, 48; mov [rsp+0], rbx; [rsp+8], r12; [rsp+16], r13; [rsp+24], r14; [rsp+32], r15
     lea rdi, [rip + .Lpar_snap_save_start]
-    mov esi, (.Lpar_snap_save_end - .Lpar_snap_save_start)
+    mov esi, .Lpar_snap_save_end - .Lpar_snap_save_start
     call emit_bytes
 
     # 2. Evaluate start -> push; evaluate end (+1 if inclusive) -> rsi; pop rdi
@@ -6058,7 +6095,7 @@ cg_emit_stmt:
 
     # Worker prologue: push rbx, r12..r15 (40B -> rsp % 16 == 0) + optional rbp frame if spills exist
     lea rdi, [rip + .Lpar_wpro_start]
-    mov esi, (.Lpar_wpro_end - .Lpar_wpro_start)
+    mov esi, .Lpar_wpro_end - .Lpar_wpro_start
     call emit_bytes
 
     cmp qword ptr [rip + cg_has_frame], 0
@@ -6158,7 +6195,7 @@ cg_emit_stmt:
     mov edi, 0xC9; call emit_u8             # leave
 .Lpar_w_epi:
     lea rdi, [rip + .Lpar_wepi_start]
-    mov esi, (.Lpar_wepi_end - .Lpar_wepi_start)
+    mov esi, .Lpar_wepi_end - .Lpar_wepi_start
     call emit_bytes
 
     # Patch skip_jmp_patch_off (r14) -> .after_worker
@@ -7475,15 +7512,25 @@ cg_emit_expr:
     leave
     ret
 
+# cg_patch_darwin_sys(rdi=code_off of `mov eax, imm32`, esi=darwin_sysnum)
+cg_patch_darwin_sys:
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    jne 1f
+    mov rax, qword ptr [rip + g_code_buf]
+    mov dword ptr [rax + rdi + 1], esi
+1:  ret
+
 # Position-Independent Runtime Helper Templates
 .Lrt_exit0_start:
     xor edi, edi
+.Lrt_exit0_sys:
     mov eax, 60
     syscall
 .Lrt_exit0_end:
 
 .Lrt_exit_rax_start:
     mov rdi, rax
+.Lrt_exit_rax_sys:
     mov eax, 60
     syscall
 .Lrt_exit_rax_end:
@@ -7497,6 +7544,7 @@ cg_emit_expr:
     inc rdx
     jmp 1b
 2:
+.Lrt_print_cstr_sys:
     mov eax, 1
     mov edi, 1
     syscall
@@ -7506,6 +7554,7 @@ cg_emit_expr:
 .Lrt_print_nl_start:
     push 10
     mov rsi, rsp
+.Lrt_print_nl_sys:
     mov eax, 1
     mov edi, 1
     mov edx, 1
@@ -7550,6 +7599,7 @@ cg_emit_expr:
     lea rdx, [rbp]
     sub rdx, rcx
     mov rsi, rcx
+.Lrt_print_i64_sys:
     mov eax, 1
     mov edi, 1
     syscall
@@ -7575,6 +7625,7 @@ cg_emit_expr:
     lea rsi, [rip + 3f]
     mov edx, 5
 2:
+.Lrt_print_bool_sys:
     mov eax, 1
     mov edi, 1
     syscall
@@ -7602,6 +7653,7 @@ cg_emit_expr:
     lea rdx, [rbp]
     sub rdx, rcx
     mov rsi, rcx
+.Lrt_print_u64_sys:
     mov eax, 1
     mov edi, 1
     syscall
@@ -7676,9 +7728,11 @@ cg_emit_expr:
     mov rsi, rsp
     sub rdx, rsi
     mov edi, 2
+.Lrt_trap_sys_w:
     mov eax, 1
     syscall
     mov edi, 101
+.Lrt_trap_sys_e:
     mov eax, 231                    # exit_group: stop every thread
     syscall
 .Ltr_cat:                           # append the string at rsi; rsi ends past its NUL
@@ -9095,7 +9149,7 @@ cg_emit_par_binrec_wrapper:
     leave
     ret
 
-.section .rodata
+SEC_RODATA
 .Lfc_swap_tab:  .byte TOK_EQ, TOK_NEQ, TOK_GT, TOK_GE, TOK_LT, TOK_LE
 .Lfc_inv_tab:   .byte TOK_NEQ, TOK_EQ, TOK_GE, TOK_GT, TOK_LE, TOK_LT
 .Lcg_main:      .asciz "main"

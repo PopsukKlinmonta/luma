@@ -8,7 +8,7 @@
 
 .equ MBR_ORG, 0x7C00
 
-.section .text
+SEC_TEXT
 
 mbr_emit_u8:
     mov rax, qword ptr [rip + g_code_len]
@@ -103,7 +103,7 @@ mbr_codegen:
     # Emit 16-bit real-mode prologue (cli; xor ax,ax; mov ds/es/ss,ax; mov sp,0x7C00; sti)
     push rax
     lea rdi, [rip + .Lmbr16_prologue_start]
-    mov esi, (.Lmbr16_prologue_end - .Lmbr16_prologue_start)
+    mov esi, .Lmbr16_prologue_end - .Lmbr16_prologue_start
     call mbr_emit_bytes
     pop rax
 
@@ -190,13 +190,13 @@ mbr_codegen:
 .Lmbr_emit_halt:
     # Emit clean halt loop (cli; hlt; jmp $-2)
     lea rdi, [rip + .Lmbr16_halt_start]
-    mov esi, (.Lmbr16_halt_end - .Lmbr16_halt_start)
+    mov esi, .Lmbr16_halt_end - .Lmbr16_halt_start
     call mbr_emit_bytes
 
     # Emit bios_puts subroutine and record its offset
     mov r14, qword ptr [rip + g_code_len]   # bios_puts offset
     lea rdi, [rip + .Lmbr16_puts_start]
-    mov esi, (.Lmbr16_puts_end - .Lmbr16_puts_start)
+    mov esi, .Lmbr16_puts_end - .Lmbr16_puts_start
     call mbr_emit_bytes
 
     # Patch all 16-bit relocations
@@ -278,6 +278,6 @@ mbr_codegen:
 .Lmbr16_puts_end:
 .code64
 
-.section .rodata
+SEC_RODATA
 .Lmbr_main_name: .asciz "main"
 .Lmbr_no_main:   .asciz "error[E0302]: MBR target requires 'fn main()' or top-level print statements\n"

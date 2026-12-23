@@ -17,7 +17,7 @@
 .equ PE_DATA_RAW_SIZE,  0x200
 .equ PE_RELOC_RAW_SIZE, 0x200
 
-.section .text
+SEC_TEXT
 
 # pe32plus_emit() -> writes PE32+ .efi image into g_out_buf, sets g_out_len, returns 0
 .global pe32plus_emit

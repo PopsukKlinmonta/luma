@@ -12,10 +12,10 @@
 77:
 .endm
 
-.section .bss
+SEC_BSS
 lx_num_ovf:     .byte 0
 
-.section .text
+SEC_TEXT
 
 # emit_tok(edi=kind, esi=line, edx=col, rcx=ptr, r8d=len, r9=ival)
 emit_tok:
@@ -221,11 +221,11 @@ lexer_run:
     # Whitespace
     cmp al, ' '
     je .Lws_space
-    cmp al, '\t'
+    cmp al, 9                           # '\t'
     je .Lws_space
-    cmp al, '\r'
+    cmp al, 13                          # '\r'
     je .Lws_space
-    cmp al, '\n'
+    cmp al, 10                          # '\n'
     je .Lws_nl
 
     # Comments: // or /*
@@ -258,7 +258,7 @@ lexer_run:
 .Llc_loop:
     cmp r14, r13
     jae .Llex_eof
-    cmp byte ptr [r12 + r14], '\n'
+    cmp byte ptr [r12 + r14], 10        # '\n'
     je .Llex_loop
     inc r14
     inc ebx
@@ -271,7 +271,7 @@ lexer_run:
     cmp r14, r13
     jae .Llex_eof
     movzx eax, byte ptr [r12 + r14]
-    cmp al, '\n'
+    cmp al, 10                          # '\n'
     jne .Lbc_not_nl
     inc r14
     inc r15d
@@ -549,9 +549,9 @@ lexer_run:
     cmp r14, r13
     jae .Lstr_unterm
     movzx eax, byte ptr [r12 + r14]
-    cmp al, '\n'
+    cmp al, 10                          # '\n'
     je .Lstr_unterm
-    cmp al, '\\'
+    cmp al, 92                          # '\\'
     jne .Lstr_chk_end
     add r14, 2
     add ebx, 2
@@ -866,7 +866,7 @@ lexer_run:
     leave
     ret
 
-.section .rodata
+SEC_RODATA
 .Lkw_let:    .asciz "let"
 .Lkw_mut:    .asciz "mut"
 .Lkw_const:  .asciz "const"

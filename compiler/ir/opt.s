@@ -10,8 +10,8 @@
 .equ OPT_MAX_VARS,  256
 .equ OPT_MAX_FNS,   128
 
-.section .bss
-.align 8
+SEC_BSS
+.p2align 3
 opt_vconst_flag: .space OPT_MAX_VARS            # 1 byte per var_id
 opt_vconst_val:  .space OPT_MAX_VARS * 8        # i64 constant value
 opt_pstate:      .space OPT_MAX_FNS * 8         # 0=unseen, 1=const, 2=varying
@@ -39,7 +39,7 @@ g_par_mod_vals:  .space 256 * 8
 .global g_par_loop_cnt
 g_par_loop_cnt:  .quad 0
 
-.section .text
+SEC_TEXT
 
 # opt_run() -> runs all optimization & analysis passes across g_fns
 .global opt_run

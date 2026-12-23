@@ -4,6 +4,41 @@
 # (LUMA_VER_MAJOR, LUMA_VER_MINOR, LUMA_VER_PATCH, LUMA_EDITION).
 .include "build/gen/version.inc"
 
+# Portable section directives (Linux ELF64 vs macOS x86_64 Mach-O)
+.if HOST_DARWIN
+.macro SEC_TEXT
+    .section __TEXT,__text,regular,pure_instructions
+.endm
+.macro SEC_RODATA
+    .section __TEXT,__const
+.endm
+.macro SEC_RELRO
+    .section __DATA,__const
+.endm
+.macro SEC_DATA
+    .section __DATA,__data
+.endm
+.macro SEC_BSS
+    .section __DATA,__bss
+.endm
+.else
+.macro SEC_TEXT
+    .section .text
+.endm
+.macro SEC_RODATA
+    .section .rodata
+.endm
+.macro SEC_RELRO
+    .section .data.rel.ro, "aw"
+.endm
+.macro SEC_DATA
+    .section .data
+.endm
+.macro SEC_BSS
+    .section .bss
+.endm
+.endif
+
 # --- Linux x86_64 Syscall Numbers ---
 .equ SYS_READ,              0
 .equ SYS_WRITE,             1
@@ -358,6 +393,9 @@
 .equ TARGET_RISCV64,        6
 .equ TARGET_XTENSA,         7
 .equ TARGET_OBJ,            8    # Hosted Linux x86_64 relocatable ELF64 .o (for C/lib linking)
+.equ TARGET_MACOS_X64,      9    # macOS x86_64 Mach-O 64-bit (ad-hoc signed)
+.equ TARGET_MACOS_ARM64,    10   # macOS ARM64 (Apple Silicon) Mach-O 64-bit (ad-hoc signed)
+.equ TARGET_LINUX_ARM64,    11   # Linux ARM64 (AArch64) static ELF64
 
 # --- Builtin Function IDs (stored as negative or >= 0x10000 in NODE_OFF_SYM) ---
 .equ BUILTIN_PRINT,         0x10001

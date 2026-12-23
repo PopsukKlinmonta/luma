@@ -5,8 +5,8 @@
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
-.section .bss
-.align 8
+SEC_BSS
+.p2align 3
 .global g_proj_name
 g_proj_name:    .space 256
 .global g_proj_outpath
@@ -14,7 +14,7 @@ g_proj_outpath: .space 512
 p_path_tmp:     .space 512
 p_toml_buf:     .space 4096
 
-.section .text
+SEC_TEXT
 
 # make_subpath_dir(rdi=base, rsi=suffix)
 make_subpath_dir:
@@ -99,7 +99,8 @@ project_new:
     mov rdi, r13; lea rsi, [rip + .Ltpl_lib];      call cstr_eq; test eax, eax; jnz .Lpn_t_lib
 
     lea r14, [rip + .Lsrc_app]
-    lea rbx, [rip + .Ltn_x64]
+    call project_host_target_str
+    mov rbx, rax
     jmp .Lpn_write_files
 
 .Lpn_t_mbr:
@@ -120,7 +121,8 @@ project_new:
     jmp .Lpn_write_files
 .Lpn_t_lib:
     lea r14, [rip + .Lsrc_lib]
-    lea rbx, [rip + .Ltn_x64]
+    call project_host_target_str
+    mov rbx, rax
 
 .Lpn_write_files:
     # Build luma.toml content dynamically in p_toml_buf with project name & target
@@ -217,7 +219,7 @@ project_load_manifest:
 .Lplm_skip_line:
     cmp r13, r12
     jae .Lplm_ok
-    cmp byte ptr [rbx + r13], '\n'
+    cmp byte ptr [rbx + r13], 10        # '\n'
     je .Lplm_nl
     inc r13
     jmp .Lplm_skip_line
@@ -235,7 +237,7 @@ project_load_manifest:
     mov al, byte ptr [rbx + r13]
     cmp al, '"'
     je .Lplm_pn_end
-    cmp al, '\n'
+    cmp al, 10                          # '\n'
     je .Lplm_pn_end
     cmp ecx, 240
     jae .Lplm_pn_end
@@ -258,7 +260,7 @@ project_load_manifest:
     mov al, byte ptr [rbx + rax]
     cmp al, '"'
     je .Lplm_pt_end
-    cmp al, '\n'
+    cmp al, 10                          # '\n'
     je .Lplm_pt_end
     inc ecx
     jmp .Lplm_pt_loop
@@ -281,7 +283,7 @@ project_load_manifest:
     mov al, byte ptr [rbx + rax]
     cmp al, '"'
     je .Lplm_lv_end
-    cmp al, '\n'
+    cmp al, 10                          # '\n'
     je .Lplm_lv_end
     inc ecx
     jmp .Lplm_lv_loop
@@ -397,7 +399,21 @@ project_prepare_outpath:
     lea rax, [rip + g_proj_outpath]
     ret
 
-.section .rodata
+# project_host_target_str() -> rax (cstr target name for current host)
+project_host_target_str:
+    call sys_default_target
+    cmp eax, TARGET_MACOS_ARM64
+    je 1f
+    cmp eax, TARGET_MACOS_X64
+    je 2f
+    lea rax, [rip + .Ltn_x64]
+    ret
+1:  lea rax, [rip + .Ltn_mac_arm]
+    ret
+2:  lea rax, [rip + .Ltn_mac_x64]
+    ret
+
+SEC_RODATA
 .Ltpl_app:      .asciz "app"
 .Ltpl_lib:      .asciz "lib"
 .Ltpl_mbr:      .asciz "mbr"
@@ -406,6 +422,8 @@ project_prepare_outpath:
 .Ltpl_embedded: .asciz "embedded"
 
 .Ltn_x64:       .asciz "x86_64"
+.Ltn_mac_x64:   .asciz "macos-x86_64"
+.Ltn_mac_arm:   .asciz "macos-arm64"
 .Ltn_mbr:       .asciz "mbr"
 .Ltn_uefi:      .asciz "uefi"
 .Ltn_kernel:    .asciz "linux-kernel"

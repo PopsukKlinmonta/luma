@@ -2,7 +2,7 @@
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
-.section .text
+SEC_TEXT
 
 # cstr_len(rdi=s) -> rax
 .global cstr_len

@@ -33,10 +33,8 @@ LUMA_COMMIT      := $(shell git rev-parse --short=7 HEAD 2>/dev/null)
 LUMA_COMMIT_FULL := $(shell git rev-parse HEAD 2>/dev/null)
 LUMA_BUILD_DATE  := $(shell date $(if $(SOURCE_DATE_EPOCH),-u -d @$(SOURCE_DATE_EPOCH)) +%F)
 
-ASM_SRCS := \
+ASM_COMMON_SRCS := \
 	compiler/entry/main.s \
-	compiler/entry/multicore.s \
-	compiler/common/sys.s \
 	compiler/common/arena.s \
 	compiler/common/str.s \
 	compiler/diag/diagnostics.s \
@@ -47,8 +45,10 @@ ASM_SRCS := \
 	compiler/ir/opt.s \
 	compiler/backend/targets.s \
 	compiler/backend/x86_64/codegen.s \
+	compiler/backend/arm64/codegen.s \
 	compiler/backend/formats/elf64.s \
 	compiler/backend/formats/elf64_obj.s \
+	compiler/backend/formats/macho64.s \
 	compiler/backend/x86_16/mbr.s \
 	compiler/backend/formats/flat.s \
 	compiler/backend/arm/target.s \
@@ -57,11 +57,68 @@ ASM_SRCS := \
 	compiler/backend/formats/pe32plus.s \
 	compiler/project/project.s
 
+ifeq ($(HOST_OS),Darwin)
+HOST_DARWIN := 1
+ASM_SRCS    := $(ASM_COMMON_SRCS) compiler/common/sys_darwin.s
+VER_RO_SEC  := .section __TEXT,__const
+else
+HOST_DARWIN := 0
+ASM_SRCS    := $(ASM_COMMON_SRCS) compiler/common/sys.s compiler/entry/multicore.s
+VER_RO_SEC  := .section .rodata
+endif
+
 OBJS := $(patsubst %.s,$(OBJ_DIR)/%.o,$(ASM_SRCS)) $(OBJ_DIR)/gen/version.o
 
 .PHONY: all clean test bench mbr-demo uefi-demo site site-deploy help docker-image FORCE
 
-ifneq ($(HOST_OS)/$(HOST_ARCH),Linux/x86_64)
+ifeq ($(HOST_OS),Darwin)
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS)
+	@mkdir -p $(dir $@)
+	clang -arch x86_64 -Wl,-dead_strip -o $@ $(OBJS)
+	@strip -x $@ 2>/dev/null || true
+	@printf "Built %s (%s bytes, luma %s, pure ASM macOS host)\n" "$@" "$$(stat -f%z $@)" "$(LUMA_VERSION)"
+
+$(GEN_DIR)/version.inc: VERSION Makefile
+	@mkdir -p $(dir $@)
+	@printf '.equ LUMA_VER_MAJOR, %s\n.equ LUMA_VER_MINOR, %s\n.equ LUMA_VER_PATCH, %s\n.equ LUMA_EDITION, %s\n.equ HOST_DARWIN, %s\n' \
+		"$(VER_MAJOR)" "$(VER_MINOR)" "$(VER_PATCH)" "$(LUMA_EDITION)" "$(HOST_DARWIN)" > $@
+
+$(GEN_DIR)/version.s: FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s\n.global g_luma_version_str\ng_luma_version_str: .asciz "%s"\n.global g_luma_edition_str\ng_luma_edition_str: .asciz "%s"\n.global g_luma_commit_str\ng_luma_commit_str: .asciz "%s"\n.global g_luma_commit_full_str\ng_luma_commit_full_str: .asciz "%s"\n.global g_luma_build_date_str\ng_luma_build_date_str: .asciz "%s"\n' \
+		"$(VER_RO_SEC)" "$(LUMA_VERSION)" "$(LUMA_EDITION)" "$(LUMA_COMMIT)" "$(LUMA_COMMIT_FULL)" "$(LUMA_BUILD_DATE)" > $@.tmp
+	@cmp -s $@.tmp $@ && rm -f $@.tmp || mv -f $@.tmp $@
+
+FORCE:
+
+$(OBJ_DIR)/gen/version.o: $(GEN_DIR)/version.s
+	@mkdir -p $(dir $@)
+	clang -arch x86_64 -c -I . -o $@ $<
+
+$(OBJ_DIR)/%.o: %.s compiler/common/defs.inc $(GEN_DIR)/version.inc
+	@mkdir -p $(dir $@)
+	clang -arch x86_64 -c -I . -o $@ $<
+
+test: $(TARGET)
+	@LUMA="$(CURDIR)/$(TARGET)" bash tests/run_tests.sh
+
+bench: $(TARGET)
+	@LUMA="$(CURDIR)/$(TARGET)" bash bench/run_bench.sh
+
+mbr-demo: $(TARGET)
+	@mkdir -p $(BUILD_DIR)
+	$(TARGET) build --target mbr examples/mbr_boot/src/main.lm -o $(BUILD_DIR)/mbr_boot.bin
+	@printf "MBR image: %s (%s bytes)\n" "$(BUILD_DIR)/mbr_boot.bin" "$$(stat -f%z $(BUILD_DIR)/mbr_boot.bin)"
+
+uefi-demo: $(TARGET)
+	@mkdir -p $(BUILD_DIR)
+	$(TARGET) build --target uefi examples/uefi_hello/src/main.lm -o $(BUILD_DIR)/uefi_hello.efi
+	@printf "UEFI image: %s (%s bytes)\n" "$(BUILD_DIR)/uefi_hello.efi" "$$(stat -f%z $(BUILD_DIR)/uefi_hello.efi)"
+
+else ifneq ($(HOST_OS)/$(HOST_ARCH),Linux/x86_64)
 
 all: docker-image
 	@$(DOCKER_RUN) make TARGET=$(DOCKER_ELF)
@@ -105,14 +162,14 @@ $(TARGET): $(OBJS)
 
 $(GEN_DIR)/version.inc: VERSION Makefile
 	@mkdir -p $(dir $@)
-	@printf '.equ LUMA_VER_MAJOR, %s\n.equ LUMA_VER_MINOR, %s\n.equ LUMA_VER_PATCH, %s\n.equ LUMA_EDITION, %s\n' \
-		"$(VER_MAJOR)" "$(VER_MINOR)" "$(VER_PATCH)" "$(LUMA_EDITION)" > $@
+	@printf '.equ LUMA_VER_MAJOR, %s\n.equ LUMA_VER_MINOR, %s\n.equ LUMA_VER_PATCH, %s\n.equ LUMA_EDITION, %s\n.equ HOST_DARWIN, %s\n' \
+		"$(VER_MAJOR)" "$(VER_MINOR)" "$(VER_PATCH)" "$(LUMA_EDITION)" "$(HOST_DARWIN)" > $@
 
 # Regenerated on every build but only rewritten when the version, commit or date changes.
 $(GEN_DIR)/version.s: FORCE
 	@mkdir -p $(dir $@)
-	@printf '.section .rodata\n.global g_luma_version_str\ng_luma_version_str: .asciz "%s"\n.global g_luma_edition_str\ng_luma_edition_str: .asciz "%s"\n.global g_luma_commit_str\ng_luma_commit_str: .asciz "%s"\n.global g_luma_commit_full_str\ng_luma_commit_full_str: .asciz "%s"\n.global g_luma_build_date_str\ng_luma_build_date_str: .asciz "%s"\n' \
-		"$(LUMA_VERSION)" "$(LUMA_EDITION)" "$(LUMA_COMMIT)" "$(LUMA_COMMIT_FULL)" "$(LUMA_BUILD_DATE)" > $@.tmp
+	@printf '%s\n.global g_luma_version_str\ng_luma_version_str: .asciz "%s"\n.global g_luma_edition_str\ng_luma_edition_str: .asciz "%s"\n.global g_luma_commit_str\ng_luma_commit_str: .asciz "%s"\n.global g_luma_commit_full_str\ng_luma_commit_full_str: .asciz "%s"\n.global g_luma_build_date_str\ng_luma_build_date_str: .asciz "%s"\n' \
+		"$(VER_RO_SEC)" "$(LUMA_VERSION)" "$(LUMA_EDITION)" "$(LUMA_COMMIT)" "$(LUMA_COMMIT_FULL)" "$(LUMA_BUILD_DATE)" > $@.tmp
 	@cmp -s $@.tmp $@ && rm -f $@.tmp || mv -f $@.tmp $@
 
 FORCE:

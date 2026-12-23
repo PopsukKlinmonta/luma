@@ -15,8 +15,8 @@
 .equ R_X86_64_PLT32,    4
 .equ EO_MAX_FNS,        2048
 
-.section .bss
-.align 8
+SEC_BSS
+.p2align 3
 eo_fn_sym:      .space EO_MAX_FNS * 4   # u32 symtab index for each extern fn_idx
 eo_text_off:    .quad 0
 eo_rodata_off:  .quad 0
@@ -30,7 +30,7 @@ eo_shstr_off:   .quad 0
 eo_shdr_off:    .quad 0
 eo_first_glob:  .quad 0
 
-.section .text
+SEC_TEXT
 
 # eo_is_main(rdi=FnSym*) -> eax (1 if name == "main", else 0)
 eo_is_main:
@@ -260,7 +260,7 @@ elf64_obj_emit:
 .Leo_r_rodata:
     # R_X86_64_PC32 against sym 2 (.rodata), addend = rodata_off - 4
     mov qword ptr [r12 + r14 + 0], rcx  # r_offset
-    mov rax, (2 << 32) | R_X86_64_PC32
+    mov rax, 0x200000002                # (2 << 32) | R_X86_64_PC32
     mov qword ptr [r12 + r14 + 8], rax  # r_info
     lea rax, [r8 - 4]
     mov qword ptr [r12 + r14 + 16], rax # r_addend
@@ -291,9 +291,9 @@ elf64_obj_emit:
     mov qword ptr [rip + eo_shstr_off], r14
     lea rdi, [r12 + r14]
     lea rsi, [rip + .Leo_shstrtab]
-    mov edx, (.Leo_shstrtab_end - .Leo_shstrtab)
+    mov edx, .Leo_shstrtab_end - .Leo_shstrtab
     call mem_copy
-    add r14, (.Leo_shstrtab_end - .Leo_shstrtab)
+    add r14, .Leo_shstrtab_end - .Leo_shstrtab
 
     # --- 6. Emit 8 Section Headers (8 * 64 = 512 bytes, 8-byte aligned) ---
     add r14, 7
@@ -366,7 +366,7 @@ elf64_obj_emit:
     mov dword ptr [rbx + 384 + 4],  3   # SHT_STRTAB
     mov rax, qword ptr [rip + eo_shstr_off]
     mov qword ptr [rbx + 384 + 24], rax
-    mov qword ptr [rbx + 384 + 32], (.Leo_shstrtab_end - .Leo_shstrtab)
+    mov qword ptr [rbx + 384 + 32], .Leo_shstrtab_end - .Leo_shstrtab
     mov qword ptr [rbx + 384 + 48], 1
 
     # Section 7: .note.GNU-stack (sh_name = 52)
@@ -404,7 +404,7 @@ elf64_obj_emit:
     leave
     ret
 
-.section .rodata
+SEC_RODATA
 .Leo_shstrtab:
     .byte 0                             # 0:  ""
     .asciz ".text"                      # 1:  ".text"

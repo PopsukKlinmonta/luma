@@ -6,7 +6,7 @@
 .equ MD_PATH_CAP,           0x10000
 .equ MD_DEPTH_MAX,          256
 
-.section .bss
+SEC_BSS
 .global g_mod_count
 g_mod_count:    .quad 0
 .global g_cur_mod
@@ -29,7 +29,7 @@ md_paths:       .space MD_PATH_CAP
 md_starts:      .space MD_DEPTH_MAX * 4
 md_dotdot:      .space MD_DEPTH_MAX
 
-.section .text
+SEC_TEXT
 
 # modules_load(rdi=main file path) -> rax: 0 ok, -1 compile error (reported), -2 main file unreadable
 # Loads the main file, then lexes and parses each module in turn; parsing an `import` adds the
@@ -113,10 +113,9 @@ mod_add:
     push r13
     mov r12, rdi
     mov r13, rsi
-    mov eax, 4                              # stat
     mov rdi, r12
     lea rsi, [rip + md_stat]
-    syscall
+    call sys_stat_dev_ino
     test rax, rax
     js .Lma_fail
     mov r8, qword ptr [rip + md_stat]       # st_dev
@@ -401,5 +400,5 @@ mod_resolve:
     pop rbx
     ret
 
-.section .rodata
+SEC_RODATA
 .Lmd_empty:     .asciz ""

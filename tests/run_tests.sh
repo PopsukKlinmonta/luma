@@ -603,5 +603,72 @@ EOF
     fi
 fi
 
+# 15. Pure-ASM ARM64 (linux-arm64 ELF64) & macOS signed Mach-O 64-bit (macos-arm64, macos-x86_64)
+"$LUMA" build --target linux-arm64 "$ROOT/examples/scripts/sort.lm" -o "$TMP/sort_a64" >/dev/null
+if readelf -h "$TMP/sort_a64" | grep -q "AArch64"; then
+    ok "linux-arm64 emits valid static AArch64 ELF64 ($(stat -c%s "$TMP/sort_a64") bytes)"
+else
+    fail "linux-arm64 ELF64 header invalid"
+fi
+
+if command -v qemu-aarch64 >/dev/null 2>&1; then
+    A64_SORT_OK=1
+    for EX in "$ROOT/examples/scripts/hello.lm" "$ROOT/examples/scripts/fib.lm" "$ROOT/examples/scripts/loops.lm" "$ROOT/examples/scripts/sort.lm" "$ROOT/examples/modules/src/main.lm"; do
+        B="$TMP/a64_$(basename "$EX" .lm)"
+        "$LUMA" build --target linux-arm64 "$EX" -o "$B" >/dev/null
+        if [ "$(qemu-aarch64 "$B")" != "$("$LUMA" "$EX")" ]; then
+            A64_SORT_OK=0
+        fi
+    done
+    if [ "$A64_SORT_OK" -eq 1 ]; then
+        ok "qemu-aarch64 ran hello, fib, loops, sort, and multi-file modules with identical output to x86_64"
+    else
+        fail "qemu-aarch64 example output mismatch"
+    fi
+
+    # Verify ARM64 runtime traps (debug + --release + multi-file module path)
+    "$LUMA" build --target linux-arm64 "$ROOT/tests/runtime/import_trap.lm" -o "$TMP/a64_itrap" >/dev/null
+    "$LUMA" build --release --target linux-arm64 "$ROOT/tests/runtime/import_trap.lm" -o "$TMP/a64_itrap_rel" >/dev/null
+    RC1=0; O1="$(qemu-aarch64 "$TMP/a64_itrap" 2>&1)" || RC1=$?
+    RC2=0; O2="$(qemu-aarch64 "$TMP/a64_itrap_rel" 2>&1)" || RC2=$?
+    if [ "$RC1" -eq 101 ] && echo "$O1" | grep -qF "integer overflow at" && echo "$O1" | grep -qF "grow.lm:5:18" \
+       && [ "$RC2" -eq 101 ] && echo "$O2" | grep -qF "in function 'grow'"; then
+        ok "qemu-aarch64 multi-file overflow trap (debug + --release, exit 101)"
+    else
+        fail "qemu-aarch64 trap mismatch: rc1=$RC1 [$O1] rc2=$RC2 [$O2]"
+    fi
+fi
+
+"$LUMA" build --target macos-arm64 "$ROOT/examples/scripts/sort.lm" -o "$TMP/sort_mac_arm64" >/dev/null
+"$LUMA" build --target macos-x86_64 "$ROOT/examples/scripts/sort.lm" -o "$TMP/sort_mac_x64" >/dev/null
+if command -v python3 >/dev/null 2>&1 && python3 - "$TMP/sort_mac_arm64" "$TMP/sort_mac_x64" <<'PYEOF'
+import hashlib, struct, sys
+
+for path, exp_cpu, exp_page in [(sys.argv[1], 0x0100000C, 0x4000), (sys.argv[2], 0x01000007, 0x1000)]:
+    data = open(path, "rb").read()
+    magic, cpu, sub, ftype, ncmds, sizeofcmds, flags, _ = struct.unpack_from("<IIIIIIII", data, 0)
+    assert magic == 0xFEEDFACF and cpu == exp_cpu and ftype == 2 and ncmds == 11 and flags == 0x00200085
+    off = 32; sig_off = sig_sz = None
+    for _ in range(ncmds):
+        cmd, sz = struct.unpack_from("<II", data, off)
+        if cmd == 0x1D:
+            sig_off, sig_sz = struct.unpack_from("<II", data, off + 8)
+        off += sz
+    assert sig_off is not None and sig_off + sig_sz == len(data)
+    sb_magic, sb_len, sb_cnt, _, blob_off = struct.unpack_from(">IIIII", data, sig_off)
+    assert sb_magic == 0xFADE0CC0 and sb_len == sig_sz and sb_cnt == 1 and blob_off == 20
+    cd = sig_off + 20
+    cd_magic, _, ver, cflags, hash_off, _, _, n_slots, cl = struct.unpack_from(">IIIIIIIII", data, cd)
+    assert cd_magic == 0xFADE0C02 and ver == 0x20400 and cflags == 0x20002 and cl == sig_off
+    for s in range(n_slots):
+        p0 = s * 4096; p1 = min(p0 + 4096, sig_off)
+        assert data[cd + hash_off + s*32 : cd + hash_off + (s+1)*32] == hashlib.sha256(data[p0:p1]).digest()
+PYEOF
+then
+    ok "macos-arm64 ($(stat -c%s "$TMP/sort_mac_arm64") B) and macos-x86_64 ($(stat -c%s "$TMP/sort_mac_x64") B) signed Mach-O 64-bit + SHA-256 verified"
+else
+    fail "Mach-O 64-bit / SHA-256 signature validation failed"
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

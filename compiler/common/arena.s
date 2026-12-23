@@ -2,8 +2,8 @@
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
-.section .bss
-.align 8
+SEC_BSS
+.p2align 3
 
 .global g_envp
 g_envp:         .quad 0
@@ -86,7 +86,7 @@ g_helper_offs:  .space 128  # 16 x qword code offsets for emitted helpers
 .global g_cur_fn_tok
 g_cur_fn_tok:   .quad 0     # token idx of current enclosing function (for 'used by:' diagnostics)
 
-.section .text
+SEC_TEXT
 
 # arena_init() -> rax (0 ok, -1 err)
 .global arena_init

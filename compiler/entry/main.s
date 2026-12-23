@@ -5,37 +5,35 @@
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
-.section .data
-.align 8
+SEC_DATA
+.p2align 3
 m_cli_target:   .quad -1        # -1 = not overridden on CLI
 
-.section .bss
-.align 8
+SEC_BSS
+.p2align 3
 m_argc:         .quad 0
 m_argv:         .quad 0
 m_in_file:      .quad 0
 m_out_file:     .quad 0
 m_template:     .quad 0
 
-.section .text
+SEC_TEXT
 
-.global _start
-_start:
-    # Linux x86_64 initial stack: [rsp] = argc, [rsp+8] = argv[0], ...
-    mov r12, qword ptr [rsp]                # argc
-    lea r13, [rsp + 8]                      # argv
-    lea r14, [r13 + r12 * 8 + 8]            # envp
+.global luma_entry
+luma_entry:
+    # Entry from sys.s (_start) or sys_darwin.s (_main): rdi=argc, rsi=argv, rdx=envp
+    mov r12, rdi
+    mov r13, rsi
     mov qword ptr [rip + m_argc], r12
     mov qword ptr [rip + m_argv], r13
-    mov qword ptr [rip + g_envp], r14
+    mov qword ptr [rip + g_envp], rdx
 
-    # Align stack to 16 bytes
-    and rsp, -16
-
-    # Initialize arenas and detect multi-core CPU topology (enabled by default)
+    # Initialize arenas, default host target, and CPU count
     call arena_init
     test rax, rax
     js .Lfatal_oom
+    call sys_default_target
+    mov qword ptr [rip + g_target], rax
     call multicore_detect
 
     cmp r12, 2
@@ -223,9 +221,16 @@ _start:
     test eax, eax
     jnz .Lexit_fail
 
-    # Determine output file mode (0755 for ELF exec, 0644 for MBR/UEFI/.o images)
+    # Determine output file mode (0755 for executables, 0644 for MBR/UEFI/.o images)
     mov ecx, 0755
-    cmp qword ptr [rip + g_target], TARGET_X86_64
+    mov rax, qword ptr [rip + g_target]
+    cmp rax, TARGET_X86_64
+    je .Lcb_write
+    cmp rax, TARGET_MACOS_X64
+    je .Lcb_write
+    cmp rax, TARGET_MACOS_ARM64
+    je .Lcb_write
+    cmp rax, TARGET_LINUX_ARM64
     je .Lcb_write
     mov ecx, 0644
 .Lcb_write:
@@ -586,8 +591,10 @@ do_run_mode:
     call compile_pipeline
     test eax, eax
     jnz .Ldrm_err
-    cmp qword ptr [rip + g_target], TARGET_X86_64
-    je .Ldrm_exec
+    mov rdi, qword ptr [rip + g_target]
+    call sys_is_runnable_target
+    test eax, eax
+    jnz .Ldrm_exec
     mov edi, STDERR_FD
     lea rsi, [rip + .Lerr_run_nonhost]
     call write_cstr
@@ -602,7 +609,7 @@ do_run_mode:
     mov eax, 1
     ret
 
-.section .rodata
+SEC_RODATA
 .Lf_help:       .asciz "--help"
 .Lf_h:          .asciz "-h"
 .Lf_ver:        .asciz "--version"
@@ -639,13 +646,21 @@ do_run_mode:
 .Ls_rparen:     .asciz ")"
 .Lver_luma:     .asciz "luma "
 .Lver_go:       .asciz "luma version "
+.if HOST_DARWIN
+.Lver_os:       .asciz " darwin/x86_64\n"
+.else
 .Lver_os:       .asciz " linux/x86_64\n"
+.endif
 .Lvv_hash:      .asciz "\nbinary: luma\ncommit-hash: "
 .Lvv_unknown:   .asciz "unknown"
 .Lvv_date:      .asciz "\nbuild-date: "
 .Lvv_rel:       .asciz "\nrelease: "
 .Lvv_ed:        .asciz "\nedition: "
+.if HOST_DARWIN
+.Lvv_host:      .asciz "\nhost: x86_64-apple-darwin\ncpus: "
+.else
 .Lvv_host:      .asciz "\nhost: x86_64-unknown-linux\ncpus: "
+.endif
 
 .Lerr_topic1:   .asciz "luma help "
 .Lerr_topic2:   .asciz ": unknown help topic. Run 'luma help'.\n"
@@ -654,7 +669,7 @@ do_run_mode:
 .Lerr_noval1:   .asciz "error: '"
 .Lerr_noval2:   .asciz "' needs a value after it\n"
 .Lerr_target1:  .asciz "error: unknown target '"
-.Lerr_target2:  .asciz "'\n  help / what you can do: use one of x86_64, mbr, uefi, linux-kernel, arm-cortex-m, pico, riscv32, riscv64, xtensa, esp32\n"
+.Lerr_target2:  .asciz "'\n  help / what you can do: use one of x86_64, linux-arm64, macos-arm64, macos-x86_64, obj, linux-kernel, uefi, mbr\n"
 .Lerr_two1:     .asciz "error: more than one input file ('"
 .Lerr_two2:     .asciz "')\n  help / what you can do: pass a single .lm file\n"
 
@@ -689,7 +704,7 @@ do_run_mode:
     .ascii "    -o <path>          output file (default: a.out, a.o with --obj, or build/debug/)\n"
     .ascii "    --obj, -c          emit relocatable ELF64 .o for linking with C/system libraries\n"
     .ascii "    --release          smaller binary; runtime errors name the function, not the line\n"
-    .ascii "    --target <target>  x86_64 (default), obj, linux-kernel (.o), uefi (.efi), or mbr (512B boot sector)\n"
+    .ascii "    --target <target>  x86_64 (default), linux-arm64, macos-arm64, macos-x86_64, obj, linux-kernel, uefi, mbr\n"
     .ascii "    --single-core      do not run loops on several cores\n"
     .asciz "    -j 1               same as --single-core\n"
 
@@ -715,8 +730,8 @@ do_run_mode:
     .ascii "Usage: luma help [command]\n\n"
     .asciz "Show help for a command, or the list of commands.\n"
 
-.section .data.rel.ro, "aw"
-.align 8
+SEC_RELRO
+.p2align 3
 # name, help text, handler
 .Lcmd_tab:
     .quad .Lc_new,     .Lhelp_new,     .Lcmd_new
@@ -727,7 +742,7 @@ do_run_mode:
     .quad .Lc_help,    .Lhelp_help,    .Lcmd_help
     .quad 0
 
-.section .rodata
+SEC_RODATA
 .Lerr_new_usage:.asciz "error: missing project name\n  usage: luma new <project-name> [--template app|lib|mbr|uefi|kernel|embedded]\n"
 .Lerr_no_input: .asciz "error: no input file provided and no 'luma.toml' found in current directory\n  help / what you can do: pass a .lm file ('luma file.lm') or run inside a project created with 'luma new <name>'\n"
 .Lerr_open1:    .asciz "error: could not open source file '"

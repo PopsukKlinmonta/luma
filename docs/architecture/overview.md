@@ -12,8 +12,8 @@ Source (.lm)
   ▼  compiler/sema/sema.s            Type checking, immutability and unsafe-boundary checks
   ▼  compiler/diag/diagnostics.s     Diagnostics (file:line:col, snippet, caused by, used by, help)
   ▼  compiler/ir/opt.s               Constant folding/propagation, tail-recursion and parallelization analysis
-  ▼  compiler/backend/<arch>/        Machine-code emitters (x86_64 and x86_16 MBR implemented; ARM, RISC-V, Xtensa planned)
-  ▼  compiler/backend/formats/       Binary writers (ELF64, relocatable ELF64 .o, PE32+ .efi, and 512-byte MBR implemented; UF2, .so/.dll planned)
+  ▼  compiler/backend/<arch>/        Machine-code emitters (x86_64, arm64, and x86_16 MBR implemented; ARM Cortex-M, RISC-V, Xtensa planned)
+  ▼  compiler/backend/formats/       Binary writers (ELF64, relocatable ELF64 .o, signed Mach-O 64-bit + SHA-256, PE32+ .efi, and 512-byte MBR implemented; UF2, .so/.dll planned)
   │
   ▼  Output binary (or immediate in-memory execution via memfd_create + execveat)
 ```
@@ -29,7 +29,10 @@ Because Luma emits machine code directly and includes only the runtime helpers a
 
 | Target Flag | Architecture | Output Format | Status |
 | :--- | :--- | :--- | :--- |
-| `--target x86_64` | x86_64 (Linux) | Minimal ELF64 (~0.4–4 KB) | Working (v0.1) |
+| `--target x86_64` | x86_64 (Linux) | Minimal ELF64 (~0.4–4 KB) | Working |
+| `--target linux-arm64` | AArch64 (Linux) | Minimal static ELF64 (~0.4–4 KB) | Working |
+| `--target macos-arm64` | ARM64 (Apple Silicon) | Ad-hoc SHA-256 signed Mach-O 64-bit (~16.6 KB) | Working |
+| `--target macos-x86_64` | x86_64 (macOS) | Ad-hoc SHA-256 signed Mach-O 64-bit (~4.3 KB) | Working |
 | `--target mbr` | x86 16-bit Real Mode | 512-byte flat binary (`0x7C00`, `0xAA55`), print-only | Working (v0.1) |
 | `--target uefi` | x86_64 (AArch64 planned) | PE32+ `.efi` (MS x64 ABI, ~2 KB) | Working (x86_64) |
 | `--obj` / `--target obj` | x86_64 (Linux) | Relocatable ELF64 `.o` (`extern`/`export "C"`) | Working |

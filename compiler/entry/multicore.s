@@ -4,7 +4,7 @@
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
-.section .text
+SEC_TEXT
 
 # multicore_detect() -> stores host logical CPU count in g_cpu_count
 .global multicore_detect

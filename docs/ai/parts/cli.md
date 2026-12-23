@@ -29,6 +29,6 @@ luma help [COMMAND]                  # short help, or help for one command (same
 
 `luma` with no arguments prints the help to stderr and exits with code 2.
 
-- Only the `app`, `lib` and `mbr` templates build today. `kernel`, `uefi` and `embedded` create files but `luma build` reports `E0501`.
+- `app`, `lib`, `mbr`, `uefi`, and `kernel` templates build today. `embedded` creates files but `luma build` reports `E0501`.
 - `--release` keeps every overflow, bounds and division check but makes smaller binaries: runtime errors name the function (`in function 'f' (defined at file.lm:3)`) instead of the exact `file:line:col`.
 - `luma.toml` keys read by the compiler: `target` and `luma_version`. `multicore` is written by `luma new` but ignored; use `@singleCore` or `--single-core`.

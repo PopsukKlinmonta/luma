@@ -10,7 +10,7 @@
 - **Types**: `i8`–`i64`, `u8`–`u64`, `bool`, `str` (literals), fixed arrays `[T; N]`, slice parameters `[T]` / `mut [T]`. No floats, structs or enums yet.
 - **Safety**: immutable by default; overflow, division by zero, bad shifts and out-of-bounds indexing stop the program with a located error (exit 101). `memRead`/`memWrite`, `unsafe let` and `unsafe fn` calls require `unsafe { ... }`.
 - **Concurrency**: pure `for .. of` reductions and pure binary recursion are parallelized automatically; opt out with `@singleCore` or `--single-core`. Output is identical either way.
-- **Targets that work**: `x86_64` (Linux ELF64), `mbr` (512-byte boot sector). Others report `E0501`.
+- **Targets that work**: `x86_64` (Linux ELF64), `linux-arm64` (AArch64 Linux ELF64), `macos-arm64` / `macos-x86_64` (ad-hoc signed Mach-O 64-bit), `obj` / `linux-kernel` (relocatable ELF64 `.o`), `uefi` (x86_64 PE32+ `.efi`), `mbr` (512-byte boot sector). Others report `E0501`.
 - **Modules**: one per file; `export fn` + `import { f, g as h } from "./file.lm";`. See [parts/modules.md](parts/modules.md).
 - **Not available yet**: floats, structs, enums, `match`, `T?`, `Result`/`try`, string operations, dynamic arrays, FFI, packages.
 

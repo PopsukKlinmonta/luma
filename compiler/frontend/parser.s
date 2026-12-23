@@ -2,15 +2,15 @@
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
-.section .bss
-.align 8
+SEC_BSS
+.p2align 3
 p_pos:      .quad 0         # current token index
 p_items:    .quad 0, 0      # head and tail of top-level items (directives + functions) of all files
 p_stmts:    .quad 0, 0      # head and tail of the main file's top-level script statements
 p_mod:      .quad 0         # module being parsed
 p_msg_buf:  .space 4200
 
-.section .text
+SEC_TEXT
 
 # peek_kind() -> eax (kind of token at p_pos)
 peek_kind:
@@ -253,7 +253,7 @@ decode_string_tok:
     cmp rcx, r13
     jae .Lds_done
     movzx eax, byte ptr [r12 + rcx]
-    cmp al, '\\'
+    cmp al, 92                          # '\\'
     jne .Lds_store
     inc rcx
     cmp rcx, r13
@@ -2163,7 +2163,7 @@ parse_primary:
     leave
     ret
 
-.section .rodata
+SEC_RODATA
 .Lstr_main:     .asciz "main"
 .Lstr_from:     .asciz "from"
 .Lstr_max:      .asciz "MAX"
@@ -2172,7 +2172,8 @@ parse_primary:
 .Lty_isize:     .asciz "isize"
 .Lty_usize:     .asciz "usize"
 
-.align 8
+SEC_RELRO
+.p2align 3
 .Lty_tab:
     .quad .Lty_i64,   TY_I64
     .quad .Lty_i32,   TY_I32
@@ -2189,6 +2190,8 @@ parse_primary:
     .quad .Lty_str,   TY_STR
     .quad .Lty_void,  TY_VOID
     .quad 0, 0
+
+SEC_RODATA
 
 .Lops_or:     .byte TOK_OR, 0
 .Lops_and:    .byte TOK_AND, 0

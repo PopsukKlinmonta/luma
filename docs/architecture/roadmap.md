@@ -111,7 +111,7 @@ fn main() {
 | **Safety** | Bounds checking | ✅ v0.2.0 | — |
 | | Overflow trap + `+%` / `+\|` | ✅ v0.2.0, cheaper checks in v0.2.1 | — |
 | | `unsafe` boundary | ✅ (`unsafe {}`, `unsafe let`, `unsafe fn`) | inline asm, port I/O in v0.6 |
-| | C FFI | ❌ | v0.6 |
+| | C FFI | ✅ `extern "C"`, `export "C"`, `--obj`/`-c` (ELF64 `.o`) | `.so`/`.a` direct linking in v0.6 |
 | **Std lib** | Vec / Map / Set | ❌ | v0.4–v0.5 |
 | | Files, stdin/stdout/stderr, paths | stdout print only | v0.4 |
 | | Parse / split / format / builder | ❌ | v0.4 |
@@ -124,8 +124,8 @@ fn main() {
 | | LSP | ❌ | v0.5 |
 | | Readable errors | ✅ compile time and runtime (file:line:col; function name with `--release`) | — |
 | **Performance** | Single-core speed vs `gcc -O3` / Rust `-O3` | ✅ v0.2.2: level with `gcc -O3`, ~10% faster than Rust `-O3`, checks on | — |
-| **Targets** | Linux x86_64 ELF, x86_64 UEFI PE32+ (`.efi`), 16-bit MBR | ✅ | — |
-| | 32-bit x86, ARM, AArch64, RISC-V, PowerPC, more | ❌ | see section 4 |
+| **Targets** | Linux x86_64 & ARM64 ELF, macOS ARM64 & x86_64 Mach-O, UEFI PE32+, 16-bit MBR, `linux-kernel` `.o` | ✅ | — |
+| | 32-bit x86, ARM32/Cortex-M, RISC-V, PowerPC, more | ❌ | see section 4 |
 
 ## 3. Milestones
 
@@ -148,21 +148,23 @@ flowchart LR
 | **v0.3 Data & errors** | `f32`/`f64`, structs, enums with data, `match`, `T?` + `null` + narrowing, `Result`, `?`, `try/catch`, `panic("msg")` |
 | **v0.4 Strings, memory, I/O** | UTF-8 `str` slices, `String` builder, `parse`/`toString`/format, allocator + ownership rules, files, stdin, args, env, time |
 | **v0.5 Tooling & collections** | `luma test`, `luma fmt`, `Vec`/`Map`/`Set`, threads/channels/atomics, packages in `luma.toml`, LSP |
-| **v0.6 FFI & targets** | `extern "C"`, `export "C"`, `.so`/`.a`, inline asm, UEFI AArch64, ARM Cortex-M, RISC-V, Xtensa, Linux kernel module |
+| **v0.6 FFI & targets** | direct `.so`/`.a` linking, inline asm, UEFI AArch64, ARM Cortex-M, RISC-V, Xtensa (`extern "C"`/`export "C"`, `--obj`, `linux-kernel`, `linux-arm64`, `macos-arm64`, `macos-x86_64`, and UEFI x86_64 already work) |
 
 > [!WARNING]
 > Everything has to be written in x86_64 assembly. Floats (SSE codegen), generics for `Vec<T>`/`Result<T, E>`, ownership checking and an LSP server are each large pieces of assembly work. This roadmap covers many months of work, not days.
 
 ## 4. Target architectures
 
-The compiler itself stays written in x86_64 assembly and runs on x86_64 Linux. Other architectures are output targets: the front end, type checker and safety checks are shared, and each target gets its own instruction encoder, calling convention and binary format writer. The goal is to support as many architectures as possible.
+The compiler itself stays written in x86_64 assembly and runs natively on Linux x86_64 and macOS (Intel and Apple Silicon via Rosetta 2, calling `libSystem` directly from ASM). Other architectures are output targets: the front end, type checker and safety checks are shared, and each target gets its own instruction encoder, calling convention and binary format writer. The goal is to support as many architectures as possible.
 
 | Target | Word size | Output | Priority |
 | :--- | :--- | :--- | :--- |
-| x86_64 Linux | 64 | ELF64 | ✅ done |
+| x86_64 Linux | 64 | ELF64 (exec & `.o`) | ✅ done |
+| x86_64 Linux kernel | 64 | ELF64 `.o` (`linux-kernel`) | ✅ done |
+| AArch64 (ARM64) Linux | 64 | ELF64 (`linux-arm64`) | ✅ done |
+| macOS ARM64 & x86_64 | 64 | Signed Mach-O 64-bit | ✅ done |
 | x86 16-bit real mode | 16 | 512-byte MBR | ✅ done |
 | x86 32-bit (i386 / i686) | 32 | ELF32, flat, Multiboot kernels | high |
-| AArch64 (ARM64) | 64 | ELF64, Linux and bare metal | high |
 | ARM 32-bit (ARMv7-A, Cortex-M Thumb-2) | 32 | ELF32, raw firmware | high |
 | RISC-V (RV32, RV64) | 32 / 64 | ELF32 / ELF64, bare metal | high |
 | PowerPC (PPC32, PPC64 big-endian and `ppc64le`) | 32 / 64 | ELF | medium |
