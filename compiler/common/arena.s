@@ -90,10 +90,12 @@ g_release:      .quad 0
 g_no_ovf_checks: .quad 0
 .global g_used_helpers
 g_used_helpers: .quad 0
+.global g_used_helpers2
+g_used_helpers2:.quad 0
 .global g_os_used
 g_os_used:      .quad 0     # 1 when os.argc/arg/env is referenced (saves argv/envp at _start)
 .global g_helper_offs
-g_helper_offs:  .space 512  # 64 x qword code offsets for emitted helpers
+g_helper_offs:  .space 640  # 80 x qword code offsets for emitted helpers
 .global g_cur_fn_tok
 g_cur_fn_tok:   .quad 0     # token idx of current enclosing function (for 'used by:' diagnostics)
 

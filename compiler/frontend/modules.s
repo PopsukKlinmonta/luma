@@ -204,6 +204,12 @@ mod_import:
     lea rdx, [rip + .Lmd_os2];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_os
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_os3];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_os
+    mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
+    lea rdx, [rip + .Lmd_uefi1];call slice_eq_cstr; test eax, eax; jnz .Lmi_is_uefi
+    mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
+    lea rdx, [rip + .Lmd_uefi2];call slice_eq_cstr; test eax, eax; jnz .Lmi_is_uefi
+    mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
+    lea rdx, [rip + .Lmd_uefi3];call slice_eq_cstr; test eax, eax; jnz .Lmi_is_uefi
     pop rdx
     pop rsi
     pop rdi
@@ -236,6 +242,10 @@ mod_import:
 .Lmi_is_os:
     add rsp, 24
     mov eax, MOD_BUILTIN_OS
+    jmp .Lmi_ret
+.Lmi_is_uefi:
+    add rsp, 24
+    mov eax, MOD_BUILTIN_UEFI
     jmp .Lmi_ret
 .Lmi_fail:
     lea rax, [rip + .Lmd_empty]
@@ -449,3 +459,6 @@ SEC_RODATA
 .Lmd_os1:       .asciz "os"
 .Lmd_os2:       .asciz "std/os"
 .Lmd_os3:       .asciz "luma/os"
+.Lmd_uefi1:     .asciz "uefi"
+.Lmd_uefi2:     .asciz "std/uefi"
+.Lmd_uefi3:     .asciz "luma/uefi"

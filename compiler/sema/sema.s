@@ -212,6 +212,11 @@ sema_os_builtin_by_name:
     lea rdx, [rip + .Lbi_os_tab]
     jmp sema_tab_builtin_by_name
 
+# sema_uefi_builtin_by_name(rdi=ptr, rsi=len) -> eax (BUILTIN_UEFI_* or 0)
+sema_uefi_builtin_by_name:
+    lea rdx, [rip + .Lbi_uefi_tab]
+    jmp sema_tab_builtin_by_name
+
 # resolve_imports(): bind every imported name to the exported function or builtin it names
 resolve_imports:
     push rbx
@@ -239,6 +244,8 @@ resolve_imports:
     je .Lri_fs_named
     cmp dword ptr [r12 + IMP_OFF_TARGET], MOD_BUILTIN_OS
     je .Lri_os_named
+    cmp dword ptr [r12 + IMP_OFF_TARGET], MOD_BUILTIN_UEFI
+    je .Lri_uefi_named
 
     mov eax, dword ptr [r12 + IMP_OFF_TARGET]
     mov qword ptr [rip + g_cur_mod], rax
@@ -307,6 +314,9 @@ resolve_imports:
     jmp .Lri_bi_named
 .Lri_os_named:
     lea rdx, [rip + .Lbi_os_tab]
+    jmp .Lri_bi_named
+.Lri_uefi_named:
+    lea rdx, [rip + .Lbi_uefi_tab]
 .Lri_bi_named:
     push rdx
     mov eax, dword ptr [r12 + IMP_OFF_MOD]
@@ -3716,6 +3726,8 @@ sema_expr:
     je .Lse_c_ns_fs
     cmp eax, MOD_BUILTIN_OS
     je .Lse_c_ns_os
+    cmp eax, MOD_BUILTIN_UEFI
+    je .Lse_c_ns_uefi
     # User file module namespace: look up exported function in target module
     push qword ptr [rip + g_cur_mod]
     mov qword ptr [rip + g_cur_mod], rax
@@ -3755,6 +3767,13 @@ sema_expr:
     mov rdi, r14
     mov rsi, r15
     call sema_os_builtin_by_name
+    test eax, eax
+    jnz .Lse_bi_net
+    jmp .Lse_c_undef
+.Lse_c_ns_uefi:
+    mov rdi, r14
+    mov rsi, r15
+    call sema_uefi_builtin_by_name
     test eax, eax
     jnz .Lse_bi_net
     jmp .Lse_c_undef
@@ -3928,6 +3947,7 @@ sema_expr:
     mov rax, qword ptr [rip + g_target]
     cmp rax, TARGET_LINUX_ARM64; je 1f
     cmp rax, TARGET_MACOS_ARM64; je 1f
+    cmp rax, TARGET_UEFI_ARM64;  je 1f
     cmp rax, TARGET_RISCV64;     je 1f
     cmp rax, TARGET_RISCV32;     je 1f
     cmp rax, TARGET_ARM_CM;      je 1f
@@ -4290,6 +4310,14 @@ sema_expr:
     cmp ebx, BUILTIN_OS_ENV;         je .Lsbo_env
     cmp ebx, BUILTIN_OS_NOW_MS;      je .Lsbo_now_ms
     cmp ebx, BUILTIN_OS_EXIT;        je .Lsbo_exit
+    cmp ebx, BUILTIN_UEFI_ARCH;      je .Lsbu_str
+    cmp ebx, BUILTIN_UEFI_VENDOR;    je .Lsbu_str
+    cmp ebx, BUILTIN_UEFI_SPEC_MAJ;  je .Lsbu_i64
+    cmp ebx, BUILTIN_UEFI_SPEC_MIN;  je .Lsbu_i64
+    cmp ebx, BUILTIN_UEFI_FW_REV;    je .Lsbu_i64
+    cmp ebx, BUILTIN_UEFI_MEM_BYTES; je .Lsbu_i64
+    cmp ebx, BUILTIN_UEFI_SYSTAB;    je .Lsbu_unsafe_i64
+    cmp ebx, BUILTIN_UEFI_IMGH;      je .Lsbu_unsafe_i64
     jmp .Lse_arity_err_bi
 
 # (port: i64) OR (ip: str, port: i64) -> i64
@@ -4373,9 +4401,10 @@ sema_expr:
 # --- Built-in "fs" and "os" module type checking ---
 .Lsbf_check_hosted:
     mov rax, qword ptr [rip + g_target]
-    cmp rax, TARGET_KERNEL; je .Lsbf_freestand
-    cmp rax, TARGET_MBR;    je .Lsbf_freestand
-    cmp rax, TARGET_UEFI;   je .Lsbf_freestand
+    cmp rax, TARGET_KERNEL;     je .Lsbf_freestand
+    cmp rax, TARGET_MBR;        je .Lsbf_freestand
+    cmp rax, TARGET_UEFI;       je .Lsbf_freestand
+    cmp rax, TARGET_UEFI_ARM64; je .Lsbf_freestand
     ret
 .Lsbf_freestand:
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
@@ -4930,6 +4959,57 @@ sema_expr:
     mov rdi, r14; mov esi, TY_I64; call sema_coerce
     cmp eax, -1; je .Lsbn_tyerr
     mov eax, TY_VOID
+    jmp .Lse_ret
+
+# --- Built-in "uefi" module type checking ---
+.Lsbu_check_uefi:
+    mov rax, qword ptr [rip + g_target]
+    cmp rax, TARGET_UEFI;       je 1f
+    cmp rax, TARGET_UEFI_ARM64; je 1f
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_fsos_code]
+    lea rdx, [rip + .Le_uefi_title]
+    lea rcx, [rip + .Le_uefi_cause]
+    lea r8, [rip + .Le_uefi_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+1:  ret
+
+# uefi.arch() / uefi.vendor(): str
+.Lsbu_str:
+    call .Lsbu_check_uefi
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_STR
+    cmp r13d, 0; jne .Lse_arity_err_bi
+    mov eax, TY_STR
+    jmp .Lse_ret
+
+# uefi.specMajor() / specMinor() / firmwareRev() / memoryBytes(): i64
+.Lsbu_i64:
+    call .Lsbu_check_uefi
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp r13d, 0; jne .Lse_arity_err_bi
+    mov eax, TY_I64
+    jmp .Lse_ret
+
+# unsafe { uefi.systemTable() / uefi.imageHandle() }: i64
+.Lsbu_unsafe_i64:
+    call .Lsbu_check_uefi
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp qword ptr [rip + s_in_unsafe], 0
+    jne 1f
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_unsafe_code]
+    lea rdx, [rip + .Le_unsafe_op_title]
+    lea rcx, [rip + .Le_unsafe_op_cause]
+    lea r8, [rip + .Le_unsafe_op_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+1:  cmp r13d, 0; jne .Lse_arity_err_bi
+    mov eax, TY_I64
     jmp .Lse_ret
 
 .Lsbf_tyerr_r15:
@@ -5932,6 +6012,16 @@ SEC_RELRO
     .quad .Lbi_os_nm;        .long BUILTIN_OS_NOW_MS,      0
     .quad .Lbi_os_ex;        .long BUILTIN_OS_EXIT,        0
     .quad 0, 0
+.Lbi_uefi_tab:
+    .quad .Lbi_uefi_arch;    .long BUILTIN_UEFI_ARCH,      0
+    .quad .Lbi_uefi_vendor;  .long BUILTIN_UEFI_VENDOR,    0
+    .quad .Lbi_uefi_smaj;    .long BUILTIN_UEFI_SPEC_MAJ,  0
+    .quad .Lbi_uefi_smin;    .long BUILTIN_UEFI_SPEC_MIN,  0
+    .quad .Lbi_uefi_fwrev;   .long BUILTIN_UEFI_FW_REV,    0
+    .quad .Lbi_uefi_mem;     .long BUILTIN_UEFI_MEM_BYTES, 0
+    .quad .Lbi_uefi_st;      .long BUILTIN_UEFI_SYSTAB,    0
+    .quad .Lbi_uefi_ih;      .long BUILTIN_UEFI_IMGH,      0
+    .quad 0, 0
 
 SEC_RODATA
 
@@ -6174,6 +6264,17 @@ SEC_RODATA
 .Le_fsos_title:      .asciz "'fs' and 'os' modules require a hosted OS target"
 .Le_fsos_cause:      .asciz "freestanding targets (linux-kernel, mbr, uefi) have no hosted filesystem or process environment"
 .Le_fsos_help:       .asciz "compile for a hosted target (x86_64, linux-arm64, macos-arm64, macos-x86_64, or windows-x86_64)"
+.Lbi_uefi_arch:      .asciz "arch"
+.Lbi_uefi_vendor:    .asciz "vendor"
+.Lbi_uefi_smaj:      .asciz "specMajor"
+.Lbi_uefi_smin:      .asciz "specMinor"
+.Lbi_uefi_fwrev:     .asciz "firmwareRev"
+.Lbi_uefi_mem:       .asciz "memoryBytes"
+.Lbi_uefi_st:        .asciz "systemTable"
+.Lbi_uefi_ih:        .asciz "imageHandle"
+.Le_uefi_title:      .asciz "'uefi' module requires a UEFI target"
+.Le_uefi_cause:      .asciz "UEFI firmware queries (SystemTable, BootServices, ConOut) only exist on UEFI PE32+ targets"
+.Le_uefi_help:       .asciz "compile with '--target uefi' (x86_64) or '--target uefi-arm64' (AArch64)"
 .Lbi_addr_of:        .asciz "addrOf"
 .Lbi_fn_ptr:         .asciz "fnPtr"
 .Le_ao_lval_title:   .asciz "addrOf() requires a variable, struct field, or array element"
