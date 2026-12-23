@@ -2302,6 +2302,7 @@ rv_emit_expr:
     cmp ebx, BUILTIN_OS_NOW_MS;   je .Lrvc_os_now_ms
     cmp ebx, BUILTIN_ADDR_OF;     je .Lrvc_addr_of
     cmp ebx, BUILTIN_FN_PTR;      je .Lrvc_fn_ptr
+    cmp ebx, BUILTIN_ASM;         je .Lrvc_asm
     cmp ebx, 0x10000;             jae .Lrvc_unsup
 
     # User function call
@@ -2474,6 +2475,45 @@ rv_emit_expr:
     jmp .Lrve_ret
 .Lrvc_fn_ptr:
     mov edi, RV_A0; mov esi, PATCH_CALL_FN; mov edx, dword ptr [r12 + NODE_OFF_AUX]; call rv_emit_adr
+    jmp .Lrve_ret
+
+.Lrvc_asm:
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
+    mov r14, qword ptr [r13 + NODE_OFF_A]
+    mov r15, qword ptr [r13 + NODE_OFF_B]
+    xor ebx, ebx
+.Lrva_loop:
+    cmp rbx, r15; jae .Lrve_ret
+    movzx eax, byte ptr [r14 + rbx]
+    cmp eax, 32; je 1f; cmp eax, 9; je 1f; cmp eax, 59; je 1f; cmp eax, 10; je 1f; cmp eax, 13; jne 2f
+1:  inc rbx; jmp .Lrva_loop
+2:  mov r8, rbx
+3:  cmp rbx, r15; jae 4f
+    movzx eax, byte ptr [r14 + rbx]
+    cmp eax, 59; je 4f; cmp eax, 10; je 4f; cmp eax, 13; je 4f
+    inc rbx; jmp 3b
+4:  mov r9, rbx
+5:  cmp r9, r8; jbe .Lrva_loop
+    movzx eax, byte ptr [r14 + r9 - 1]
+    cmp eax, 32; je 6f; cmp eax, 9; jne 7f
+6:  dec r9; jmp 5b
+7:  lea rdi, [r14 + r8]
+    mov rsi, r9; sub rsi, r8
+    push rdi; push rsi
+    lea r13, [rip + .Lasm_rv_tab]
+8:  mov rdx, qword ptr [r13]
+    test rdx, rdx; jz 9f
+    mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
+    call slice_eq_cstr
+    test eax, eax; jnz 10f
+    add r13, 16; jmp 8b
+10: add rsp, 16
+    mov edi, dword ptr [r13 + 8]; call rv_emit32
+    jmp .Lrva_loop
+9:  add rsp, 16
+    mov edi, STDERR_FD; lea rsi, [rip + .Lrv_asm_err]; call write_cstr
+    inc qword ptr [rip + g_err_count]
 
 .Lrve_ret:
     pop r15; pop r14; pop r13; pop r12; pop rbx
@@ -3141,3 +3181,20 @@ SEC_RODATA
 .Lrv_t_div:    .ascii "error: division by zero\n"
 .Lrv_t_shf:    .ascii "error: shift amount out of range\n"
 .Lrv_unsup:    .asciz "error[E0501]: call or builtin not yet supported on target 'riscv64'\n"
+.Lrv_asm_err:  .asciz "error[E0501]: unknown or unsupported inline asm instruction for RISC-V\n"
+.Lrva_s_nop:   .asciz "nop"
+.Lrva_s_wfi:   .asciz "wfi"
+.Lrva_s_ebrk:  .asciz "ebreak"
+.Lrva_s_ecall: .asciz "ecall"
+.Lrva_s_fence: .asciz "fence"
+.Lrva_s_ret:   .asciz "ret"
+SEC_RELRO
+.p2align 3
+.Lasm_rv_tab:
+    .quad .Lrva_s_nop;   .long 0x00000013, 0
+    .quad .Lrva_s_wfi;   .long 0x10500073, 0
+    .quad .Lrva_s_ebrk;  .long 0x00100073, 0
+    .quad .Lrva_s_ecall; .long 0x00000073, 0
+    .quad .Lrva_s_fence; .long 0x0FF0000F, 0
+    .quad .Lrva_s_ret;   .long 0x00008067, 0
+    .quad 0, 0

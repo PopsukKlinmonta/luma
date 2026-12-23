@@ -464,6 +464,20 @@
 .equ WIN_IAT_VIRTUAL_ALLOC, 13
 .equ WIN_IAT_VIRTUAL_FREE,  14
 .equ WIN_IAT_K32_COUNT,     15
+# Slot 15 is NULL terminator for kernel32.dll IAT; slots 16..27 are ws2_32.dll (emitted when "net" is used)
+.equ WIN_IAT_WSA_STARTUP,   16
+.equ WIN_IAT_SOCKET,        17
+.equ WIN_IAT_BIND,          18
+.equ WIN_IAT_LISTEN,        19
+.equ WIN_IAT_ACCEPT,        20
+.equ WIN_IAT_CONNECT,       21
+.equ WIN_IAT_SEND,          22
+.equ WIN_IAT_RECV,          23
+.equ WIN_IAT_CLOSESOCKET,   24
+.equ WIN_IAT_SENDTO,        25
+.equ WIN_IAT_RECVFROM,      26
+.equ WIN_IAT_SETSOCKOPT,    27
+.equ WIN_IAT_WS2_COUNT,     12
 
 # --- UEFI .data Section Offsets (relative to .data start) ---
 .equ UEFI_DATA_IMGH,        0       # EFI_HANDLE ImageHandle
@@ -670,3 +684,4 @@
 .equ BUILTIN_STR_REPLACE,   0x10042
 .equ BUILTIN_STR_UPPER,     0x10043
 .equ BUILTIN_STR_LOWER,     0x10044
+.equ BUILTIN_ASM,           0x10045

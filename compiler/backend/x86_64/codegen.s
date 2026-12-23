@@ -7772,10 +7772,12 @@ x86_64_codegen:
 .Lcg_ch_net:
     test rbx, HBIT_NET_PARSE_IPV4 | HBIT_NET_TCP_LISTEN | HBIT_NET_TCP_ACCEPT | HBIT_NET_TCP_CONNECT | HBIT_NET_SEND | HBIT_NET_RECV | HBIT_NET_CLOSE | HBIT_NET_UDP_BIND | HBIT_NET_UDP_SENDTO
     jz .Lcg_patch
-    # Native POSIX socket runtime requires hosted Linux or macOS executable target
+    # Native socket runtime requires hosted Linux, macOS, or Windows executable target
     cmp qword ptr [rip + g_target], TARGET_X86_64
     je .Lcg_net_ok
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je .Lcg_net_ok
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
     je .Lcg_net_ok
     mov edi, STDERR_FD
     lea rsi, [rip + .Lcg_net_err]
@@ -7800,30 +7802,49 @@ x86_64_codegen:
 .Lcg_nh_tl:
     test rbx, HBIT_NET_TCP_LISTEN
     jz .Lcg_nh_ta
-    mov rax, qword ptr [rip + g_code_len]
-    mov qword ptr [r12 + HELPER_NET_TCP_LISTEN * 8], rax
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_NET_TCP_LISTEN * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_nh_tl_win
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
     je 1f
     lea rdi, [rip + .Llin_tl_start]; mov esi, .Llin_tl_end - .Llin_tl_start; jmp 2f
 1:  lea rdi, [rip + .Lmac_tl_start]; mov esi, .Lmac_tl_end - .Lmac_tl_start
 2:  call emit_bytes
+    jmp .Lcg_nh_ta
+.Lcg_nh_tl_win:
+    lea rdi, [rip + .Lwin_tl_start]; mov esi, .Lwin_tl_end - .Lwin_tl_start; call emit_bytes
+    lea edi, [r13 + .Lwtl_p_wsa - .Lwin_tl_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_WSA_STARTUP; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwtl_p_sck - .Lwin_tl_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_SOCKET;      xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwtl_p_opt - .Lwin_tl_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_SETSOCKOPT;  xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwtl_p_bnd - .Lwin_tl_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_BIND;        xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwtl_p_lst - .Lwin_tl_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_LISTEN;      xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwtl_p_cls - .Lwin_tl_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_CLOSESOCKET; xor ecx, ecx; call patch_add
 
 .Lcg_nh_ta:
     test rbx, HBIT_NET_TCP_ACCEPT
     jz .Lcg_nh_tc
-    mov rax, qword ptr [rip + g_code_len]
-    mov qword ptr [r12 + HELPER_NET_TCP_ACCEPT * 8], rax
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_NET_TCP_ACCEPT * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_nh_ta_win
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
     je 1f
     lea rdi, [rip + .Llin_ta_start]; mov esi, .Llin_ta_end - .Llin_ta_start; jmp 2f
 1:  lea rdi, [rip + .Lmac_ta_start]; mov esi, .Lmac_ta_end - .Lmac_ta_start
 2:  call emit_bytes
+    jmp .Lcg_nh_tc
+.Lcg_nh_ta_win:
+    lea rdi, [rip + .Lwin_ta_start]; mov esi, .Lwin_ta_end - .Lwin_ta_start; call emit_bytes
+    lea edi, [r13 + .Lwta_p_acc - .Lwin_ta_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_ACCEPT; xor ecx, ecx; call patch_add
 
 .Lcg_nh_tc:
     test rbx, HBIT_NET_TCP_CONNECT
     jz .Lcg_nh_sn
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_NET_TCP_CONNECT * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_nh_tc_win
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
     je 1f
     lea rdi, [rip + .Llin_tc_start]; mov esi, .Llin_tc_end - .Llin_tc_start; call emit_bytes
@@ -7831,17 +7852,31 @@ x86_64_codegen:
 1:  lea rdi, [rip + .Lmac_tc_start]; mov esi, .Lmac_tc_end - .Lmac_tc_start; call emit_bytes
     lea edi, [r13 + .Lmac_tc_p4 - .Lmac_tc_start + 1]
 2:  mov esi, PATCH_HELPER; mov edx, HELPER_NET_PARSE_IPV4; xor ecx, ecx; call patch_add
+    jmp .Lcg_nh_sn
+.Lcg_nh_tc_win:
+    lea rdi, [rip + .Lwin_tc_start]; mov esi, .Lwin_tc_end - .Lwin_tc_start; call emit_bytes
+    lea edi, [r13 + .Lwtc_p_p4  - .Lwin_tc_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_NET_PARSE_IPV4; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwtc_p_wsa - .Lwin_tc_start - 4]; mov esi, PATCH_IAT;    mov edx, WIN_IAT_WSA_STARTUP;   xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwtc_p_sck - .Lwin_tc_start - 4]; mov esi, PATCH_IAT;    mov edx, WIN_IAT_SOCKET;        xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwtc_p_con - .Lwin_tc_start - 4]; mov esi, PATCH_IAT;    mov edx, WIN_IAT_CONNECT;       xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwtc_p_cls - .Lwin_tc_start - 4]; mov esi, PATCH_IAT;    mov edx, WIN_IAT_CLOSESOCKET;   xor ecx, ecx; call patch_add
 
 .Lcg_nh_sn:
     test rbx, HBIT_NET_SEND
     jz .Lcg_nh_rv
-    mov rax, qword ptr [rip + g_code_len]
-    mov qword ptr [r12 + HELPER_NET_SEND * 8], rax
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_NET_SEND * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_nh_sn_win
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
     je 1f
     lea rdi, [rip + .Llin_sn_start]; mov esi, .Llin_sn_end - .Llin_sn_start; jmp 2f
 1:  lea rdi, [rip + .Lmac_sn_start]; mov esi, .Lmac_sn_end - .Lmac_sn_start
 2:  call emit_bytes
+    jmp .Lcg_nh_rv
+.Lcg_nh_sn_win:
+    lea rdi, [rip + .Lwin_sn_start]; mov esi, .Lwin_sn_end - .Lwin_sn_start; call emit_bytes
+    lea edi, [r13 + .Lwsn_p_snd - .Lwin_sn_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_SEND; xor ecx, ecx; call patch_add
 
 .Lcg_nh_rv:
     test rbx, HBIT_NET_RECV
@@ -7854,6 +7889,8 @@ x86_64_codegen:
     mov qword ptr [rip + g_bss_size], rax
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_NET_RECV * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_nh_rv_win
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
     je 1f
     lea rdi, [rip + .Llin_rv_start]; mov esi, .Llin_rv_end - .Llin_rv_start; call emit_bytes
@@ -7861,34 +7898,57 @@ x86_64_codegen:
 1:  lea rdi, [rip + .Lmac_rv_start]; mov esi, .Lmac_rv_end - .Lmac_rv_start; call emit_bytes
     lea edi, [r13 + .Lmac_rv_bss - .Lmac_rv_start + 3]
 2:  mov esi, PATCH_BSS; pop rdx; xor ecx, ecx; call patch_add
+    jmp .Lcg_nh_cl
+.Lcg_nh_rv_win:
+    lea rdi, [rip + .Lwin_rv_start]; mov esi, .Lwin_rv_end - .Lwin_rv_start; call emit_bytes
+    lea edi, [r13 + .Lwrv_p_bss - .Lwin_rv_start + 3]; mov esi, PATCH_BSS; pop rdx; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwrv_p_rcv - .Lwin_rv_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_RECV; xor ecx, ecx; call patch_add
 
 .Lcg_nh_cl:
     test rbx, HBIT_NET_CLOSE
     jz .Lcg_nh_ub
-    mov rax, qword ptr [rip + g_code_len]
-    mov qword ptr [r12 + HELPER_NET_CLOSE * 8], rax
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_NET_CLOSE * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_nh_cl_win
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
     je 1f
     lea rdi, [rip + .Llin_cl_start]; mov esi, .Llin_cl_end - .Llin_cl_start; jmp 2f
 1:  lea rdi, [rip + .Lmac_cl_start]; mov esi, .Lmac_cl_end - .Lmac_cl_start
 2:  call emit_bytes
+    jmp .Lcg_nh_ub
+.Lcg_nh_cl_win:
+    lea rdi, [rip + .Lwin_cl_start]; mov esi, .Lwin_cl_end - .Lwin_cl_start; call emit_bytes
+    lea edi, [r13 + .Lwcl_p_cls - .Lwin_cl_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_CLOSESOCKET; xor ecx, ecx; call patch_add
 
 .Lcg_nh_ub:
     test rbx, HBIT_NET_UDP_BIND
     jz .Lcg_nh_us
-    mov rax, qword ptr [rip + g_code_len]
-    mov qword ptr [r12 + HELPER_NET_UDP_BIND * 8], rax
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_NET_UDP_BIND * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_nh_ub_win
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
     je 1f
     lea rdi, [rip + .Llin_ub_start]; mov esi, .Llin_ub_end - .Llin_ub_start; jmp 2f
 1:  lea rdi, [rip + .Lmac_ub_start]; mov esi, .Lmac_ub_end - .Lmac_ub_start
 2:  call emit_bytes
+    jmp .Lcg_nh_us
+.Lcg_nh_ub_win:
+    lea rdi, [rip + .Lwin_ub_start]; mov esi, .Lwin_ub_end - .Lwin_ub_start; call emit_bytes
+    lea edi, [r13 + .Lwub_p_wsa - .Lwin_ub_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_WSA_STARTUP; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwub_p_sck - .Lwin_ub_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_SOCKET;      xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwub_p_opt - .Lwin_ub_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_SETSOCKOPT;  xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwub_p_bnd - .Lwin_ub_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_BIND;        xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwub_p_cls - .Lwin_ub_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_CLOSESOCKET; xor ecx, ecx; call patch_add
 
 .Lcg_nh_us:
     test rbx, HBIT_NET_UDP_SENDTO
     jz .Lcg_patch
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_NET_UDP_SENDTO * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_nh_us_win
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
     je 1f
     lea rdi, [rip + .Llin_us_start]; mov esi, .Llin_us_end - .Llin_us_start; call emit_bytes
@@ -7896,6 +7956,11 @@ x86_64_codegen:
 1:  lea rdi, [rip + .Lmac_us_start]; mov esi, .Lmac_us_end - .Lmac_us_start; call emit_bytes
     lea edi, [r13 + .Lmac_us_p4 - .Lmac_us_start + 1]
 2:  mov esi, PATCH_HELPER; mov edx, HELPER_NET_PARSE_IPV4; xor ecx, ecx; call patch_add
+    jmp .Lcg_patch
+.Lcg_nh_us_win:
+    lea rdi, [rip + .Lwin_us_start]; mov esi, .Lwin_us_end - .Lwin_us_start; call emit_bytes
+    lea edi, [r13 + .Lwus_p_p4  - .Lwin_us_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_NET_PARSE_IPV4; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwus_p_snd - .Lwin_us_start - 4]; mov esi, PATCH_IAT;    mov edx, WIN_IAT_SENDTO;        xor ecx, ecx; call patch_add
 
 .Lcg_patch:
     xor r12d, r12d
@@ -8007,6 +8072,9 @@ x86_64_codegen:
 
 .Lcg_done:
     xor eax, eax
+    cmp qword ptr [rip + g_err_count], 0
+    je .Lcg_ret
+    mov rax, -1
 .Lcg_ret:
     pop r15
     pop r14
@@ -13446,6 +13514,7 @@ cg_emit_expr:
     cmp ebx, BUILTIN_FN_PTR;          je .Lcc_fn_ptr
     cmp ebx, BUILTIN_INB;             je .Lcc_inb
     cmp ebx, BUILTIN_OUTB;            je .Lcc_outb
+    cmp ebx, BUILTIN_ASM;             je .Lcc_asm
 
     mov rax, rbx
     shl rax, FN_SHIFT
@@ -14557,6 +14626,99 @@ cg_emit_expr:
     call cg_emit_expr                       # al = val
     mov edi, 0x5A; call emit_u8             # pop rdx (dx = port)
     mov edi, 0xEE; call emit_u8             # out dx, al
+    jmp .Lce_ret
+
+# Inline assembly: asm("cli; hlt") / asm(".byte 0x90") on x86_64
+.Lcc_asm:
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
+    mov r14, qword ptr [r13 + NODE_OFF_A]   # str ptr
+    mov r15, qword ptr [r13 + NODE_OFF_B]   # str len
+    xor ebx, ebx                            # pos
+.Lca_loop:
+    cmp rbx, r15; jae .Lce_ret
+    # Skip whitespace and separators (';', '\n', '\r', ' ', '\t')
+    movzx eax, byte ptr [r14 + rbx]
+    cmp eax, 32; je 1f; cmp eax, 9; je 1f; cmp eax, 59; je 1f; cmp eax, 10; je 1f; cmp eax, 13; jne 2f
+1:  inc rbx; jmp .Lca_loop
+2:  mov r8, rbx                             # item start
+3:  cmp rbx, r15; jae 4f
+    movzx eax, byte ptr [r14 + rbx]
+    cmp eax, 59; je 4f; cmp eax, 10; je 4f; cmp eax, 13; je 4f
+    inc rbx; jmp 3b
+4:  mov r9, rbx                             # item end (trim trailing spaces/tabs)
+5:  cmp r9, r8; jbe .Lca_loop
+    movzx eax, byte ptr [r14 + r9 - 1]
+    cmp eax, 32; je 6f; cmp eax, 9; jne 7f
+6:  dec r9; jmp 5b
+7:  lea rdi, [r14 + r8]
+    mov rsi, r9; sub rsi, r8                # slice (rdi, rsi)
+    # Check ".byte 0xNN" raw hex byte escape
+    cmp rsi, 6; jb .Lca_tab_scan
+    push rdi; push rsi
+    mov esi, 6; lea rdx, [rip + .Lasm_dotbyte]; call slice_eq_cstr
+    pop rsi; pop rdi
+    test eax, eax; jz .Lca_tab_scan
+    add rdi, 6; sub rsi, 6
+    # Skip spaces
+8:  test rsi, rsi; jz .Lca_bad
+    cmp byte ptr [rdi], 32; jne 9f
+    inc rdi; dec rsi; jmp 8b
+9:  xor ecx, ecx
+    cmp rsi, 2; jb 92f
+    cmp byte ptr [rdi], 48; jne 92f
+    cmp byte ptr [rdi + 1], 120; je 90f     # '0x'
+    cmp byte ptr [rdi + 1], 88; jne 92f     # '0X'
+90: add rdi, 2; sub rsi, 2
+    test rsi, rsi; jz .Lca_bad
+91: test rsi, rsi; jz 93f
+    movzx eax, byte ptr [rdi]
+    shl ecx, 4
+    cmp eax, 48; jb .Lca_bad
+    cmp eax, 57; jbe 910f
+    cmp eax, 65; jb .Lca_bad
+    cmp eax, 70; jbe 911f
+    cmp eax, 97; jb .Lca_bad
+    cmp eax, 102; ja .Lca_bad
+    sub eax, 87; jmp 912f
+911:sub eax, 55; jmp 912f
+910:sub eax, 48
+912:or ecx, eax
+    inc rdi; dec rsi; jmp 91b
+92: # Decimal byte
+    test rsi, rsi; jz 93f
+    movzx eax, byte ptr [rdi]
+    cmp eax, 48; jb .Lca_bad; cmp eax, 57; ja .Lca_bad
+    sub eax, 48; imul ecx, ecx, 10; add ecx, eax
+    inc rdi; dec rsi; jmp 92b
+93: mov edi, ecx; call emit_u8
+    jmp .Lca_loop
+.Lca_tab_scan:
+    push rdi; push rsi
+    lea r13, [rip + .Lasm_x64_tab]
+.Lca_tloop:
+    mov rdx, qword ptr [r13]
+    test rdx, rdx; jz .Lca_tmiss
+    mov rdi, qword ptr [rsp + 8]
+    mov rsi, qword ptr [rsp]
+    call slice_eq_cstr
+    test eax, eax; jnz .Lca_thit
+    add r13, 16; jmp .Lca_tloop
+.Lca_thit:
+    add rsp, 16
+    movzx ecx, byte ptr [r13 + 8]           # byte len
+    lea rdi, [r13 + 9]
+    mov esi, ecx
+    call emit_bytes
+    jmp .Lca_loop
+.Lca_tmiss:
+    add rsp, 16
+.Lca_bad:
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lcg_asm_err]
+    call write_cstr
+    inc qword ptr [rip + g_err_count]
+    jmp .Lce_ret
 
 .Lce_ret:
     pop r15
@@ -18312,6 +18474,194 @@ X64_FS_HELPERS .Lmac, 1
     ret
 .Lrt_str_rep_end:
 
+# --- Windows x86_64 WinSock2 ("net") runtime helpers (MS x64 ABI -> ws2_32.dll IAT) ---
+# __win_tcp_listen(rdi=port, rsi=ip_net) -> rax=fd or -1
+.Lwin_tl_start:
+    push rbx; push r12; push r13
+    sub rsp, 480                            # [rsp+64..472)=WSAData, [rsp+48..64)=sockaddr_in, [rsp+40]=one
+    mov r12, rdi; mov r13, rsi
+    mov ecx, 0x0202
+    lea rdx, [rsp + 64]
+    .byte 0xFF, 0x15; .long 0
+.Lwtl_p_wsa:
+    mov ecx, 2; mov edx, 1; xor r8d, r8d    # AF_INET, SOCK_STREAM, 0
+    .byte 0xFF, 0x15; .long 0
+.Lwtl_p_sck:
+    mov rbx, rax
+    cmp rbx, -1; je .Lwtl_fail
+    mov dword ptr [rsp + 40], 1
+    mov rcx, rbx; mov edx, 0xFFFF; mov r8d, 4 # SOL_SOCKET, SO_REUSEADDR
+    lea r9, [rsp + 40]; mov dword ptr [rsp + 32], 4
+    .byte 0xFF, 0x15; .long 0
+.Lwtl_p_opt:
+    mov word ptr [rsp + 48], 2
+    mov eax, r12d; xchg al, ah; mov word ptr [rsp + 50], ax
+    mov dword ptr [rsp + 52], r13d
+    mov qword ptr [rsp + 56], 0
+    mov rcx, rbx; lea rdx, [rsp + 48]; mov r8d, 16
+    .byte 0xFF, 0x15; .long 0
+.Lwtl_p_bnd:
+    test eax, eax; jnz .Lwtl_cls
+    mov rcx, rbx; mov edx, 128
+    .byte 0xFF, 0x15; .long 0
+.Lwtl_p_lst:
+    test eax, eax; jnz .Lwtl_cls
+    mov rax, rbx; jmp .Lwtl_done
+.Lwtl_cls:
+    mov rcx, rbx
+    .byte 0xFF, 0x15; .long 0
+.Lwtl_p_cls:
+.Lwtl_fail:
+    mov rax, -1
+.Lwtl_done:
+    add rsp, 480; pop r13; pop r12; pop rbx; ret
+.Lwin_tl_end:
+
+.Lwin_ta_start:
+    sub rsp, 40
+    mov rcx, rdi; xor edx, edx; xor r8d, r8d
+    .byte 0xFF, 0x15; .long 0
+.Lwta_p_acc:
+    add rsp, 40; ret
+.Lwin_ta_end:
+
+.Lwin_tc_start:
+    push rbx; push r12; push r13
+    sub rsp, 480
+    mov r12, rsi
+    .byte 0xE8; .long 0
+.Lwtc_p_p4:
+    mov r13, rax
+    mov ecx, 0x0202; lea rdx, [rsp + 64]
+    .byte 0xFF, 0x15; .long 0
+.Lwtc_p_wsa:
+    mov ecx, 2; mov edx, 1; xor r8d, r8d
+    .byte 0xFF, 0x15; .long 0
+.Lwtc_p_sck:
+    mov rbx, rax
+    cmp rbx, -1; je .Lwtc_fail
+    mov word ptr [rsp + 48], 2
+    mov eax, r12d; xchg al, ah; mov word ptr [rsp + 50], ax
+    mov dword ptr [rsp + 52], r13d
+    mov qword ptr [rsp + 56], 0
+    mov rcx, rbx; lea rdx, [rsp + 48]; mov r8d, 16
+    .byte 0xFF, 0x15; .long 0
+.Lwtc_p_con:
+    test eax, eax; jnz .Lwtc_cls
+    mov rax, rbx; jmp .Lwtc_done
+.Lwtc_cls:
+    mov rcx, rbx
+    .byte 0xFF, 0x15; .long 0
+.Lwtc_p_cls:
+.Lwtc_fail:
+    mov rax, -1
+.Lwtc_done:
+    add rsp, 480; pop r13; pop r12; pop rbx; ret
+.Lwin_tc_end:
+
+.Lwin_sn_start:
+    sub rsp, 40
+    xor r8d, r8d
+1:  cmp byte ptr [rsi + r8], 0; je 2f
+    inc r8; jmp 1b
+2:  mov rcx, rdi; mov rdx, rsi; xor r9d, r9d
+    .byte 0xFF, 0x15; .long 0
+.Lwsn_p_snd:
+    movsxd rax, eax
+    add rsp, 40; ret
+.Lwin_sn_end:
+
+.Lwin_rv_start:
+    push rbx
+    sub rsp, 32
+    cmp rsi, 65535; jbe 1f
+    mov esi, 65535
+1:  .byte 0x48, 0x8D, 0x05; .long 0
+.Lwrv_p_bss:
+    mov r8, rax
+    mov edx, 0x10000
+    lock xadd qword ptr [r8], rdx
+    and edx, 0x30000
+    lea rbx, [r8 + rdx + 64]
+    mov rcx, rdi; mov rdx, rbx; mov r8d, esi; xor r9d, r9d
+    .byte 0xFF, 0x15; .long 0
+.Lwrv_p_rcv:
+    movsxd rax, eax
+    test rax, rax; jg 2f
+    xor eax, eax
+2:  mov byte ptr [rbx + rax], 0
+    mov rax, rbx
+    add rsp, 32; pop rbx; ret
+.Lwin_rv_end:
+
+.Lwin_cl_start:
+    sub rsp, 40
+    mov rcx, rdi
+    .byte 0xFF, 0x15; .long 0
+.Lwcl_p_cls:
+    movsxd rax, eax
+    add rsp, 40; ret
+.Lwin_cl_end:
+
+.Lwin_ub_start:
+    push rbx; push r12; push r13
+    sub rsp, 480
+    mov r12, rdi; mov r13, rsi
+    mov ecx, 0x0202; lea rdx, [rsp + 64]
+    .byte 0xFF, 0x15; .long 0
+.Lwub_p_wsa:
+    mov ecx, 2; mov edx, 2; xor r8d, r8d    # AF_INET, SOCK_DGRAM, 0
+    .byte 0xFF, 0x15; .long 0
+.Lwub_p_sck:
+    mov rbx, rax
+    cmp rbx, -1; je .Lwub_fail
+    mov dword ptr [rsp + 40], 1
+    mov rcx, rbx; mov edx, 0xFFFF; mov r8d, 4
+    lea r9, [rsp + 40]; mov dword ptr [rsp + 32], 4
+    .byte 0xFF, 0x15; .long 0
+.Lwub_p_opt:
+    mov word ptr [rsp + 48], 2
+    mov eax, r12d; xchg al, ah; mov word ptr [rsp + 50], ax
+    mov dword ptr [rsp + 52], r13d
+    mov qword ptr [rsp + 56], 0
+    mov rcx, rbx; lea rdx, [rsp + 48]; mov r8d, 16
+    .byte 0xFF, 0x15; .long 0
+.Lwub_p_bnd:
+    test eax, eax; jnz .Lwub_cls
+    mov rax, rbx; jmp .Lwub_done
+.Lwub_cls:
+    mov rcx, rbx
+    .byte 0xFF, 0x15; .long 0
+.Lwub_p_cls:
+.Lwub_fail:
+    mov rax, -1
+.Lwub_done:
+    add rsp, 480; pop r13; pop r12; pop rbx; ret
+.Lwin_ub_end:
+
+.Lwin_us_start:
+    push rbx; push r12; push r13
+    sub rsp, 80
+    mov rbx, rdi; mov r12, rdx; mov r13, rcx
+    mov rdi, rsi
+    .byte 0xE8; .long 0
+.Lwus_p_p4:
+    mov word ptr [rsp + 48], 2
+    mov ecx, r12d; xchg cl, ch; mov word ptr [rsp + 50], cx
+    mov dword ptr [rsp + 52], eax
+    mov qword ptr [rsp + 56], 0
+    xor r8d, r8d
+1:  cmp byte ptr [r13 + r8], 0; je 2f
+    inc r8; jmp 1b
+2:  mov rcx, rbx; mov rdx, r13; xor r9d, r9d
+    lea rax, [rsp + 48]; mov qword ptr [rsp + 32], rax
+    mov dword ptr [rsp + 40], 16
+    .byte 0xFF, 0x15; .long 0
+.Lwus_p_snd:
+    movsxd rax, eax
+    add rsp, 80; pop r13; pop r12; pop rbx; ret
+.Lwin_us_end:
+
 .Lrt_net_parse_ipv4_start:
     xor r8d, r8d
     xor r9d, r9d
@@ -20208,3 +20558,57 @@ SEC_RODATA
 .Lcg_s_true:   .asciz "true"
 .Lcg_s_false:  .asciz "false"
 .Lcg_s_assert: .asciz "assertion failed"
+.Lcg_asm_err:  .asciz "error[E0501]: unknown or unsupported inline asm instruction for x86_64\n  help / what you can do: use supported instructions (nop, cli, sti, hlt, pause, mfence, lfence, sfence, cpuid, rdtsc, syscall, sysretq, iretq, ud2, wbinvd, invd, cld, std, int3, rdmsr, wrmsr, swapgs, ret, or .byte 0xNN)\n"
+.Lasm_dotbyte: .asciz ".byte "
+.Lasm_s_nop:   .asciz "nop"
+.Lasm_s_cli:   .asciz "cli"
+.Lasm_s_sti:   .asciz "sti"
+.Lasm_s_hlt:   .asciz "hlt"
+.Lasm_s_pause: .asciz "pause"
+.Lasm_s_ud2:   .asciz "ud2"
+.Lasm_s_ret:   .asciz "ret"
+.Lasm_s_iretq: .asciz "iretq"
+.Lasm_s_sysc:  .asciz "syscall"
+.Lasm_s_sysr:  .asciz "sysretq"
+.Lasm_s_cpuid: .asciz "cpuid"
+.Lasm_s_rdtsc: .asciz "rdtsc"
+.Lasm_s_mf:    .asciz "mfence"
+.Lasm_s_lf:    .asciz "lfence"
+.Lasm_s_sf:    .asciz "sfence"
+.Lasm_s_wb:    .asciz "wbinvd"
+.Lasm_s_invd:  .asciz "invd"
+.Lasm_s_cld:   .asciz "cld"
+.Lasm_s_std:   .asciz "std"
+.Lasm_s_int3:  .asciz "int3"
+.Lasm_s_rdmsr: .asciz "rdmsr"
+.Lasm_s_wrmsr: .asciz "wrmsr"
+.Lasm_s_swpgs: .asciz "swapgs"
+.Lasm_s_leave: .asciz "leave"
+SEC_RELRO
+.p2align 3
+.Lasm_x64_tab:
+    .quad .Lasm_s_nop;   .byte 1, 0x90, 0, 0, 0, 0, 0, 0
+    .quad .Lasm_s_cli;   .byte 1, 0xFA, 0, 0, 0, 0, 0, 0
+    .quad .Lasm_s_sti;   .byte 1, 0xFB, 0, 0, 0, 0, 0, 0
+    .quad .Lasm_s_hlt;   .byte 1, 0xF4, 0, 0, 0, 0, 0, 0
+    .quad .Lasm_s_pause; .byte 2, 0xF3, 0x90, 0, 0, 0, 0, 0
+    .quad .Lasm_s_ud2;   .byte 2, 0x0F, 0x0B, 0, 0, 0, 0, 0
+    .quad .Lasm_s_ret;   .byte 1, 0xC3, 0, 0, 0, 0, 0, 0
+    .quad .Lasm_s_iretq; .byte 2, 0x48, 0xCF, 0, 0, 0, 0, 0
+    .quad .Lasm_s_sysc;  .byte 2, 0x0F, 0x05, 0, 0, 0, 0, 0
+    .quad .Lasm_s_sysr;  .byte 3, 0x48, 0x0F, 0x07, 0, 0, 0, 0
+    .quad .Lasm_s_cpuid; .byte 2, 0x0F, 0xA2, 0, 0, 0, 0, 0
+    .quad .Lasm_s_rdtsc; .byte 2, 0x0F, 0x31, 0, 0, 0, 0, 0
+    .quad .Lasm_s_mf;    .byte 3, 0x0F, 0xAE, 0xF0, 0, 0, 0, 0
+    .quad .Lasm_s_lf;    .byte 3, 0x0F, 0xAE, 0xE8, 0, 0, 0, 0
+    .quad .Lasm_s_sf;    .byte 3, 0x0F, 0xAE, 0xF8, 0, 0, 0, 0
+    .quad .Lasm_s_wb;    .byte 2, 0x0F, 0x09, 0, 0, 0, 0, 0
+    .quad .Lasm_s_invd;  .byte 2, 0x0F, 0x08, 0, 0, 0, 0, 0
+    .quad .Lasm_s_cld;   .byte 1, 0xFC, 0, 0, 0, 0, 0, 0
+    .quad .Lasm_s_std;   .byte 1, 0xFD, 0, 0, 0, 0, 0, 0
+    .quad .Lasm_s_int3;  .byte 1, 0xCC, 0, 0, 0, 0, 0, 0
+    .quad .Lasm_s_rdmsr; .byte 2, 0x0F, 0x32, 0, 0, 0, 0, 0
+    .quad .Lasm_s_wrmsr; .byte 2, 0x0F, 0x30, 0, 0, 0, 0, 0
+    .quad .Lasm_s_swpgs; .byte 3, 0x0F, 0x01, 0xF8, 0, 0, 0, 0
+    .quad .Lasm_s_leave; .byte 1, 0xC9, 0, 0, 0, 0, 0, 0
+    .quad 0, 0

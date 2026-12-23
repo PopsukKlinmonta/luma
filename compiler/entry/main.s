@@ -26,6 +26,7 @@ m_test_count:   .quad 0
 m_fmt_check:    .quad 0
 m_fmt_stdout:   .quad 0
 m_fmt_stdin:    .quad 0
+m_build_lib:    .quad 0
 
 SEC_TEXT
 
@@ -695,6 +696,7 @@ parse_common_flags:
     mov qword ptr [rip + g_single_core], 0
     mov qword ptr [rip + g_no_ovf_checks], 0
     mov qword ptr [rip + m_link_count], 0
+    mov qword ptr [rip + m_build_lib], 0
 
 .Lpcf_loop:
     cmp r12, qword ptr [rip + m_argc]
@@ -708,6 +710,7 @@ parse_common_flags:
     mov rdi, rbx; lea rsi, [rip + .Lf_out];     call cstr_eq; test eax, eax; jnz .Lpcf_out
     mov rdi, rbx; lea rsi, [rip + .Lf_obj];     call cstr_eq; test eax, eax; jnz .Lpcf_obj
     mov rdi, rbx; lea rsi, [rip + .Lf_c];       call cstr_eq; test eax, eax; jnz .Lpcf_obj
+    mov rdi, rbx; lea rsi, [rip + .Lf_lib];     call cstr_eq; test eax, eax; jnz .Lpcf_lib
     mov rdi, rbx; lea rsi, [rip + .Lf_j];       call cstr_eq; test eax, eax; jnz .Lpcf_j
     mov rdi, rbx; lea rsi, [rip + .Lf_link];    call cstr_eq; test eax, eax; jnz .Lpcf_link_file
 
@@ -771,6 +774,10 @@ parse_common_flags:
 .Lpcf_obj:
     mov qword ptr [rip + m_cli_target], TARGET_OBJ
     jmp .Lpcf_next
+.Lpcf_lib:
+    mov qword ptr [rip + m_build_lib], 1
+    lea rbx, [rip + .Lcc_shared]
+    jmp .Lpcf_link_push
 .Lpcf_j:
     inc r12
     cmp r12, qword ptr [rip + m_argc]
@@ -911,12 +918,17 @@ resolve_input_and_output:
     jmp .Lriao_ok
 .Lriao_def_out:
     lea rax, [rip + .Ldef_out]
+    cmp qword ptr [rip + m_build_lib], 0
+    jne .Lriao_def_so
     cmp qword ptr [rip + g_target], TARGET_OBJ
     je .Lriao_def_obj
     cmp qword ptr [rip + g_target], TARGET_KERNEL
     jne .Lriao_set_def
 .Lriao_def_obj:
     lea rax, [rip + .Ldef_out_o]
+    jmp .Lriao_set_def
+.Lriao_def_so:
+    lea rax, [rip + .Ldef_out_so]
 .Lriao_set_def:
     mov qword ptr [rip + m_out_file], rax
 .Lriao_ok:
@@ -1191,6 +1203,9 @@ SEC_RODATA
 .Lf_out:        .asciz "-o"
 .Lf_obj:        .asciz "--obj"
 .Lf_c:          .asciz "-c"
+.Lf_lib:        .asciz "--lib"
+.Lcc_shared:    .asciz "-shared"
+.Ldef_out_so:   .asciz "libluma.so"
 .Lf_j:          .asciz "-j"
 .Lf_link:       .asciz "--link"
 .Lf_template:   .asciz "--template"
@@ -1300,8 +1315,9 @@ SEC_RODATA
     .ascii "Usage: luma build [options] [FILE]\n\n"
     .ascii "Compile FILE, or src/main.lm when run inside a project.\n\n"
     .ascii "Options:\n"
-    .ascii "    -o <path>          output file (default: a.out, a.o with --obj, or build/debug/)\n"
+    .ascii "    -o <path>          output file (default: a.out, a.o with --obj, libluma.so with --lib)\n"
     .ascii "    --obj, -c          emit relocatable ELF64 .o for linking with C/system libraries\n"
+    .ascii "    --lib              build a native shared library (.so) exporting 'export \"C\"' symbols\n"
     .ascii "    --release            smaller binary; runtime errors name the function, not the line\n"
     .ascii "    --no-overflow-checks disable integer overflow traps (wrapping arithmetic; bounds checks stay on)\n"
     .ascii "    --target <target>    x86_64 (default), linux-arm64, riscv64, macos-arm64, macos-x86_64, windows-x86_64, obj, linux-kernel, uefi, mbr\n"

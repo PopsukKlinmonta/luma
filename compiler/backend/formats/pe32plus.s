@@ -186,11 +186,12 @@ pe32plus_emit:
 #   Section 3 (.reloc): RVA reloc_rva, R|Discardable — empty base relocation block (ASLR-safe)
 # ==============================================================================
 .equ PE_IDATA_RAW_SIZE, 0x400
-.equ PE_WIN_IAT_OFF,    0x000
-.equ PE_WIN_ILT_OFF,    0x080   # 16 * 8 = 128 (0x80)
-.equ PE_WIN_IDT_OFF,    0x100   # 20B descriptor + 20B null = 40B (0x100..0x127)
-.equ PE_WIN_DLL_OFF,    0x128   # "kernel32.dll\0" (13B -> pad to 0x138)
-.equ PE_WIN_HNT_OFF,    0x138   # Hint/Name table entries (2-byte aligned)
+.equ PE_WIN_IAT_OFF,    0x000   # 32 * 8 = 256 (0x100): slots 0..14 kernel32, 15 NULL, 16..27 ws2_32, 28 NULL
+.equ PE_WIN_ILT_OFF,    0x100   # 32 * 8 = 256 (0x100): mirrors IAT
+.equ PE_WIN_IDT_OFF,    0x200   # up to 3 * 20 = 60B (kernel32 + optional ws2_32 + NULL)
+.equ PE_WIN_DLL_OFF,    0x240   # "kernel32.dll\0" at +0x240, "ws2_32.dll\0" at +0x250
+.equ PE_WIN_WS2_DLL_OFF,0x250
+.equ PE_WIN_HNT_OFF,    0x260   # Hint/Name table entries (2-byte aligned, ~368B max -> fits in 0x400!)
 
 .global pe32plus_win64_emit
 pe32plus_win64_emit:
@@ -287,18 +288,25 @@ pe32plus_win64_emit:
     mov qword ptr [r12 + 0xB8], 0x1000      # SizeOfHeapCommit   = 4 KiB
     mov dword ptr [r12 + 0xC4], 16          # NumberOfRvaAndSizes = 16
 
-    # DataDirectory[1] (Import Table) at 0xD0
+    # DataDirectory[1] (Import Table) at 0xD0; include ws2_32.dll descriptor when "net" is used
     mov rax, qword ptr [rbp - 16]           # idata_rva
     lea ecx, [eax + PE_WIN_IDT_OFF]
     mov dword ptr [r12 + 0xD0], ecx
-    mov dword ptr [r12 + 0xD4], 40          # 2 descriptors (kernel32.dll + null)
+    mov rdx, qword ptr [rip + g_used_helpers]
+    mov ecx, 40                             # 2 descriptors (kernel32.dll + null)
+    mov r8d, 128                            # IAT size (16 * 8)
+    test rdx, HBIT_NET_PARSE_IPV4 | HBIT_NET_TCP_LISTEN | HBIT_NET_TCP_ACCEPT | HBIT_NET_TCP_CONNECT | HBIT_NET_SEND | HBIT_NET_RECV | HBIT_NET_CLOSE | HBIT_NET_UDP_BIND | HBIT_NET_UDP_SENDTO
+    jz 3f
+    mov ecx, 60                             # 3 descriptors (kernel32.dll + ws2_32.dll + null)
+    mov r8d, 232                            # IAT size (29 * 8)
+3:  mov dword ptr [r12 + 0xD4], ecx
     # DataDirectory[5] (Base Relocation Table) at 0xF0
     mov ecx, dword ptr [rbp - 24]           # reloc_rva
     mov dword ptr [r12 + 0xF0], ecx
     mov dword ptr [r12 + 0xF4], PE_RELOC_VSIZE
     # DataDirectory[12] (IAT) at 0x128
     mov dword ptr [r12 + 0x128], eax        # idata_rva + 0
-    mov dword ptr [r12 + 0x12C], 128        # (15 + 1) * 8
+    mov dword ptr [r12 + 0x12C], r8d
 
     # --- Section 0: .text (at 0x148) ---
     mov byte ptr  [r12 + 0x148 + 0], '.'
@@ -414,6 +422,50 @@ pe32plus_win64_emit:
     inc r10d
     jmp .Lpw_imp_loop
 .Lpw_imp_done:
+    # Optional IDT entry 1 for ws2_32.dll (slots 16..27) when "net" helpers are used
+    mov rdx, qword ptr [rip + g_used_helpers]
+    test rdx, HBIT_NET_PARSE_IPV4 | HBIT_NET_TCP_LISTEN | HBIT_NET_TCP_ACCEPT | HBIT_NET_TCP_CONNECT | HBIT_NET_SEND | HBIT_NET_RECV | HBIT_NET_CLOSE | HBIT_NET_UDP_BIND | HBIT_NET_UDP_SENDTO
+    jz .Lpw_ws2_done
+    lea eax, [r8d + PE_WIN_ILT_OFF + 128]
+    mov dword ptr [rbx + PE_WIN_IDT_OFF + 20], eax  # OriginalFirstThunk (ILT[16])
+    lea eax, [r8d + PE_WIN_WS2_DLL_OFF]
+    mov dword ptr [rbx + PE_WIN_IDT_OFF + 32], eax  # Name ("ws2_32.dll")
+    lea eax, [r8d + 128]
+    mov dword ptr [rbx + PE_WIN_IDT_OFF + 36], eax  # FirstThunk (IAT[16])
+    push r8; push r11
+    lea rdi, [rbx + PE_WIN_WS2_DLL_OFF]
+    lea rsi, [rip + .Lpe_ws2_dll]
+    mov edx, 11
+    call mem_copy
+    pop r11; pop r8
+    lea r9, [rip + .Lpe_ws2_names]
+    xor r10d, r10d
+.Lpw_ws2_loop:
+    cmp r10d, WIN_IAT_WS2_COUNT
+    jae .Lpw_ws2_done
+    lea rax, [r8 + r11]
+    lea rcx, [r10 + 16]
+    mov qword ptr [rbx + PE_WIN_IAT_OFF + rcx * 8], rax
+    mov qword ptr [rbx + PE_WIN_ILT_OFF + rcx * 8], rax
+    mov word ptr [rbx + r11], 0
+    add r11d, 2
+    mov rsi, qword ptr [r9 + r10 * 8]
+    push r8; push r9; push r10; push r11
+    mov rdi, rsi
+    call cstr_len
+    mov rdx, rax
+    inc rdx
+    pop r11
+    push rdx
+    lea rdi, [rbx + r11]
+    call mem_copy
+    pop rdx; pop r10; pop r9; pop r8
+    add r11d, edx
+    add r11d, 1
+    and r11d, -2
+    inc r10d
+    jmp .Lpw_ws2_loop
+.Lpw_ws2_done:
     mov dword ptr [r12 + 0x198 + 8], r11d   # .idata VirtualSize = exact bytes written
 
     # Copy .text machine code & .rodata at offset 0x200
@@ -456,9 +508,26 @@ SEC_RODATA
 .Lpe_fn_12:     .asciz "GetLastError"
 .Lpe_fn_13:     .asciz "VirtualAlloc"
 .Lpe_fn_14:     .asciz "VirtualFree"
+.Lpe_ws2_dll:   .asciz "ws2_32.dll"
+.Lpe_ws_0:      .asciz "WSAStartup"
+.Lpe_ws_1:      .asciz "socket"
+.Lpe_ws_2:      .asciz "bind"
+.Lpe_ws_3:      .asciz "listen"
+.Lpe_ws_4:      .asciz "accept"
+.Lpe_ws_5:      .asciz "connect"
+.Lpe_ws_6:      .asciz "send"
+.Lpe_ws_7:      .asciz "recv"
+.Lpe_ws_8:      .asciz "closesocket"
+.Lpe_ws_9:      .asciz "sendto"
+.Lpe_ws_10:     .asciz "recvfrom"
+.Lpe_ws_11:     .asciz "setsockopt"
 .p2align 3
 .Lpe_k32_names:
     .quad .Lpe_fn_0, .Lpe_fn_1, .Lpe_fn_2, .Lpe_fn_3
     .quad .Lpe_fn_4, .Lpe_fn_5, .Lpe_fn_6, .Lpe_fn_7
     .quad .Lpe_fn_8, .Lpe_fn_9, .Lpe_fn_10, .Lpe_fn_11
     .quad .Lpe_fn_12, .Lpe_fn_13, .Lpe_fn_14
+.Lpe_ws2_names:
+    .quad .Lpe_ws_0, .Lpe_ws_1, .Lpe_ws_2, .Lpe_ws_3
+    .quad .Lpe_ws_4, .Lpe_ws_5, .Lpe_ws_6, .Lpe_ws_7
+    .quad .Lpe_ws_8, .Lpe_ws_9, .Lpe_ws_10, .Lpe_ws_11

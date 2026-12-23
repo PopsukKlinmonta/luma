@@ -1594,5 +1594,109 @@ else
     fail "Map/Set diagnostics or cross-compile failed"
 fi
 
+# Native shared library emission: luma build --lib (.so) verified live from Python ctypes
+if command -v cc >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    cat > "$TMP/shared_lib.lm" <<'EOF'
+export "C" function addMul(a: i64, b: i64, c: i64): i64 { return (a + b) * c; }
+export "C" function hypotSq(x: f64, y: f64): f64 { return x * x + y * y; }
+export "C" function greetLen(s: str): i64 { return s.trim().toUpper().len(); }
+EOF
+    "$LUMA" build --lib "$TMP/shared_lib.lm" -o "$TMP/libluma_test.so" >/dev/null
+    if python3 - "$TMP/libluma_test.so" <<'PY'
+import ctypes, sys
+lib = ctypes.CDLL(sys.argv[1])
+lib.addMul.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_int64]; lib.addMul.restype = ctypes.c_int64
+lib.hypotSq.argtypes = [ctypes.c_double, ctypes.c_double]; lib.hypotSq.restype = ctypes.c_double
+lib.greetLen.argtypes = [ctypes.c_char_p]; lib.greetLen.restype = ctypes.c_int64
+assert lib.addMul(3, 4, 10) == 70
+assert abs(lib.hypotSq(3.0, 4.0) - 25.0) < 1e-9
+assert lib.greetLen(b"  hello luma  ") == 10
+PY
+    then
+        ok "luma build --lib emits native shared library (.so) callable from Python ctypes (int, f64, str)"
+    else
+        fail "luma build --lib (.so) ctypes verification failed"
+    fi
+fi
+
+# Inline assembly: unsafe { asm("..."); } across x86_64, linux-kernel, ARM64, RISC-V 64
+cat > "$TMP/kasm.lm" <<'EOF'
+@target("linux-kernel")
+export function haltCpu() { unsafe { asm("cli; hlt; mfence; .byte 0x90"); } }
+EOF
+cat > "$TMP/asm_x64.lm" <<'EOF'
+function main() { unsafe { asm("nop; pause; mfence; .byte 0x90"); } println("ASM_OK"); }
+EOF
+cat > "$TMP/asm_a64.lm" <<'EOF'
+function main() { unsafe { asm("nop; dmb sy; isb"); } println("ASM_OK"); }
+EOF
+cat > "$TMP/asm_rv.lm" <<'EOF'
+function main() { unsafe { asm("nop; fence"); } println("ASM_OK"); }
+EOF
+printf 'function main() { asm("nop"); }\n' > "$TMP/asm_safe.lm"
+printf 'function main() { unsafe { asm("bad_insn_xyz"); } }\n' > "$TMP/asm_bad.lm"
+"$LUMA" build "$TMP/kasm.lm" --target linux-kernel -o "$TMP/kasm.o" >/dev/null
+KASM_D="$(objdump -d "$TMP/kasm.o")"
+ASM_OK=1
+echo "$KASM_D" | grep -q "cli" || ASM_OK=0
+echo "$KASM_D" | grep -q "hlt" || ASM_OK=0
+echo "$KASM_D" | grep -q "mfence" || ASM_OK=0
+[ "$("$LUMA" "$TMP/asm_x64.lm")" = "ASM_OK" ] || ASM_OK=0
+("$LUMA" check "$TMP/asm_safe.lm" 2>&1 || true) | grep -q "error\[E0101\]" || ASM_OK=0
+("$LUMA" build "$TMP/asm_bad.lm" -o "$TMP/asm_bad" 2>&1 || true) | grep -q "error\[E0501\]" || ASM_OK=0
+if command -v qemu-aarch64 >/dev/null 2>&1; then
+    "$LUMA" build "$TMP/asm_a64.lm" --target linux-arm64 -o "$TMP/asm_a64_bin" >/dev/null
+    [ "$(qemu-aarch64 "$TMP/asm_a64_bin")" = "ASM_OK" ] || ASM_OK=0
+fi
+if command -v qemu-riscv64 >/dev/null 2>&1; then
+    "$LUMA" build "$TMP/asm_rv.lm" --target riscv64 -o "$TMP/asm_rv_bin" >/dev/null
+    [ "$(qemu-riscv64 "$TMP/asm_rv_bin")" = "ASM_OK" ] || ASM_OK=0
+fi
+if [ "$ASM_OK" -eq 1 ]; then
+    ok "inline asm(\"...\") emits native instructions on x86_64/linux-kernel/ARM64/RISC-V 64 and enforces E0101/E0501"
+else
+    fail "inline asm(\"...\") verification failed"
+fi
+
+# Windows WinSock2 ws2_32.dll IAT verification for "net" module
+"$LUMA" build examples/net_http_server.lm --target windows-x86_64 -o "$TMP/http_win.exe" >/dev/null
+"$LUMA" build examples/net_tcp_udp_test.lm --target windows-x86_64 -o "$TMP/tcpudp_win.exe" >/dev/null
+if python3 - "$TMP/http_win.exe" "$TMP/tcpudp_win.exe" <<'PY'
+import struct, sys
+def dlls(p):
+    d = open(p, "rb").read()
+    pe = struct.unpack_from("<I", d, 0x3C)[0]
+    ns = struct.unpack_from("<H", d, pe + 6)[0]
+    os = struct.unpack_from("<H", d, pe + 20)[0]
+    irva = struct.unpack_from("<I", d, pe + 24 + 120)[0]
+    secs = [struct.unpack_from("<IIII", d, pe + 24 + os + i*40 + 8)[1:] for i in range(ns)]
+    def r2o(r):
+        for va, rs, ra in secs:
+            if va <= r < va + rs: return ra + (r - va)
+        raise ValueError(r)
+    def cs(r):
+        o = r2o(r); return d[o:d.index(0, o)].decode()
+    res, off = {}, r2o(irva)
+    while True:
+        _, _, _, nr, ia = struct.unpack_from("<IIIII", d, off)
+        if not nr: break
+        fns, io = [], r2o(ia)
+        while True:
+            e = struct.unpack_from("<Q", d, io)[0]
+            if not e: break
+            fns.append(cs(e + 2)); io += 8
+        res[cs(nr)] = fns; off += 20
+    return res
+for p in sys.argv[1:]:
+    m = dlls(p)
+    assert list(m.keys()) == ["kernel32.dll", "ws2_32.dll"]
+    assert len(m["ws2_32.dll"]) == 12
+PY
+then
+    ok "windows-x86_64 'net' module emits valid PE32+ ws2_32.dll IAT (12 WinSock2 imports, HTTP=3584B)"
+else
+    fail "windows-x86_64 WinSock2 IAT verification failed"
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

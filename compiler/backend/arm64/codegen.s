@@ -1365,6 +1365,9 @@ arm64_codegen:
 
 .La64_ok:
     xor eax, eax
+    cmp qword ptr [rip + g_err_count], 0
+    je .La64_ret
+    mov rax, -1
 .La64_ret:
     pop r15
     pop r14
@@ -3712,6 +3715,7 @@ a64_emit_expr:
     cmp ebx, BUILTIN_OS_EXIT;         je .Lac_os_exit
     cmp ebx, BUILTIN_ADDR_OF;         je .Lac_addr_of
     cmp ebx, BUILTIN_FN_PTR;          je .Lac_fn_ptr
+    cmp ebx, BUILTIN_ASM;             je .Lac_asm
 
     # User function call (0..6 register slots; slice args expand to ptr + len; sret uses x0)
     mov rax, rbx
@@ -4155,6 +4159,45 @@ a64_emit_expr:
     mov edi, 0x10000000; call a64_emit32    # adr x0, delta (patched via PATCH_CALL_FN)
     mov edi, ebx; mov esi, PATCH_CALL_FN; mov edx, dword ptr [r12 + NODE_OFF_AUX]; xor ecx, ecx
     call patch_add
+    jmp .Lae_ret
+
+.Lac_asm:
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
+    mov r14, qword ptr [r13 + NODE_OFF_A]
+    mov r15, qword ptr [r13 + NODE_OFF_B]
+    xor ebx, ebx
+.Laa_loop:
+    cmp rbx, r15; jae .Lae_ret
+    movzx eax, byte ptr [r14 + rbx]
+    cmp eax, 32; je 1f; cmp eax, 9; je 1f; cmp eax, 59; je 1f; cmp eax, 10; je 1f; cmp eax, 13; jne 2f
+1:  inc rbx; jmp .Laa_loop
+2:  mov r8, rbx
+3:  cmp rbx, r15; jae 4f
+    movzx eax, byte ptr [r14 + rbx]
+    cmp eax, 59; je 4f; cmp eax, 10; je 4f; cmp eax, 13; je 4f
+    inc rbx; jmp 3b
+4:  mov r9, rbx
+5:  cmp r9, r8; jbe .Laa_loop
+    movzx eax, byte ptr [r14 + r9 - 1]
+    cmp eax, 32; je 6f; cmp eax, 9; jne 7f
+6:  dec r9; jmp 5b
+7:  lea rdi, [r14 + r8]
+    mov rsi, r9; sub rsi, r8
+    push rdi; push rsi
+    lea r13, [rip + .Lasm_a64_tab]
+8:  mov rdx, qword ptr [r13]
+    test rdx, rdx; jz 9f
+    mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
+    call slice_eq_cstr
+    test eax, eax; jnz 10f
+    add r13, 16; jmp 8b
+10: add rsp, 16
+    mov edi, dword ptr [r13 + 8]; call a64_emit32
+    jmp .Laa_loop
+9:  add rsp, 16
+    mov edi, STDERR_FD; lea rsi, [rip + .La64_asm_err]; call write_cstr
+    inc qword ptr [rip + g_err_count]
     jmp .Lae_ret
 
 .Lae_ret:
@@ -7390,3 +7433,28 @@ SEC_RODATA
 .La64_t_panic:  .ascii "error: panic: "
 .La64_spi_inv:  .ascii "invalid integer"
 .La64_spi_ovf:  .ascii "integer overflow"
+.La64_asm_err:  .asciz "error[E0501]: unknown or unsupported inline asm instruction for ARM64\n"
+.Laa_s_nop:     .asciz "nop"
+.Laa_s_wfi:     .asciz "wfi"
+.Laa_s_wfe:     .asciz "wfe"
+.Laa_s_sev:     .asciz "sev"
+.Laa_s_yield:   .asciz "yield"
+.Laa_s_isb:     .asciz "isb"
+.Laa_s_dsb:     .asciz "dsb sy"
+.Laa_s_dmb:     .asciz "dmb sy"
+.Laa_s_brk:     .asciz "brk"
+.Laa_s_ret:     .asciz "ret"
+SEC_RELRO
+.p2align 3
+.Lasm_a64_tab:
+    .quad .Laa_s_nop;   .long 0xD503201F, 0
+    .quad .Laa_s_wfi;   .long 0xD503207F, 0
+    .quad .Laa_s_wfe;   .long 0xD503205F, 0
+    .quad .Laa_s_sev;   .long 0xD503209F, 0
+    .quad .Laa_s_yield; .long 0xD503203F, 0
+    .quad .Laa_s_isb;   .long 0xD5033FDF, 0
+    .quad .Laa_s_dsb;   .long 0xD5033F9F, 0
+    .quad .Laa_s_dmb;   .long 0xD5033FBF, 0
+    .quad .Laa_s_brk;   .long 0xD4200000, 0
+    .quad .Laa_s_ret;   .long 0xD65F03C0, 0
+    .quad 0, 0
