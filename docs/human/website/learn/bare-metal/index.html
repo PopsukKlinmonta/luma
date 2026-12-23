@@ -79,7 +79,7 @@ luma build</code></pre>
       </ul>
 
       <h2 id="next"><a class="anchor" href="#next">Other freestanding targets</a></h2>
-      <p>The boot sector is one of three freestanding targets that work today, with microcontroller targets planned for 0.6:</p>
+      <p>The boot sector is one of several freestanding and embedded targets that work today:</p>
       <div class="table-scroll">
         <table>
           <thead><tr><th scope="col">Target</th><th scope="col">Hardware</th><th scope="col">Output</th><th scope="col">Status</th></tr></thead>
@@ -87,10 +87,11 @@ luma build</code></pre>
             <tr><td><code>mbr</code></td><td>x86 PC BIOS (16-bit real mode)</td><td>512-byte flat sector</td><td class="status-yes">Works today</td></tr>
             <tr><td><code>uefi</code></td><td>x86_64 PCs (<code>make uefi-demo</code>)</td><td>PE32+ <code>.efi</code></td><td class="status-yes">Works today</td></tr>
             <tr><td><code>linux-kernel</code> / <code>obj</code></td><td>x86_64 C ABI / kernel modules</td><td>Relocatable ELF64 <code>.o</code></td><td class="status-yes">Works today</td></tr>
-            <tr><td><code>arm-cortex-m</code></td><td>Raspberry Pi Pico (RP2040)</td><td>Binary, ELF32 or UF2</td><td class="status-no">Planned (0.6)</td></tr>
-            <tr><td><code>riscv32</code></td><td>ESP32-C3/C6, RP2350</td><td>Binary or ELF32</td><td class="status-no">Planned (0.6)</td></tr>
-            <tr><td><code>riscv64</code></td><td>RV64GC boards</td><td>Binary or ELF64</td><td class="status-no">Planned (0.6)</td></tr>
-            <tr><td><code>xtensa</code></td><td>ESP32</td><td>Binary or ELF32</td><td class="status-no">Planned (0.6)</td></tr>
+            <tr><td><code>arm-cortex-m</code> / <code>pico</code></td><td>Raspberry Pi Pico (RP2040) / Cortex-M</td><td>Thumb-2 RP2040 UF2 (<code>.uf2</code>)</td><td class="status-yes">Works today</td></tr>
+            <tr><td><code>linux-arm32</code> / <code>linux-x86</code></td><td>ARMv7-A &amp; 32-bit i386 Linux</td><td>Static ELF32</td><td class="status-yes">Works today</td></tr>
+            <tr><td><code>riscv32</code></td><td>RV32IM Linux / embedded</td><td>Static ELF32</td><td class="status-yes">Works today</td></tr>
+            <tr><td><code>riscv64</code></td><td>RV64IMFD boards &amp; Linux</td><td>Static ELF64</td><td class="status-yes">Works today</td></tr>
+            <tr><td><code>xtensa</code></td><td>ESP32 classic</td><td>Binary or ELF32</td><td class="status-no">Planned (0.8)</td></tr>
           </tbody>
         </table>
       </div>

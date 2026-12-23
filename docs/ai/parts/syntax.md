@@ -1,6 +1,6 @@
 # Luma Syntax Reference (`docs/ai/parts/syntax.md`)
 
-Status: v0.6.0. Everything on this page compiles today unless marked **Not supported**.
+Status: v0.7.0. Everything on this page compiles today unless marked **Not supported**.
 
 ## Naming
 `camelCase` for functions and variables, `PascalCase` for types (`struct` and `enum`).
@@ -183,11 +183,11 @@ for (let i = 0; i < 10; i += 2) { ... }
 `break` and `continue` work in all loops. **Not supported:** `do-while`, labeled `break`.
 
 ## Directives
-- `@luma("0.6.0")`: minimum compiler version (`E0502` if older).
+- `@luma("0.7.0")`: minimum compiler version (`E0502` if older).
 - `@packed`: pack struct fields with 1-byte alignment (placed immediately before `struct`).
 - `@test`: mark a zero-argument function as a unit test discovered and executed by `luma test`.
 - `@singleCore`: disable automatic parallelization (`@single_core` still accepted).
-- `@target("x86_64")` (default) / `@target("linux-arm64")` / `@target("riscv64")` / `@target("riscv32")` / `@target("arm-cortex-m")` (`pico`) / `@target("macos-arm64")` / `@target("macos-x86_64")` / `@target("windows-x86_64")` / `@target("obj")` / `@target("linux-kernel")` / `@target("uefi")` / `@target("mbr")`.
+- `@target("x86_64")` (default) / `@target("linux-arm64")` / `@target("linux-arm32")` (`arm32`/`armv7`) / `@target("linux-x86")` (`x86`/`i386`) / `@target("riscv64")` / `@target("riscv32")` / `@target("arm-cortex-m")` (`pico`) / `@target("macos-arm64")` / `@target("macos-x86_64")` / `@target("windows-x86_64")` / `@target("windows-x86")` (`win32`) / `@target("obj")` / `@target("linux-kernel")` / `@target("uefi")` / `@target("mbr")`.
 
 ## Builtins
 - `print(x)`, `println(x)`: integers, `f32`/`f64`, `bool`, `str`.

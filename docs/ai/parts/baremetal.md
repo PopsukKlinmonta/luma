@@ -44,5 +44,10 @@
   # -> build/debug/my_pico.uf2 (boots live on qemu-system-arm -M lm3s6965evb)
   ```
 
+## 32-bit x86 (`--target linux-x86` / `windows-x86`) & ARM32 (`--target linux-arm32`)
+- `linux-x86` (`x86`, `i386`): Native static Linux ELF32 (`EM_386 = 3`, `int 0x80` syscalls, verified live on `qemu-i386`).
+- `windows-x86` (`win32`, `windows-i386`): Standalone 32-bit Windows PE32 Console `.exe` (`Machine = 0x014C`, `PE32 = 0x010B`, `ImageBase = 0x00400000`, 32-bit `kernel32.dll` IAT, >4 KB stack guard probe).
+- `linux-arm32` (`arm32`, `armv7`): Native static ARMv7-A A32 Linux ELF32 (`EM_ARM = 40`, `EF_ARM_EABI_VER5 = 0x05000000`, `svc #0`, universal software `divmod`, verified live on `qemu-arm`).
+
 ## Planned MCU Targets
 - `xtensa`: ESP32 classic.

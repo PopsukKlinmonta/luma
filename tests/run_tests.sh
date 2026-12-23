@@ -1816,5 +1816,195 @@ else
     fail "arm-cortex-m / pico UF2 or QEMU Cortex-M3 boot verification failed"
 fi
 
+# v0.7.0: fs.readBytes/writeBytes/writeExec + os.argStr + 32-bit linux-x86 / windows-x86 / linux-arm32
+V07_IO_OK=1
+cat > "$TMP/v07_io.lm" <<'EOF'
+import * as fs from "fs";
+import * as os from "os";
+struct Pair { a: i32; b: i32; }
+function fib(n: i64): i64 {
+    if (n <= 1) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+function sort_u8(arr: u8[]) {
+    for (const i of 0..arr.len()) {
+        for (const j of (i + 1)..arr.len()) {
+            if (arr[j] < arr[i]) {
+                const t = arr[i]; arr[i] = arr[j]; arr[j] = t;
+            }
+        }
+    }
+}
+function main() {
+    println(fib(10));
+    println(-100 / 7);
+    println(-100 % 7);
+    let xs: u8[4] = [40, 10, 30, 20];
+    sort_u8(xs);
+    let s = 0;
+    for (const v of xs) { s = s * 100 + (v as i64); }
+    println(s);
+    const p = Pair { a: 7, b: 35 };
+    println(p.a + p.b);
+    const a1 = os.argStr(1);
+    println(os.argc());
+    println(a1[0]);
+    let out: u8[5] = [0x7F, 69, 0, 70, 255];
+    println(fs.writeExec(a1, out, 5));
+    let inp: u8[8] = [0; 8];
+    println(fs.readBytes(a1, inp));
+    println((inp[0] as i64) + (inp[2] as i64) + (inp[4] as i64));
+}
+EOF
+cat > "$TMP/v07_io_const_fail.lm" <<'EOF'
+import * as fs from "fs";
+function main() { const b: u8[4] = [0; 4]; const _ = fs.readBytes("x", b); }
+EOF
+if "$LUMA" check "$TMP/v07_io_const_fail.lm" 2>"$TMP/v07_e201.err"; then
+    V07_IO_OK=0
+else
+    grep -q "E0201" "$TMP/v07_e201.err" || V07_IO_OK=0
+fi
+V07_EXP="$(printf '55\n-14\n-2\n10203040\n42\n2\n47\n5\n5\n382')"
+for spec in "x86_64|" "linux-arm64|qemu-aarch64" "linux-arm32|qemu-arm" "linux-x86|qemu-i386" "riscv64|qemu-riscv64" "riscv32|qemu-riscv32"; do
+    IFS='|' read -r tgt emu <<< "$spec"
+    if [ -n "$emu" ] && ! command -v "$emu" >/dev/null 2>&1; then continue; fi
+    "$LUMA" build --target "$tgt" "$TMP/v07_io.lm" -o "$TMP/v07_$tgt" >/dev/null || V07_IO_OK=0
+    if [ -n "$emu" ]; then
+        GOT="$("$emu" "$TMP/v07_$tgt" "$TMP/v07_$tgt.bin" 2>/dev/null)" || V07_IO_OK=0
+    else
+        GOT="$("$TMP/v07_$tgt" "$TMP/v07_$tgt.bin" 2>/dev/null)" || V07_IO_OK=0
+    fi
+    [ "$GOT" = "$V07_EXP" ] || V07_IO_OK=0
+    [ -x "$TMP/v07_$tgt.bin" ] || V07_IO_OK=0
+done
+if [ "$V07_IO_OK" -eq 1 ]; then
+    ok "fs.readBytes/writeExec + os.argStr + 32-bit linux-x86 & linux-arm32 pass live across all 6 architectures"
+else
+    fail "v0.7.0 binary I/O or 32-bit linux-x86/linux-arm32 live verification failed"
+fi
+
+# v0.7.0: 32-bit runtime safety traps on qemu-i386 and qemu-arm (exit 101)
+TR32_OK=1
+for tsrc in \
+    'function main() { let a: i32[3] = [1, 2, 3]; let i = 5; println(a[i]); }' \
+    'function main() { let x = 10; let y = 0; println(x / y); }' \
+    'function main() { let x: i32 = 2147483640; let y: i32 = 20; println(x + y); }'; do
+    printf '%s\n' "$tsrc" > "$TMP/tr32.lm"
+    for spec in "linux-x86|qemu-i386" "linux-arm32|qemu-arm"; do
+        IFS='|' read -r tgt emu <<< "$spec"
+        if ! command -v "$emu" >/dev/null 2>&1; then continue; fi
+        "$LUMA" build --target "$tgt" "$TMP/tr32.lm" -o "$TMP/tr32_$tgt" >/dev/null || TR32_OK=0
+        RC=0; "$emu" "$TMP/tr32_$tgt" >/dev/null 2>&1 || RC=$?
+        [ "$RC" -eq 101 ] || TR32_OK=0
+    done
+done
+if [ "$TR32_OK" -eq 1 ]; then
+    ok "32-bit linux-x86 (qemu-i386) and linux-arm32 (qemu-arm) enforce OOB/div0/overflow traps (exit 101)"
+else
+    fail "32-bit runtime trap check failed"
+fi
+
+# v0.7.0: windows-x86 PE32 (.exe) + >4KB stack probe + sys_win64.s pure-ASM host shim check
+WIN32_OK=1
+cat > "$TMP/w32_big.lm" <<'EOF'
+import * as fs from "fs";
+import * as os from "os";
+function main() {
+    let big: u8[8192] = [0; 8192];
+    big[0] = 42;
+    const w = fs.writeExec(os.argStr(1), big, 8192);
+    println(w);
+}
+EOF
+"$LUMA" build --target windows-x86 "$TMP/w32_big.lm" -o "$TMP/w32_big.exe" >/dev/null || WIN32_OK=0
+python3 - "$TMP/w32_big.exe" <<'PY' || WIN32_OK=0
+import struct, sys
+pe = open(sys.argv[1], "rb").read()
+assert pe[:2] == b"MZ" and pe[0x40:0x44] == b"PE\0\0"
+mach, nsec, _, _, _, opt_sz, chars = struct.unpack_from("<HHIIIHH", pe, 0x44)
+assert mach == 0x014C and nsec == 3 and opt_sz == 224 and (chars & 0x0103) == 0x0103
+assert struct.unpack_from("<H", pe, 0x58)[0] == 0x010B
+assert struct.unpack_from("<I", pe, 0x74)[0] == 0x00400000
+assert b"kernel32.dll\0" in pe and b"CreateFileA\0" in pe and b"GetCommandLineA\0" in pe
+assert bytes.fromhex("3d00100000761081ec00100000850424") in pe
+PY
+if command -v as >/dev/null 2>&1; then
+    as -64 -I . --defsym HOST_WIN64=1 -o "$TMP/sys_win64.o" compiler/common/sys_win64.s 2>/dev/null || WIN32_OK=0
+fi
+if [ "$WIN32_OK" -eq 1 ]; then
+    ok "windows-x86 PE32 (.exe, 32-bit kernel32 IAT, >4KB stack probe) and pure-ASM sys_win64.s host shim verified"
+else
+    fail "windows-x86 PE32 or sys_win64.s check failed"
+fi
+
+# v0.7.0: Self-hosted Luma compiler cross-compiled to all 10 native host platforms + LIVE bootstrap
+SH_OK=1
+LUMA="$LUMA" DIST="$TMP/dist" bash tools/build_dist_compilers.sh >/dev/null || SH_OK=0
+python3 - "$TMP/dist" "$TMP" <<'PY' || SH_OK=0
+import subprocess, os, sys, struct, hashlib
+dist, tmp = sys.argv[1], sys.argv[2]
+prog = """
+function fib(n: i64): i64 {
+    if (n <= 1) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+function main() {
+    println("boot_ok");
+    println(fib(10));
+    let s = 0;
+    for (const i of 1..=5) { s += i; }
+    println(s);
+    println(true);
+}
+"""
+src = os.path.join(tmp, "sh_app.lm"); open(src, "w").write(prog)
+bad = os.path.join(tmp, "sh_bad.lm"); open(bad, "w").write("function main() { const x = 1; x = 2; }\n")
+exp = "boot_ok\n55\n15\ntrue\n"
+for fname, emu, label in [
+    ("luma-linux-x86_64", None, "linux-x86_64"),
+    ("luma-linux-arm64",  "qemu-aarch64", "linux-arm64"),
+    ("luma-linux-arm32",  "qemu-arm",     "linux-arm32"),
+    ("luma-linux-x86",    "qemu-i386",    "linux-x86"),
+    ("luma-linux-riscv64","qemu-riscv64", "linux-riscv64"),
+    ("luma-linux-riscv32","qemu-riscv32", "linux-riscv32"),
+]:
+    p = os.path.join(dist, fname)
+    assert os.path.isfile(p)
+    if emu and subprocess.run(["which", emu], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+        continue
+    pfx = ([emu, p] if emu else [p])
+    rv = subprocess.run(pfx + ["--version"], capture_output=True, text=True)
+    assert rv.returncode == 0 and label in rv.stdout
+    rc = subprocess.run(pfx + ["check", bad], capture_output=True, text=True)
+    assert rc.returncode != 0 and "E0201" in rc.stdout
+    out_app = os.path.join(tmp, f"sh_out_{label}")
+    rb = subprocess.run(pfx + ["build", src, "-o", out_app], capture_output=True, text=True)
+    assert rb.returncode == 0
+    rr = subprocess.run(([emu, out_app] if emu else [out_app]), capture_output=True, text=True)
+    assert rr.returncode == 0 and rr.stdout == exp, f"{label}: got {rr.stdout!r}"
+
+# Cross-build macOS ARM64 (verify SHA-256 CodeDirectory), macOS x64, Windows x64/x86, MBR from self-hosted binary
+sh = os.path.join(dist, "luma-linux-x86_64")
+ma = os.path.join(tmp, "sh_ma")
+subprocess.run([sh, "build", "--target", "macos-arm64", src, "-o", ma], check=True, stdout=subprocess.DEVNULL)
+raw = open(ma, "rb").read()
+cs = raw.index(b"\xfa\xde\x0c\xc0"); cd = cs + 20
+h_off = struct.unpack_from(">I", raw, cd + 16)[0]
+assert raw[cd+h_off:cd+h_off+32] == hashlib.sha256(raw[:min(16384, cs)]).digest()
+for fname, chk in [
+    ("luma-macos-arm64", lambda b: struct.unpack_from("<II", b, 0) == (0xFEEDFACF, 0x0100000C) and b"\xfa\xde\x0c\xc0" in b),
+    ("luma-macos-x86_64", lambda b: struct.unpack_from("<II", b, 0) == (0xFEEDFACF, 0x01000007)),
+    ("luma-windows-x86_64.exe", lambda b: b[:2]==b"MZ" and struct.unpack_from("<H", b, 0x44)[0]==0x8664),
+    ("luma-windows-x86.exe", lambda b: b[:2]==b"MZ" and struct.unpack_from("<H", b, 0x44)[0]==0x014C),
+]:
+    assert chk(open(os.path.join(dist, fname), "rb").read())
+PY
+if [ "$SH_OK" -eq 1 ]; then
+    ok "self-hosted Luma compiler cross-compiles to all 10 native host binaries and bootstraps live across all 6 architectures + macOS SHA-256 + Windows PE32+/PE32"
+else
+    fail "self-hosted compiler 10-platform dist/bootstrap verification failed"
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

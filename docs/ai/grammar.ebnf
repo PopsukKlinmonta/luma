@@ -1,4 +1,4 @@
-(* Luma Formal Grammar v0.6.0 - EBNF *)
+(* Luma Formal Grammar v0.7.0 - EBNF *)
 
 program        = { directive | import_decl | enum_decl | struct_decl | function_decl | stmt } EOF ;
                  (* stmt only in the main file *)

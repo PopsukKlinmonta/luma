@@ -42,9 +42,11 @@
       <h2 id="requirements"><a class="anchor" href="#requirements">What you need</a></h2>
       <ul>
         <li>A 64-bit Linux machine (x86_64) with <code>git</code>, <code>make</code> and GNU binutils (<code>as</code> and <code>ld</code>), <strong>or</strong></li>
-        <li>A macOS machine (Apple Silicon via Rosetta or Intel x86_64) with Xcode Command Line Tools (<code>clang</code> assembles the pure-ASM compiler directly; no C compiler code is built).</li>
+        <li>A macOS machine (Apple Silicon or Intel x86_64) with Xcode Command Line Tools (<code>clang</code> assembles the pure-ASM compiler directly), <strong>or</strong></li>
+        <li>A Windows x64 machine (MSYS2/MinGW <code>as</code> + <code>gcc -nostdlib -lkernel32</code> builds native <code>build/luma.exe</code> from pure ASM with zero C/libc), <strong>or</strong></li>
+        <li>Any of the 10 pre-built native self-hosted host compiler binaries produced by <code>make dist-compilers</code> in <code>build/dist/</code> (64-bit &amp; 32-bit Linux, macOS, and Windows).</li>
       </ul>
-      <p>From either host, Luma can cross-compile for Linux x86_64, Linux ARM64, signed macOS ARM64/x86_64 Mach-O, UEFI PE32+, relocatable C FFI / <code>linux-kernel</code> <code>.o</code> objects, and 512-byte BIOS boot sectors. On Linux, install tools if needed:</p>
+      <p>From any host, Luma cross-compiles directly for Linux x86_64, ARM64, ARM32, x86 (i386), RISC-V 64/32, signed macOS ARM64/x86_64 Mach-O, Windows x86_64 PE32+ and 32-bit Windows x86 PE32, ARM Cortex-M UF2 (<code>pico</code>), UEFI PE32+, relocatable C FFI / <code>linux-kernel</code> <code>.o</code> objects, native <code>.so</code> shared libraries, and 512-byte BIOS boot sectors. On Linux, install tools if needed:</p>
 <pre><code class="lang-sh"># Debian, Ubuntu
 sudo apt install git make binutils
 
@@ -61,7 +63,7 @@ cd luma
 make</code></pre>
       <p>This produces <code>build/luma</code>, a single static executable. Check that it works:</p>
 <pre class="out"><code class="lang-out">$ ./build/luma --version
-luma 0.6.0 (d094508 2026-12-24)</code></pre>
+luma 0.7.0 (1b4e187 2026-12-24)</code></pre>
       <p>Run <code>luma -vV</code> for full build details including host architecture and detected CPU count.</p>
 
       <h3 id="path">Put it on your <code>PATH</code></h3>
@@ -113,7 +115,7 @@ Hello from Luma!
 name = "hello_app"
 version = "0.1.0"
 edition = "2026"
-luma_version = "0.6.0"
+luma_version = "0.7.0"
 
 [build]
 target = "x86_64"

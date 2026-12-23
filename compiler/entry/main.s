@@ -1333,7 +1333,7 @@ SEC_RODATA
     .ascii "    --lib              build a native shared library (.so) exporting 'export \"C\"' symbols\n"
     .ascii "    --release            smaller binary; runtime errors name the function, not the line\n"
     .ascii "    --no-overflow-checks disable integer overflow traps (wrapping arithmetic; bounds checks stay on)\n"
-    .ascii "    --target <target>    x86_64 (default), linux-arm64, riscv64, riscv32, arm-cortex-m, pico, macos-arm64, macos-x86_64, windows-x86_64, obj, linux-kernel, uefi, mbr\n"
+    .ascii "    --target <target>    x86_64 (default), linux-arm64, linux-arm32, linux-x86, riscv64, riscv32, arm-cortex-m, pico, macos-arm64, macos-x86_64, windows-x86_64, windows-x86, obj, linux-kernel, uefi, mbr\n"
     .ascii "    --single-core        do not run loops on several cores\n"
     .asciz "    -j 1                 same as --single-core\n"
 

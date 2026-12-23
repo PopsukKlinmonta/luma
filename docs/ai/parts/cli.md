@@ -24,16 +24,17 @@ luma fmt   [--check | --stdout | --stdin] [FILE...]  # Pure-ASM comment-preservi
 
 ## Info
 ```bash
-luma --version | -V                  # luma 0.6.0 (hash date): version, commit, build date
+luma --version | -V                  # luma 0.7.0 (hash date): version, commit, build date
 luma -vV | luma version -v           # adds full commit hash, edition, host and CPU count
-luma version                         # luma version 0.6.0 (hash date) linux/x86_64
+luma version                         # luma version 0.7.0 (hash date) linux/x86_64
 luma help [COMMAND]                  # short help, or help for one command (same as COMMAND --help)
 ```
 
 `luma` with no arguments prints the help to stderr and exits with code 2.
 
 - All 6 templates (`app`, `lib`, `mbr`, `uefi`, `kernel`, `embedded`) build today (`embedded` produces a RP2040 `.uf2` firmware image).
-- Targets: `x86_64`, `linux-arm64`, `riscv64`, `riscv32`, `arm-cortex-m` (`pico`), `macos-arm64`, `macos-x86_64`, `windows-x86_64`, `obj`, `linux-kernel`, `uefi`, `mbr`.
+- Targets: `x86_64`, `linux-arm64`, `linux-arm32` (`arm32`/`armv7`), `linux-x86` (`x86`/`i386`), `riscv64`, `riscv32`, `arm-cortex-m` (`pico`), `macos-arm64`, `macos-x86_64`, `windows-x86_64`, `windows-x86` (`win32`), `obj`, `linux-kernel`, `uefi`, `mbr`.
+- `make dist-compilers` cross-compiles `compiler_selfhost/` into standalone native compiler binaries for all 10 64-bit & 32-bit host platforms in `build/dist/`.
 - `--lib` emits a native shared library (`.so`, default `libluma.so`) exporting `export "C"` symbols callable from C, Python (`ctypes`), or Rust.
 - `--release` keeps every overflow, bounds and division check but makes smaller binaries: runtime errors name the function (`in function 'f' (defined at file.lm:3)`) instead of the exact `file:line:col`.
 - `--no-overflow-checks` explicitly opts out of integer overflow traps (arithmetic wraps on overflow). Array/`Vec` bounds checks, division-by-zero checks and shift-range checks stay ON.
