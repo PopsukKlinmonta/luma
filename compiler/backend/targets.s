@@ -15,6 +15,8 @@ target_parse_slice:
     lea rdx, [rip + .Lt_x86_64]; call slice_eq_cstr; test eax, eax; jnz .Lret_x64
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_mbr];      call slice_eq_cstr; test eax, eax; jnz .Lret_mbr
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_uefi];     call slice_eq_cstr; test eax, eax; jnz .Lret_uefi
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_uefi_a64]; call slice_eq_cstr; test eax, eax; jnz .Lret_uefi_a64
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_uefi_aa64];call slice_eq_cstr; test eax, eax; jnz .Lret_uefi_a64
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_kernel];   call slice_eq_cstr; test eax, eax; jnz .Lret_kern
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_obj];      call slice_eq_cstr; test eax, eax; jnz .Lret_obj
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_mac_x64];  call slice_eq_cstr; test eax, eax; jnz .Lret_mac_x64
@@ -43,7 +45,8 @@ target_parse_slice:
     jmp .Ltp_done
 .Lret_x64:    mov eax, TARGET_X86_64;  jmp .Ltp_done
 .Lret_mbr:    mov eax, TARGET_MBR;     jmp .Ltp_done
-.Lret_uefi:   mov eax, TARGET_UEFI;    jmp .Ltp_done
+.Lret_uefi:    mov eax, TARGET_UEFI;       jmp .Ltp_done
+.Lret_uefi_a64:mov eax, TARGET_UEFI_ARM64; jmp .Ltp_done
 .Lret_kern:   mov eax, TARGET_KERNEL;  jmp .Ltp_done
 .Lret_arm:    mov eax, TARGET_ARM_CM;  jmp .Ltp_done
 .Lret_rv32:   mov eax, TARGET_RISCV32; jmp .Ltp_done
@@ -88,6 +91,8 @@ backend_emit_for_target:
     je .Lbe_obj
     cmp eax, TARGET_UEFI
     je .Lbe_uefi
+    cmp eax, TARGET_UEFI_ARM64
+    je .Lbe_uefi_a64
     cmp eax, TARGET_MACOS_X64
     je .Lbe_mac_x64
     cmp eax, TARGET_MACOS_ARM64
@@ -141,6 +146,13 @@ backend_emit_for_target:
 
 .Lbe_uefi:
     call x86_64_codegen
+    test rax, rax
+    jnz .Lbe_err
+    call pe32plus_emit
+    ret
+
+.Lbe_uefi_a64:
+    call arm64_codegen
     test rax, rax
     jnz .Lbe_err
     call pe32plus_emit
@@ -230,7 +242,9 @@ backend_emit_for_target:
 SEC_RODATA
 .Lt_x86_64: .asciz "x86_64"
 .Lt_mbr:    .asciz "mbr"
-.Lt_uefi:   .asciz "uefi"
+.Lt_uefi:     .asciz "uefi"
+.Lt_uefi_a64: .asciz "uefi-arm64"
+.Lt_uefi_aa64:.asciz "uefi-aarch64"
 .Lt_kernel: .asciz "linux-kernel"
 .Lt_obj:    .asciz "obj"
 .Lt_mac_x64:.asciz "macos-x86_64"

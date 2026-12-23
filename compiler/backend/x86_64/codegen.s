@@ -201,6 +201,23 @@ emit_call_helper:
     call patch_add
     ret
 
+emit_call_helper2:
+    or qword ptr [rip + g_used_helpers2], rsi
+    push rbx
+    push rdi
+    mov edi, 0xE8
+    call emit_u8
+    mov rbx, qword ptr [rip + g_code_len]
+    xor edi, edi
+    call emit_u32
+    pop rdx
+    mov edi, ebx
+    mov esi, PATCH_HELPER
+    xor ecx, ecx
+    call patch_add
+    pop rbx
+    ret
+
 # Canonical reg_id (0..8) encoding helpers:
 #   0=r10, 1=r11, 2=r8, 3=r9, 4=rbx, 5=r12, 6=r13, 7=r14, 8=r15
 
@@ -6409,6 +6426,7 @@ x86_64_codegen:
     mov qword ptr [rip + g_bss_size], 0
     mov qword ptr [rip + g_patch_count], 0
     mov qword ptr [rip + g_used_helpers], 0
+    mov qword ptr [rip + g_used_helpers2], 0
     mov qword ptr [rip + cg_loop_depth], 0
     mov qword ptr [rip + cg_brk_cnt], 0
     mov qword ptr [rip + cg_cnt_cnt], 0
@@ -7037,7 +7055,7 @@ x86_64_codegen:
     mov esi, PATCH_DATA; mov edx, UEFI_DATA_RSP; xor ecx, ecx; call patch_add
 .Lcg_uh9:
     test rbx, HBIT_UEFI_WRITE
-    jz .Lcg_emit_common_helpers
+    jz .Lcg_uh10
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_UEFI_WRITE * 8], r13
     lea rdi, [rip + .Lrt_uefi_write_start]
@@ -7045,6 +7063,28 @@ x86_64_codegen:
     call emit_bytes
     lea edi, [r13 + .Luw_p_conout - .Lrt_uefi_write_start - 4]
     mov esi, PATCH_DATA; mov edx, UEFI_DATA_CONOUT; xor ecx, ecx; call patch_add
+.Lcg_uh10:
+    test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_VENDOR
+    jz .Lcg_uh11
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_UEFI_VENDOR * 8], r13
+    lea rdi, [rip + .Lrt_uefi_vendor_start]
+    mov esi, .Lrt_uefi_vendor_end - .Lrt_uefi_vendor_start
+    call emit_bytes
+    lea edi, [r13 + .Luv_p_buf - .Lrt_uefi_vendor_start - 4]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_VENDOR; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Luv_p_systab - .Lrt_uefi_vendor_start - 4]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
+.Lcg_uh11:
+    test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_MEM
+    jz .Lcg_emit_common_helpers
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_UEFI_MEM * 8], r13
+    lea rdi, [rip + .Lrt_uefi_mem_start]
+    mov esi, .Lrt_uefi_mem_end - .Lrt_uefi_mem_start
+    call emit_bytes
+    lea edi, [r13 + .Lum_p_systab - .Lrt_uefi_mem_start - 4]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
     jmp .Lcg_emit_common_helpers
 
 # --- Windows x86_64 PE32+ Console Runtime Helpers (kernel32.dll IAT, zero libc) ---
@@ -13554,6 +13594,14 @@ cg_emit_expr:
     cmp ebx, BUILTIN_OS_ENV;          je .Lcc_os_env
     cmp ebx, BUILTIN_OS_NOW_MS;       je .Lcc_os_now_ms
     cmp ebx, BUILTIN_OS_EXIT;         je .Lcc_os_exit
+    cmp ebx, BUILTIN_UEFI_ARCH;       je .Lcc_uefi_arch
+    cmp ebx, BUILTIN_UEFI_VENDOR;     je .Lcc_uefi_vendor
+    cmp ebx, BUILTIN_UEFI_SPEC_MAJ;   je .Lcc_uefi_spec_maj
+    cmp ebx, BUILTIN_UEFI_SPEC_MIN;   je .Lcc_uefi_spec_min
+    cmp ebx, BUILTIN_UEFI_FW_REV;     je .Lcc_uefi_fw_rev
+    cmp ebx, BUILTIN_UEFI_MEM_BYTES;  je .Lcc_uefi_mem_bytes
+    cmp ebx, BUILTIN_UEFI_SYSTAB;     je .Lcc_uefi_systab
+    cmp ebx, BUILTIN_UEFI_IMGH;       je .Lcc_uefi_imgh
     cmp ebx, BUILTIN_ADDR_OF;         je .Lcc_addr_of
     cmp ebx, BUILTIN_FN_PTR;          je .Lcc_fn_ptr
     cmp ebx, BUILTIN_INB;             je .Lcc_inb
@@ -14653,6 +14701,70 @@ cg_emit_expr:
     mov edi, HELPER_OS_NOW_MS; xor esi, esi; call emit_call_helper
     jmp .Lce_ret
 
+# --- Built-in "uefi" module calls (x86_64) ---
+.Lcc_uefi_arch:
+    lea rdi, [rip + .Lcg_s_x86_64]
+    mov esi, 6
+    call add_rodata_cstr
+    push rax
+    mov edi, 0x48; call emit_u8; mov edi, 0x8D; call emit_u8; mov edi, 0x05; call emit_u8
+    mov rbx, qword ptr [rip + g_code_len]
+    xor edi, edi; call emit_u32
+    pop rdx
+    mov edi, ebx; mov esi, PATCH_RODATA; xor ecx, ecx; call patch_add
+    jmp .Lce_ret
+
+.Lcc_uefi_vendor:
+    mov edi, HELPER_UEFI_VENDOR; mov esi, HBIT2_UEFI_VENDOR; call emit_call_helper2
+    jmp .Lce_ret
+
+.Lcc_uefi_mem_bytes:
+    mov edi, HELPER_UEFI_MEM; mov esi, HBIT2_UEFI_MEM; call emit_call_helper2
+    jmp .Lce_ret
+
+.Lcc_uefi_imgh:
+    mov edx, UEFI_DATA_IMGH
+    jmp .Lcc_uefi_load_data
+.Lcc_uefi_systab:
+    mov edx, UEFI_DATA_SYSTAB
+.Lcc_uefi_load_data:
+    push rdx
+    mov edi, 0x48; call emit_u8; mov edi, 0x8B; call emit_u8; mov edi, 0x05; call emit_u8
+    mov rbx, qword ptr [rip + g_code_len]
+    xor edi, edi; call emit_u32
+    pop rdx
+    mov edi, ebx; mov esi, PATCH_DATA; xor ecx, ecx; call patch_add
+    jmp .Lce_ret
+
+.Lcc_uefi_spec_maj:
+    mov edi, 0x48; call emit_u8; mov edi, 0x8B; call emit_u8; mov edi, 0x05; call emit_u8
+    mov rbx, qword ptr [rip + g_code_len]
+    xor edi, edi; call emit_u32
+    mov edi, ebx; mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
+    # mov eax, dword ptr [rax + 8]; shr eax, 16
+    mov edi, 0x8B; call emit_u8; mov edi, 0x40; call emit_u8; mov edi, 0x08; call emit_u8
+    mov edi, 0xC1; call emit_u8; mov edi, 0xE8; call emit_u8; mov edi, 0x10; call emit_u8
+    jmp .Lce_ret
+
+.Lcc_uefi_spec_min:
+    mov edi, 0x48; call emit_u8; mov edi, 0x8B; call emit_u8; mov edi, 0x05; call emit_u8
+    mov rbx, qword ptr [rip + g_code_len]
+    xor edi, edi; call emit_u32
+    mov edi, ebx; mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
+    # mov eax, dword ptr [rax + 8]; and eax, 0xFFFF
+    mov edi, 0x8B; call emit_u8; mov edi, 0x40; call emit_u8; mov edi, 0x08; call emit_u8
+    mov edi, 0x25; call emit_u8; mov edi, 0xFFFF; call emit_u32
+    jmp .Lce_ret
+
+.Lcc_uefi_fw_rev:
+    mov edi, 0x48; call emit_u8; mov edi, 0x8B; call emit_u8; mov edi, 0x05; call emit_u8
+    mov rbx, qword ptr [rip + g_code_len]
+    xor edi, edi; call emit_u32
+    mov edi, ebx; mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
+    # mov eax, dword ptr [rax + 0x20]
+    mov edi, 0x8B; call emit_u8; mov edi, 0x40; call emit_u8; mov edi, 0x20; call emit_u8
+    jmp .Lce_ret
+
 # addrOf(lvalue): ptr (x86_64)
 .Lcc_addr_of:
     mov r13, qword ptr [r12 + NODE_OFF_A]
@@ -15542,6 +15654,147 @@ cg_patch_darwin_sys:
     pop rbp
     ret
 .Lrt_uefi_write_end:
+
+# __rt_uefi_vendor() -> rax = pointer to NUL-terminated UTF-8 FirmwareVendor string in .data
+.Lrt_uefi_vendor_start:
+    lea rax, [rip + .Luv_p_buf]
+.Luv_p_buf:
+    mov rcx, qword ptr [rip + .Luv_p_systab]
+.Luv_p_systab:
+    mov rdi, rax
+    mov byte ptr [rdi], 0
+    test rcx, rcx
+    jz .Luv_done
+    mov rsi, qword ptr [rcx + 0x18] # SystemTable->FirmwareVendor (CHAR16*)
+    test rsi, rsi
+    jz .Luv_done
+    lea rdx, [rax + 124]
+.Luv_loop:
+    movzx ecx, word ptr [rsi]
+    test ecx, ecx
+    jz .Luv_end
+    cmp rdi, rdx
+    jae .Luv_end
+    add rsi, 2
+    cmp ecx, 0x80
+    jae .Luv_u2
+    mov byte ptr [rdi], cl
+    inc rdi
+    jmp .Luv_loop
+.Luv_u2:
+    cmp ecx, 0x800
+    jae .Luv_u3
+    mov r8d, ecx
+    shr r8d, 6
+    or r8d, 0xC0
+    mov byte ptr [rdi], r8b
+    and ecx, 0x3F
+    or ecx, 0x80
+    mov byte ptr [rdi + 1], cl
+    add rdi, 2
+    jmp .Luv_loop
+.Luv_u3:
+    mov r8d, ecx
+    shr r8d, 12
+    or r8d, 0xE0
+    mov byte ptr [rdi], r8b
+    mov r8d, ecx
+    shr r8d, 6
+    and r8d, 0x3F
+    or r8d, 0x80
+    mov byte ptr [rdi + 1], r8b
+    and ecx, 0x3F
+    or ecx, 0x80
+    mov byte ptr [rdi + 2], cl
+    add rdi, 3
+    jmp .Luv_loop
+.Luv_end:
+    mov byte ptr [rdi], 0
+.Luv_done:
+    ret
+.Lrt_uefi_vendor_end:
+
+# __rt_uefi_mem_bytes() -> rax = total usable physical RAM in bytes via BootServices->GetMemoryMap
+.Lrt_uefi_mem_start:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    and rsp, -16
+    sub rsp, 96                     # [rsp+0..31] shadow, [rsp+32] arg5, [rsp+48..87] locals
+    xor r13d, r13d                  # totalPages = 0
+    mov rax, qword ptr [rip + .Lum_p_systab]
+.Lum_p_systab:
+    test rax, rax
+    jz .Lum_done
+    mov rbx, qword ptr [rax + 0x60] # SystemTable->BootServices
+    test rbx, rbx
+    jz .Lum_done
+    mov qword ptr [rsp + 48], 0     # mapSize
+    mov qword ptr [rsp + 64], 0     # descSize
+    mov qword ptr [rsp + 80], 0     # buf
+    lea rcx, [rsp + 48]
+    xor edx, edx
+    lea r8,  [rsp + 56]
+    lea r9,  [rsp + 64]
+    lea rax, [rsp + 72]
+    mov qword ptr [rsp + 32], rax
+    call qword ptr [rbx + 0x38]     # BootServices->GetMemoryMap
+    mov rdx, qword ptr [rsp + 48]
+    test rdx, rdx
+    jz .Lum_done
+    add rdx, 4096
+    mov qword ptr [rsp + 48], rdx
+    mov ecx, 2                      # EfiLoaderData
+    lea r8,  [rsp + 80]
+    call qword ptr [rbx + 0x40]     # BootServices->AllocatePool
+    test rax, rax
+    jnz .Lum_done
+    mov r12, qword ptr [rsp + 80]
+    test r12, r12
+    jz .Lum_done
+    lea rcx, [rsp + 48]
+    mov rdx, r12
+    lea r8,  [rsp + 56]
+    lea r9,  [rsp + 64]
+    lea rax, [rsp + 72]
+    mov qword ptr [rsp + 32], rax
+    call qword ptr [rbx + 0x38]     # BootServices->GetMemoryMap
+    test rax, rax
+    jnz .Lum_free
+    mov rcx, qword ptr [rsp + 48]   # mapSize
+    mov r8,  qword ptr [rsp + 64]   # descSize
+    test r8, r8
+    jz .Lum_free
+    xor edx, edx                    # off = 0
+.Lum_loop:
+    cmp rdx, rcx
+    jae .Lum_free
+    mov eax, dword ptr [r12 + rdx]  # Type
+    cmp eax, 1
+    jb .Lum_next
+    cmp eax, 10
+    ja .Lum_next
+    cmp eax, 8
+    je .Lum_next
+    add r13, qword ptr [r12 + rdx + 0x18] # NumberOfPages
+.Lum_next:
+    add rdx, r8
+    jmp .Lum_loop
+.Lum_free:
+    mov rcx, r12
+    call qword ptr [rbx + 0x48]     # BootServices->FreePool
+.Lum_done:
+    mov rax, r13
+    shl rax, 12
+    lea rsp, [rbp - 24]
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+.Lrt_uefi_mem_end:
 
 .Lrt_uefi_print_cstr_start:
     mov rsi, rdi
@@ -20694,6 +20947,7 @@ SEC_RODATA
 .Lfc_swap_tab:  .byte TOK_EQ, TOK_NEQ, TOK_GT, TOK_GE, TOK_LT, TOK_LE
 .Lfc_inv_tab:   .byte TOK_NEQ, TOK_EQ, TOK_GE, TOK_GT, TOK_LE, TOK_LT
 .Lcg_main:      .asciz "main"
+.Lcg_s_x86_64:  .ascii "x86_64"
 .Lcg_no_main:   .asciz "error[E0302]: missing entry point function 'main'\n  caused by: executable targets require either 'function main()' or top-level statements\n  help / what you can do: add 'function main() { ... }' to your source file\n"
 # Narrow-type normalization: `movsx/movzx rcx, <low part of rax>` and the same into rax,
 # indexed by (type - TY_I8): i8, i16, i32, u8, u16, u32

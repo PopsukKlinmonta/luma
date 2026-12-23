@@ -1,5 +1,5 @@
-# compiler/backend/formats/pe32plus.s - Direct UEFI x86_64 PE32+ (.efi) Emitter
-# Produces a tiny, zero-bloat, spec-compliant UEFI x86_64 PE32+ application:
+# compiler/backend/formats/pe32plus.s - Direct UEFI x86_64 & AArch64 PE32+ (.efi) Emitter
+# Produces a tiny, zero-bloat, spec-compliant UEFI PE32+ application (AMD64 or ARM64):
 #   - 0x000..0x1BF: DOS header (64) + PE sig (4) + COFF hdr (20) + PE32+ Optional hdr (240)
 #                   + 3 Section headers (.text, .data, .reloc = 120), padded to 0x200
 #   - Section 0 (.text):  RVA 0x1000, RX — machine code (g_code_buf) + rodata (g_rodata_buf)
@@ -24,6 +24,7 @@ SEC_TEXT
 pe32plus_emit:
     push rbp
     mov rbp, rsp
+    sub rsp, 16                             # [rbp-8] = data_vsize
     push rbx
     push r12
     push r13
@@ -48,7 +49,17 @@ pe32plus_emit:
     lea r8, [rbx + PE_SECT_ALIGN - 1]
     and r8, -PE_SECT_ALIGN
     add r8, PE_TEXT_RVA                     # r8 = data_rva
-    lea r9, [r8 + PE_SECT_ALIGN]            # r9 = reloc_rva
+
+    # data_vsize = max(UEFI_DATA_SIZE, g_bss_size) — preserves 64B default when bss unused,
+    # while letting UEFI zero-fill virtual pages for string bump arena if g_bss_size > 0
+    mov rax, qword ptr [rip + g_bss_size]
+    cmp rax, UEFI_DATA_SIZE
+    jae 2f
+    mov eax, UEFI_DATA_SIZE
+2:  mov qword ptr [rbp - 8], rax
+    add rax, PE_SECT_ALIGN - 1
+    and rax, -PE_SECT_ALIGN
+    lea r9, [r8 + rax]                      # r9 = reloc_rva
     lea r10, [r9 + PE_SECT_ALIGN]           # r10 = SizeOfImage
 
     # File offsets:
@@ -78,7 +89,11 @@ pe32plus_emit:
     mov dword ptr [r12 + 0x40], 0x00004550  # "PE\0\0"
 
     # --- COFF File Header (20 bytes at 0x44) ---
-    mov word ptr  [r12 + 0x44], 0x8664      # Machine = IMAGE_FILE_MACHINE_AMD64
+    mov eax, 0x8664                         # Machine = IMAGE_FILE_MACHINE_AMD64
+    cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
+    jne 3f
+    mov eax, 0xAA64                         # Machine = IMAGE_FILE_MACHINE_ARM64
+3:  mov word ptr  [r12 + 0x44], ax
     mov word ptr  [r12 + 0x46], 3           # NumberOfSections = 3 (.text, .data, .reloc)
     mov word ptr  [r12 + 0x54], 240         # SizeOfOptionalHeader = 0xF0 (PE32+)
     mov word ptr  [r12 + 0x56], 0x0022      # Characteristics = EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
@@ -129,7 +144,8 @@ pe32plus_emit:
     mov byte ptr  [r12 + 0x170 + 2], 'a'
     mov byte ptr  [r12 + 0x170 + 3], 't'
     mov byte ptr  [r12 + 0x170 + 4], 'a'
-    mov dword ptr [r12 + 0x170 + 8],  UEFI_DATA_SIZE # VirtualSize = 64
+    mov eax, dword ptr [rbp - 8]
+    mov dword ptr [r12 + 0x170 + 8],  eax           # VirtualSize = data_vsize
     mov dword ptr [r12 + 0x170 + 12], r8d           # VirtualAddress = data_rva
     mov dword ptr [r12 + 0x170 + 16], PE_DATA_RAW_SIZE
     mov dword ptr [r12 + 0x170 + 20], ecx           # PointerToRawData = data_raw_off
