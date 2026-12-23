@@ -1,0 +1,67 @@
+function pick(flag: i64, x: i64, y: i64): i64 {
+    let a = 0;
+    let b = 0;
+    if (flag != 0) {
+        a = x + 1;
+    } else {
+        b = y - 1;
+    }
+    return a + b;
+}
+
+function midPos(a0: i64, b0: i64): i64 {
+    let lo = 0;
+    if (a0 > 0) {
+        lo = a0;
+    }
+    let hi = b0;
+    while (lo <= hi) {
+        const mid = lo + (hi - lo) / 2;
+        return mid;
+    }
+    return -1;
+}
+
+function midSigned(a0: i64, b0: i64): i64 {
+    let lo = a0;
+    let hi = b0;
+    while (lo <= hi) {
+        const mid = lo + (hi - lo) / 2;
+        return mid;
+    }
+    return -1;
+}
+
+function bsearch(xs: readonly i64[], target: i64): i64 {
+    let lo = 0;
+    let hi = xs.len() - 1;
+    while (lo <= hi) {
+        const mid = lo + (hi - lo) / 2;
+        const v = xs[mid];
+        if (v == target) {
+            return mid;
+        }
+        if (v < target) {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return -1;
+}
+
+function main() {
+    println(pick(0, 9223372036854775807, 10));
+    println(pick(1, 41, -9223372036854775807 - 1));
+    println(midPos(4611686018427387900, 9223372036854775806));
+    println(midPos(0, 9223372036854775807));
+    println(midSigned(-5, 10));
+    println(midSigned(-10, -2));
+    const xs = [10, 20, 30, 40, 50];
+    println(bsearch(xs, 10));
+    println(bsearch(xs, 30));
+    println(bsearch(xs, 50));
+    println(bsearch(xs, 25));
+    println(bsearch(xs, 5));
+    println(bsearch(xs, 99));
+}

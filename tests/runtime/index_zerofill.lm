@@ -1,0 +1,12 @@
+// expect-error: index out of bounds (index 4, length 4) at index_zerofill.lm:5:
+// expect-release: index out of bounds (index 4, length 4) in function 'badZero' (defined at index_zerofill.lm:3)
+function badZero(xs: u8[], n: i64) {
+    for (const i of 0..=n) {
+        xs[i] = 0;
+    }
+}
+
+function main() {
+    let buf: u8[4] = [1, 2, 3, 4];
+    badZero(buf, 4);
+}

@@ -1,0 +1,95 @@
+function splitmix100(): i64 {
+    let state: u64 = 0x123456789ABCDEF0;
+    let acc: u64 = 0;
+    for (const i of 0..100) {
+        state = state +% 0x9E3779B97F4A7C15;
+        let z: u64 = state;
+        z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9;
+        z = (z ^ (z >> 27)) *% 0x94D049BB133111EB;
+        z = z ^ (z >> 31);
+        acc = acc ^ z;
+    }
+    const masked: u64 = acc & 0x7FFFFFFF;
+    return masked as i64;
+}
+
+function zeroExcl(buf: u8[], n: i64): i64 {
+    for (const i of 0..n) {
+        buf[i] = 0;
+    }
+    let sum = 0;
+    for (const i of 0..buf.len()) {
+        sum += buf[i] as i64;
+    }
+    return sum;
+}
+
+function zeroIncl(buf: u8[], n: i64): i64 {
+    for (const i of 0..=n) {
+        buf[i] = 0;
+    }
+    let sum = 0;
+    for (const i of 0..buf.len()) {
+        sum += buf[i] as i64;
+    }
+    return sum;
+}
+
+function mul4(a: readonly i64[], b: readonly i64[], c: i64[]): i64 {
+    for (const idx of 0..16) {
+        c[idx] = 0;
+    }
+    for (const i of 0..4) {
+        const rowOff = i * 4;
+        for (const k of 0..4) {
+            const aik = a[rowOff + k];
+            const bOff = k * 4;
+            for (const j of 0..4) {
+                c[rowOff + j] = c[rowOff + j] +% (aik *% b[bOff + j]);
+            }
+        }
+    }
+    let sum = 0;
+    for (const i of 0..16) {
+        sum += c[i];
+    }
+    return sum;
+}
+
+function id(x: i64): i64 {
+    return x + 1;
+}
+
+function sumForEachCalls(xs: readonly i64[]): i64 {
+    let total = 0;
+    for (const v of xs) {
+        total += id(v);
+    }
+    return total;
+}
+
+function main() {
+    const hi: u64 = 0x8000000000000000;
+    const shr1: u64 = hi >> 63;
+    println(shr1 as i64);
+    println(splitmix100());
+
+    let buf: u8[5] = [7, 7, 7, 7, 7];
+    println(zeroExcl(buf, 0));
+    println(zeroExcl(buf, -3));
+    println(zeroIncl(buf, -1));
+    println(zeroExcl(buf, 2));
+    println(zeroIncl(buf, 3));
+    println(zeroExcl(buf, 5));
+
+    let a = [0; 16];
+    let b = [0; 16];
+    let c = [99; 16];
+    for (const i of 0..16) {
+        a[i] = i + 1;
+        b[i] = 16 - i;
+    }
+    println(mul4(a, b, c));
+    const nums = [10, 20, 30, 40];
+    println(sumForEachCalls(nums));
+}

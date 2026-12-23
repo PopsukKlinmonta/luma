@@ -1,0 +1,17 @@
+// expect-error: integer overflow at overflow_ifconv2.lm:7:15
+// expect-release: integer overflow in function 'pick' (defined at overflow_ifconv2.lm:3)
+function pick(flag: i64, x: i64, y: i64): i64 {
+    let a = 0;
+    let b = 0;
+    if (flag != 0) {
+        a = x + 1;
+    } else {
+        b = y - 1;
+    }
+    return a + b;
+}
+
+function main() {
+    println(pick(0, 9223372036854775807, 10));
+    println(pick(1, 9223372036854775807, 10));
+}
