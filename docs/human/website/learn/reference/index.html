@@ -35,7 +35,7 @@
     <div class="page-head">
       <p class="crumbs"><a href="/learn/">Learn</a> /</p>
       <h1>Reference</h1>
-      <p class="lede">Everything you might need to look up, on one page. Written for version 0.4.0. For explanations, read the <a href="/learn/tour/">tour</a> first.</p>
+      <p class="lede">Everything you might need to look up, on one page. Written for version 0.5.0. For explanations, read the <a href="/learn/tour/">tour</a> first.</p>
     </div>
 
     <div class="with-toc">
@@ -67,6 +67,8 @@ luma file.lm --no-overflow-checks # wrap on integer overflow (bounds/div0/shift 
 luma build [--release] [--no-overflow-checks] [--target T] [--obj|-c] [--single-core] [-lLIB] [-LDIR] [--link FILE] [-o OUT] [FILE]
 luma run [--release] [--no-overflow-checks] [--single-core] [FILE]
 luma check [FILE]              # type and safety checks only
+luma test [--single-core] [FILE]   # discover &amp; run @test / test_* functions
+luma fmt [--check|--stdout|--stdin] [FILE...]  # pure-ASM comment-preserving formatter
 luma --version | -V | -vV      # version (add -v / --verbose for host and CPUs)
 luma version                   # Go-style version line
 luma help [COMMAND]            # short help, or help for one command</code></pre>
@@ -89,7 +91,7 @@ luma help [COMMAND]            # short help, or help for one command</code></pre
         <p><code>embedded</code> creates the project files, and building it reports <code>E0501</code> until its MCU backends land.</p>
 
         <h3>Targets</h3>
-        <p>Working targets: <code>x86_64</code> (Linux ELF64), <code>linux-arm64</code> (AArch64 Linux ELF64), <code>macos-arm64</code> and <code>macos-x86_64</code> (signed Mach-O 64-bit), <code>windows-x86_64</code> (Windows PE32+ <code>.exe</code> with <code>kernel32.dll</code> IAT), <code>obj</code> / <code>linux-kernel</code> (relocatable ELF64 <code>.o</code>), <code>uefi</code> (x86_64 PE32+ <code>.efi</code>), and <code>mbr</code> (512-byte boot sector).</p>
+        <p>Working targets: <code>x86_64</code> (Linux ELF64), <code>linux-arm64</code> (AArch64 Linux ELF64), <code>riscv64</code> (RV64IMFD static Linux ELF64), <code>macos-arm64</code> and <code>macos-x86_64</code> (signed Mach-O 64-bit), <code>windows-x86_64</code> (Windows PE32+ <code>.exe</code> with <code>kernel32.dll</code> IAT), <code>obj</code> / <code>linux-kernel</code> (relocatable ELF64 <code>.o</code>), <code>uefi</code> (x86_64 PE32+ <code>.efi</code>), and <code>mbr</code> (512-byte boot sector).</p>
 
         <h2 id="project-file"><a class="anchor" href="#project-file">Project file</a></h2>
         <p>Every project has a <code>luma.toml</code> at its root:</p>
@@ -97,11 +99,15 @@ luma help [COMMAND]            # short help, or help for one command</code></pre
 name = "hello_app"
 version = "0.1.0"
 edition = "2026"
-luma_version = "0.4.0"
+luma_version = "0.5.0"
 
 [build]
 target = "x86_64"
-multicore = true</code></pre>
+multicore = true
+
+[dependencies.native]
+libs = ["m"]
+paths = ["./libs"]</code></pre>
         <div class="table-scroll">
           <table>
             <thead><tr><th scope="col">Key</th><th scope="col">Meaning</th></tr></thead>
@@ -109,7 +115,8 @@ multicore = true</code></pre>
               <tr><td><code>name</code>, <code>version</code></td><td>Name of the project and its own version.</td></tr>
               <tr><td><code>edition</code></td><td>Language edition. The current one is <code>2026</code>.</td></tr>
               <tr><td><code>luma_version</code></td><td>Oldest compiler that may build this project (<code>E0502</code> otherwise).</td></tr>
-              <tr><td><code>target</code></td><td><code>x86_64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x86_64</code>, <code>windows-x86_64</code>, <code>obj</code>, <code>linux-kernel</code>, <code>uefi</code> or <code>mbr</code>.</td></tr>
+              <tr><td><code>target</code></td><td><code>x86_64</code>, <code>linux-arm64</code>, <code>riscv64</code>, <code>macos-arm64</code>, <code>macos-x86_64</code>, <code>windows-x86_64</code>, <code>obj</code>, <code>linux-kernel</code>, <code>uefi</code> or <code>mbr</code>.</td></tr>
+              <tr><td><code>[dependencies.native]</code></td><td>Optional <code>libs = [...]</code> and <code>paths = [...]</code> auto-linked by <code>luma build</code> and <code>luma run</code>.</td></tr>
               <tr><td><code>multicore</code></td><td>Written by <code>luma new</code> but not read by the compiler yet. Use <code>@singleCore</code> or <code>--single-core</code> instead.</td></tr>
             </tbody>
           </table>
@@ -122,9 +129,11 @@ multicore = true</code></pre>
             <tbody>
               <tr><td><code>i8</code> <code>i16</code> <code>i32</code> <code>i64</code></td><td>Signed integers. <code>isize</code> is the same as <code>i64</code>.</td></tr>
               <tr><td><code>u8</code> <code>u16</code> <code>u32</code> <code>u64</code></td><td>Unsigned integers. <code>usize</code> is the same as <code>u64</code>.</td></tr>
-              <tr><td><code>f32</code> <code>f64</code></td><td>IEEE-754 floating-point (x86_64 SSE2 and ARM64 FP). Literals default to <code>f64</code> and adapt to <code>f32</code>.</td></tr>
+              <tr><td><code>f32</code> <code>f64</code></td><td>IEEE-754 floating-point (x86_64 SSE2, ARM64 FP, and RV64FD). Literals default to <code>f64</code> and adapt to <code>f32</code>.</td></tr>
               <tr><td><code>bool</code></td><td><code>true</code> or <code>false</code>.</td></tr>
-              <tr><td><code>str</code></td><td>String literals. Escapes: <code>\n \r \t \0 \" \\</code>.</td></tr>
+              <tr><td><code>str</code></td><td>Immutable UTF-8 string with <code>.len()</code>, <code>==</code>, <code>+</code>, <code>s[i]: u8</code>, <code>.slice()</code>, <code>.split(): Vec&lt;str&gt;</code>, <code>.startsWith()</code>, <code>.endsWith()</code>, <code>.contains()</code>, <code>.indexOf(): i64?</code>.</td></tr>
+              <tr><td><code>Vec&lt;T&gt;</code></td><td>Owned heap-backed growable array (<code>new</code>, <code>push</code>, <code>pop</code>, <code>len</code>, <code>cap</code>, <code>isEmpty</code>, <code>clear</code>, bounds-checked <code>v[i]</code>, slice coercion, deterministic zero-GC auto-drop).</td></tr>
+              <tr><td><code>StringBuilder</code></td><td>Owned mutable UTF-8 string builder (<code>new</code>, <code>append</code>, <code>appendByte</code>, <code>appendInt</code>, <code>len</code>, <code>isEmpty</code>, <code>clear</code>, <code>toString</code>, deterministic auto-drop).</td></tr>
               <tr><td><code>struct</code></td><td>Value-typed record with C-ABI layout (or <code>@packed</code>), <code>Struct.SIZE</code>, nested structs and enums.</td></tr>
               <tr><td><code>enum</code></td><td>Unit enum (<code>==</code>/<code>!=</code>) or data-carrying tagged union; matched with exhaustive <code>switch</code>.</td></tr>
               <tr><td><code>T?</code></td><td>Optional scalar (<code>T</code> or <code>null</code>); narrowed automatically by null checks and unwrapped with <code>??</code>.</td></tr>
@@ -186,11 +195,13 @@ import * as net from "net";</code></pre>
               <tr><td><code>T.parse(s)</code></td><td>Parse a decimal string into <code>Result&lt;T, str&gt;</code> for any integer type <code>i8</code>..<code>u64</code>.</td></tr>
               <tr><td><code>strEq(a, b)</code> / <code>a == b</code></td><td>Compare two <code>str</code> values by content (returns <code>bool</code>).</td></tr>
               <tr><td><code>ok(v)</code>, <code>err(e)</code></td><td>Construct a <code>Result&lt;T, E&gt;</code> value (type inferred from context).</td></tr>
+              <tr><td><code>assert(cond [, msg])</code></td><td>Panic with exit code 101 if <code>cond</code> is false; used inside <code>@test</code> unit tests.</td></tr>
               <tr><td><code>panic(msg)</code></td><td>Print <code>error: panic: &lt;msg&gt;</code> to stderr and exit with code 101 (<code>ud2</code> on <code>linux-kernel</code>).</td></tr>
-              <tr><td><code>xs.len()</code> / <code>s.slice()</code></td><td>Length for arrays/slices/strings, plus <code>s[i]: u8</code>, <code>s + t</code>, <code>slice(a, b)</code>, <code>startsWith</code>, <code>endsWith</code>, <code>contains</code>, <code>indexOf: i64?</code>.</td></tr>
-              <tr><td><code>import * as fs from "fs"</code></td><td>Zero-libc file I/O: <code>readFile</code>, <code>writeFile</code>, <code>exists</code>, <code>remove</code> (Linux, macOS, Windows).</td></tr>
+              <tr><td><code>xs.len()</code> / <code>s.slice()</code></td><td>Length for arrays/slices/<code>Vec</code>/strings, plus <code>s[i]: u8</code>, <code>s + t</code>, <code>slice(a, b)</code>, <code>split(delim)</code>, <code>startsWith</code>, <code>endsWith</code>, <code>contains</code>, <code>indexOf: i64?</code>.</td></tr>
+              <tr><td><code>import * as fs from "fs"</code></td><td>Zero-libc file &amp; stdin I/O: <code>readFile</code>, <code>writeFile</code>, <code>exists</code>, <code>remove</code>, <code>readLine</code> (Linux, macOS, Windows).</td></tr>
               <tr><td><code>import * as os from "os"</code></td><td>Zero-libc OS APIs: <code>argc</code>, <code>arg(i): str?</code>, <code>env(name): str?</code>, <code>nowMs</code>, <code>exit</code> (Linux, macOS, Windows).</td></tr>
               <tr><td><code>import * as net from "net"</code></td><td>Zero-libc POSIX TCP/UDP sockets (<code>tcpListen</code>, <code>tcpAccept</code>, <code>tcpConnect</code>, <code>send</code>, <code>recv</code>, <code>close</code>, <code>udpBind</code>, <code>udpSendTo</code>, <code>udpRecv</code>).</td></tr>
+              <tr><td><code>inb(port)</code>, <code>outb(port, val)</code></td><td>x86 hardware port I/O (<code>in al, dx</code> / <code>out dx, al</code>). Unsafe, x86/x86_64 targets only.</td></tr>
               <tr><td><code>addrOf(x)</code>, <code>fnPtr(f)</code></td><td>Raw address of a variable/field/element or defined function (<code>ptr</code>). Unsafe.</td></tr>
               <tr><td><code>memRead(addr)</code></td><td>Read 64 bits from a raw address (<code>memRead8</code>/<code>16</code>/<code>32</code> for narrower widths). Unsafe.</td></tr>
               <tr><td><code>memWrite(addr, value)</code></td><td>Write 64 bits to a raw address (<code>memWrite8</code>/<code>16</code>/<code>32</code> for narrower widths). Unsafe.</td></tr>
@@ -203,11 +214,13 @@ import * as net from "net";</code></pre>
           <table>
             <thead><tr><th scope="col">Directive</th><th scope="col">Meaning</th></tr></thead>
             <tbody>
-              <tr><td><code>@luma("0.4.0")</code></td><td>Minimum compiler version for this file (<code>E0502</code> otherwise).</td></tr>
+              <tr><td><code>@luma("0.5.0")</code></td><td>Minimum compiler version for this file (<code>E0502</code> otherwise).</td></tr>
               <tr><td><code>@packed</code></td><td>Pack fields of the following <code>struct</code> with 1-byte alignment.</td></tr>
+              <tr><td><code>@test</code></td><td>Mark a zero-argument function as a unit test discovered by <code>luma test</code>.</td></tr>
               <tr><td><code>@singleCore</code></td><td>Turn off automatic parallelism.</td></tr>
               <tr><td><code>@target("x86_64")</code></td><td>Linux x86_64 ELF64 executable. The default.</td></tr>
               <tr><td><code>@target("linux-arm64")</code></td><td>Linux AArch64 ELF64 executable.</td></tr>
+              <tr><td><code>@target("riscv64")</code></td><td>Linux RISC-V 64 (RV64IMFD) static ELF64 executable.</td></tr>
               <tr><td><code>@target("macos-arm64")</code> / <code>"macos-x86_64"</code></td><td>Ad-hoc signed macOS Mach-O 64-bit executable.</td></tr>
               <tr><td><code>@target("windows-x86_64")</code></td><td>Windows x86_64 Console PE32+ <code>.exe</code> with <code>kernel32.dll</code> IAT.</td></tr>
               <tr><td><code>@target("uefi")</code></td><td>UEFI x86_64 PE32+ <code>.efi</code> application.</td></tr>

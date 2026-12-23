@@ -41,18 +41,19 @@ println(greatestCommon(10, 4));
 - Directives in any file (`@singleCore`, `@luma("x.y.z")`, ...) apply to the whole program.
 - `from` is only special inside an import; it stays a normal name elsewhere. `import` is a keyword.
 
-## Built-in `"net"` module & namespace imports
-Namespace imports work for both built-in `"net"` (aliases `"std/net"`, `"luma/net"`) and local modules:
+## Built-in `"fs"`, `"os"`, and `"net"` modules & namespace imports
+Namespace imports work for built-in `"fs"`, `"os"`, `"net"` (and `"std/..."` / `"luma/..."` aliases) as well as local modules:
 ```ts
+import * as fs from "fs";
+import * as os from "os";
 import * as net from "net";
 // or named imports:
+import { readFile, writeFile, exists, remove, readLine } from "fs";
 import { tcpListen, tcpAccept, tcpConnect, send, recv, close, udpBind, udpSendTo, udpRecv } from "net";
 ```
-- `tcpListen(port)` / `tcpListen(ip, port)` -> `i64` (fd or `< 0`)
-- `tcpAccept(srvFd)` -> `i64`, `tcpConnect(ip, port)` -> `i64`
-- `send(fd, data: str)` -> `i64`, `recv(fd, maxBytes)` -> `str`, `close(fd)` -> `i64`
-- `udpBind(port)` / `udpBind(ip, port)` -> `i64`, `udpSendTo(fd, ip, port, msg)` -> `i64`, `udpRecv(fd, maxBytes)` -> `str`
-- Supported on hosted OS targets (`x86_64`, `linux-arm64`, `macos-arm64`, `macos-x86_64`), zero libc.
+- `"fs"` (zero libc on Linux x86_64/ARM64, macOS ARM64/x86_64, Windows x86_64): `readFile(path): Result<str, i64>`, `writeFile(path, data): Result<i64, i64>`, `exists(path): bool`, `remove(path): Result<i64, i64>`, `readLine(): str?` (reads one line from stdin stripping CR/LF, returns `null` on EOF).
+- `"os"` (zero libc on Linux x86_64/ARM64, macOS ARM64/x86_64, Windows x86_64): `argc(): i64`, `arg(i: i64): str?`, `env(name: str): str?`, `nowMs(): i64`, `exit(code: i64): void`.
+- `"net"` (zero libc on Linux x86_64/ARM64, macOS ARM64/x86_64): `tcpListen(port)` / `tcpListen(ip, port)` -> `i64`, `tcpAccept(srvFd)` -> `i64`, `tcpConnect(ip, port)` -> `i64`, `send(fd, data: str)` -> `i64`, `recv(fd, maxBytes)` -> `str`, `close(fd)` -> `i64`, `udpBind(port)` / `udpBind(ip, port)` -> `i64`, `udpSendTo(fd, ip, port, msg)` -> `i64`, `udpRecv(fd, maxBytes)` -> `str`.
 
 ## Errors
 | Code | When |

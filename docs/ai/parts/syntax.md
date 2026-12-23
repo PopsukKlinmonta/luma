@@ -1,6 +1,6 @@
 # Luma Syntax Reference (`docs/ai/parts/syntax.md`)
 
-Status: v0.4.0. Everything on this page compiles today unless marked **Not supported**.
+Status: v0.5.0. Everything on this page compiles today unless marked **Not supported**.
 
 ## Naming
 `camelCase` for functions and variables, `PascalCase` for types (`struct` and `enum`).
@@ -16,9 +16,11 @@ Status: v0.4.0. Everything on this page compiles today unless marked **Not suppo
 | :--- | :--- |
 | `i8` `i16` `i32` `i64` | signed integers; `isize` = `i64` |
 | `u8` `u16` `u32` `u64` | unsigned integers; `usize` = `u64` |
-| `f32` `f64` | IEEE-754 floating-point (x86_64 SSE2 & ARM64 FP); float literals default to `f64` and adapt to `f32` |
+| `f32` `f64` | IEEE-754 floating-point (x86_64 SSE2, ARM64 FP, RV64FD); float literals default to `f64` and adapt to `f32` |
 | `bool` | `true` / `false` (prints as `true` / `false`) |
-| `str` | immutable UTF-8 NUL-terminated string; supports `.len()`, `==`/`!=`, `+`, bounds-checked `s[i]: u8`, `.slice(a, b)`, `.startsWith()`, `.endsWith()`, `.contains()`, `.indexOf(): i64?`, `.toString()` |
+| `str` | immutable UTF-8 NUL-terminated string; supports `.len()`, `==`/`!=`, `+`, bounds-checked `s[i]: u8`, `.slice(a, b)`, `.split(delim): Vec<str>`, `.startsWith()`, `.endsWith()`, `.contains()`, `.indexOf(): i64?`, `.toString()` |
+| `Vec<T>` | owned heap-backed growable array (`Vec<T>.new()`, `.push()`, `.pop(): T?`, `.len()`, `.cap()`, `.isEmpty()`, `.clear()`, bounds-checked `v[i]`/`v[i] = x`, `for (const x of v)`, slice coercion to `readonly T[]`/`T[]`, deterministic zero-GC auto-drop at scope exit) |
+| `StringBuilder` | owned mutable UTF-8 string builder (`StringBuilder.new()`, `.append(s)`, `.appendByte(b)`, `.appendInt(n)`, `.len()`, `.isEmpty()`, `.clear()`, `.toString()`, deterministic auto-drop) |
 | `struct` | value-typed record with C-ABI alignment (or `@packed`), `StructName.SIZE`, nested structs & enums, mutable `mut p: StructName` parameters |
 | `enum` | unit enum (64-bit tag, supports `==`/`!=`) or data-carrying tagged union (up to 4 scalar fields per variant) |
 | `T?` | optional scalar (`i8`..`f64`, `bool`, `str`, `ptr`); holds either a value of type `T` or `null` (16 bytes `[hasVal, val]`) |
@@ -31,7 +33,7 @@ Status: v0.4.0. Everything on this page compiles today unless marked **Not suppo
 - `const x = 1;` infers `i64`; `const f = 1.5;` infers `f64`. Numeric literals adapt to the expected type and integer literals are range checked (`E0402`).
 - Smaller integer types widen implicitly only when no value can be lost (`u8` → `i16`, `i32` → `i64`). Int ↔ float, `f32` ↔ `f64`, signed → unsigned, and narrowing need explicit `as`.
 - Limits, sizes & parsing: `i8.MIN`, `i32.MAX`, `u64.MAX`, `f32.MAX`, `f64.MIN`, `StructName.SIZE`, `i64.parse(s): Result<i64, str>` (works on all integer types `i8`..`u64`), `x.toString()` / `toString(x)`.
-- **Not supported:** `char`, tuples, `Vec`/`Map`/`Set`.
+- **Not supported:** `char`, tuples, `Map`/`Set`.
 
 ## Variables
 ```ts
@@ -74,7 +76,7 @@ function sort(xs: i64[]) { ... }              // mutable slice parameter; caller
 ```
 - Every index is bounds checked; a constant out-of-range index is a compile error (`E0403`).
 - Assigning one array variable to another copies the elements.
-- **Not supported:** returning arrays, slice variables (`const s = xs[1..3]`), nested arrays, dynamic arrays.
+- **Not supported:** returning fixed arrays, slice variables (`const s = xs[1..3]`), nested fixed arrays. For growable dynamic lists that can be returned from functions, use `Vec<T>` (`let v = Vec<i64>.new();`).
 
 ## Structs and Enums
 ```ts
@@ -179,23 +181,26 @@ for (let i = 0; i < 10; i += 2) { ... }
 `break` and `continue` work in all loops. **Not supported:** `do-while`, labeled `break`.
 
 ## Directives
-- `@luma("0.4.0")`: minimum compiler version (`E0502` if older).
+- `@luma("0.5.0")`: minimum compiler version (`E0502` if older).
 - `@packed`: pack struct fields with 1-byte alignment (placed immediately before `struct`).
+- `@test`: mark a zero-argument function as a unit test discovered and executed by `luma test`.
 - `@singleCore`: disable automatic parallelization (`@single_core` still accepted).
-- `@target("x86_64")` (default) / `@target("linux-arm64")` / `@target("macos-arm64")` / `@target("macos-x86_64")` / `@target("windows-x86_64")` / `@target("obj")` / `@target("linux-kernel")` (freestanding `.o`) / `@target("uefi")` (x86_64 PE32+ `.efi`) / `@target("mbr")` (print-only 512-byte boot sector).
+- `@target("x86_64")` (default) / `@target("linux-arm64")` / `@target("riscv64")` / `@target("macos-arm64")` / `@target("macos-x86_64")` / `@target("windows-x86_64")` / `@target("obj")` / `@target("linux-kernel")` (freestanding `.o`) / `@target("uefi")` (x86_64 PE32+ `.efi`) / `@target("mbr")` (print-only 512-byte boot sector).
 
 ## Builtins
 - `print(x)`, `println(x)`: integers, `f32`/`f64`, `bool`, `str`.
-- `toString(x)` / `x.toString()`: converts integers, `f32`/`f64`, `bool`, or `str` to `str`.
+- `toString(x)` / `x.toString()`: converts integers, `f32`/`f64`, `bool`, `StringBuilder`, or `str` to `str`.
 - `T.parse(s)` (`i8`..`u64`): parses decimal integer string to `Result<T, str>` (checks sign, digits, and type bounds).
 - `strEq(a, b)` (or `a == b` / `a != b`): compares two `str` values by content (`bool`).
 - `ok(v)`, `err(e)`: construct `Result<T, E>` values (typed from context: `return`, typed `const`/`let`, or assignment).
+- `assert(cond: bool [, msg: str])`: panics (exit 101) if `cond` is false; used inside `@test` functions and runtime checks.
 - `panic(msg: str)`: prints `error: panic: <msg>` to stderr and exits 101 (`ud2` on `linux-kernel`).
-- Built-in `"fs"` module (`import * as fs from "fs"`): `readFile(path): Result<str, i64>`, `writeFile(path, data): Result<i64, i64>`, `exists(path): bool`, `remove(path): Result<i64, i64>` (zero libc; Linux x86_64/ARM64, macOS ARM64/x86_64, Windows x86_64).
+- Built-in `"fs"` module (`import * as fs from "fs"`): `readFile(path): Result<str, i64>`, `writeFile(path, data): Result<i64, i64>`, `exists(path): bool`, `remove(path): Result<i64, i64>`, `readLine(): str?` (zero libc; Linux x86_64/ARM64, macOS ARM64/x86_64, Windows x86_64).
 - Built-in `"os"` module (`import * as os from "os"`): `argc(): i64`, `arg(i: i64): str?`, `env(name: str): str?`, `nowMs(): i64`, `exit(code: i64): void`.
 - Built-in `"net"` module (`import * as net from "net"` or named `import { ... } from "net"`): `tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `close`, `udpBind`, `udpSendTo`, `udpRecv`.
 - `memRead(addr)`, `memWrite(addr, val)`: **unsafe** 64-bit raw memory access.
 - `memRead8/16/32(addr)`, `memWrite8/16/32(addr, val)`: **unsafe** 8/16/32-bit raw memory access (`memRead8/16/32` return `u8`/`u16`/`u32`).
+- `inb(port: u16): u8`, `outb(port: u16, val: u8): void`: **unsafe** x86 hardware port I/O (`in al, dx` / `out dx, al`; rejected on non-x86 targets with `E0501`).
 - `addrOf(lvalue): ptr`, `fnPtr(funcName): ptr`: **unsafe** raw memory/function pointer intrinsics for C/Rust/GUI FFI.
 
 ## Error Handling

@@ -287,12 +287,46 @@ luma_format_source:
     cmp eax, 37; je .Lfmt_spaced2           # '%='
 32: cmp eax, 38; jne 33f; cmp edx, 38; je .Lfmt_spaced2 # '&&'
 33: cmp eax, 124; jne 34f; cmp edx, 124; je .Lfmt_spaced2 # '||'
-34: cmp eax, 63; jne .Lfmt_chk_eq1; cmp edx, 63; je .Lfmt_spaced2 # '??'
+34: cmp eax, 63; jne 35f; cmp edx, 63; je .Lfmt_spaced2 # '??'
+35: cmp edx, 37                             # '+%' '-%' '*%'
+    jne 36f
+    cmp eax, 43; je .Lfmt_spaced2
+    cmp eax, 45; je .Lfmt_spaced2
+    cmp eax, 42; je .Lfmt_spaced2
+36: cmp edx, 124                            # '+|' '-|' '*|'
+    jne .Lfmt_chk_eq1
+    cmp eax, 43; je .Lfmt_spaced2
+    cmp eax, 45; je .Lfmt_spaced2
+    cmp eax, 42; je .Lfmt_spaced2
 
 .Lfmt_chk_eq1:
     cmp eax, 61                             # standalone '='
     je .Lfmt_spaced1
+    cmp eax, 43                             # binary '+' (preserve 1e+16)
+    jne .Lfmt_ord
+    mov rcx, qword ptr [rbp - 80]
+    cmp rcx, 41; je .Lfmt_spaced1           # ')'
+    cmp rcx, 93; je .Lfmt_spaced1           # ']'
+    cmp rcx, 34; je .Lfmt_spaced1           # '"'
+    cmp rcx, 101; je .Lfmt_chk_sci          # 'e'
+    cmp rcx, 69;  je .Lfmt_chk_sci          # 'E'
+    cmp rcx, 48; jb .Lfmt_ord
+    cmp rcx, 57; jbe .Lfmt_spaced1
+    cmp rcx, 65; jb .Lfmt_ord
+    cmp rcx, 90; jbe .Lfmt_spaced1
+    cmp rcx, 95; je .Lfmt_spaced1
+    cmp rcx, 97; jb .Lfmt_ord
+    cmp rcx, 122; jbe .Lfmt_spaced1
+    jmp .Lfmt_ord
+.Lfmt_chk_sci:
+    cmp r14, 2
+    jb .Lfmt_spaced1
+    movzx r9d, byte ptr [r13 + r14 - 2]
+    cmp r9d, 48; jb .Lfmt_spaced1
+    cmp r9d, 57; jbe .Lfmt_ord              # digit + 'e' + '+' -> scientific float
+    jmp .Lfmt_spaced1
 
+.Lfmt_ord:
     # Ordinary character
     call .Lfmt_flush_sp
     mov r8, qword ptr [rbp - 8]

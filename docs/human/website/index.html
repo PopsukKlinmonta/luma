@@ -40,7 +40,7 @@
           <a class="button" href="/learn/get-started/">Get started</a>
           <a class="button quiet" href="/learn/tour/">Take the tour</a>
         </div>
-        <p class="hero-status">Version 0.4.0 for Linux x86_64/ARM64, macOS ARM64/x86_64, and Windows x86_64. <a href="/roadmap/">See what works today</a> or grab the <a href="https://github.com/blueskychan-dev/luma-vscode">VS Code extension</a>.</p>
+        <p class="hero-status">Version 0.5.0 for Linux x86_64/ARM64/RISC-V 64, macOS ARM64/x86_64, and Windows x86_64. <a href="/roadmap/">See what works today</a> or grab the <a href="https://github.com/blueskychan-dev/luma-vscode">VS Code extension</a>.</p>
       </div>
 
       <div>
@@ -312,7 +312,7 @@ Compiled -&gt; boot.bin (512 bytes, single-core mode)</code></pre>
             <div class="trait-text">
               <h3>A compiler written in assembly</h3>
               <p>The whole compiler is about 33,000 lines of x86_64 assembly, built with GNU <code>as</code> and <code>ld</code> on Linux or Apple <code>clang</code> (as assembler/linker) on macOS. No C, no LLVM, no libc. It reads your source, checks it, optimizes it and writes the binary in a single process, typically in under a millisecond.</p>
-              <p>That keeps the toolchain small: the Linux compiler is one static file of about 540&nbsp;KB.</p>
+              <p>That keeps the toolchain small: the Linux compiler is one static file of about 665&nbsp;KB.</p>
             </div>
             <div>
               <figure class="code">
@@ -321,7 +321,7 @@ Compiled -&gt; boot.bin (512 bytes, single-core mode)</code></pre>
 $ cd luma
 $ make
 $ ./build/luma --version
-luma 0.4.0 (dda6e76 2026-12-24)</code></pre>
+luma 0.5.0 (8ac9161 2026-12-24)</code></pre>
               </figure>
             </div>
           </article>

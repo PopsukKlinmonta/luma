@@ -1,6 +1,6 @@
 # luma ![WIP](https://img.shields.io/badge/status-WIP-yellow)
 
-> **Work In Progress** — Luma is in early development (`v0.4.0`, edition `2026`). Syntax, compiler internals, and backends will change. Many features described in the design docs are not implemented yet; see [Current Status](#current-status-v040) and the [roadmap](docs/architecture/roadmap.md).
+> **Work In Progress** — Luma is in early development (`v0.5.0`, edition `2026`). Syntax, compiler internals, and backends will change. Many features described in the design docs are not implemented yet; see [Current Status](#current-status-v050) and the [roadmap](docs/architecture/roadmap.md).
 
 Empowering humans and machines to build small, fast, and clear software.
 
@@ -32,41 +32,41 @@ function main() {
 - **Assembly compiler**: written in x86_64 assembly, emitting machine code and binary formats directly.
 - **Readable syntax**: TypeScript-style (`function`, `const`/`let`, `T[N]`, `T[]`, `readonly T[]`), intended to be straightforward for both humans and LLMs.
 - **Safe by default**: `const` is immutable and `let` is mutable (both memory-safe); integer overflow, division by zero and out-of-bounds indexing stop the program with a located error; raw memory and hardware access require explicit `unsafe`.
-- **Two CLI workflows**: run a file directly (`luma file.lm`) or use a Cargo-style project (`luma new`, `build`, `run`, `check`).
+- **Two CLI workflows**: run a file directly (`luma file.lm`) or use a Cargo-style project (`luma new`, `build`, `run`, `check`, `test`, `fmt`).
 - **Multi-core by default**: pure loops and recursions are parallelized automatically on multi-core hosts; opt out with `--single-core` or `@singleCore`.
-- **Small, freestanding output**: native Linux `x86_64`/`arm64` ELF64, signed macOS `arm64`/`x86_64` Mach-O, standalone Windows `windows-x86_64` PE32+ (`.exe` with `kernel32.dll` IAT), relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` UEFI PE32+ (`.efi`), and 512-byte MBR boot sectors today; ARM Cortex-M, RISC-V, and Xtensa are planned.
+- **Small, freestanding output**: native Linux `x86_64`/`arm64`/`riscv64` ELF64, signed macOS `arm64`/`x86_64` Mach-O, standalone Windows `windows-x86_64` PE32+ (`.exe` with `kernel32.dll` IAT), relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` UEFI PE32+ (`.efi`), and 512-byte MBR boot sectors today; ARM Cortex-M, RISC-V 32-bit, and Xtensa are planned.
 - **Detailed diagnostics**: file, line, column, source highlight, cause, declaration site, enclosing function, and a suggested fix.
 
-## Current Status (v0.4.0)
+## Current Status (v0.5.0)
 
 ### Working
 
 | Area | What exists |
 | :--- | :--- |
 | Comments | `// line`, `/* block */` (not nestable) |
-| Types | `i8` `i16` `i32` `i64` `u8` `u16` `u32` `u64` (plus `isize`/`usize`), `f32` `f64` (IEEE-754 SSE2 / ARM64 FP), `bool`, immutable UTF-8 `str` (`.len()`, `==`/`!=`, `+`, bounds-checked `s[i]: u8`, `.slice(a, b)`, `.startsWith()`, `.endsWith()`, `.contains()`, `.indexOf(): i64?`), `struct` (`@packed` & C-ABI layout, `T.SIZE`, nested aggregates, `mut p: Struct` parameters), `enum` (unit + data-carrying tagged unions), optionals `T?` + `null` with TypeScript-style control-flow narrowing, built-in `Result<T, E>` (`ok`/`err`), fixed arrays `T[N]`, slice parameters `readonly T[]` / `T[]`. Type inference with `const`/`let`, `T.MIN` / `T.MAX`, `T.parse(s): Result<T, str>`, `.toString()` / `toString(x)`, `as` casts, lossless implicit integer widening. |
+| Types | `i8` `i16` `i32` `i64` `u8` `u16` `u32` `u64` (plus `isize`/`usize`), `f32` `f64` (IEEE-754 SSE2 / ARM64 FP / RV64FD), `bool`, immutable UTF-8 `str` (`.len()`, `==`/`!=`, `+`, bounds-checked `s[i]: u8`, `.slice(a, b)`, `.split(delim): Vec<str>`, `.startsWith()`, `.endsWith()`, `.contains()`, `.indexOf(): i64?`), owned heap-backed `Vec<T>` & `StringBuilder` with zero-GC deterministic auto-drop (`mmap`/`munmap` on Linux/macOS, `VirtualAlloc`/`VirtualFree` on Windows), `struct` (`@packed` & C-ABI layout, `T.SIZE`, nested aggregates, `mut p: Struct` parameters), `enum` (unit + data-carrying tagged unions), optionals `T?` + `null` with TypeScript-style control-flow narrowing, built-in `Result<T, E>` (`ok`/`err`), fixed arrays `T[N]`, slice parameters `readonly T[]` / `T[]`. Type inference with `const`/`let`, `T.MIN` / `T.MAX`, `T.parse(s): Result<T, str>`, `.toString()` / `toString(x)`, `as` casts, lossless implicit integer widening. |
 | Operators | `+ - * / %` (float `+ - * /`, string `+`), wrapping `+% -% *%`, saturating `+\| -\| *\|`, bitwise `& \| ^ ~ << >>`, comparisons (NaN-safe float, string `==`/`!=`, unit-enum `==`/`!=`, optional `== null` / `!= null`), `&& \|\|` (short-circuit), `!`, nullish coalescing `??` (short-circuit & chainable), postfix `?` propagation, all compound assignments (`+= ... >>=`), `++ --` |
-| Arrays | literals `[1, 2, 3]` and `[0; 100]`, indexing, element assignment, `.len()`, `for (const v of xs)`, passing to functions as slices (`readonly T[]` or `T[]`) |
+| Arrays & Collections | Fixed arrays (`[1, 2, 3]`, `[0; 100]`), owned dynamic `Vec<T>` (`Vec<T>.new()`, `.push()`, `.pop(): T?`, `.len()`, `.cap()`, `.isEmpty()`, `.clear()`, bounds-checked `v[i]`/`v[i] = x`, `for (const x of v)`, slice coercion to `readonly T[]`/`T[]`, return-by-move, `mut v: Vec<T>`), owned `StringBuilder` (`.append()`, `.appendByte()`, `.appendInt()`, `.toString()`), zero-GC deterministic auto-drop |
 | Structs & Enums | `struct Name { field: Type, ... }`, `@packed struct`, out-of-order struct literals, chained `.field` reads & compound mutations, mutable struct parameters (`function f(mut p: Point)` — enforced mutable at call site), unit & tagged-union `enum Name { A, B(T0, T1) }`, value copy semantics, aggregate parameters & `sret` return values |
-| Optionals & Results | explicit `T?` + `null` (no implicit null), narrowing in `if`/`else`/`while`/`&&`/`\|\|` and early-exit guards (`return`/`break`/`continue`/`panic`), short-circuit `??`, built-in `Result<T, E>` with `ok(v)` / `err(e)`, exhaustive `switch` (`case ok(v):` / `case err(e):`), postfix `?` propagation, zero-cost `try { ... } catch (e) { ... }` (no exceptions/unwinding), `panic("msg")` |
-| Functions | `function` (`fn` alias accepted), typed params (6 argument registers, a slice uses 2, `mut p: Struct` by mutable ref) and scalar/struct/enum/optional/Result return types, recursion, `unsafe function`, implicit `main` for top-level scripts |
-| Modules | one module per file, `export function`, `import { a, b as c } from "./file.lm";`, namespace `import * as ns from ...;`, built-in zero-libc `"fs"` (`readFile`, `writeFile`, `exists`, `remove`), `"os"` (`argc`, `arg`, `env`, `nowMs`, `exit`), and `"net"` (`tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `close`, `udpBind`, `udpSendTo`, `udpRecv`) |
-| Control flow | `if / else if / else`, `switch` (scalars, bools, exhaustive enum & `Result` payload destructuring with `E0404`), `try { ... } catch (e) { ... }`, `while`, C-style `for`, `for (const i of a..b)` and `a..=b`, `for (const v of xs)`, `break`, `continue`, `return` |
-| Safety | `const` (immutable) and `let` (mutable), `readonly T[]` slices, `mut` struct param enforcement (`E0201`), `unsafe { }` / `unsafe const` / `unsafe let` / `unsafe function` gates; runtime checks for overflow (ON by default, opt-out via `--no-overflow-checks`), division by zero, shift range and array/string bounds |
-| Builtins | `print`, `println` (ints, floats, bool, str), `toString(x)`, `strEq(a, b)`, `.len()`, `ok(v)`, `err(e)`, `panic("msg")`, `memRead`/`memWrite` (8/16/32/64, `unsafe`), `addrOf(x)` & `fnPtr(f)` (`unsafe`) |
-| Errors | compile-time diagnostics `E0001`–`E0502` (including `E0404` non-exhaustive enum/`Result` `switch`); runtime errors and `panic("msg")` print to stderr and exit with 101 |
-| Targets | Linux `x86_64` & `linux-arm64` ELF64, signed macOS `macos-arm64` & `macos-x86_64` Mach-O, Windows `windows-x86_64` PE32+ (`.exe` with `kernel32.dll` IAT), relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` UEFI PE32+ (`.efi`), 16-bit real-mode 512-byte MBR (`print`/`println` of string literals only) |
-| FFI & GUI | `extern "C" function` (up to 16 mixed int/float System V args in `rdi..r9` + `xmm0..xmm7` + stack, `xmm0` float return, `unsafe` gated), `export "C" function` (full `xmm0..xmm7` callback ABI + `STB_GLOBAL`), `addrOf(x)` & `fnPtr(f)` (`unsafe`), `.bss` relocations in `.o`, one-command native linking (`luma build app.lm -lSDL2 -lm --link helper.o -o app`) |
+| Optionals & Results | explicit `T?` + `null` (no implicit null), narrowing in `if`/`else`/`while`/`&&`/`\|\|` and early-exit guards (`return`/`break`/`continue`/`panic`), short-circuit `??`, built-in `Result<T, E>` with `ok(v)` / `err(e)`, exhaustive `switch` (`case ok(v):` / `case err(e):`), postfix `?` propagation, zero-cost `try { ... } catch (e) { ... }` (no exceptions/unwinding), `assert(cond [, msg])`, `panic("msg")` |
+| Functions | `function` (`fn` alias accepted), typed params (6 argument registers, a slice uses 2, `mut` params by mutable ref) and scalar/struct/enum/optional/Result/`Vec`/`StringBuilder` return types, recursion, `unsafe function`, `@test` unit tests, implicit `main` for top-level scripts |
+| Modules | one module per file, `export function`, `import { a, b as c } from "./file.lm";`, namespace `import * as ns from ...;`, built-in zero-libc `"fs"` (`readFile`, `writeFile`, `exists`, `remove`, `readLine`), `"os"` (`argc`, `arg`, `env`, `nowMs`, `exit`), and `"net"` (`tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `close`, `udpBind`, `udpSendTo`, `udpRecv`) |
+| Control flow | `if / else if / else`, `switch` (scalars, bools, exhaustive enum & `Result` payload destructuring with `E0404`), `try { ... } catch (e) { ... }`, `while`, C-style `for`, `for (const i of a..b)` and `a..=b`, `for (const v of xs)` (arrays, slices, `Vec<T>`), `break`, `continue`, `return` |
+| Safety | `const` (immutable) and `let` (mutable), `readonly T[]` slices, `mut` param enforcement (`E0201`), `unsafe { }` / `unsafe const` / `unsafe let` / `unsafe function` gates; runtime checks for overflow (ON by default, opt-out via `--no-overflow-checks`), division by zero, shift range and array/`Vec`/string bounds; deterministic zero-GC auto-drop for heap allocations |
+| Builtins | `print`, `println` (ints, floats, bool, str), `toString(x)`, `strEq(a, b)`, `.len()`, `ok(v)`, `err(e)`, `assert(cond [, msg])`, `panic("msg")`, `memRead`/`memWrite` (8/16/32/64, `unsafe`), x86 `inb`/`outb` (`unsafe`), `addrOf(x)` & `fnPtr(f)` (`unsafe`) |
+| Errors | compile-time diagnostics `E0001`–`E0502` (including `E0404` non-exhaustive enum/`Result` `switch`); runtime errors, `assert`, and `panic("msg")` print to stderr and exit with 101 |
+| Targets | Linux `x86_64`, `linux-arm64`, & `riscv64` (RV64IMFD) static ELF64, signed macOS `macos-arm64` & `macos-x86_64` Mach-O, Windows `windows-x86_64` PE32+ (`.exe` with `kernel32.dll` IAT), relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` UEFI PE32+ (`.efi`), 16-bit real-mode 512-byte MBR (`print`/`println` of string literals only) |
+| FFI & GUI | `extern "C" function` (up to 16 mixed int/float System V args in `rdi..r9` + `xmm0..xmm7` + stack, `xmm0` float return, `unsafe` gated), `export "C" function` (full `xmm0..xmm7` callback ABI + `STB_GLOBAL`), `addrOf(x)` & `fnPtr(f)` (`unsafe`), `.bss` relocations in `.o`, CLI linking (`-lSDL2 -lm --link helper.o`) and declarative `[dependencies.native]` in `luma.toml` |
 | Optimizer | register allocation (leaf + call-free non-leaf), constant folding/propagation, strength reduction, constant div/mod via multiply, tail-recursion & do-while fusion, persistent lock-free work-stealing pool for pure `for .. of` reductions, binary recursion, divide-and-conquer slice recursion, and multi-worker `net.tcpAccept` loops |
-| Tooling | `luma new/build/run/check`, `luma.toml` with `edition` and `luma_version`, `@luma("x.y.z")` minimum-version check; [VS Code extension (`luma-vscode`)](https://github.com/blueskychan-dev/luma-vscode); version comes from [VERSION](VERSION) |
+| Tooling | `luma new/build/run/check`, `luma test` (`@test`/`test_*` isolated unit test runner), `luma fmt` (pure-ASM comment-preserving formatter with `--check`/`--stdout`/`--stdin`), `luma.toml` (`edition`, `luma_version`, `[dependencies.native]`), `@luma("x.y.z")`; [VS Code extension (`luma-vscode`)](https://github.com/blueskychan-dev/luma-vscode) with Format on Save & Run Tests; version comes from [VERSION](VERSION) |
 
 ### Not implemented yet
 
-- `char`, dynamic collections (`Vec`/`Map`/`Set`), heap allocator, returning arrays, nested arrays (planned for v0.5)
-- Ownership/borrowing beyond slices and `mut` struct parameters (see [docs/architecture/memory-safety.md](docs/architecture/memory-safety.md))
-- Declarative `[dependencies.native]` in `luma.toml`, `.so`/`.dll` emission (`luma build --lib`)
-- Generics, closures, formatter (`luma fmt`), test runner (`luma test`), LSP, packages
-- ARM Cortex-M (RP2040), RISC-V, and Xtensa backends (plus UEFI AArch64 and WinSock2 for `"net"` on Windows)
+- `char`, `Map`/`Set`, returning fixed arrays, nested fixed arrays
+- Ownership/borrowing beyond slices, `mut` params, and `Vec`/`StringBuilder` auto-drop (see [docs/architecture/memory-safety.md](docs/architecture/memory-safety.md))
+- Direct `.so`/`.dll` emission (`luma build --lib`), inline assembly
+- User-defined generics, closures, remote package registry, full LSP server
+- ARM Cortex-M (RP2040), RISC-V 32-bit, 32-bit x86, and Xtensa backends (plus UEFI AArch64 and WinSock2 for `"net"` on Windows)
 
 ## Performance
 

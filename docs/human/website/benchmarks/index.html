@@ -34,7 +34,7 @@
   <main id="main" class="wrap">
     <div class="page-head">
       <h1>Benchmarks &amp; safety checks</h1>
-      <p class="lede">Luma 0.4.0 measured against C (GCC 16.2), Rust (1.99.1), Go (1.27.4) and Python (3.14.10) on an AMD Ryzen 9 5950X (16 cores / 32 threads, Linux x86_64). Every benchmark verifies identical output across all languages.</p>
+      <p class="lede">Luma 0.5.0 measured against C (GCC 16.2), Rust (1.99.1), Go (1.27.4) and Python (3.14.10) on an AMD Ryzen 9 5950X (16 cores / 32 threads, Linux x86_64). Every benchmark verifies identical output across all languages.</p>
     </div>
 
     <div class="with-toc">
@@ -169,7 +169,7 @@
               <tr><th scope="col">Language</th><th scope="col" class="num">Binary size</th><th scope="col" class="num">Peak RSS</th><th scope="col">Memory management model</th></tr>
             </thead>
             <tbody>
-              <tr class="luma"><td>Luma <code>--release</code></td><td class="num">234 B</td><td class="num">256 KB</td><td>Zero libc, zero GC, stack arrays + static BSS</td></tr>
+              <tr class="luma"><td>Luma <code>--release</code></td><td class="num">234 B</td><td class="num">256 KB</td><td>Zero libc, zero GC, stack + deterministic auto-drop heap</td></tr>
               <tr><td>C, <code>gcc -O3</code></td><td class="num">15.9 KB</td><td class="num">1.4 MB</td><td>Manual <code>malloc</code>/<code>free</code> + glibc</td></tr>
               <tr><td>Rust, <code>-O3</code></td><td class="num">519 KB</td><td class="num">2.1 MB</td><td>Ownership/borrow checker + glibc</td></tr>
               <tr><td>Go</td><td class="num">2.36 MB</td><td class="num">2.1 MB</td><td>Static runtime + concurrent GC</td></tr>
@@ -177,7 +177,7 @@
             </tbody>
           </table>
         </div>
-        <p class="note"><strong>Honest status for v0.4.0:</strong> Luma does not yet have a general heap allocator, dynamic collections (<code>Vec</code>/<code>Map</code>), or a full borrow checker (those are planned for 0.5). Today's memory model is deterministic stack-allocated fixed arrays, structs/enums/optionals/<code>Result</code> with value semantics (plus mutable <code>mut p: Struct</code> references), non-escaping slice views (<code>T[]</code> / <code>readonly T[]</code>), and lock-free static <code>.bss</code> arenas emitted on demand when strings or <code>net.recv</code> are used.</p>
+        <p class="note"><strong>Honest status for v0.5.0:</strong> Luma ships a zero-libc dynamic heap allocator (<code>mmap</code>/<code>munmap</code> on Linux/macOS, <code>VirtualAlloc</code>/<code>VirtualFree</code> on Windows) backing owned <code>Vec&lt;T&gt;</code> and <code>StringBuilder</code> values with deterministic scope-exit auto-drop (zero GC, zero leaks), alongside stack-allocated fixed arrays, value-semantic structs/enums/optionals/<code>Result</code>, mutable <code>mut</code> reference parameters, and non-escaping slice views (<code>T[]</code> / <code>readonly T[]</code>). Hash maps/sets (<code>Map</code>/<code>Set</code>) and a full borrow checker remain planned for 0.6.</p>
 
         <h2 id="http"><a class="anchor" href="#http">HTTP/1.1 &amp; socket loopback</a></h2>
         <p>Minimal HTTP/1.1 servers returning the same 95-byte <code>200 OK</code> response (<code>Connection: close</code>) over loopback <code>127.0.0.1</code>, driven by a C <code>pthread</code> load generator (5,000 requests at 1 connection and 5,000 requests at 8 concurrent connections, verifying every body). Peak RSS is read from <code>/proc/&lt;pid&gt;/status</code> (<code>VmHWM</code>) after load.</p>

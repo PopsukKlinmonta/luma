@@ -35,7 +35,7 @@
     <div class="page-head">
       <p class="crumbs"><a href="/learn/">Learn</a> /</p>
       <h1>A tour of Luma</h1>
-      <p class="lede">The whole language as it exists in version 0.4.0, one short example at a time. Every example on this page compiles and prints what the comments say. It takes about twenty minutes to read.</p>
+      <p class="lede">The whole language as it exists in version 0.5.0, one short example at a time. Every example on this page compiles and prints what the comments say. It takes about twenty minutes to read.</p>
     </div>
 
     <div class="with-toc">
@@ -356,20 +356,21 @@ println(fib(30));   // 832040</code></pre>
           <table>
             <thead><tr><th scope="col">Directive</th><th scope="col">Meaning</th></tr></thead>
             <tbody>
-              <tr><td><code>@luma("0.4.0")</code></td><td>This file needs at least this compiler version.</td></tr>
+              <tr><td><code>@luma("0.5.0")</code></td><td>This file needs at least this compiler version.</td></tr>
               <tr><td><code>@packed</code></td><td>Pack the following <code>struct</code> with 1-byte field alignment.</td></tr>
+              <tr><td><code>@test</code></td><td>Mark a zero-argument function as a unit test discovered by <code>luma test</code>.</td></tr>
               <tr><td><code>@singleCore</code></td><td>Don't parallelize anything in this file.</td></tr>
-              <tr><td><code>@target("...")</code></td><td>Pick an output target: <code>x86_64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x86_64</code>, <code>windows-x86_64</code>, <code>uefi</code>, <code>linux-kernel</code> or <code>mbr</code>. See the <a href="/learn/bare-metal/">bare-metal guide</a>.</td></tr>
+              <tr><td><code>@target("...")</code></td><td>Pick an output target: <code>x86_64</code>, <code>linux-arm64</code>, <code>riscv64</code>, <code>macos-arm64</code>, <code>macos-x86_64</code>, <code>windows-x86_64</code>, <code>uefi</code>, <code>linux-kernel</code> or <code>mbr</code>. See the <a href="/learn/bare-metal/">bare-metal guide</a>.</td></tr>
             </tbody>
           </table>
         </div>
 
         <h2 id="missing"><a class="anchor" href="#missing">Not here yet</a></h2>
-        <p>In addition to the basics above, version 0.4.0 also includes <code>f32</code>/<code>f64</code> floats, <code>struct</code> (with <code>mut</code> parameters), tagged-union <code>enum</code>, exhaustive <code>switch</code>, optionals (<code>T?</code> with narrowing and <code>??</code>), built-in <code>Result&lt;T, E&gt;</code>, <code>?</code>, zero-cost <code>try</code>/<code>catch</code>, <code>panic("msg")</code>, UTF-8 string methods &amp; parsing, zero-libc <code>"fs"</code>/<code>"os"</code> modules, Windows <code>.exe</code> output, C ABI float FFI + <code>-l</code> native linking, and a <a href="https://github.com/blueskychan-dev/luma-vscode">VS Code extension</a> (see the <a href="/roadmap/#preview">working example</a> and <a href="/learn/reference/">Reference</a>). Still ahead for 0.5&ndash;0.6:</p>
+        <p>In addition to the basics above, version 0.5.0 also includes <code>f32</code>/<code>f64</code> floats, <code>struct</code> (with <code>mut</code> parameters), tagged-union <code>enum</code>, exhaustive <code>switch</code>, optionals (<code>T?</code> with narrowing and <code>??</code>), built-in <code>Result&lt;T, E&gt;</code>, <code>?</code>, zero-cost <code>try</code>/<code>catch</code>, <code>assert()</code>, <code>panic("msg")</code>, UTF-8 string methods &amp; parsing, owned heap-backed <code>Vec&lt;T&gt;</code> &amp; <code>StringBuilder</code> with deterministic auto-drop, zero-libc <code>"fs"</code> (incl. <code>readLine</code>) &amp; <code>"os"</code> modules, <code>luma test</code> &amp; <code>luma fmt</code>, Windows <code>.exe</code> &amp; RISC-V 64 (<code>riscv64</code>) output, x86 <code>inb</code>/<code>outb</code>, C ABI float FFI + <code>[dependencies.native]</code>, and <a href="https://github.com/blueskychan-dev/luma-vscode"><code>luma-vscode</code></a> v0.5.0 (see the <a href="/roadmap/#preview">working example</a> and <a href="/learn/reference/">Reference</a>). Still ahead for 0.6:</p>
         <ul>
-          <li><code>char</code>, heap allocation, growable arrays (<code>Vec</code>), maps, and sets</li>
-          <li>user-defined generics, closures, formatter (<code>luma fmt</code>), test runner (<code>luma test</code>), packages and full LSP</li>
-          <li>direct <code>.so</code>/<code>.dll</code> emission (<code>--lib</code>), inline assembly, and microcontroller targets (ARM Cortex-M, RISC-V, Xtensa)</li>
+          <li><code>char</code>, hash maps (<code>Map</code>), and sets (<code>Set</code>)</li>
+          <li>user-defined generics, closures, threads/channels/atomics, remote package registry, and a full LSP server</li>
+          <li>direct <code>.so</code>/<code>.dll</code> emission (<code>--lib</code>), inline assembly, and microcontroller targets (ARM Cortex-M, RISC-V 32-bit, Xtensa)</li>
         </ul>
         <p>Most of these are planned for the next few versions. The <a href="/roadmap/">roadmap</a> has the order and a preview of what the code will look like.</p>
 
