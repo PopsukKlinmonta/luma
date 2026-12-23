@@ -1,0 +1,19 @@
+// Regression test: leaf function with 3 slice parameters (6 ABI registers: rdi..r9)
+// must not allocate r8/r9 as scratch regs before incoming r8/r9 params are copied.
+function combine3(a: readonly i64[], b: readonly i64[], c: i64[]): i64 {
+    let sum = 0;
+    for (const i of 0..c.len()) {
+        c[i] = a[i] + b[i];
+        sum += c[i];
+    }
+    return sum;
+}
+
+function main() {
+    const a = [1, 2, 3, 4];
+    const b = [10, 20, 30, 40];
+    let c = [0, 0, 0, 0];
+    println(combine3(a, b, c));
+    println(c[0]);
+    println(c[3]);
+}

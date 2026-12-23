@@ -5795,7 +5795,21 @@ cg_emit_fn:
     xor edx, edx                            # max caller-saved regs for non-leaf (0 unless enabled)
     test r14d, r14d
     jz .Lcf_pool_nonleaf
-    mov eax, dword ptr [r12 + FN_OFF_NPARAMS]
+    # Count incoming ABI registers (slices occupy 2 regs); if > 4, r8/r9 carry params -> use leaf7
+    mov r8, qword ptr [rip + cg_cur_fn_node]
+    mov r8, qword ptr [r8 + NODE_OFF_A]
+    xor eax, eax
+.Lcf_leaf_pabi:
+    cmp r8, -1; je .Lcf_leaf_pabi_done
+    shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
+    inc eax
+    movzx ecx, byte ptr [r8 + NODE_OFF_TYPE]
+    cmp ecx, TY_SLICE_BASE; jb 1f
+    cmp ecx, TY_ARRAY_BASE; jae 1f
+    inc eax
+1:  movsxd r8, dword ptr [r8 + NODE_OFF_NEXT]
+    jmp .Lcf_leaf_pabi
+.Lcf_leaf_pabi_done:
     cmp eax, 4
     ja .Lcf_pool_leaf_hi
     lea rbx, [rip + .Lpool_leaf9]
