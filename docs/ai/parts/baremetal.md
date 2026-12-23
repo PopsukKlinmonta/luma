@@ -14,7 +14,7 @@
 ## UEFI x86_64 Application (`--target uefi` or `@target("uefi")`)
 - Output format: Position-independent PE32+ `.efi` (`Subsystem = 10` EFI Application, `.text` RX + `.data` RW + `.reloc`).
 - Entry ABI: MS x64 ABI `efi_main(ImageHandle, SystemTable)`; bridges to Luma `main()` (`void` returns `EFI_SUCCESS`, integer return becomes `EFI_STATUS`).
-- Full x86_64 Luma support (functions, loops, arrays, slices, integer ops, `memRead`/`memWrite`, `inb`/`outb`). `print`/`println` write UTF-8 converted to UTF-16LE via `SystemTable->ConOut->OutputString` (expanding `\n` to `\r\n`). Runtime traps print the error and unwind cleanly returning `EFI_ABORTED`.
+- Full x86_64 Luma support (functions, loops, arrays, slices, integer ops, `memRead`/`memWrite`, `inb`/`outb`, `asm`). `print`/`println` write UTF-8 converted to UTF-16LE via `SystemTable->ConOut->OutputString` (expanding `\n` to `\r\n`). Runtime traps print the error and unwind cleanly returning `EFI_ABORTED`.
 - Example build & QEMU + OVMF boot:
   ```bash
   luma build --target uefi examples/uefi_hello/src/main.lm -o app.efi
@@ -23,19 +23,26 @@
 
 ## Linux Kernel & Bare-Metal x86_64 (`--target linux-kernel`)
 - Output format: Freestanding relocatable ELF64 `.o` with System V C ABI and zero hidden runtime/syscalls.
-- Hardware primitives inside `unsafe { ... }`: `memRead`/`memWrite` (8/16/32/64-bit MMIO) and direct x86 port I/O `inb(port: u16): u8` (`in al, dx`) & `outb(port: u16, val: u8)` (`out dx, al`).
+- Hardware primitives inside `unsafe { ... }`: `memRead`/`memWrite` (8/16/32/64-bit MMIO), direct x86 port I/O `inb(port: u16): u8` / `outb(port: u16, val: u8)`, and inline assembly `asm("cli; hlt; mfence; .byte 0x90")`.
 - Runtime traps and `panic("...")` emit `ud2`.
 
-## RISC-V 64 (`--target riscv64`)
-- Output format: Native static RV64IMFD Linux ELF64 (`e_machine = EM_RISCV = 243`, `e_flags = 4`).
-- Full core language support (fixed integers, wrapping/saturating ops, IEEE-754 `f32`/`f64`, arrays/slices, structs, tagged-union enums, optionals/Result, `switch`, `try`/`catch`, modules, `memRead`/`memWrite` 8/16/32/64, runtime safety traps with exit 101).
-- Example build & QEMU run:
+## RISC-V 64 (`--target riscv64`) & RISC-V 32 (`--target riscv32`)
+- `riscv64`: Native static RV64IMFD Linux ELF64 (`e_machine = EM_RISCV = 243`, `e_flags = 4`). Full core language support (fixed integers, IEEE-754 `f32`/`f64`, arrays/slices, structs, tagged-union enums, optionals/Result, `switch`, `try`/`catch`, modules, inline `asm("nop; fence; wfi; ebreak")`, runtime safety traps exit 101).
+- `riscv32`: Native static RV32IM Linux ELF32 (`ELFCLASS32`, `EM_RISCV = 243`, `e_flags = 0`). Supports functions, recursion, loops, arrays/slices, `switch`, `memRead8/16/32` / `memWrite8/16/32`, inline `asm("nop; fence; wfi; ebreak")`, and runtime traps (exit 101), verified live under `qemu-riscv32`.
+- Example builds & QEMU runs:
   ```bash
-  luma build --target riscv64 examples/scripts/hello.lm -o hello_rv64
-  qemu-riscv64 ./hello_rv64
+  luma build --target riscv64 examples/scripts/hello.lm -o hello_rv64 && qemu-riscv64 ./hello_rv64
+  luma build --target riscv32 examples/scripts/hello.lm -o hello_rv32 && qemu-riscv32 ./hello_rv32
+  ```
+
+## ARM Cortex-M / Raspberry Pi Pico (`--target arm-cortex-m` or `--target pico`)
+- Output format: Position-independent ARMv7-M Thumb-2 machine code with 64-byte Cortex-M vector table (`MSP = 0x20010000`, `Reset_Handler | 1`), packaged into spec-compliant 512-byte **Microsoft UF2** firmware blocks (RP2040 family ID `0xE48BFF56`, flash base `0x10000000`).
+- Supports functions, recursion, loops, fixed arrays/slices with bounds checks, `memRead8/16/32` & `memWrite8/16/32` MMIO, UART0 `print`/`println` (`0x4000C000`), and inline Thumb-2 `asm("nop; dsb; isb; wfi; cpsid i; cpsie i; bkpt")`.
+- Example project & build:
+  ```bash
+  luma new my_pico --template embedded && cd my_pico && luma build
+  # -> build/debug/my_pico.uf2 (boots live on qemu-system-arm -M lm3s6965evb)
   ```
 
 ## Planned MCU Targets
-- `arm-cortex-m`: Raspberry Pi Pico (RP2040) Thumb-2 flat binary / UF2.
-- `riscv32`: ESP32-C3/C6, RP2350, satellites, and 32-bit MCUs.
 - `xtensa`: ESP32 classic.

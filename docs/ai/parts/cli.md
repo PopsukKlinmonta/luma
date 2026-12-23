@@ -14,8 +14,8 @@ luma new <name> --template mbr       # Create 512-byte MBR project
 luma new <name> --template kernel    # Create freestanding OS/kernel project
 luma new <name> --template uefi      # Create UEFI project
 luma new <name> --template lib       # Create library / FFI project
-luma new <name> --template embedded  # Create Pi Pico / ESP32 template
-luma build [--release] [--no-overflow-checks] [--target T] [--obj|-c] [--single-core] [-lLIB] [-LDIR] [--link FILE] [-o OUT] [FILE]
+luma new <name> --template embedded  # Create ARM Cortex-M / RP2040 UF2 project
+luma build [--release] [--no-overflow-checks] [--lib] [--target T] [--obj|-c] [--single-core] [-lLIB] [-LDIR] [--link FILE] [-o OUT] [FILE]
 luma run   [--release] [--no-overflow-checks] [--single-core] [FILE]
 luma check [FILE]                    # Type & memory-safety check only
 luma test  [--single-core] [FILE]    # Discover & run @test / test_* functions in isolated processes
@@ -24,16 +24,17 @@ luma fmt   [--check | --stdout | --stdin] [FILE...]  # Pure-ASM comment-preservi
 
 ## Info
 ```bash
-luma --version | -V                  # luma 0.5.0 (hash date): version, commit, build date
+luma --version | -V                  # luma 0.6.0 (hash date): version, commit, build date
 luma -vV | luma version -v           # adds full commit hash, edition, host and CPU count
-luma version                         # luma version 0.5.0 (hash date) linux/x86_64
+luma version                         # luma version 0.6.0 (hash date) linux/x86_64
 luma help [COMMAND]                  # short help, or help for one command (same as COMMAND --help)
 ```
 
 `luma` with no arguments prints the help to stderr and exits with code 2.
 
-- `app`, `lib`, `mbr`, `uefi`, and `kernel` templates build today. `embedded` creates files but `luma build` reports `E0501`.
-- Targets: `x86_64`, `linux-arm64`, `riscv64`, `macos-arm64`, `macos-x86_64`, `windows-x86_64`, `obj`, `linux-kernel`, `uefi`, `mbr`.
+- All 6 templates (`app`, `lib`, `mbr`, `uefi`, `kernel`, `embedded`) build today (`embedded` produces a RP2040 `.uf2` firmware image).
+- Targets: `x86_64`, `linux-arm64`, `riscv64`, `riscv32`, `arm-cortex-m` (`pico`), `macos-arm64`, `macos-x86_64`, `windows-x86_64`, `obj`, `linux-kernel`, `uefi`, `mbr`.
+- `--lib` emits a native shared library (`.so`, default `libluma.so`) exporting `export "C"` symbols callable from C, Python (`ctypes`), or Rust.
 - `--release` keeps every overflow, bounds and division check but makes smaller binaries: runtime errors name the function (`in function 'f' (defined at file.lm:3)`) instead of the exact `file:line:col`.
 - `--no-overflow-checks` explicitly opts out of integer overflow traps (arithmetic wraps on overflow). Array/`Vec` bounds checks, division-by-zero checks and shift-range checks stay ON.
 - `luma.toml` keys read by the compiler: `target`, `luma_version`, and `[dependencies.native]` (`libs = [...]`, `paths = [...]`, auto-linked during `luma build` and `luma run`).

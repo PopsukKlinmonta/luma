@@ -40,7 +40,7 @@
           <a class="button" href="/learn/get-started/">Get started</a>
           <a class="button quiet" href="/learn/tour/">Take the tour</a>
         </div>
-        <p class="hero-status">Version 0.5.0 for Linux x86_64/ARM64/RISC-V 64, macOS ARM64/x86_64, and Windows x86_64. <a href="/roadmap/">See what works today</a> or grab the <a href="https://github.com/blueskychan-dev/luma-vscode">VS Code extension</a>.</p>
+        <p class="hero-status">Version 0.6.0 for Linux x86_64/ARM64/RISC-V (64 &amp; 32), macOS ARM64/x86_64, Windows x86_64, and ARM Cortex-M UF2. <a href="/roadmap/">See what works today</a> or grab the <a href="https://github.com/blueskychan-dev/luma-vscode">VS Code extension</a>.</p>
       </div>
 
       <div>
@@ -293,7 +293,7 @@ println(sumSquares(1_000_000));</code></pre>
             <div class="trait-text">
               <h3>Tiny binaries, from HTTP servers to boot sectors</h3>
               <p>Luma writes the machine code and executable file itself, and only includes the runtime pieces your program uses. There is no libc and no garbage collector: hello world builds to 422 bytes, and a multi-core zero-libc HTTP/1.1 server builds to 1.5&nbsp;KB with 308&nbsp;KB peak RAM (97,000&nbsp;req/s).</p>
-              <p>The same compiler targets Linux x86_64/ARM64, signed macOS ARM64/x86_64 Mach-O, UEFI PE32+, C FFI / <code>linux-kernel</code> <code>.o</code> objects, and 512-byte BIOS boot sectors. <a href="/learn/bare-metal/">Read the bare-metal guide.</a></p>
+              <p>The same compiler targets Linux x86_64/ARM64/RISC-V 64/RISC-V 32, signed macOS ARM64/x86_64 Mach-O, Windows x86_64 PE32+ (with WinSock2), ARM Cortex-M Thumb-2 UF2 firmware, native <code>.so</code> shared libraries, UEFI PE32+, C FFI / <code>linux-kernel</code> <code>.o</code> objects, and 512-byte BIOS boot sectors. <a href="/learn/bare-metal/">Read the bare-metal guide.</a></p>
             </div>
             <div>
               <figure class="code">
@@ -311,8 +311,8 @@ Compiled -&gt; boot.bin (512 bytes, single-core mode)</code></pre>
           <article class="trait">
             <div class="trait-text">
               <h3>A compiler written in assembly</h3>
-              <p>The whole compiler is about 33,000 lines of x86_64 assembly, built with GNU <code>as</code> and <code>ld</code> on Linux or Apple <code>clang</code> (as assembler/linker) on macOS. No C, no LLVM, no libc. It reads your source, checks it, optimizes it and writes the binary in a single process, typically in under a millisecond.</p>
-              <p>That keeps the toolchain small: the Linux compiler is one static file of about 665&nbsp;KB.</p>
+              <p>The whole compiler is about 56,000 lines of x86_64 assembly, built with GNU <code>as</code> and <code>ld</code> on Linux or Apple <code>clang</code> (as assembler/linker) on macOS. No C, no LLVM, no libc. It reads your source, checks it, optimizes it and writes the binary in a single process, typically in under a millisecond.</p>
+              <p>That keeps the toolchain small: the Linux compiler is one static file of about 770&nbsp;KB.</p>
             </div>
             <div>
               <figure class="code">
@@ -321,7 +321,7 @@ Compiled -&gt; boot.bin (512 bytes, single-core mode)</code></pre>
 $ cd luma
 $ make
 $ ./build/luma --version
-luma 0.5.0 (8ac9161 2026-12-24)</code></pre>
+luma 0.6.0 (d094508 2026-12-24)</code></pre>
               </figure>
             </div>
           </article>

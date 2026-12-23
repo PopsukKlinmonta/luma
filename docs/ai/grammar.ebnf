@@ -1,4 +1,4 @@
-(* Luma Formal Grammar v0.5.0 - EBNF *)
+(* Luma Formal Grammar v0.6.0 - EBNF *)
 
 program        = { directive | import_decl | enum_decl | struct_decl | function_decl | stmt } EOF ;
                  (* stmt only in the main file *)
@@ -32,6 +32,8 @@ base_type      = "i8" | "i16" | "i32" | "i64" | "isize"
 type_name      = base_type
                | base_type "?"                        (* optional scalar: T? *)
                | "Vec" "<" base_type ">"              (* owned dynamic array: Vec<T> *)
+               | "Map" "<" base_type "," base_type ">" (* owned hash map: Map<K, V> *)
+               | "Set" "<" base_type ">"              (* owned hash set: Set<T> *)
                | "Result" "<" type_name "," type_name ">"
                | base_type "[" INT "]"                (* fixed-size array: T[N] *)
                | base_type "[" "]"                    (* mutable slice, parameters only: T[] *)
@@ -103,6 +105,8 @@ postfix        = primary { "." IDENT [ "(" [ arg_list ] ")" ] | "?" } ;
 primary        = INT | FLOAT | STRING
                | "true" | "false" | "null"
                | "Vec" "<" base_type ">" "." "new" "(" ")"
+               | "Map" [ "<" base_type "," base_type ">" ] "." "new" "(" ")"
+               | "Set" [ "<" base_type ">" ] "." "new" "(" ")"
                | "StringBuilder" "." "new" "(" ")"
                | ( "ok" | "err" ) "(" expr ")"
                | IDENT "." ( "MIN" | "MAX" | "SIZE" ) (* type limits & struct size *)
