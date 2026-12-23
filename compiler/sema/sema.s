@@ -4332,6 +4332,23 @@ sema_expr:
     cmp ebx, BUILTIN_UEFI_FSIZE;     je .Lsbu_i64_str
     cmp ebx, BUILTIN_UEFI_READFILE;  je .Lsbu_optstr_str
     cmp ebx, BUILTIN_UEFI_BOOTIMG;   je .Lsbu_i64_2str
+    cmp ebx, BUILTIN_UEFI_GOP_W;     je .Lsbu_i64
+    cmp ebx, BUILTIN_UEFI_GOP_H;     je .Lsbu_i64
+    cmp ebx, BUILTIN_UEFI_GOP_STRIDE;je .Lsbu_i64
+    cmp ebx, BUILTIN_UEFI_GOP_FMT;   je .Lsbu_i64
+    cmp ebx, BUILTIN_UEFI_GOP_SIZE;  je .Lsbu_i64
+    cmp ebx, BUILTIN_UEFI_GOP_FB;    je .Lsbu_unsafe_i64
+    cmp ebx, BUILTIN_UEFI_GOP_RECT;  je .Lsbu_void_5i64
+    cmp ebx, BUILTIN_UEFI_ALLOC_PG;  je .Lsbu_unsafe_i64_1i64
+    cmp ebx, BUILTIN_UEFI_FREE_PG;   je .Lsbu_unsafe_void_2i64
+    cmp ebx, BUILTIN_UEFI_EXIT_BS;   je .Lsbu_unsafe_i64
+    cmp ebx, BUILTIN_UEFI_LOC_PROTO; je .Lsbu_unsafe_i64_2i64
+    cmp ebx, BUILTIN_UEFI_TIME_Y;    je .Lsbu_i64
+    cmp ebx, BUILTIN_UEFI_TIME_MO;   je .Lsbu_i64
+    cmp ebx, BUILTIN_UEFI_TIME_D;    je .Lsbu_i64
+    cmp ebx, BUILTIN_UEFI_TIME_H;    je .Lsbu_i64
+    cmp ebx, BUILTIN_UEFI_TIME_MI;   je .Lsbu_i64
+    cmp ebx, BUILTIN_UEFI_TIME_S;    je .Lsbu_i64
     jmp .Lse_arity_err_bi
 
 # (port: i64) OR (ip: str, port: i64) -> i64
@@ -5116,6 +5133,78 @@ sema_expr:
     mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
     mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov eax, TY_I64
+    jmp .Lse_ret
+
+# Helper: require unsafe { ... } for low-level UEFI operations
+.Lsbu_req_unsafe:
+    cmp qword ptr [rip + s_in_unsafe], 0
+    jne 1f
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_unsafe_code]
+    lea rdx, [rip + .Le_unsafe_op_title]
+    lea rcx, [rip + .Le_unsafe_op_cause]
+    lea r8, [rip + .Le_unsafe_op_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+1:  ret
+
+# uefi.gopFillRect(x, y, w, h, rgb): void
+.Lsbu_void_5i64:
+    call .Lsbu_check_uefi
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    cmp r13d, 5; jne .Lse_arity_err_bi
+    mov rbx, r14
+    mov r15d, 5
+1:  mov rdi, rbx; mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    dec r15d; jz 2f
+    shl rbx, NODE_SHIFT; add rbx, qword ptr [rip + g_nodes]
+    movsxd rbx, dword ptr [rbx + NODE_OFF_NEXT]
+    jmp 1b
+2:  mov eax, TY_VOID
+    jmp .Lse_ret
+
+# unsafe { uefi.allocatePages(pages: i64): i64 }
+.Lsbu_unsafe_i64_1i64:
+    call .Lsbu_check_uefi
+    call .Lsbu_req_unsafe
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov eax, TY_I64
+    jmp .Lse_ret
+
+# unsafe { uefi.freePages(addr: i64, pages: i64): void }
+.Lsbu_unsafe_void_2i64:
+    call .Lsbu_check_uefi
+    call .Lsbu_req_unsafe
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    cmp r13d, 2; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov eax, TY_VOID
+    jmp .Lse_ret
+
+# unsafe { uefi.locateProtocol(guidLo: i64, guidHi: i64): i64 }
+.Lsbu_unsafe_i64_2i64:
+    call .Lsbu_check_uefi
+    call .Lsbu_req_unsafe
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp r13d, 2; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    mov esi, TY_I64; call sema_coerce
     cmp eax, -1; je .Lsbn_tyerr
     mov eax, TY_I64
     jmp .Lse_ret
@@ -6143,6 +6232,23 @@ SEC_RELRO
     .quad .Lbi_uefi_rf;      .long BUILTIN_UEFI_READFILE,  0
     .quad .Lbi_uefi_cmd;     .long BUILTIN_UEFI_CMDLINE,   0
     .quad .Lbi_uefi_boot;    .long BUILTIN_UEFI_BOOTIMG,   0
+    .quad .Lbi_uefi_gw;      .long BUILTIN_UEFI_GOP_W,     0
+    .quad .Lbi_uefi_gh;      .long BUILTIN_UEFI_GOP_H,     0
+    .quad .Lbi_uefi_gs;      .long BUILTIN_UEFI_GOP_STRIDE,0
+    .quad .Lbi_uefi_gf;      .long BUILTIN_UEFI_GOP_FMT,   0
+    .quad .Lbi_uefi_gfb;     .long BUILTIN_UEFI_GOP_FB,    0
+    .quad .Lbi_uefi_gsz;     .long BUILTIN_UEFI_GOP_SIZE,  0
+    .quad .Lbi_uefi_grect;   .long BUILTIN_UEFI_GOP_RECT,  0
+    .quad .Lbi_uefi_apg;     .long BUILTIN_UEFI_ALLOC_PG,  0
+    .quad .Lbi_uefi_fpg;     .long BUILTIN_UEFI_FREE_PG,   0
+    .quad .Lbi_uefi_ebs;     .long BUILTIN_UEFI_EXIT_BS,   0
+    .quad .Lbi_uefi_locp;    .long BUILTIN_UEFI_LOC_PROTO, 0
+    .quad .Lbi_uefi_ty;      .long BUILTIN_UEFI_TIME_Y,    0
+    .quad .Lbi_uefi_tmo;     .long BUILTIN_UEFI_TIME_MO,   0
+    .quad .Lbi_uefi_td;      .long BUILTIN_UEFI_TIME_D,    0
+    .quad .Lbi_uefi_th;      .long BUILTIN_UEFI_TIME_H,    0
+    .quad .Lbi_uefi_tmi;     .long BUILTIN_UEFI_TIME_MI,   0
+    .quad .Lbi_uefi_ts;      .long BUILTIN_UEFI_TIME_S,    0
     .quad 0, 0
 
 SEC_RODATA
@@ -6408,6 +6514,23 @@ SEC_RODATA
 .Lbi_uefi_rf:        .asciz "readFile"
 .Lbi_uefi_cmd:       .asciz "cmdline"
 .Lbi_uefi_boot:      .asciz "bootImage"
+.Lbi_uefi_gw:        .asciz "gopWidth"
+.Lbi_uefi_gh:        .asciz "gopHeight"
+.Lbi_uefi_gs:        .asciz "gopStride"
+.Lbi_uefi_gf:        .asciz "gopPixelFormat"
+.Lbi_uefi_gfb:       .asciz "gopFramebuffer"
+.Lbi_uefi_gsz:       .asciz "gopSize"
+.Lbi_uefi_grect:     .asciz "gopFillRect"
+.Lbi_uefi_apg:       .asciz "allocatePages"
+.Lbi_uefi_fpg:       .asciz "freePages"
+.Lbi_uefi_ebs:       .asciz "exitBootServices"
+.Lbi_uefi_locp:      .asciz "locateProtocol"
+.Lbi_uefi_ty:        .asciz "timeYear"
+.Lbi_uefi_tmo:       .asciz "timeMonth"
+.Lbi_uefi_td:        .asciz "timeDay"
+.Lbi_uefi_th:        .asciz "timeHour"
+.Lbi_uefi_tmi:       .asciz "timeMinute"
+.Lbi_uefi_ts:        .asciz "timeSecond"
 .Le_uefi_title:      .asciz "'uefi' module requires a UEFI target"
 .Le_uefi_cause:      .asciz "UEFI firmware queries (SystemTable, BootServices, ConOut) only exist on UEFI PE32+ targets"
 .Le_uefi_help:       .asciz "compile with '--target uefi' (x86_64) or '--target uefi-arm64' (AArch64)"

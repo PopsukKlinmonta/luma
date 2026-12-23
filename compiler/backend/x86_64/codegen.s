@@ -7158,7 +7158,7 @@ x86_64_codegen:
     mov esi, PATCH_DATA; mov edx, UEFI_DATA_SIZE - 1; xor ecx, ecx; call patch_add
 .Lcg_uh17:
     test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_BOOT
-    jz .Lcg_emit_common_helpers
+    jz .Lcg_uh18
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_UEFI_BOOT * 8], r13
     lea rdi, [rip + .Lrt_uefi_boot_start]
@@ -7167,6 +7167,48 @@ x86_64_codegen:
     lea edi, [r13 + .Lub_p_imgh - .Lrt_uefi_boot_start - 4]
     mov esi, PATCH_DATA; mov edx, UEFI_DATA_IMGH; xor ecx, ecx; call patch_add
     lea edi, [r13 + .Lub_p_systab - .Lrt_uefi_boot_start - 4]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
+.Lcg_uh18:
+    test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_GOP
+    jz .Lcg_uh19
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_UEFI_GOP * 8], r13
+    lea rdi, [rip + .Lrt_uefi_gop_start]
+    mov esi, .Lrt_uefi_gop_end - .Lrt_uefi_gop_start
+    call emit_bytes
+    lea edi, [r13 + .Lug_p_systab - .Lrt_uefi_gop_start - 4]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
+.Lcg_uh19:
+    test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_SYS
+    jz .Lcg_uh20
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_UEFI_SYS * 8], r13
+    lea rdi, [rip + .Lrt_uefi_sys_start]
+    mov esi, .Lrt_uefi_sys_end - .Lrt_uefi_sys_start
+    call emit_bytes
+    lea edi, [r13 + .Lusy_p_imgh - .Lrt_uefi_sys_start - 4]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_IMGH; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lusy_p_systab - .Lrt_uefi_sys_start - 4]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
+.Lcg_uh20:
+    test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_TIME
+    jz .Lcg_uh21
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_UEFI_TIME * 8], r13
+    lea rdi, [rip + .Lrt_uefi_time_start]
+    mov esi, .Lrt_uefi_time_end - .Lrt_uefi_time_start
+    call emit_bytes
+    lea edi, [r13 + .Lut_p_systab - .Lrt_uefi_time_start - 4]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
+.Lcg_uh21:
+    test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_BLT
+    jz .Lcg_emit_common_helpers
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_UEFI_BLT * 8], r13
+    lea rdi, [rip + .Lrt_uefi_blt_start]
+    mov esi, .Lrt_uefi_blt_end - .Lrt_uefi_blt_start
+    call emit_bytes
+    lea edi, [r13 + .Lublt_p_systab - .Lrt_uefi_blt_start - 4]
     mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
     jmp .Lcg_emit_common_helpers
 
@@ -13718,6 +13760,23 @@ cg_emit_expr:
     cmp ebx, BUILTIN_UEFI_READFILE;   je .Lcc_uefi_readfile
     cmp ebx, BUILTIN_UEFI_CMDLINE;    je .Lcc_uefi_cmdline
     cmp ebx, BUILTIN_UEFI_BOOTIMG;    je .Lcc_uefi_bootimg
+    cmp ebx, BUILTIN_UEFI_GOP_W;      je .Lcc_uefi_gop_q
+    cmp ebx, BUILTIN_UEFI_GOP_H;      je .Lcc_uefi_gop_q
+    cmp ebx, BUILTIN_UEFI_GOP_STRIDE; je .Lcc_uefi_gop_q
+    cmp ebx, BUILTIN_UEFI_GOP_FMT;    je .Lcc_uefi_gop_q
+    cmp ebx, BUILTIN_UEFI_GOP_FB;     je .Lcc_uefi_gop_q
+    cmp ebx, BUILTIN_UEFI_GOP_SIZE;   je .Lcc_uefi_gop_q
+    cmp ebx, BUILTIN_UEFI_GOP_RECT;   je .Lcc_uefi_gop_rect
+    cmp ebx, BUILTIN_UEFI_ALLOC_PG;   je .Lcc_uefi_alloc_pg
+    cmp ebx, BUILTIN_UEFI_FREE_PG;    je .Lcc_uefi_free_pg
+    cmp ebx, BUILTIN_UEFI_EXIT_BS;    je .Lcc_uefi_exit_bs
+    cmp ebx, BUILTIN_UEFI_LOC_PROTO;  je .Lcc_uefi_loc_proto
+    cmp ebx, BUILTIN_UEFI_TIME_Y;     je .Lcc_uefi_time_q
+    cmp ebx, BUILTIN_UEFI_TIME_MO;    je .Lcc_uefi_time_q
+    cmp ebx, BUILTIN_UEFI_TIME_D;     je .Lcc_uefi_time_q
+    cmp ebx, BUILTIN_UEFI_TIME_H;     je .Lcc_uefi_time_q
+    cmp ebx, BUILTIN_UEFI_TIME_MI;    je .Lcc_uefi_time_q
+    cmp ebx, BUILTIN_UEFI_TIME_S;     je .Lcc_uefi_time_q
     cmp ebx, BUILTIN_ADDR_OF;         je .Lcc_addr_of
     cmp ebx, BUILTIN_FN_PTR;          je .Lcc_fn_ptr
     cmp ebx, BUILTIN_INB;             je .Lcc_inb
@@ -14973,6 +15032,77 @@ cg_emit_expr:
     mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC6; call emit_u8 # mov rsi, rax (cmdline)
     mov edi, 0x5F; call emit_u8                                # pop rdi (path)
     mov edi, HELPER_UEFI_BOOT; mov esi, HBIT2_UEFI_BOOT; call emit_call_helper2
+    jmp .Lce_ret
+
+.Lcc_uefi_gop_q:
+    mov r14d, ebx
+    sub r14d, BUILTIN_UEFI_GOP_W                               # op = 0..5
+    mov edi, 0xBF; call emit_u8; mov edi, r14d; call emit_u32  # mov edi, op
+    mov edi, HELPER_UEFI_GOP; mov esi, HBIT2_UEFI_GOP; call emit_call_helper2
+    jmp .Lce_ret
+
+.Lcc_uefi_gop_rect:
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    mov rdi, r13; call cg_emit_expr
+    mov edi, 0x50; call emit_u8                                # push x
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
+    mov rdi, r13; call cg_emit_expr
+    mov edi, 0x50; call emit_u8                                # push y
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
+    mov rdi, r13; call cg_emit_expr
+    mov edi, 0x50; call emit_u8                                # push w
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
+    mov rdi, r13; call cg_emit_expr
+    mov edi, 0x50; call emit_u8                                # push h
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    call cg_emit_expr
+    mov edi, 0x49; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC0; call emit_u8 # mov r8, rax (rgb)
+    mov edi, 0x59; call emit_u8                                # pop rcx (h)
+    mov edi, 0x5A; call emit_u8                                # pop rdx (w)
+    mov edi, 0x5E; call emit_u8                                # pop rsi (y)
+    mov edi, 0x5F; call emit_u8                                # pop rdi (x)
+    mov edi, HELPER_UEFI_BLT; mov esi, HBIT2_UEFI_BLT; call emit_call_helper2
+    jmp .Lce_ret
+
+.Lcc_uefi_alloc_pg:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call cg_emit_expr
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC7; call emit_u8 # mov rdi, rax
+    mov edi, 0x31; call emit_u8; mov edi, 0xD2; call emit_u8                               # xor edx, edx (op=0)
+    mov edi, HELPER_UEFI_SYS; mov esi, HBIT2_UEFI_SYS; call emit_call_helper2
+    jmp .Lce_ret
+
+.Lcc_uefi_free_pg:
+    mov r14d, 1
+    jmp .Lcc_uefi_sys_2arg
+.Lcc_uefi_loc_proto:
+    mov r14d, 3
+.Lcc_uefi_sys_2arg:
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    mov rdi, r13; call cg_emit_expr
+    mov edi, 0x50; call emit_u8                                # push arg0
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    call cg_emit_expr
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC6; call emit_u8 # mov rsi, rax (arg1)
+    mov edi, 0x5F; call emit_u8                                # pop rdi (arg0)
+    mov edi, 0xBA; call emit_u8; mov edi, r14d; call emit_u32  # mov edx, op
+    mov edi, HELPER_UEFI_SYS; mov esi, HBIT2_UEFI_SYS; call emit_call_helper2
+    jmp .Lce_ret
+
+.Lcc_uefi_exit_bs:
+    mov edi, 0xBA; call emit_u8; mov edi, 2; call emit_u32     # mov edx, 2
+    mov edi, HELPER_UEFI_SYS; mov esi, HBIT2_UEFI_SYS; call emit_call_helper2
+    jmp .Lce_ret
+
+.Lcc_uefi_time_q:
+    mov r14d, ebx
+    sub r14d, BUILTIN_UEFI_TIME_Y                              # field = 0..5
+    mov edi, 0xBF; call emit_u8; mov edi, r14d; call emit_u32  # mov edi, field
+    mov edi, HELPER_UEFI_TIME; mov esi, HBIT2_UEFI_TIME; call emit_call_helper2
     jmp .Lce_ret
 
 # addrOf(lvalue): ptr (x86_64)
@@ -16593,6 +16723,305 @@ cg_patch_darwin_sys:
 .Lub_g_dp:
     .long 0x09576E91; .word 0x6D3F, 0x11D2; .byte 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B
 .Lrt_uefi_boot_end:
+
+# __rt_uefi_gop(edi=op: 0=w, 1=h, 2=stride, 3=fmt, 4=fb, 5=size) -> rax
+.Lrt_uefi_gop_start:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    sub rsp, 48                             # 16B locals ([rbp-24]=gop) + 32B MS shadow; rsp%16==0
+    mov r12d, edi                           # op
+    .byte 0x48, 0x8B, 0x05
+    .long 0                                 # mov rax, [rip + UEFI_DATA_SYSTAB]
+.Lug_p_systab:
+    test rax, rax
+    jz .Lug_fail
+    mov rbx, qword ptr [rax + 0x60]         # BootServices
+    test rbx, rbx
+    jz .Lug_fail
+    mov qword ptr [rbp - 24], 0             # gop = NULL
+    lea rcx, [rip + .Lug_guid]
+    xor edx, edx
+    lea r8, [rbp - 24]
+    call qword ptr [rbx + 0x140]            # BootServices->LocateProtocol
+    test rax, rax
+    jnz .Lug_fail
+    mov rax, qword ptr [rbp - 24]           # gop
+    test rax, rax
+    jz .Lug_fail
+    mov rcx, qword ptr [rax + 0x18]         # mode = gop->Mode
+    test rcx, rcx
+    jz .Lug_fail
+    mov rdx, qword ptr [rcx + 0x08]         # info = mode->Info
+    test rdx, rdx
+    jz .Lug_fail
+    cmp r12d, 0; je 0f
+    cmp r12d, 1; je 1f
+    cmp r12d, 2; je 2f
+    cmp r12d, 3; je 3f
+    cmp r12d, 4; je 4f
+    mov rax, qword ptr [rcx + 0x20]         # FrameBufferSize
+    jmp .Lug_done
+0:  mov eax, dword ptr [rdx + 0x04]         # HorizontalResolution
+    jmp .Lug_done
+1:  mov eax, dword ptr [rdx + 0x08]         # VerticalResolution
+    jmp .Lug_done
+2:  mov eax, dword ptr [rdx + 0x20]         # PixelsPerScanLine
+    jmp .Lug_done
+3:  mov eax, dword ptr [rdx + 0x0C]         # PixelFormat
+    jmp .Lug_done
+4:  mov rax, qword ptr [rcx + 0x18]         # FrameBufferBase
+    jmp .Lug_done
+.Lug_fail:
+    xor eax, eax
+    cmp r12d, 3
+    jne .Lug_done
+    mov rax, -1                             # -1 when no GOP for gopPixelFormat()
+.Lug_done:
+    lea rsp, [rbp - 16]
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+.Lug_guid:
+    .long 0x9042A9DE; .word 0x23DC, 0x4A38; .byte 0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A
+.Lrt_uefi_gop_end:
+
+# __rt_uefi_blt(rdi=x, rsi=y, rdx=w, rcx=h, r8=rgb): safe GOP VideoFill rectangle
+.Lrt_uefi_blt_start:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 120                            # 5*8 + 120 = 160B (rsp%16==0)
+    test rdi, rdi; js .Lublt_done
+    test rsi, rsi; js .Lublt_done
+    test rdx, rdx; jle .Lublt_done
+    test rcx, rcx; jle .Lublt_done
+    mov r12, rdi                            # x
+    mov r13, rsi                            # y
+    mov r14, rdx                            # w
+    mov r15, rcx                            # h
+    and r8d, 0x00FFFFFF                     # {Blue, Green, Red, 0}
+    mov dword ptr [rbp - 48], r8d           # pixel
+    .byte 0x48, 0x8B, 0x05
+    .long 0                                 # mov rax, [rip + UEFI_DATA_SYSTAB]
+.Lublt_p_systab:
+    test rax, rax
+    jz .Lublt_done
+    mov rbx, qword ptr [rax + 0x60]         # BootServices
+    test rbx, rbx
+    jz .Lublt_done
+    mov qword ptr [rbp - 56], 0             # gop = NULL
+    lea rcx, [rip + .Lublt_guid]
+    xor edx, edx
+    lea r8, [rbp - 56]
+    call qword ptr [rbx + 0x140]            # LocateProtocol
+    test rax, rax
+    jnz .Lublt_done
+    mov rcx, qword ptr [rbp - 56]           # gop
+    test rcx, rcx
+    jz .Lublt_done
+    lea rdx, [rbp - 48]                     # &pixel
+    xor r8d, r8d                            # EfiBltVideoFill = 0
+    xor r9d, r9d                            # SourceX = 0
+    mov qword ptr [rsp + 0x20], 0           # SourceY = 0
+    mov qword ptr [rsp + 0x28], r12         # DestinationX = x
+    mov qword ptr [rsp + 0x30], r13         # DestinationY = y
+    mov qword ptr [rsp + 0x38], r14         # Width = w
+    mov qword ptr [rsp + 0x40], r15         # Height = h
+    mov qword ptr [rsp + 0x48], 0           # Delta = 0
+    call qword ptr [rcx + 0x10]             # gop->Blt
+.Lublt_done:
+    lea rsp, [rbp - 40]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+.Lublt_guid:
+    .long 0x9042A9DE; .word 0x23DC, 0x4A38; .byte 0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A
+.Lrt_uefi_blt_end:
+
+# __rt_uefi_sys(rdi=arg0, rsi=arg1, edx=op):
+#   0: allocatePages(pages) -> physAddr|0
+#   1: freePages(addr, pages) -> 0
+#   2: exitBootServices() -> EFI_STATUS (0 = OK)
+#   3: locateProtocol(guidLo, guidHi) -> ptr|0
+.Lrt_uefi_sys_start:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 120                            # 5*8 + 120 = 160B (rsp%16==0)
+    mov r12, rdi                            # arg0
+    mov r13, rsi                            # arg1
+    mov r14d, edx                           # op
+    .byte 0x48, 0x8B, 0x3D
+    .long 0                                 # mov rdi, [rip + UEFI_DATA_IMGH]
+.Lusy_p_imgh:
+    mov r15, rdi                            # ImageHandle
+    .byte 0x48, 0x8B, 0x05
+    .long 0                                 # mov rax, [rip + UEFI_DATA_SYSTAB]
+.Lusy_p_systab:
+    test rax, rax
+    jz .Lusy_zero
+    mov rbx, qword ptr [rax + 0x60]         # BootServices
+    test rbx, rbx
+    jz .Lusy_zero
+
+    cmp r14d, 0; je .Lusy_alloc
+    cmp r14d, 1; je .Lusy_free
+    cmp r14d, 2; je .Lusy_ebs
+
+    # op == 3: locateProtocol(guidLo=r12, guidHi=r13)
+    mov qword ptr [rbp - 72], r12
+    mov qword ptr [rbp - 64], r13
+    mov qword ptr [rbp - 48], 0             # iface = NULL
+    lea rcx, [rbp - 72]                     # &guid
+    xor edx, edx
+    lea r8, [rbp - 48]                      # &iface
+    call qword ptr [rbx + 0x140]            # LocateProtocol
+    test rax, rax
+    jnz .Lusy_zero
+    mov rax, qword ptr [rbp - 48]
+    jmp .Lusy_done
+
+.Lusy_alloc:
+    test r12, r12
+    jle .Lusy_zero
+    mov qword ptr [rbp - 48], 0             # physAddr = 0
+    xor ecx, ecx                            # AllocateAnyPages = 0
+    mov edx, 2                              # EfiLoaderData = 2
+    mov r8, r12                             # pages
+    lea r9, [rbp - 48]                      # &physAddr
+    call qword ptr [rbx + 0x28]             # AllocatePages
+    test rax, rax
+    jnz .Lusy_zero
+    mov rax, qword ptr [rbp - 48]
+    jmp .Lusy_done
+
+.Lusy_free:
+    test r12, r12
+    jz .Lusy_zero
+    test r13, r13
+    jle .Lusy_zero
+    mov rcx, r12
+    mov rdx, r13
+    call qword ptr [rbx + 0x30]             # FreePages
+    jmp .Lusy_zero
+
+.Lusy_ebs:
+    # Step 1: probe GetMemoryMap size
+    mov qword ptr [rbp - 48], 0             # mapSize = 0
+    lea rcx, [rbp - 48]
+    xor edx, edx
+    lea r8, [rbp - 56]                      # &mapKey
+    lea r9, [rbp - 64]                      # &descSize
+    lea rax, [rbp - 72]
+    mov qword ptr [rsp + 0x20], rax         # &descVer
+    call qword ptr [rbx + 0x38]             # GetMemoryMap
+    mov r12, qword ptr [rbp - 48]
+    add r12, 4096                           # headroom for allocation + growth
+    mov ecx, 2                              # EfiLoaderData
+    mov rdx, r12
+    lea r8, [rbp - 80]                      # &mapBuf
+    call qword ptr [rbx + 0x40]             # AllocatePool
+    test rax, rax
+    jnz .Lusy_done
+    mov r13, qword ptr [rbp - 80]           # mapBuf
+    mov r14d, 2                             # up to 2 ExitBootServices attempts
+.Lusy_ebs_try:
+    mov qword ptr [rbp - 48], r12           # mapSize = allocSize
+    lea rcx, [rbp - 48]
+    mov rdx, r13
+    lea r8, [rbp - 56]                      # &mapKey
+    lea r9, [rbp - 64]                      # &descSize
+    lea rax, [rbp - 72]
+    mov qword ptr [rsp + 0x20], rax         # &descVer
+    call qword ptr [rbx + 0x38]             # GetMemoryMap
+    test rax, rax
+    jnz .Lusy_done
+    mov rcx, r15                            # ImageHandle
+    mov rdx, qword ptr [rbp - 56]           # mapKey
+    call qword ptr [rbx + 0xE8]             # ExitBootServices
+    test rax, rax
+    jz .Lusy_done
+    dec r14d
+    jnz .Lusy_ebs_try
+    jmp .Lusy_done
+
+.Lusy_zero:
+    xor eax, eax
+.Lusy_done:
+    lea rsp, [rbp - 40]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+.Lrt_uefi_sys_end:
+
+# __rt_uefi_time(edi=field: 0=Y, 1=Mo, 2=D, 3=H, 4=Mi, 5=S) -> rax
+.Lrt_uefi_time_start:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    sub rsp, 48                             # 16B EFI_TIME ([rbp-32..rbp-17]) + 32B shadow; rsp%16==0
+    mov r12d, edi
+    .byte 0x48, 0x8B, 0x05
+    .long 0                                 # mov rax, [rip + UEFI_DATA_SYSTAB]
+.Lut_p_systab:
+    test rax, rax
+    jz .Lut_zero
+    mov rbx, qword ptr [rax + 0x58]         # RuntimeServices
+    test rbx, rbx
+    jz .Lut_zero
+    mov qword ptr [rbp - 32], 0
+    mov qword ptr [rbp - 24], 0
+    lea rcx, [rbp - 32]                     # &time
+    xor edx, edx                            # Capabilities = NULL
+    call qword ptr [rbx + 0x18]             # RuntimeServices->GetTime
+    test rax, rax
+    jnz .Lut_zero
+    cmp r12d, 0; je 0f
+    cmp r12d, 1; je 1f
+    cmp r12d, 2; je 2f
+    cmp r12d, 3; je 3f
+    cmp r12d, 4; je 4f
+    movzx eax, byte ptr [rbp - 26]          # Second (+6)
+    jmp .Lut_done
+0:  movzx eax, word ptr [rbp - 32]          # Year (+0)
+    jmp .Lut_done
+1:  movzx eax, byte ptr [rbp - 30]          # Month (+2)
+    jmp .Lut_done
+2:  movzx eax, byte ptr [rbp - 29]          # Day (+3)
+    jmp .Lut_done
+3:  movzx eax, byte ptr [rbp - 28]          # Hour (+4)
+    jmp .Lut_done
+4:  movzx eax, byte ptr [rbp - 27]          # Minute (+5)
+    jmp .Lut_done
+.Lut_zero:
+    xor eax, eax
+.Lut_done:
+    lea rsp, [rbp - 16]
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+.Lrt_uefi_time_end:
 
 .Lrt_uefi_print_cstr_start:
     mov rsi, rdi

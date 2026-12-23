@@ -1032,6 +1032,126 @@ PYEOF
     fi
 fi
 
+# 14e. UEFI Tier 4 GOP graphics, page allocator, locateProtocol, RTC clock, and ExitBootServices (x86_64 + AArch64)
+T4_E0101_OK=1
+for expr in \
+    'const _ = uefi.gopFramebuffer();' \
+    'const _ = uefi.allocatePages(1);' \
+    'uefi.freePages(0, 1);' \
+    'const _ = uefi.exitBootServices();' \
+    'const _ = uefi.locateProtocol(0, 0);'; do
+    printf 'import * as uefi from "uefi";\nfunction main() { %s }\n' "$expr" > "$TMP/uefi_t4_unsafe.lm"
+    ERR_T4="$("$LUMA" check --target uefi "$TMP/uefi_t4_unsafe.lm" 2>&1 || true)"
+    if ! echo "$ERR_T4" | grep -q "error\[E0101\]"; then
+        T4_E0101_OK=0
+    fi
+done
+if [ "$T4_E0101_OK" -eq 1 ]; then
+    ok "UEFI Tier 4 unsafe operations enforce E0101 outside unsafe (gopFramebuffer/allocatePages/freePages/exitBootServices/locateProtocol)"
+else
+    fail "UEFI Tier 4 E0101 unsafe gating check failed"
+fi
+
+if command -v python3 >/dev/null 2>&1 \
+   && command -v qemu-system-x86_64 >/dev/null 2>&1 && [ -n "$OVMF_CODE" ] \
+   && command -v qemu-system-aarch64 >/dev/null 2>&1 && [ -n "$AAVMF_CODE" ]; then
+    cat > "$TMP/uefi_t4.lm" <<'EOF'
+import * as uefi from "uefi";
+
+function main() {
+    const w = uefi.gopWidth();
+    const h = uefi.gopHeight();
+    const stride = uefi.gopStride();
+    const fmt = uefi.gopPixelFormat();
+    const sz = uefi.gopSize();
+    let fb: i64 = 0;
+    unsafe { fb = uefi.gopFramebuffer(); }
+    print("GOP_OK="); println(w > 0 && h > 0 && stride >= w && fmt >= 0 && sz > 0 && fb != 0);
+
+    uefi.gopFillRect(0, 0, 16, 16, 0x112233);
+    let px: i64 = 0;
+    unsafe { px = memRead32(fb) as i64; }
+    print("GOP_PX="); println(px);
+
+    let pg: i64 = 0;
+    let rd: i64 = 0;
+    unsafe {
+        pg = uefi.allocatePages(4);
+        memWrite(pg, 0x123456789ABCDEF);
+        rd = memRead(pg);
+        uefi.freePages(pg, 4);
+    }
+    print("PG_OK="); println(pg != 0 && (pg & 4095) == 0 && rd == 0x123456789ABCDEF);
+
+    let gopPtr: i64 = 0;
+    unsafe { gopPtr = uefi.locateProtocol(0x4A3823DC9042A9DE, 0x6A5180D0DE7AFB96); }
+    print("LOC_OK="); println(gopPtr != 0);
+
+    const yr = uefi.timeYear();
+    const mo = uefi.timeMonth();
+    const dy = uefi.timeDay();
+    const hr = uefi.timeHour();
+    const mi = uefi.timeMinute();
+    const sc = uefi.timeSecond();
+    print("RTC_OK="); println(yr >= 2024 && mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31 && hr >= 0 && hr <= 23 && mi >= 0 && mi <= 59 && sc >= 0 && sc <= 59);
+
+    let ebs: i64 = -1;
+    unsafe { ebs = uefi.exitBootServices(); }
+    if (ebs != 0) {
+        println("EBS_FAIL");
+        return;
+    }
+    uefi.shutdown();
+}
+EOF
+    "$LUMA" build --target uefi "$TMP/uefi_t4.lm" -o "$TMP/uefi_t4_x64.efi" >/dev/null
+    "$LUMA" build --target uefi-arm64 "$TMP/uefi_t4.lm" -o "$TMP/uefi_t4_a64.efi" >/dev/null
+    if python3 - "$TMP/uefi_t4_x64.efi" "$TMP/uefi_t4_a64.efi" "$OVMF_CODE" "$OVMF_VARS" "$AAVMF_CODE" "$AAVMF_VARS" <<'PYEOF'
+import os, shutil, subprocess, sys, tempfile
+
+x64_efi, a64_efi, ovmf_c, ovmf_v, aavmf_c, aavmf_v = sys.argv[1:7]
+
+def run_one(arch, efi):
+    esp = tempfile.mkdtemp()
+    try:
+        os.makedirs(f"{esp}/EFI/BOOT")
+        shutil.copy(efi, f"{esp}/EFI/BOOT/{'BOOTX64.EFI' if arch == 'x64' else 'BOOTAA64.EFI'}")
+        if arch == "x64":
+            cmd = ["qemu-system-x86_64", "-machine", "q35", "-m", "256M",
+                   "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
+                   "-device", "ramfb",
+                   "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_c}",
+                   "-drive", f"if=pflash,format=raw,snapshot=on,file={ovmf_v}",
+                   "-drive", f"format=raw,file=fat:rw:{esp}", "-net", "none"]
+            if os.access("/dev/kvm", os.R_OK | os.W_OK):
+                cmd.insert(1, "-enable-kvm")
+        else:
+            cmd = ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a57", "-m", "256M",
+                   "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
+                   "-device", "ramfb",
+                   "-drive", f"if=pflash,format=raw,readonly=on,file={aavmf_c}"]
+            if aavmf_v:
+                cmd += ["-drive", f"if=pflash,format=raw,snapshot=on,file={aavmf_v}"]
+            cmd += ["-drive", f"format=raw,file=fat:rw:{esp}", "-net", "none"]
+        res = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=25)
+        txt = res.stdout.decode("latin1").replace("\r", "")
+        assert res.returncode == 0, f"{arch} rc={res.returncode} out={txt}"
+        assert "EBS_FAIL" not in txt, f"{arch} exitBootServices failed"
+        for pat in ("GOP_OK=true", "GOP_PX=1122867", "PG_OK=true", "LOC_OK=true", "RTC_OK=true"):
+            assert pat in txt, f"{arch} missing {pat} in:\n{txt}"
+    finally:
+        shutil.rmtree(esp, ignore_errors=True)
+
+run_one("x64", x64_efi)
+run_one("a64", a64_efi)
+PYEOF
+    then
+        ok "QEMU x86_64 + AArch64 UEFI GOP (ramfb + gopFillRect pixel check), pages, locateProtocol, RTC, and ExitBootServices"
+    else
+        fail "QEMU UEFI Tier 4 GOP/pages/RTC/ExitBootServices test failed"
+    fi
+fi
+
 # 15. Pure-ASM ARM64 (linux-arm64 ELF64) & macOS signed Mach-O 64-bit (macos-arm64, macos-x86_64)
 "$LUMA" build --target linux-arm64 "$ROOT/examples/scripts/sort.lm" -o "$TMP/sort_a64" >/dev/null
 if readelf -h "$TMP/sort_a64" | grep -q "AArch64"; then
