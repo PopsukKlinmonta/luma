@@ -131,6 +131,14 @@ parse_type_name:
     add rax, qword ptr [rip + g_toks]
     mov rdi, qword ptr [rax + TOK_OFF_PTR]
     mov esi, dword ptr [rax + TOK_OFF_LEN]
+    push rdi
+    push rsi
+    lea rdx, [rip + .Lstr_result]
+    call slice_eq_cstr
+    pop rsi
+    pop rdi
+    test eax, eax
+    jnz .Lpt_result
     call type_from_slice
     cmp eax, -1
     jne .Lpt_after_base
@@ -151,10 +159,12 @@ parse_type_name:
     pop rbx
     ret
 
-# Check for trailing `[]` (mutable slice) or `[N]` (fixed array)
+# Check for trailing `?` (optional T?), `[]` (mutable slice), or `[N]` (fixed array)
 .Lpt_after_base:
     mov ebx, eax
     call peek_kind
+    cmp eax, TOK_QUESTION
+    je .Lpt_opt
     cmp eax, TOK_LBRACKET
     jne .Lpt_ret_base
     call pt_check_elem
@@ -165,6 +175,34 @@ parse_type_name:
     call advance                    # consume ']'
     lea eax, [rbx + TY_MSLICE_BASE] # T[] = mutable slice
     jmp .Lpt_ret
+.Lpt_opt:
+    call pt_check_elem
+    call advance                    # consume '?'
+    lea eax, [rbx + TY_OPT_BASE]    # T? = optional scalar
+    jmp .Lpt_ret
+.Lpt_result:
+    # Result<T, E>
+    mov edi, TOK_LT
+    lea rsi, [rip + .Lerr_exp_lt]
+    call expect
+    cmp eax, -1
+    je .Lpt_err
+    call parse_type_name
+    mov ebx, eax                    # ok_ty
+    mov edi, TOK_COMMA
+    lea rsi, [rip + .Lerr_exp_comma]
+    call expect
+    call parse_type_name
+    mov r12d, eax                   # err_ty
+    mov edi, TOK_GT
+    lea rsi, [rip + .Lerr_exp_gt]
+    call expect
+    mov edi, ebx
+    mov esi, r12d
+    call result_intern
+    cmp eax, -1
+    jne .Lpt_ret
+    jmp .Lpt_err
 .Lpt_ret_base:
     mov eax, ebx
     jmp .Lpt_ret
@@ -1187,10 +1225,12 @@ parse_struct:
     mov edx, ecx
     jmp .Lpst_size_ok
 .Lpst_chk_agg:
-    cmp r14d, TY_STRUCT_BASE
+    cmp r14d, TY_OPT_BASE
     jb .Lpst_bad_field
-    cmp r14d, TY_UNKNOWN
+    cmp r14d, TY_NULL
     jae .Lpst_bad_field
+    cmp r14d, TY_STRUCT_BASE
+    jb .Lpst_f_enum
     cmp r14d, TY_ENUM_BASE
     jae .Lpst_f_enum
     # Nested struct: disallow direct self-recursion (sid == current struct_id)
@@ -1780,6 +1820,8 @@ parse_stmt:
     je .Lps_for
     cmp eax, TOK_SWITCH
     je .Lps_switch
+    cmp eax, TOK_TRY
+    je .Lps_try
     cmp eax, TOK_BREAK
     je .Lps_break
     cmp eax, TOK_CONTINUE
@@ -2204,6 +2246,39 @@ parse_stmt:
     call parse_switch
     jmp .Lps_ret
 
+# --- Try/Catch Statement: `try { ... } catch (e) { ... }` ---
+.Lps_try:
+    call advance            # consume 'try'
+    xor edi, edi
+    call parse_block
+    mov r12, rax            # try block
+    mov edi, TOK_CATCH
+    lea rsi, [rip + .Lerr_exp_catch]
+    call expect
+    mov edi, TOK_LPAREN
+    lea rsi, [rip + .Lerr_exp_lparen]
+    call expect
+    mov edi, TOK_IDENT
+    lea rsi, [rip + .Lerr_exp_ident]
+    call expect
+    cmp eax, -1
+    je .Lps_err
+    mov rbx, rax            # catch var ident tok
+    mov edi, TOK_RPAREN
+    lea rsi, [rip + .Lerr_exp_rparen]
+    call expect
+    xor edi, edi
+    call parse_block
+    mov r13, rax            # catch block
+    mov edi, NODE_TRY
+    mov esi, ebx
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], r12
+    mov qword ptr [rdx + NODE_OFF_B], r13
+    mov dword ptr [rdx + NODE_OFF_SYM], -1
+    mov dword ptr [rdx + NODE_OFF_TYPE], TY_UNKNOWN
+    jmp .Lps_ret
+
 # --- Expression Statement ---
 .Lps_expr:
     mov rbx, qword ptr [rip + p_pos]
@@ -2312,9 +2387,39 @@ parse_stmt:
     ret
 
 # Expression precedence (low -> high), Rust-style:
-#   ||  &&  == !=  < <= > >=  |  ^  &  << >>  + - +% -% +| -|  * / % *% *|  as  unary
+#   ??  ||  &&  == !=  < <= > >=  |  ^  &  << >>  + - +% -% +| -|  * / % *% *|  as  unary
 parse_expr:
-    jmp parse_or
+    jmp parse_coalesce
+
+parse_coalesce:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    call parse_or
+    mov r12, rax
+.Lpqq_loop:
+    call peek_kind
+    cmp eax, TOK_QQ
+    jne .Lpqq_done
+    call advance
+    mov rbx, rax            # '??' tok
+    call parse_or
+    push rax
+    mov edi, NODE_COALESCE
+    mov esi, ebx
+    call node_alloc
+    pop rcx
+    mov qword ptr [rdx + NODE_OFF_A], r12
+    mov qword ptr [rdx + NODE_OFF_B], rcx
+    mov r12, rax
+    jmp .Lpqq_loop
+.Lpqq_done:
+    mov rax, r12
+    pop r12
+    pop rbx
+    leave
+    ret
 
 parse_or:
     lea rdi, [rip + parse_and]
@@ -2520,6 +2625,8 @@ parse_primary:
     je .Lpp_true
     cmp eax, TOK_FALSE
     je .Lpp_false
+    cmp eax, TOK_NULL
+    je .Lpp_null
     cmp eax, TOK_IDENT
     je .Lpp_ident
     cmp eax, TOK_LPAREN
@@ -2606,6 +2713,15 @@ parse_primary:
     call node_alloc
     mov dword ptr [rdx + NODE_OFF_TYPE], TY_BOOL
     mov qword ptr [rdx + NODE_OFF_A], 0
+    jmp .Lpp_ret
+
+.Lpp_null:
+    call advance
+    mov edi, NODE_NULL
+    mov esi, eax
+    call node_alloc
+    mov dword ptr [rdx + NODE_OFF_TYPE], TY_NULL
+    mov dword ptr [rdx + NODE_OFF_SYM], -1
     jmp .Lpp_ret
 
 .Lpp_ident:
@@ -3048,7 +3164,7 @@ parse_primary:
     mov edi, NODE_IDENT
     mov esi, ebx
     call node_alloc
-    jmp .Lpp_ret
+    jmp .Lpp_postfix
 
 .Lpp_call:
     call advance            # consume '('
@@ -3101,13 +3217,23 @@ parse_primary:
     call expect
     mov rax, rbx
 
-# Postfix `.field` chaining on calls, struct literals, field accesses, and parenthesized exprs
+# Postfix `.field` and `?` chaining on calls, struct literals, field accesses, idents, parens
 .Lpp_postfix:
     mov rbx, rax
 .Lpp_pf_loop:
     call peek_kind
     cmp eax, TOK_DOT
+    je .Lpp_pf_dot
+    cmp eax, TOK_QUESTION
     jne .Lpp_pf_done
+    call advance            # consume '?'
+    mov esi, eax
+    mov edi, NODE_TRY_OP
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], rbx
+    mov rbx, rax
+    jmp .Lpp_pf_loop
+.Lpp_pf_dot:
     call advance            # consume '.'
     mov edi, TOK_IDENT
     lea rsi, [rip + .Lerr_exp_ident]
@@ -3456,6 +3582,7 @@ SEC_RODATA
 .Lstr_min:      .asciz "MIN"
 .Lstr_size:     .asciz "SIZE"
 .Lstr_packed:   .asciz "packed"
+.Lstr_result:   .asciz "Result"
 .Lty_isize:     .asciz "isize"
 .Lty_usize:     .asciz "usize"
 
@@ -3578,3 +3705,7 @@ SEC_RODATA
 .Lerr_struct_empty:     .asciz "struct must declare at least one field"
 .Lerr_struct_field:     .asciz "struct field must be a scalar, enum, or previously declared struct type"
 .Lerr_struct_field_help:.asciz "use a numeric, bool, str, enum, or struct type for struct fields"
+.Lerr_exp_lt:           .asciz "expected '<' after 'Result'"
+.Lerr_exp_gt:           .asciz "expected '>' to close Result<T, E>"
+.Lerr_exp_comma:        .asciz "expected ',' between Result ok and error types"
+.Lerr_exp_catch:        .asciz "expected 'catch' after 'try { ... }' block"

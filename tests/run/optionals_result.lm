@@ -1,0 +1,294 @@
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+struct Config {
+    port: u16?,
+    name: str?,
+}
+
+enum ParseError {
+    Empty,
+    BadChar(i64),
+    Range(i64, i64),
+}
+
+function find(xs: readonly i64[], target: i64): i64? {
+    for (let i of 0..xs.len()) {
+        if (xs[i] == target) {
+            return i;
+        }
+    }
+    return null;
+}
+
+function unwrapOrDouble(p: i64?): i64 {
+    if (p == null) {
+        return -1;
+    }
+    return p * 2;
+}
+
+function checkElseBranch(p: i64?): i64 {
+    if (p == null) {
+        return 0;
+    } else {
+        return p + 10;
+    }
+}
+
+function checkRevAndGuard(p: i64?): i64 {
+    if (null != p && p > 5) {
+        return p * 3;
+    }
+    if (null == p) {
+        return -7;
+    }
+    return p;
+}
+
+function panicGuard(p: i64?): i64 {
+    if (p == null) {
+        panic("unexpected null");
+    }
+    return p + 5;
+}
+
+function bothOrZero(a: i64?, b: i64?): i64 {
+    if (a == null || b == null) {
+        return 0;
+    }
+    return a * 10 + b;
+}
+
+function sideEffect(tag: i64): i64 {
+    println(tag);
+    return tag;
+}
+
+function safeDiv(a: i64, b: i64): Result<i64, i64> {
+    if (b == 0) {
+        return err(9001);
+    }
+    return ok(a / b);
+}
+
+function sumDivs(a: i64, b: i64, c: i64, d: i64): Result<i64, i64> {
+    const x = safeDiv(a, b)?;
+    const y = safeDiv(c, d)?;
+    return ok(x + y);
+}
+
+function parseCode(n: i64): Result<i64, ParseError> {
+    if (n == 0) {
+        return err(ParseError.Empty);
+    }
+    if (n < 0) {
+        return err(ParseError.BadChar(0 - n));
+    }
+    if (n > 100) {
+        return err(ParseError.Range(n, 100));
+    }
+    return ok(n * 10);
+}
+
+function makePoint(a: i64, b: i64): Result<Point, ParseError> {
+    const x = parseCode(a)?;
+    const y = parseCode(b)?;
+    return ok(Point { x: x, y: y });
+}
+
+function pointXPlus(a: i64, b: i64): Result<i64, ParseError> {
+    const x = makePoint(a, b)?.x;
+    return ok(x + 1);
+}
+
+function tryInsideResult(v: i64): Result<i64, ParseError> {
+    let fallback = 0;
+    try {
+        const p = makePoint(-1, 2)?;
+        fallback = p.x;
+    } catch (e) {
+        switch (e) {
+            case ParseError.Empty: fallback = 1;
+            case ParseError.BadChar(c): fallback = c + 9;
+            case ParseError.Range(g, m): fallback = g - m;
+        }
+    }
+    const q = makePoint(v, 2)?;
+    return ok(q.x + fallback);
+}
+
+function runParseSwitch(n: i64) {
+    const r = parseCode(n);
+    switch (r) {
+        case ok(v):
+            println(v);
+        case err(e):
+            switch (e) {
+                case ParseError.Empty:
+                    println("empty");
+                case ParseError.BadChar(ch):
+                    println(ch);
+                case ParseError.Range(got, maxv):
+                    println(got + maxv);
+            }
+    }
+}
+
+function main() {
+    // 1. Basic optionals, narrow types, floats, strings, bools
+    const a: i64? = 42;
+    const b: i64? = null;
+    if (a != null) { println(a + 8); }
+    if (b == null) { println("is_null"); }
+
+    const u: u16? = 500;
+    const f: f64? = 3.5;
+    const s: str? = "luma";
+    const fl: bool? = true;
+    if (u != null) { println(u); }
+    if (f != null) { println(f + 0.5); }
+    if (s != null) { println(s); }
+    if (fl != null) { println(fl); }
+
+    // 2. Function params & sret returns + control-flow narrowing
+    const arr: i64[4] = [10, 20, 30, 40];
+    const hit = find(arr, 30);
+    const miss = find(arr, 99);
+    println(unwrapOrDouble(hit));
+    println(unwrapOrDouble(miss));
+    println(checkElseBranch(hit));
+    println(checkElseBranch(miss));
+    println(checkRevAndGuard(a));
+    println(checkRevAndGuard(hit));
+    println(checkRevAndGuard(miss));
+    println(panicGuard(a));
+
+    // Multi-variable && / || narrowing & bool null comparisons
+    const m: i64? = 3;
+    const n: i64? = 4;
+    if (m != null && n != null && m + n == 7) {
+        println(m * n);
+    }
+    println(bothOrZero(m, n));
+    println(bothOrZero(m, miss));
+    println(miss == null || miss > 0);
+    println(m == null || m > 2);
+    const bn1: bool = a != null;
+    const bn2: bool = b == null;
+    println(bn1);
+    println(bn2);
+
+    // 3. While narrowing + mutable optional reassignment
+    let cur: i64? = 3;
+    let total = 0;
+    while (cur != null) {
+        total += cur;
+        if (cur > 1) {
+            cur = cur - 1;
+        } else {
+            cur = null;
+        }
+    }
+    println(total);
+
+    // 4. Nullish coalescing ?? (short-circuit, float, chaining)
+    println(a ?? sideEffect(999));
+    println(b ?? sideEffect(77));
+    const c: i64? = 55;
+    const d: i64? = null;
+    println(b ?? c ?? 888);
+    println(b ?? d ?? 888);
+    const fnull: f64? = null;
+    println(f ?? 9.5);
+    println(fnull ?? 9.5);
+
+    // 5. Optional fields inside structs
+    const cfg1 = Config { port: 8080, name: "api" };
+    const cfg2 = Config { port: null, name: null };
+    println(cfg1.port ?? 80);
+    println(cfg2.port ?? 80);
+    println(cfg1.name ?? "anon");
+    println(cfg2.name ?? "anon");
+
+    // 6. Result<T, E> switch with scalar, str & tagged-union errors
+    const directOk: Result<i64, str> = ok(123);
+    const directErr: Result<i64, str> = err("bad");
+    switch (directOk) { case ok(v): println(v); case err(e): println(e); }
+    switch (directErr) { case ok(v): println(v); case err(e): println(e); }
+    runParseSwitch(7);
+    runParseSwitch(0);
+    runParseSwitch(-13);
+    runParseSwitch(150);
+
+    // 7. `?` propagation through Result functions (scalar + aggregate ok + ?.field)
+    const r1 = sumDivs(20, 4, 30, 5);
+    switch (r1) {
+        case ok(v): println(v);
+        case err(e): println(e);
+    }
+    const r2 = sumDivs(20, 4, 30, 0);
+    switch (r2) {
+        case ok(v): println(v);
+        case err(e): println(e);
+    }
+
+    // 8. try / catch (success, scalar error, tagged-union error, aggregate ok, ?.field, tryInsideResult)
+    try {
+        const v = safeDiv(100, 5)?;
+        println(v);
+    } catch (e) {
+        println(e);
+    }
+
+    try {
+        const v = safeDiv(100, 0)?;
+        println(v);
+    } catch (e) {
+        println(e);
+    }
+
+    try {
+        const p = makePoint(3, 4)?;
+        println(p.x + p.y);
+        println(makePoint(5, 6)?.y);
+        println(pointXPlus(8, 2)?);
+        println(tryInsideResult(4)?);
+    } catch (e) {
+        println("should_not_catch");
+    }
+
+    try {
+        const p = makePoint(3, -9)?;
+        println(p.x + p.y);
+    } catch (e) {
+        switch (e) {
+            case ParseError.Empty: println(0);
+            case ParseError.BadChar(ch): println(ch * 100);
+            case ParseError.Range(got, maxv): println(got - maxv);
+        }
+    }
+
+    // 9. Nested try/catch + propagation from catch to outer try + wildcard catch (_)
+    try {
+        try {
+            const x = safeDiv(10, 0)?;
+            println(x);
+        } catch (inner) {
+            println(inner + 1);
+            const y = safeDiv(5, 0)?;
+            println(y);
+        }
+    } catch (outer) {
+        println(outer + 2);
+    }
+
+    try {
+        const z = parseCode(0)?;
+        println(z);
+    } catch (_) {
+        println("caught_wild");
+    }
+}

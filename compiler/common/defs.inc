@@ -201,6 +201,11 @@
 .equ TOK_CASE,              83
 .equ TOK_DEFAULT,           84
 .equ TOK_STRUCT,            85
+.equ TOK_NULL,              86
+.equ TOK_TRY,               87
+.equ TOK_CATCH,             88
+.equ TOK_QUESTION,          89   # ?
+.equ TOK_QQ,                90   # ??
 
 # --- Token Struct (32 bytes = 1 << 5) ---
 .equ TOK_OFF_KIND,          0
@@ -227,14 +232,26 @@
 .equ TY_U64,                11
 .equ TY_F32,                12
 .equ TY_F64,                13
+.equ TY_NULL,               254
 .equ TY_UNKNOWN,            255
 # Composite types: low byte = base + element type id, bits 16..31 = array length
 .equ TY_SLICE_BASE,         32   # readonly T[] read-only slice (pointer + length)
 .equ TY_MSLICE_BASE,        48   # T[]          mutable slice
 .equ TY_ARRAY_BASE,         64   # T[N]         fixed-size array stored inline
+.equ TY_OPT_BASE,           80   # T?           optional scalar (80..95, 16 bytes: tag + val)
+.equ TY_RES_BASE,           96   # Result<T, E> (96..127, up to 32 distinct instantiations)
 .equ TY_STRUCT_BASE,        128  # struct types (128..191, up to 64 structs)
 .equ TY_ENUM_BASE,          192  # enum types   (192..253, up to 62 enums)
 .equ VMETA_BYREF,           0x80000000 # g_var_meta bit 31: aggregate param passed as pointer
+
+# --- Result Table Constants ---
+.equ RES_MAX,               32
+.equ RES_OFF_OK_TY,         0
+.equ RES_OFF_ERR_TY,        4
+.equ RES_OFF_PAY_SZ,        8
+.equ RES_OFF_SIZE,          12   # 8 + max(8, agg_size(ok), agg_size(err))
+.equ RES_SIZE,              16
+.equ RES_SHIFT,             4
 
 # --- Enum & Struct Table Constants ---
 .equ ENUM_MAX,              62
@@ -299,6 +316,7 @@
 .equ FLAG_FN_PAR_SLICE_DC,  16384 # FnSym flag: pure divide-and-conquer slice recursion
 .equ FLAG_PAR_ACCEPT,       16384 # NODE_WHILE flag: pure infinite net.tcpAccept server loop
 .equ FLAG_FN_SRET,          32768 # FnSym flag: returns aggregate via hidden first pointer param
+.equ FLAG_UNWRAP_OPT,       16384 # NODE_IDENT flag: narrowed T? variable (load [ptr + 8])
 .equ FLAG_CASE_ENUM,        1     # NODE_CASE flag: enum variant pattern (vs scalar literal)
 .equ FLAG_STRUCT_PACKED,    1     # StructSym flag: @packed (1-byte field alignment)
 
@@ -321,6 +339,7 @@
 .equ NODE_FOR_EACH,         16   # TOK = loop var, A = NODE_IDENT array/slice, C = body, D(high 32) = hidden index var id
 .equ NODE_SWITCH,           17   # A = scrutinee expr, B = NODE_CASE list, C = default block/-1, SYM = scrut var, AUX = type
 .equ NODE_CASE,             18   # A = scalar lit/-1, B = binding ident list/-1, C = body block, D = qual tok/-1, EXTRA = tag
+.equ NODE_TRY,              19   # TOK = catch var tok, A = try block, B = catch block, SYM = catch var_id, TYPE = err_ty
 .equ NODE_INT,              20
 .equ NODE_STR,              21
 .equ NODE_BOOL,             22
@@ -339,6 +358,13 @@
 .equ NODE_FIELD,            35   # TOK = field name, A = base expr, EXTRA = field byte off, TYPE = field type
 .equ NODE_FIELD_ASSIGN,     36   # TOK = field name, A = base expr, B = rhs, EXTRA = op, AUX = field off, TYPE = field type
 .equ NODE_FIELD_INIT,       37   # TOK = field name, A = val expr, EXTRA = field byte off, TYPE = field type
+.equ NODE_NULL,             38   # TYPE = TY_NULL or TY_OPT_BASE+T, SYM = temp slot var_id
+.equ NODE_OPT_WRAP,         39   # A = inner scalar expr, TYPE = TY_OPT_BASE+T, SYM = temp slot var_id
+.equ NODE_COALESCE,         40   # A = opt expr, B = fallback expr, TYPE = T or T?, SYM = opt ptr var_id
+.equ NODE_RES_OK,           41   # A = ok value expr, TYPE = TY_RES_BASE+rid, SYM = temp slot var_id
+.equ NODE_RES_ERR,          42   # A = err value expr, TYPE = TY_RES_BASE+rid, SYM = temp slot var_id
+.equ NODE_TRY_OP,           43   # A = Result expr, TYPE = ok_ty, AUX = err_ty, EXTRA = res_ty, SYM = 0(fn)/1(try)
+.equ NODE_OPT_UNWRAP,       44   # SYM = narrowed T? var_id, TYPE = inner T (loads [opt_ptr + 8])
 
 # --- Node Struct (64 bytes = 1 << 6) ---
 .equ NODE_OFF_KIND,         0
@@ -441,6 +467,7 @@
 .equ HELPER_PAR_SLICE_DC,   21
 .equ HELPER_PAR_ACCEPT,     22
 .equ HELPER_PRINT_F64,      23
+.equ HELPER_PANIC,          24
 
 .equ HBIT_PRINT_STR,        1
 .equ HBIT_PRINT_NL,         2
@@ -466,6 +493,7 @@
 .equ HBIT_PAR_SLICE_DC,     2097152
 .equ HBIT_PAR_ACCEPT,       4194304
 .equ HBIT_PRINT_F64,        8388608
+.equ HBIT_PANIC,            16777216
 
 # --- Runtime trap kinds (passed to the trap helper in esi) ---
 .equ TRAP_OVERFLOW,         1
@@ -514,3 +542,4 @@
 .equ BUILTIN_NET_UDP_BIND,  0x10012
 .equ BUILTIN_NET_UDP_SENDTO,0x10013
 .equ BUILTIN_NET_UDP_RECV,  0x10014
+.equ BUILTIN_PANIC,         0x10015

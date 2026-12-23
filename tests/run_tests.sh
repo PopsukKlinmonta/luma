@@ -858,6 +858,13 @@ if command -v qemu-aarch64 >/dev/null 2>&1; then
     else
         fail "struct + @packed + nested aggregate suite mismatch on qemu-aarch64"
     fi
+
+    "$LUMA" build --target linux-arm64 "$ROOT/tests/run/optionals_result.lm" -o "$TMP/opt_res_a64" >/dev/null
+    if [ "$(qemu-aarch64 "$TMP/opt_res_a64")" = "$(cat "$ROOT/tests/run/optionals_result.out")" ]; then
+        ok "optionals (T?) + narrowing + Result<T, E> + ? + try/catch suite matches on qemu-aarch64"
+    else
+        fail "optionals_result suite mismatch on qemu-aarch64"
+    fi
 fi
 
 # Float diagnostics: reject int+float mix, float modulo, and bitwise not on float
@@ -920,6 +927,82 @@ if [ "$STRUCT_ERR_OK" -eq 1 ]; then
     ok "Struct diagnostics enforce const/param immutability (E0201) and missing/unknown/duplicate fields"
 else
     fail "Struct diagnostics missed an invalid struct program"
+fi
+
+# Runtime panic("msg") across x86_64 (multi-core/single-core/release), qemu-aarch64, UEFI, and linux-kernel (ud2)
+cat > "$TMP/panic_rt.lm" <<'EOF'
+function main() {
+    panic("fatal invariant broken");
+}
+EOF
+PANIC_X64_RC=0
+PANIC_X64_OUT="$("$LUMA" "$TMP/panic_rt.lm" 2>&1)" || PANIC_X64_RC=$?
+PANIC_X64S_RC=0
+PANIC_X64S_OUT="$("$LUMA" --single-core "$TMP/panic_rt.lm" 2>&1)" || PANIC_X64S_RC=$?
+"$LUMA" build --release "$TMP/panic_rt.lm" -o "$TMP/panic_rel" >/dev/null
+PANIC_REL_RC=0
+PANIC_REL_OUT="$("$TMP/panic_rel" 2>&1)" || PANIC_REL_RC=$?
+if [ "$PANIC_X64_RC" -eq 101 ] && [ "$PANIC_X64S_RC" -eq 101 ] && [ "$PANIC_REL_RC" -eq 101 ] \
+   && echo "$PANIC_X64_OUT" | grep -q "error: panic: fatal invariant broken" \
+   && echo "$PANIC_REL_OUT" | grep -q "error: panic: fatal invariant broken"; then
+    ok "panic(\"msg\") prints stderr message and exits 101 on x86_64 (default, --single-core, --release)"
+else
+    fail "panic x86_64 mismatch: rc=$PANIC_X64_RC/$PANIC_X64S_RC/$PANIC_REL_RC out=[$PANIC_X64_OUT]"
+fi
+
+if command -v qemu-aarch64 >/dev/null 2>&1; then
+    "$LUMA" build --target linux-arm64 "$TMP/panic_rt.lm" -o "$TMP/panic_a64" >/dev/null
+    PANIC_A64_RC=0
+    PANIC_A64_OUT="$(qemu-aarch64 "$TMP/panic_a64" 2>&1)" || PANIC_A64_RC=$?
+    if [ "$PANIC_A64_RC" -eq 101 ] && echo "$PANIC_A64_OUT" | grep -q "error: panic: fatal invariant broken"; then
+        ok "panic(\"msg\") prints stderr message and exits 101 on qemu-aarch64"
+    else
+        fail "panic arm64 mismatch: rc=$PANIC_A64_RC out=[$PANIC_A64_OUT]"
+    fi
+fi
+
+cat > "$TMP/panic_uefi.lm" <<'EOF'
+@target("uefi")
+function main() { panic("uefi boom"); }
+EOF
+cat > "$TMP/panic_kern.lm" <<'EOF'
+@target("linux-kernel")
+export function kpanic(): i64 { panic("kern boom"); return 0; }
+EOF
+"$LUMA" build "$TMP/panic_uefi.lm" -o "$TMP/panic_uefi.efi" >/dev/null
+"$LUMA" build "$TMP/panic_kern.lm" -o "$TMP/panic_kern.o" >/dev/null
+if [ -s "$TMP/panic_uefi.efi" ] && objdump -d "$TMP/panic_kern.o" | grep -q "ud2"; then
+    ok "panic(\"msg\") compiles cleanly for UEFI (.efi) and emits ud2 on linux-kernel"
+else
+    fail "panic UEFI/kernel check failed"
+fi
+
+# Optionals, narrowing, ??, Result, ?, try/catch, panic diagnostics
+OPT_ERR_OK=1
+printf 'function f(): Result<i64, i64> { return ok(1); }\nfunction main() { const r = f(); switch (r) { case ok(v): println(v); } }\n' > "$TMP/res_exh.lm"
+RES_EXH_OUT="$("$LUMA" check "$TMP/res_exh.lm" 2>&1 || true)"
+echo "$RES_EXH_OUT" | grep -q "error\[E0404\]" || OPT_ERR_OK=0
+
+for snippet in \
+    'function main() { const p: i64? = 10; println(p + 1); }' \
+    'function main() { const x = null; }' \
+    'function main() { let p: i64? = 10; if (p != null) { p = null; println(p + 1); } }' \
+    'function main() { println(10 ?? 20); }' \
+    'function main() { const a: i64? = 1; println(a ?? "bad"); }' \
+    'function f(): Result<i64, i64> { return ok(1); } function main() { const x = f()?; println(x); }' \
+    'function f(): Result<i64, i64> { return err(1); } function g(): Result<i64, str> { const x = f()?; return ok(x); } function main() {}' \
+    'function main() { try { println(1); } catch (e) { println(e); } }' \
+    'function a(): Result<i64, i64> { return ok(1); } function b(): Result<i64, str> { return ok(2); } function main() { try { const x = a()?; const y = b()?; println(x + y); } catch (e) { println(1); } }' \
+    'function main() { panic(123); }'; do
+    printf '%s\n' "$snippet" > "$TMP/opt_bad.lm"
+    if "$LUMA" check "$TMP/opt_bad.lm" >/dev/null 2>&1; then
+        OPT_ERR_OK=0
+    fi
+done
+if [ "$OPT_ERR_OK" -eq 1 ]; then
+    ok "Optional/Result/try/panic diagnostics enforce narrowing, null annotation, ??, E0404, and ?"
+else
+    fail "Optional/Result/try/panic diagnostics missed an invalid program"
 fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="

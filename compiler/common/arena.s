@@ -106,6 +106,10 @@ g_struct_count: .quad 0
 g_sfields:      .space SFIELD_MAX * SFIELD_SIZE
 .global g_sfield_count
 g_sfield_count: .quad 0
+.global g_results
+g_results:      .space RES_MAX * RES_SIZE
+.global g_result_count
+g_result_count: .quad 0
 
 SEC_TEXT
 
@@ -207,19 +211,24 @@ arena_reset:
     mov qword ptr [rip + g_evar_count], rax
     mov qword ptr [rip + g_struct_count], rax
     mov qword ptr [rip + g_sfield_count], rax
+    mov qword ptr [rip + g_result_count], rax
     ret
 
-# ty_agg_size(edi=type or vmeta) -> eax: inline byte size (multiple of 8) for structs &
-# data-carrying enums; 0 for scalars, unit enums, slices, arrays, and VMETA_BYREF params.
+# ty_agg_size(edi=type or vmeta) -> eax: inline byte size (multiple of 8) for optionals,
+# Results, structs & data-carrying enums; 0 for scalars, unit enums, slices, arrays, and VMETA_BYREF params.
 .global ty_agg_size
 ty_agg_size:
     test edi, VMETA_BYREF
     jnz .Ltas_zero
     movzx ecx, dil
-    cmp ecx, TY_STRUCT_BASE
+    cmp ecx, TY_OPT_BASE
     jb .Ltas_zero
-    cmp ecx, TY_UNKNOWN
+    cmp ecx, TY_NULL
     jae .Ltas_zero
+    cmp ecx, TY_RES_BASE
+    jb .Ltas_opt
+    cmp ecx, TY_STRUCT_BASE
+    jb .Ltas_res
     cmp ecx, TY_ENUM_BASE
     jae .Ltas_enum
     sub ecx, TY_STRUCT_BASE
@@ -234,6 +243,17 @@ ty_agg_size:
     jnz 1f
     mov eax, 8
 1:  ret
+.Ltas_opt:
+    mov eax, 16
+    ret
+.Ltas_res:
+    sub ecx, TY_RES_BASE
+    cmp rcx, qword ptr [rip + g_result_count]
+    jae .Ltas_zero
+    shl rcx, RES_SHIFT
+    lea rax, [rip + g_results]
+    mov eax, dword ptr [rax + rcx + RES_OFF_SIZE]
+    ret
 .Ltas_enum:
     sub ecx, TY_ENUM_BASE
     cmp rcx, qword ptr [rip + g_enum_count]
@@ -248,6 +268,60 @@ ty_agg_size:
     ret
 .Ltas_zero:
     xor eax, eax
+    ret
+
+# result_intern(edi=ok_ty, esi=err_ty) -> eax (TY_RES_BASE + rid, or -1 if full)
+.global result_intern
+result_intern:
+    push rbx
+    push r12
+    push r13
+    mov r12d, edi
+    mov r13d, esi
+    xor ebx, ebx
+1:  cmp rbx, qword ptr [rip + g_result_count]
+    jae 2f
+    mov rax, rbx
+    shl rax, RES_SHIFT
+    lea rcx, [rip + g_results]
+    cmp dword ptr [rcx + rax + RES_OFF_OK_TY], r12d
+    jne 3f
+    cmp dword ptr [rcx + rax + RES_OFF_ERR_TY], r13d
+    je 4f
+3:  inc rbx
+    jmp 1b
+4:  lea eax, [ebx + TY_RES_BASE]
+    jmp 9f
+2:  cmp rbx, RES_MAX
+    jae 8f
+    inc qword ptr [rip + g_result_count]
+    mov edi, r12d
+    call ty_agg_size
+    mov edx, eax
+    cmp edx, 8
+    jae 5f
+    mov edx, 8
+5:  push rdx
+    mov edi, r13d
+    call ty_agg_size
+    pop rdx
+    cmp eax, edx
+    jbe 6f
+    mov edx, eax
+6:  mov rax, rbx
+    shl rax, RES_SHIFT
+    lea rcx, [rip + g_results]
+    mov dword ptr [rcx + rax + RES_OFF_OK_TY], r12d
+    mov dword ptr [rcx + rax + RES_OFF_ERR_TY], r13d
+    mov dword ptr [rcx + rax + RES_OFF_PAY_SZ], edx
+    add edx, 8
+    mov dword ptr [rcx + rax + RES_OFF_SIZE], edx
+    lea eax, [ebx + TY_RES_BASE]
+    jmp 9f
+8:  mov eax, -1
+9:  pop r13
+    pop r12
+    pop rbx
     ret
 
 # enum_find(rdi=ptr, rsi=len) -> eax (enum_id 0..61, or -1)
@@ -388,16 +462,18 @@ struct_find_field:
     pop rbx
     ret
 
-# ty_exact_size(edi=type) -> eax: exact byte size for structs/data-enums (not rounded up to 8)
+# ty_exact_size(edi=type) -> eax: exact byte size for structs/enums/optionals/results
 .global ty_exact_size
 ty_exact_size:
     test edi, VMETA_BYREF
     jnz 2f
     movzx ecx, dil
-    cmp ecx, TY_STRUCT_BASE
+    cmp ecx, TY_OPT_BASE
     jb 2f
-    cmp ecx, TY_UNKNOWN
+    cmp ecx, TY_NULL
     jae 2f
+    cmp ecx, TY_STRUCT_BASE
+    jb ty_agg_size
     cmp ecx, TY_ENUM_BASE
     jae ty_agg_size
     sub ecx, TY_STRUCT_BASE

@@ -269,6 +269,12 @@ opt_fold_prop:
     cmp eax, NODE_INDEX_ASSIGN; je .Lofp_while
     cmp eax, NODE_FIELD;     je .Lofp_child_a
     cmp eax, NODE_FIELD_INIT; je .Lofp_child_a
+    cmp eax, NODE_OPT_WRAP;  je .Lofp_child_a
+    cmp eax, NODE_RES_OK;    je .Lofp_child_a
+    cmp eax, NODE_RES_ERR;   je .Lofp_child_a
+    cmp eax, NODE_TRY_OP;    je .Lofp_child_a
+    cmp eax, NODE_COALESCE;  je .Lofp_while
+    cmp eax, NODE_TRY;       je .Lofp_while
     cmp eax, NODE_FIELD_ASSIGN; je .Lofp_while
     cmp eax, NODE_ARRAY_LIT; je .Lofp_list_a
     cmp eax, NODE_STRUCT_LIT; je .Lofp_list_a
@@ -515,6 +521,12 @@ opt_collect_call_args:
     cmp eax, NODE_INDEX_ASSIGN; je .Loca_ab
     cmp eax, NODE_FIELD;     je .Loca_a
     cmp eax, NODE_FIELD_INIT; je .Loca_a
+    cmp eax, NODE_OPT_WRAP;  je .Loca_a
+    cmp eax, NODE_RES_OK;    je .Loca_a
+    cmp eax, NODE_RES_ERR;   je .Loca_a
+    cmp eax, NODE_TRY_OP;    je .Loca_a
+    cmp eax, NODE_COALESCE;  je .Loca_ab
+    cmp eax, NODE_TRY;       je .Loca_ab
     cmp eax, NODE_FIELD_ASSIGN; je .Loca_ab
     cmp eax, NODE_ARRAY_LIT; je .Loca_list_a
     cmp eax, NODE_STRUCT_LIT; je .Loca_list_a
@@ -653,6 +665,12 @@ opt_analyze_fn:
     cmp eax, NODE_INDEX_ASSIGN; je .Loaf_ab
     cmp eax, NODE_FIELD;     je .Loaf_a
     cmp eax, NODE_FIELD_INIT; je .Loaf_a
+    cmp eax, NODE_OPT_WRAP;  je .Loaf_a
+    cmp eax, NODE_RES_OK;    je .Loaf_a
+    cmp eax, NODE_RES_ERR;   je .Loaf_a
+    cmp eax, NODE_TRY_OP;    je .Loaf_a
+    cmp eax, NODE_COALESCE;  je .Loaf_ab
+    cmp eax, NODE_TRY;       je .Loaf_ab
     cmp eax, NODE_FIELD_ASSIGN; je .Loaf_ab
     cmp eax, NODE_ARRAY_LIT; je .Loaf_list_a
     cmp eax, NODE_STRUCT_LIT; je .Loaf_list_a
@@ -1043,6 +1061,12 @@ opt_check_fn_pure:
     cmp eax, NODE_INDEX_ASSIGN; je .Lcfp_ab
     cmp eax, NODE_FIELD;     je .Lcfp_a
     cmp eax, NODE_FIELD_INIT; je .Lcfp_a
+    cmp eax, NODE_OPT_WRAP;  je .Lcfp_a
+    cmp eax, NODE_RES_OK;    je .Lcfp_a
+    cmp eax, NODE_RES_ERR;   je .Lcfp_a
+    cmp eax, NODE_TRY_OP;    je .Lcfp_impure
+    cmp eax, NODE_COALESCE;  je .Lcfp_ab
+    cmp eax, NODE_TRY;       je .Lcfp_ab
     cmp eax, NODE_FIELD_ASSIGN; je .Lcfp_ab
     cmp eax, NODE_ARRAY_LIT; je .Lcfp_list_a
     cmp eax, NODE_STRUCT_LIT; je .Lcfp_list_a
@@ -1198,6 +1222,12 @@ opt_ctx_walk:
     cmp eax, NODE_INDEX_ASSIGN; je .Lcw_ab
     cmp eax, NODE_FIELD;     je .Lcw_a
     cmp eax, NODE_FIELD_INIT; je .Lcw_a
+    cmp eax, NODE_OPT_WRAP;  je .Lcw_a
+    cmp eax, NODE_RES_OK;    je .Lcw_a
+    cmp eax, NODE_RES_ERR;   je .Lcw_a
+    cmp eax, NODE_TRY_OP;    je .Lcw_a
+    cmp eax, NODE_COALESCE;  je .Lcw_ab
+    cmp eax, NODE_TRY;       je .Lcw_ab
     cmp eax, NODE_FIELD_ASSIGN; je .Lcw_ab
     cmp eax, NODE_ARRAY_LIT; je .Lcw_list
     cmp eax, NODE_STRUCT_LIT; je .Lcw_list
@@ -1392,6 +1422,7 @@ opt_check_par_body:
     cmp eax, NODE_FIELD_ASSIGN; je .Lcpb_bad
     cmp eax, NODE_FOR_EACH;  je .Lcpb_bad
     cmp eax, NODE_SWITCH;    je .Lcpb_bad
+    cmp eax, NODE_TRY;       je .Lcpb_bad
     cmp eax, NODE_EXPR_STMT; je .Lcpb_expr_stmt
     cmp eax, NODE_RETURN;    je .Lcpb_bad
     cmp eax, NODE_BREAK;     je .Lcpb_chk_inner
@@ -1565,6 +1596,12 @@ opt_check_par_expr:
     cmp eax, NODE_ENUM_VAL; je .Lcpe_bad
     cmp eax, NODE_STRUCT_LIT; je .Lcpe_bad
     cmp eax, NODE_FIELD;  je .Lcpe_bad
+    cmp eax, NODE_NULL;   je .Lcpe_bad
+    cmp eax, NODE_OPT_WRAP; je .Lcpe_bad
+    cmp eax, NODE_COALESCE; je .Lcpe_bad
+    cmp eax, NODE_RES_OK; je .Lcpe_bad
+    cmp eax, NODE_RES_ERR; je .Lcpe_bad
+    cmp eax, NODE_TRY_OP; je .Lcpe_bad
     jmp .Lcpe_ret
 
 .Lcpe_ident:

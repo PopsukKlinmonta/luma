@@ -206,8 +206,32 @@ lex_keyword:
     test eax, eax
     jnz .Lret_struct
 
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_null]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_null
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_try]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_try
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_catch]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_catch
+
     mov eax, TOK_IDENT
     jmp .Lkw_done
+.Lret_null:     mov eax, TOK_NULL;     jmp .Lkw_done
+.Lret_try:      mov eax, TOK_TRY;      jmp .Lkw_done
+.Lret_catch:    mov eax, TOK_CATCH;    jmp .Lkw_done
 .Lret_enum:     mov eax, TOK_ENUM;     jmp .Lkw_done
 .Lret_switch:   mov eax, TOK_SWITCH;   jmp .Lkw_done
 .Lret_case:     mov eax, TOK_CASE;     jmp .Lkw_done
@@ -393,6 +417,7 @@ lexer_run:
     cmp al, '|'; je .Lp_or
     cmp al, '^'; je .Lp_caret
     cmp al, '~'; je .Lp_tilde
+    cmp al, '?'; je .Lp_question
 
     # Unknown character -> E0001
     mov edi, r15d
@@ -1073,6 +1098,16 @@ lexer_run:
     mov edi, TOK_PIPEEQ
     jmp .Lp_emit2
 
+.Lp_question:
+    PEEK 1
+    cmp al, '?'
+    je .Lp_is_qq
+    mov edi, TOK_QUESTION
+    jmp .Lp_emit1
+.Lp_is_qq:
+    mov edi, TOK_QQ
+    jmp .Lp_emit2
+
 .Lp_bad_op:
     mov edi, r15d
     mov esi, ebx
@@ -1147,6 +1182,9 @@ SEC_RODATA
 .Lkw_case:     .asciz "case"
 .Lkw_default:  .asciz "default"
 .Lkw_struct:   .asciz "struct"
+.Lkw_null:     .asciz "null"
+.Lkw_try:      .asciz "try"
+.Lkw_catch:    .asciz "catch"
 .Lerr_big_title: .asciz "integer literal is too large"
 .Lerr_big_cause: .asciz "the literal does not fit in 64 bits (largest is u64.MAX = 18446744073709551615)"
 .Lerr_big_help:  .asciz "use a smaller value"

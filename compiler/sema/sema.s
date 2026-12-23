@@ -17,6 +17,11 @@ s_loop_depth:    .quad 0    # nesting depth of while/for loops
 s_fn_var_total:  .quad 0    # monotonic per-function unique var_id counter
 s_cur_fnsym:     .quad 0    # FnSym of the function being checked
 s_fn_meta_base:  .quad 0    # this function's first entry in g_var_meta
+s_narrow_cnt:    .quad 0    # active null-narrowing stack depth
+s_narrow_id:     .space 64 * 4
+s_narrow_ty:     .space 64 * 4
+s_try_depth:     .quad 0    # nesting depth of try { ... } blocks
+s_try_err_ty:    .quad 0    # inferred error type E for current try block
 
 SEC_TEXT
 
@@ -846,6 +851,9 @@ sema_run:
     mov qword ptr [rip + s_cur_stack_off], 0
     mov qword ptr [rip + s_loop_depth], 0
     mov qword ptr [rip + s_fn_var_total], 0
+    mov qword ptr [rip + s_narrow_cnt], 0
+    mov qword ptr [rip + s_try_depth], 0
+    mov qword ptr [rip + s_try_err_ty], TY_UNKNOWN
     mov qword ptr [rip + s_cur_fnsym], r13
     mov rax, qword ptr [rip + g_vmeta_count]
     mov qword ptr [rip + s_fn_meta_base], rax
@@ -946,8 +954,9 @@ sema_block:
     shl r12, NODE_SHIFT
     add r12, qword ptr [rip + g_nodes]
 
-    # Save scope & var_count
+    # Save scope, var_count, and null-narrowing stack depth
     mov r13, qword ptr [rip + g_var_count]
+    push qword ptr [rip + s_narrow_cnt]
     inc qword ptr [rip + g_scope_depth]
 
     # Track unsafe block entry
@@ -976,6 +985,7 @@ sema_block:
     dec qword ptr [rip + s_in_unsafe]
 .Lsb_pop_scope:
     dec qword ptr [rip + g_scope_depth]
+    pop qword ptr [rip + s_narrow_cnt]
     mov qword ptr [rip + g_var_count], r13
 .Lsb_ret:
     pop r14
@@ -1030,6 +1040,8 @@ sema_stmt:
     je .Lss_for_each
     cmp eax, NODE_SWITCH
     je .Lss_switch
+    cmp eax, NODE_TRY
+    je .Lss_try
     cmp eax, NODE_EXPR_STMT
     je .Lss_expr
     jmp .Lss_ret
@@ -1084,7 +1096,24 @@ sema_stmt:
     mov r14d, dword ptr [r12 + NODE_OFF_TYPE]
     cmp r14d, TY_UNKNOWN
     jne .Lss_let_chk_ty
+    cmp r13d, TY_NULL
+    je .Lss_let_infer_err
+    cmp r13d, TY_UNKNOWN
+    je .Lss_let_infer_err
     mov r14d, r13d
+    mov dword ptr [r12 + NODE_OFF_TYPE], r14d
+    jmp .Lss_let_dup
+.Lss_let_infer_err:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_infer_title]
+    lea rcx, [rip + .Le_infer_cause]
+    lea r8, [rip + .Le_infer_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov r14d, TY_I64
     mov dword ptr [r12 + NODE_OFF_TYPE], r14d
     jmp .Lss_let_dup
 
@@ -1239,7 +1268,17 @@ sema_stmt:
     mov esi, dword ptr [rbx + VAR_OFF_TYPE]
     call sema_coerce
     cmp eax, -1
-    jne .Lss_ret
+    je .Lss_as_type_err
+    # Reassigning an optional T? invalidates any active null-narrowing for that variable
+    mov eax, dword ptr [rbx + VAR_OFF_TYPE]
+    cmp eax, TY_OPT_BASE
+    jb .Lss_ret
+    cmp eax, TY_RES_BASE
+    jae .Lss_ret
+    mov edi, dword ptr [rbx + VAR_OFF_ID]
+    xor esi, esi
+    call sema_narrow_push
+    jmp .Lss_ret
 .Lss_as_type_err:
     mov r9d, dword ptr [rbx + VAR_OFF_DEF_TOK]
     inc r9
@@ -1284,21 +1323,45 @@ sema_stmt:
 .Lss_if:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call sema_expr
+    # Then block: push all `v != null` narrowings implied when condition is true
+    push qword ptr [rip + s_narrow_cnt]
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call sema_narrow_from_true_cond
     mov rdi, qword ptr [r12 + NODE_OFF_B]
     call sema_block
+    pop qword ptr [rip + s_narrow_cnt]
+    # Else branch: push all `v == null` narrowings implied when condition is false
     mov rdi, qword ptr [r12 + NODE_OFF_C]
     cmp rdi, -1
-    je .Lss_ret
+    je .Lss_if_guard
+    push qword ptr [rip + s_narrow_cnt]
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call sema_narrow_from_false_cond
+    mov rdi, qword ptr [r12 + NODE_OFF_C]
     call sema_stmt
+    pop qword ptr [rip + s_narrow_cnt]
+    jmp .Lss_ret
+.Lss_if_guard:
+    # Early-exit guard: `if (p == null || q == null) { return ...; }` narrows for rest of block
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    call sema_block_exits
+    test eax, eax
+    jz .Lss_ret
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call sema_narrow_from_false_cond
     jmp .Lss_ret
 
 .Lss_while:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call sema_expr
+    push qword ptr [rip + s_narrow_cnt]
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call sema_narrow_from_true_cond
     inc qword ptr [rip + s_loop_depth]
     mov rdi, qword ptr [r12 + NODE_OFF_B]
     call sema_block
     dec qword ptr [rip + s_loop_depth]
+    pop qword ptr [rip + s_narrow_cnt]
     jmp .Lss_ret
 
 .Lss_for:
@@ -1589,6 +1652,58 @@ sema_stmt:
     call sema_switch
     jmp .Lss_ret
 
+.Lss_try:
+    # try { ... } catch (e) { ... }
+    push qword ptr [rip + s_try_depth]
+    push qword ptr [rip + s_try_err_ty]
+    inc qword ptr [rip + s_try_depth]
+    mov qword ptr [rip + s_try_err_ty], TY_UNKNOWN
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call sema_block
+    mov r13, qword ptr [rip + s_try_err_ty]
+    pop qword ptr [rip + s_try_err_ty]
+    pop qword ptr [rip + s_try_depth]
+    cmp r13d, TY_UNKNOWN
+    jne .Lss_try_catch
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_try_noq_title]
+    lea rcx, [rip + .Le_try_noq_cause]
+    lea r8, [rip + .Le_try_noq_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov r13d, TY_I64
+.Lss_try_catch:
+    mov dword ptr [r12 + NODE_OFF_TYPE], r13d
+    push qword ptr [rip + g_var_count]
+    inc qword ptr [rip + g_scope_depth]
+    # Register immutable catch error variable (skip if wildcard "_")
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    mov rax, rdi
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    cmp dword ptr [rax + TOK_OFF_LEN], 1
+    jne 1f
+    mov rcx, qword ptr [rax + TOK_OFF_PTR]
+    cmp byte ptr [rcx], 95                  # '_'
+    jne 1f
+    mov dword ptr [r12 + NODE_OFF_SYM], -1
+    jmp 2f
+1:  mov esi, r13d
+    mov edx, FLAG_CONST
+    call add_var
+    shl rax, VAR_SHIFT
+    add rax, qword ptr [rip + g_vars]
+    mov ecx, dword ptr [rax + VAR_OFF_ID]
+    mov dword ptr [r12 + NODE_OFF_SYM], ecx
+2:  mov rdi, qword ptr [r12 + NODE_OFF_B]
+    call sema_block
+    dec qword ptr [rip + g_scope_depth]
+    pop qword ptr [rip + g_var_count]
+    jmp .Lss_ret
+
 .Lss_field_assign:
     # Walk base chain (p.a.b) to verify root is a mutable variable
     mov rax, qword ptr [r12 + NODE_OFF_A]
@@ -1750,12 +1865,16 @@ sema_switch:
     mov r13d, eax           # scrutinee type
     mov dword ptr [r12 + NODE_OFF_AUX], r13d
 
-    # Scrutinee must be int, bool, or enum
+    # Scrutinee must be int, bool, enum, or Result<T, E>
     cmp r13d, TY_BOOL
     je .Lsw_scrut_ok
+    cmp r13d, TY_RES_BASE
+    jb 1f
+    cmp r13d, TY_STRUCT_BASE
+    jb .Lsw_scrut_ok
     cmp r13d, TY_ENUM_BASE
     jb 1f
-    cmp r13d, TY_UNKNOWN
+    cmp r13d, TY_NULL
     jb .Lsw_scrut_ok
 1:  mov edi, r13d
     call ty_is_int
@@ -1791,8 +1910,118 @@ sema_switch:
     add rbx, qword ptr [rip + g_nodes]      # rbx = NODE_CASE ptr
 
     cmp r13d, TY_ENUM_BASE
+    jae .Lsw_enum_case
+    cmp r13d, TY_RES_BASE
     jb .Lsw_scalar_case
+    cmp r13d, TY_STRUCT_BASE
+    jae .Lsw_scalar_case
 
+    # --- Result<T, E> switch case (`case ok(v):` / `case err(e):`) ---
+    test dword ptr [rbx + NODE_OFF_FLAGS], FLAG_CASE_ENUM
+    jz .Lsw_res_badpat
+    cmp qword ptr [rbx + NODE_OFF_D], -1
+    jne .Lsw_res_badpat
+    mov eax, dword ptr [rbx + NODE_OFF_TOK]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    push rdi; push rsi
+    lea rdx, [rip + .Lbi_ok]
+    call slice_eq_cstr
+    pop rsi; pop rdi
+    test eax, eax
+    jnz .Lsw_res_ok_arm
+    lea rdx, [rip + .Lbi_err]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lsw_res_err_arm
+.Lsw_res_badpat:
+    mov edi, dword ptr [rbx + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_sw_pat_title]
+    lea rcx, [rip + .Le_sw_pat_cause]
+    lea r8, [rip + .Le_sw_pat_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov rdi, qword ptr [rbx + NODE_OFF_C]
+    call sema_block
+    jmp .Lsw_case_next
+.Lsw_res_ok_arm:
+    xor ecx, ecx                            # tag 0 = ok
+    mov eax, r13d
+    sub eax, TY_RES_BASE
+    shl rax, RES_SHIFT
+    lea rdx, [rip + g_results]
+    mov esi, dword ptr [rdx + rax + RES_OFF_OK_TY]
+    jmp .Lsw_res_bind
+.Lsw_res_err_arm:
+    mov ecx, 1                              # tag 1 = err
+    mov eax, r13d
+    sub eax, TY_RES_BASE
+    shl rax, RES_SHIFT
+    lea rdx, [rip + g_results]
+    mov esi, dword ptr [rdx + rax + RES_OFF_ERR_TY]
+.Lsw_res_bind:
+    mov dword ptr [rbx + NODE_OFF_EXTRA], ecx
+    bts r14, rcx                            # mark ok(0) or err(1) covered
+    push rsi                                # payload type
+    push qword ptr [rip + g_var_count]
+    inc qword ptr [rip + g_scope_depth]
+    mov r15, qword ptr [rbx + NODE_OFF_B]
+    xor ecx, ecx
+.Lsw_rb_loop:
+    cmp r15, -1
+    je .Lsw_rb_done
+    mov rax, r15; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    test ecx, ecx
+    jnz .Lsw_rb_next
+    mov esi, dword ptr [rsp + 8]            # payload type
+    mov dword ptr [rax + NODE_OFF_TYPE], esi
+    mov edi, dword ptr [rax + NODE_OFF_TOK]
+    mov rdx, rdi; shl rdx, TOK_SHIFT; add rdx, qword ptr [rip + g_toks]
+    cmp dword ptr [rdx + TOK_OFF_LEN], 1
+    jne .Lsw_rb_reg
+    mov r8, qword ptr [rdx + TOK_OFF_PTR]
+    cmp byte ptr [r8], 95                   # '_'
+    jne .Lsw_rb_reg
+    mov dword ptr [rax + NODE_OFF_SYM], -1
+    jmp .Lsw_rb_next
+.Lsw_rb_reg:
+    push rax; push rcx
+    mov edx, FLAG_CONST
+    call add_var
+    shl rax, VAR_SHIFT; add rax, qword ptr [rip + g_vars]
+    mov edx, dword ptr [rax + VAR_OFF_ID]
+    pop rcx; pop rax
+    mov dword ptr [rax + NODE_OFF_SYM], edx
+.Lsw_rb_next:
+    inc ecx
+    movsxd r15, dword ptr [rax + NODE_OFF_NEXT]
+    jmp .Lsw_rb_loop
+.Lsw_rb_done:
+    cmp ecx, 1
+    je .Lsw_rb_body
+    mov edi, dword ptr [rbx + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_arity_code]
+    lea rdx, [rip + .Le_sw_arity_title]
+    lea rcx, [rip + .Le_sw_arity_cause]
+    lea r8, [rip + .Le_sw_arity_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+.Lsw_rb_body:
+    mov rdi, qword ptr [rbx + NODE_OFF_C]
+    call sema_block
+    dec qword ptr [rip + g_scope_depth]
+    pop qword ptr [rip + g_var_count]
+    add rsp, 8                              # drop payload type
+    jmp .Lsw_case_next
+
+.Lsw_enum_case:
     # --- Enum switch case ---
     test dword ptr [rbx + NODE_OFF_FLAGS], FLAG_CASE_ENUM
     jnz .Lsw_enum_qual
@@ -1988,7 +2217,14 @@ sema_switch:
 
 .Lsw_chk_exhaust:
     cmp r13d, TY_ENUM_BASE
+    jae .Lsw_exh_enum
+    cmp r13d, TY_RES_BASE
     jb .Lsw_ret
+    cmp r13d, TY_STRUCT_BASE
+    jae .Lsw_ret
+    mov rax, 3                              # Result<T, E> requires both ok(0) and err(1)
+    jmp .Lsw_exh_cmp
+.Lsw_exh_enum:
     mov eax, r13d
     sub eax, TY_ENUM_BASE
     shl rax, ENUM_SHIFT
@@ -1996,11 +2232,12 @@ sema_switch:
     mov ecx, dword ptr [rcx + rax + ENUM_OFF_VCOUNT]
     mov rax, -1
     cmp ecx, 64
-    jae 1f
+    jae .Lsw_exh_cmp
     mov rax, 1
     shl rax, cl
     dec rax
-1:  mov rdx, r14
+.Lsw_exh_cmp:
+    mov rdx, r14
     and rdx, rax
     cmp rdx, rax
     je .Lsw_ret
@@ -2153,6 +2390,80 @@ sema_coerce:
     mov r12d, esi
     cmp dword ptr [rbx + NODE_OFF_TYPE], r12d
     je .Lco_ok
+    # Contextual Result constructors: ok(v) and err(e)
+    mov eax, dword ptr [rbx + NODE_OFF_KIND]
+    cmp eax, NODE_RES_OK
+    je .Lco_res_ctor
+    cmp eax, NODE_RES_ERR
+    je .Lco_res_ctor
+    # Target is optional T? (TY_OPT_BASE..TY_RES_BASE-1): accept null or wrap inner T in-place
+    cmp r12d, TY_OPT_BASE
+    jb .Lco_not_opt
+    cmp r12d, TY_RES_BASE
+    jae .Lco_not_opt
+    cmp dword ptr [rbx + NODE_OFF_KIND], NODE_NULL
+    je .Lco_opt_null
+    # Wrap scalar expr in-place into NODE_OPT_WRAP
+    push rdi                                # save expr_idx
+    mov esi, r12d
+    sub esi, TY_OPT_BASE
+    call sema_coerce
+    pop rdi                                 # expr_idx
+    test eax, eax
+    js .Lco_ret
+    push rdi
+    xor edi, edi
+    xor esi, esi
+    call node_alloc                         # rax = copy_idx, rdx = copy_ptr
+    pop rcx                                 # expr_idx
+    # Copy 64 bytes from rbx (orig) to rdx (copy)
+    mov r8, qword ptr [rbx + 0];  mov qword ptr [rdx + 0],  r8
+    mov r8, qword ptr [rbx + 8];  mov qword ptr [rdx + 8],  r8
+    mov r8, qword ptr [rbx + 16]; mov qword ptr [rdx + 16], r8
+    mov r8, qword ptr [rbx + 24]; mov qword ptr [rdx + 24], r8
+    mov r8, qword ptr [rbx + 32]; mov qword ptr [rdx + 32], r8
+    mov r8, qword ptr [rbx + 40]; mov qword ptr [rdx + 40], r8
+    mov r8, qword ptr [rbx + 48]; mov qword ptr [rdx + 48], r8
+    mov r8, qword ptr [rbx + 56]; mov qword ptr [rdx + 56], r8
+    mov dword ptr [rdx + NODE_OFF_NEXT], -1
+    # Turn original node rbx into NODE_OPT_WRAP (preserving NODE_OFF_NEXT & NODE_OFF_TOK)
+    mov dword ptr [rbx + NODE_OFF_KIND], NODE_OPT_WRAP
+    mov dword ptr [rbx + NODE_OFF_FLAGS], 0
+    mov dword ptr [rbx + NODE_OFF_TYPE], r12d
+    mov qword ptr [rbx + NODE_OFF_A], rax
+    mov edi, r12d
+    call sema_alloc_temp_var
+    mov dword ptr [rbx + NODE_OFF_SYM], eax
+    jmp .Lco_ok
+.Lco_opt_null:
+    mov dword ptr [rbx + NODE_OFF_TYPE], r12d
+    mov edi, r12d
+    call sema_alloc_temp_var
+    mov dword ptr [rbx + NODE_OFF_SYM], eax
+    jmp .Lco_ok
+.Lco_res_ctor:
+    cmp r12d, TY_RES_BASE
+    jb .Lco_bad
+    cmp r12d, TY_STRUCT_BASE
+    jae .Lco_bad
+    mov ecx, r12d
+    sub ecx, TY_RES_BASE
+    shl rcx, RES_SHIFT
+    lea rdx, [rip + g_results]
+    mov esi, dword ptr [rdx + rcx + RES_OFF_OK_TY]
+    cmp eax, NODE_RES_OK
+    je 2f
+    mov esi, dword ptr [rdx + rcx + RES_OFF_ERR_TY]
+2:  mov rdi, qword ptr [rbx + NODE_OFF_A]
+    call sema_coerce
+    test eax, eax
+    js .Lco_ret
+    mov dword ptr [rbx + NODE_OFF_TYPE], r12d
+    mov edi, r12d
+    call sema_alloc_temp_var
+    mov dword ptr [rbx + NODE_OFF_SYM], eax
+    jmp .Lco_ok
+.Lco_not_opt:
     cmp dword ptr [rbx + NODE_OFF_KIND], NODE_FLOAT
     jne 1f
     test dword ptr [rbx + NODE_OFF_FLAGS], FLAG_LIT
@@ -2692,7 +3003,22 @@ sema_expr:
     je .Lse_struct_lit
     cmp eax, NODE_FIELD
     je .Lse_field
+    cmp eax, NODE_NULL
+    je .Lse_null
+    cmp eax, NODE_OPT_WRAP
+    je .Lse_typed
+    cmp eax, NODE_RES_OK
+    je .Lse_typed
+    cmp eax, NODE_RES_ERR
+    je .Lse_typed
+    cmp eax, NODE_COALESCE
+    je .Lse_coalesce
+    cmp eax, NODE_TRY_OP
+    je .Lse_try_op
     jmp .Lse_i64
+
+.Lse_null:  mov eax, dword ptr [r12 + NODE_OFF_TYPE]; jmp .Lse_ret
+.Lse_typed: mov eax, dword ptr [r12 + NODE_OFF_TYPE]; jmp .Lse_ret
 
 .Lse_i64:  mov eax, TY_I64;  jmp .Lse_ret
 
@@ -2868,6 +3194,16 @@ sema_expr:
     mov dword ptr [r12 + NODE_OFF_AUX], ecx
     mov eax, dword ptr [rbx + VAR_OFF_TYPE]
     mov dword ptr [r12 + NODE_OFF_TYPE], eax
+    # Check active TypeScript-style null narrowing (e.g. inside `if (p != null)`)
+    mov edi, dword ptr [rbx + VAR_OFF_ID]
+    call sema_narrow_lookup
+    test eax, eax
+    jz 1f
+    mov dword ptr [r12 + NODE_OFF_KIND], NODE_OPT_UNWRAP
+    mov dword ptr [r12 + NODE_OFF_TYPE], eax
+    jmp 2f
+1:  mov eax, dword ptr [rbx + VAR_OFF_TYPE]
+2:
 
     # Safety Check: reading `unsafe let` variable outside `unsafe { ... }`!
     test dword ptr [rbx + VAR_OFF_FLAGS], FLAG_UNSAFE
@@ -2947,6 +3283,27 @@ sema_expr:
     cmp ecx, TOK_SHR
     je .Lse_bin_shift
 
+    # Optional null check: `opt == null`, `opt != null`, `null == opt`, `null != opt`
+    cmp ecx, TOK_EQ
+    je .Lse_chk_null_cmp
+    cmp ecx, TOK_NEQ
+    jne .Lse_bin_unify
+.Lse_chk_null_cmp:
+    cmp r13d, TY_NULL
+    je .Lse_nc_a_null
+    cmp r14d, TY_NULL
+    jne .Lse_bin_unify
+    cmp r13d, TY_OPT_BASE; jb .Lse_bin_unify
+    cmp r13d, TY_RES_BASE; jae .Lse_bin_unify
+    mov dword ptr [r12 + NODE_OFF_AUX], TY_NULL
+    jmp .Lse_bin_bool
+.Lse_nc_a_null:
+    cmp r14d, TY_OPT_BASE; jb .Lse_bin_unify
+    cmp r14d, TY_RES_BASE; jae .Lse_bin_unify
+    mov dword ptr [r12 + NODE_OFF_AUX], TY_NULL
+    jmp .Lse_bin_bool
+
+.Lse_bin_unify:
     # Both operands must share a type: literals adapt, smaller types widen losslessly
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     mov rsi, qword ptr [r12 + NODE_OFF_B]
@@ -3045,9 +3402,17 @@ sema_expr:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call sema_expr
     mov r13d, eax
-    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    push qword ptr [rip + s_narrow_cnt]
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], TOK_AND
+    jne 2f
+    call sema_narrow_from_true_cond
+    jmp 1f
+2:  call sema_narrow_from_false_cond
+1:  mov rdi, qword ptr [r12 + NODE_OFF_B]
     call sema_expr
     mov r14d, eax
+    pop qword ptr [rip + s_narrow_cnt]
     jmp .Lse_bin_cmp
 .Lse_bin_tyerr:
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
@@ -3121,6 +3486,16 @@ sema_expr:
     # Builtin: strEq(a: str, b: str): bool
     mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_str_eq]
     call slice_eq_cstr; test eax, eax; jnz .Lse_bi_str_eq
+
+    # Builtin: panic(msg: str)
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_panic]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_bi_panic
+
+    # Builtin Result constructors: ok(val) and err(e)
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_ok]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_bi_ok
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_err]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_bi_err
 
     # Builtin: mem_read (UNSAFE)
     mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_mem_read]
@@ -3293,6 +3668,41 @@ sema_expr:
     add rsp, 8
 .Lse_bse_ok:
     mov eax, TY_BOOL
+    jmp .Lse_ret
+
+.Lse_bi_panic:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_PANIC
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 1
+    jne .Lse_arity_err_bi
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov esi, TY_STR
+    call sema_coerce
+    cmp eax, -1
+    jne .Lse_ret_void
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]
+    lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lse_ret_void
+
+.Lse_bi_ok:
+    mov eax, NODE_RES_OK
+    jmp .Lse_bi_res_ctor
+.Lse_bi_err:
+    mov eax, NODE_RES_ERR
+.Lse_bi_res_ctor:
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 1
+    jne .Lse_arity_err_bi
+    mov dword ptr [r12 + NODE_OFF_KIND], eax
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_UNKNOWN
+    mov dword ptr [r12 + NODE_OFF_SYM], -1
+    mov eax, TY_UNKNOWN
     jmp .Lse_ret
 
 # Built-in "net" module function type-checking (eax = BUILTIN_NET_*)
@@ -3830,6 +4240,140 @@ sema_expr:
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
     jmp .Lse_i64
 
+.Lse_coalesce:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call sema_expr
+    mov r13d, eax
+    cmp r13d, TY_OPT_BASE
+    jb .Lse_qq_badlhs
+    cmp r13d, TY_RES_BASE
+    jae .Lse_qq_badlhs
+    mov edi, TY_I64
+    call sema_alloc_temp_var
+    mov dword ptr [r12 + NODE_OFF_SYM], eax
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    call sema_expr
+    mov r14d, eax
+    # Chaining: `opt1 ?? opt2` (or `opt1 ?? null`) produces T?; `opt ?? fallback` produces T
+    cmp r14d, r13d
+    je .Lse_qq_chain
+    cmp r14d, TY_NULL
+    je .Lse_qq_chain
+    mov r15d, r13d
+    sub r15d, TY_OPT_BASE                   # inner T
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    mov esi, r15d
+    call sema_coerce
+    cmp eax, -1
+    jne .Lse_qq_ok
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_qq_rhs_title]
+    lea rcx, [rip + .Le_qq_rhs_cause]
+    lea r8, [rip + .Le_qq_rhs_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lse_qq_ok
+.Lse_qq_chain:
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    mov esi, r13d
+    call sema_coerce
+    mov r15d, r13d
+.Lse_qq_ok:
+    mov dword ptr [r12 + NODE_OFF_TYPE], r15d
+    mov eax, r15d
+    jmp .Lse_ret
+.Lse_qq_badlhs:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_qq_lhs_title]
+    lea rcx, [rip + .Le_qq_lhs_cause]
+    lea r8, [rip + .Le_qq_lhs_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    jmp .Lse_i64
+
+.Lse_try_op:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call sema_expr
+    mov r13d, eax
+    cmp r13d, TY_RES_BASE
+    jb .Lse_q_notres
+    cmp r13d, TY_STRUCT_BASE
+    jae .Lse_q_notres
+    mov eax, r13d
+    sub eax, TY_RES_BASE
+    shl rax, RES_SHIFT
+    lea rcx, [rip + g_results]
+    mov r14d, dword ptr [rcx + rax + RES_OFF_OK_TY]
+    mov r15d, dword ptr [rcx + rax + RES_OFF_ERR_TY]
+    mov dword ptr [r12 + NODE_OFF_TYPE], r14d
+    mov dword ptr [r12 + NODE_OFF_AUX], r15d
+    mov dword ptr [r12 + NODE_OFF_EXTRA], r13d
+    cmp qword ptr [rip + s_try_depth], 0
+    jne .Lse_q_in_try
+    # Propagate via enclosing function return (must return Result<_, err_ty>)
+    mov dword ptr [r12 + NODE_OFF_SYM], 0
+    mov rax, qword ptr [rip + s_cur_ret_type]
+    cmp eax, TY_RES_BASE
+    jb .Lse_q_badfn
+    cmp eax, TY_STRUCT_BASE
+    jae .Lse_q_badfn
+    sub eax, TY_RES_BASE
+    shl rax, RES_SHIFT
+    lea rcx, [rip + g_results]
+    cmp dword ptr [rcx + rax + RES_OFF_ERR_TY], r15d
+    je .Lse_q_ok
+.Lse_q_badfn:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_q_fn_title]
+    lea rcx, [rip + .Le_q_fn_cause]
+    lea r8, [rip + .Le_q_fn_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lse_q_ok
+.Lse_q_in_try:
+    mov dword ptr [r12 + NODE_OFF_SYM], 1
+    mov rax, qword ptr [rip + s_try_err_ty]
+    cmp eax, TY_UNKNOWN
+    jne 1f
+    mov qword ptr [rip + s_try_err_ty], r15
+    jmp .Lse_q_ok
+1:  cmp eax, r15d
+    je .Lse_q_ok
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_try_mix_title]
+    lea rcx, [rip + .Le_try_mix_cause]
+    lea r8, [rip + .Le_q_fn_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+.Lse_q_ok:
+    mov eax, r14d
+    jmp .Lse_ret
+.Lse_q_notres:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_q_res_title]
+    lea rcx, [rip + .Le_q_res_cause]
+    lea r8, [rip + .Le_q_res_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    jmp .Lse_i64
+
 .Lse_ret:
     pop r15
     pop r14
@@ -3838,6 +4382,163 @@ sema_expr:
     pop rbx
     leave
     ret
+
+# sema_narrow_push(edi=var_id, esi=inner_ty or 0 to invalidate)
+sema_narrow_push:
+    mov rax, qword ptr [rip + s_narrow_cnt]
+    cmp rax, 64
+    jae 9f
+    lea rcx, [rip + s_narrow_id]
+    mov dword ptr [rcx + rax * 4], edi
+    lea rcx, [rip + s_narrow_ty]
+    mov dword ptr [rcx + rax * 4], esi
+    inc rax
+    mov qword ptr [rip + s_narrow_cnt], rax
+9:  ret
+
+# sema_narrow_lookup(edi=var_id) -> eax (narrowed inner type or 0)
+sema_narrow_lookup:
+    mov rcx, qword ptr [rip + s_narrow_cnt]
+    lea r8, [rip + s_narrow_id]
+    lea r9, [rip + s_narrow_ty]
+1:  test rcx, rcx
+    jz 2f
+    dec rcx
+    cmp dword ptr [r8 + rcx * 4], edi
+    jne 1b
+    mov eax, dword ptr [r9 + rcx * 4]
+    ret
+2:  xor eax, eax
+    ret
+
+# sema_narrow_from_true_cond(rdi=cond_node_idx): push all `v != null` narrowings from `a && b`
+sema_narrow_from_true_cond:
+    push rbx
+    cmp rdi, -1
+    je 9f
+    mov rbx, rdi
+    shl rbx, NODE_SHIFT
+    add rbx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rbx + NODE_OFF_KIND], NODE_BINARY
+    jne 9f
+    cmp dword ptr [rbx + NODE_OFF_EXTRA], TOK_AND
+    jne 1f
+    mov rdi, qword ptr [rbx + NODE_OFF_A]
+    call sema_narrow_from_true_cond
+    mov rdi, qword ptr [rbx + NODE_OFF_B]
+    call sema_narrow_from_true_cond
+    jmp 9f
+1:  call sema_cond_null_check
+    cmp eax, 1
+    jne 9f
+    mov edi, edx
+    mov esi, ecx
+    call sema_narrow_push
+9:  pop rbx
+    ret
+
+# sema_narrow_from_false_cond(rdi=cond_node_idx): push all `v == null` narrowings from `a || b`
+sema_narrow_from_false_cond:
+    push rbx
+    cmp rdi, -1
+    je 9f
+    mov rbx, rdi
+    shl rbx, NODE_SHIFT
+    add rbx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rbx + NODE_OFF_KIND], NODE_BINARY
+    jne 9f
+    cmp dword ptr [rbx + NODE_OFF_EXTRA], TOK_OR
+    jne 1f
+    mov rdi, qword ptr [rbx + NODE_OFF_A]
+    call sema_narrow_from_false_cond
+    mov rdi, qword ptr [rbx + NODE_OFF_B]
+    call sema_narrow_from_false_cond
+    jmp 9f
+1:  call sema_cond_null_check
+    cmp eax, -1
+    jne 9f
+    mov edi, edx
+    mov esi, ecx
+    call sema_narrow_push
+9:  pop rbx
+    ret
+
+# sema_cond_null_check(rdi=cond_node_idx) -> eax (1 if v!=null, -1 if v==null, 0 else), edx=var_id, ecx=inner_ty
+sema_cond_null_check:
+    xor eax, eax
+    cmp rdi, -1
+    je 9f
+    mov r8, rdi
+    shl r8, NODE_SHIFT
+    add r8, qword ptr [rip + g_nodes]
+    cmp dword ptr [r8 + NODE_OFF_KIND], NODE_BINARY
+    jne 9f
+    mov r9d, dword ptr [r8 + NODE_OFF_EXTRA]
+    cmp r9d, TOK_AND
+    jne 1f
+    mov rdi, qword ptr [r8 + NODE_OFF_A]
+    call sema_cond_null_check
+    cmp eax, 1
+    je 9f
+    xor eax, eax
+    ret
+1:  cmp dword ptr [r8 + NODE_OFF_AUX], TY_NULL
+    jne 9f
+    # Find which side is the NODE_IDENT of type T?
+    mov r10, qword ptr [r8 + NODE_OFF_A]
+    shl r10, NODE_SHIFT
+    add r10, qword ptr [rip + g_nodes]
+    cmp dword ptr [r10 + NODE_OFF_KIND], NODE_IDENT
+    je 2f
+    mov r10, qword ptr [r8 + NODE_OFF_B]
+    shl r10, NODE_SHIFT
+    add r10, qword ptr [rip + g_nodes]
+    cmp dword ptr [r10 + NODE_OFF_KIND], NODE_IDENT
+    jne 9f
+2:  mov ecx, dword ptr [r10 + NODE_OFF_TYPE]
+    cmp ecx, TY_OPT_BASE
+    jb 9f
+    cmp ecx, TY_RES_BASE
+    jae 9f
+    sub ecx, TY_OPT_BASE
+    mov edx, dword ptr [r10 + NODE_OFF_SYM]
+    mov eax, 1
+    cmp r9d, TOK_NEQ
+    je 9f
+    mov eax, -1
+9:  ret
+
+# sema_block_exits(rdi=block_node_idx) -> eax (1 if last stmt always exits: return/break/continue/panic)
+sema_block_exits:
+    xor eax, eax
+    cmp rdi, -1
+    je 9f
+    shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    mov rcx, qword ptr [rdi + NODE_OFF_A]
+    cmp rcx, -1
+    je 9f
+1:  mov rdx, rcx
+    shl rdx, NODE_SHIFT
+    add rdx, qword ptr [rip + g_nodes]
+    movsxd r8, dword ptr [rdx + NODE_OFF_NEXT]
+    cmp r8, -1
+    je 2f
+    mov rcx, r8
+    jmp 1b
+2:  mov r8d, dword ptr [rdx + NODE_OFF_KIND]
+    cmp r8d, NODE_RETURN;   je 3f
+    cmp r8d, NODE_BREAK;    je 3f
+    cmp r8d, NODE_CONTINUE; je 3f
+    cmp r8d, NODE_EXPR_STMT; jne 9f
+    mov rcx, qword ptr [rdx + NODE_OFF_A]
+    cmp rcx, -1; je 9f
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rcx + NODE_OFF_KIND], NODE_CALL; jne 9f
+    cmp dword ptr [rcx + NODE_OFF_SYM], BUILTIN_PANIC; jne 9f
+3:  mov eax, 1
+9:  ret
 
 SEC_RODATA
 .p2align 3
@@ -3860,6 +4561,9 @@ g_ty_size:  .byte 0, 8, 1, 8, 8, 1, 2, 4, 1, 2, 4, 8, 4, 8     # bytes per array
 .Lbi_print:         .asciz "print"
 .Lbi_println:       .asciz "println"
 .Lbi_str_eq:        .asciz "strEq"
+.Lbi_panic:         .asciz "panic"
+.Lbi_ok:            .asciz "ok"
+.Lbi_err:           .asciz "err"
 .Lbi_net_tl:        .asciz "tcpListen"
 .Lbi_net_ta:        .asciz "tcpAccept"
 .Lbi_net_tc:        .asciz "tcpConnect"
@@ -4076,3 +4780,23 @@ SEC_RODATA
 .Le_sf_miss_title:   .asciz "missing field in struct literal"
 .Le_sf_miss_cause:   .asciz "every field declared on the struct must be initialized (Luma has no uninitialized fields)"
 .Le_sf_miss_help:    .asciz "provide values for all fields of this struct"
+.Le_infer_title:     .asciz "cannot infer type for 'null' or Result constructor without a type annotation"
+.Le_infer_cause:     .asciz "null needs an explicit optional type (e.g. u16?), and ok()/err() need an explicit Result<T, E> type"
+.Le_infer_help:      .asciz "add a type annotation, e.g. 'const p: u16? = null;' or 'const r: Result<i64, str> = ok(1);'"
+.Le_qq_lhs_title:    .asciz "left operand of '??' must be an optional type (T?)"
+.Le_qq_lhs_cause:    .asciz "the nullish coalescing operator '??' unwraps an optional T? with a fallback value"
+.Le_qq_lhs_help:     .asciz "use an optional value of type T? on the left side of '??'"
+.Le_qq_rhs_title:    .asciz "fallback type of '??' does not match the optional's inner type"
+.Le_qq_rhs_cause:    .asciz "the right side of 'a ?? b' must have type T (or T?) when 'a' has type T?"
+.Le_qq_rhs_help:     .asciz "provide a fallback value matching the inner type of the optional"
+.Le_q_res_title:     .asciz "'?' operator requires a Result<T, E> expression"
+.Le_q_res_cause:     .asciz "postfix '?' unwraps ok(v) or propagates err(e) from a Result<T, E>"
+.Le_q_res_help:      .asciz "apply '?' to a function call or variable of type Result<T, E>"
+.Le_q_fn_title:      .asciz "'?' outside 'try' requires the enclosing function to return a matching Result<T, E>"
+.Le_q_fn_cause:      .asciz "this function does not return a Result with the same error type E as the '?' expression"
+.Le_q_fn_help:       .asciz "wrap this code in 'try { ... } catch (e) { ... }', or return Result<..., E> from this function"
+.Le_try_noq_title:   .asciz "'try' block contains no '?' expression"
+.Le_try_noq_cause:   .asciz "the error type of 'catch (e)' is inferred from the '?' expressions inside 'try'"
+.Le_try_noq_help:    .asciz "use '?' on a Result<T, E> inside 'try { ... }', or remove the unused try/catch"
+.Le_try_mix_title:   .asciz "mismatched error types inside 'try' block"
+.Le_try_mix_cause:   .asciz "all '?' expressions inside a single 'try' block must have the same error type E"
