@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LUMA="$ROOT/build/luma"
+LUMA="${LUMA:-$ROOT/build/luma}"
 TMP="$ROOT/build/bench_tmp"
 mkdir -p "$TMP"
 

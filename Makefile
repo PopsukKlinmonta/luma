@@ -8,7 +8,20 @@ LDFLAGS  := -nostdlib -static -z noexecstack --gc-sections
 BUILD_DIR := build
 OBJ_DIR   := $(BUILD_DIR)/obj
 GEN_DIR   := $(BUILD_DIR)/gen
-TARGET    := $(BUILD_DIR)/luma
+TARGET    ?= $(BUILD_DIR)/luma
+
+HOST_OS      := $(shell uname -s)
+HOST_ARCH    := $(shell uname -m)
+HOST_CC      := $(shell command -v cc 2>/dev/null || command -v clang 2>/dev/null || command -v gcc 2>/dev/null)
+HOST_CURDIR  := $(CURDIR)
+DOCKER_ENV   :=
+ifneq (,$(filter MINGW% MSYS% CYGWIN%,$(HOST_OS)))
+HOST_CURDIR  := $(shell cygpath -w "$(CURDIR)" 2>/dev/null || echo "$(CURDIR)")
+DOCKER_ENV   := MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+endif
+DOCKER_IMAGE := luma-toolchain:amd64
+DOCKER_ELF   := $(BUILD_DIR)/luma.elf
+DOCKER_RUN   := $(DOCKER_ENV) docker run --rm --platform linux/amd64 -v "$(HOST_CURDIR):/work" -w /work $(DOCKER_IMAGE)
 
 # VERSION is the single source of truth for the compiler version.
 LUMA_VERSION := $(strip $(shell cat VERSION))
@@ -46,7 +59,50 @@ ASM_SRCS := \
 
 OBJS := $(patsubst %.s,$(OBJ_DIR)/%.o,$(ASM_SRCS)) $(OBJ_DIR)/gen/version.o
 
-.PHONY: all clean test bench mbr-demo help FORCE
+.PHONY: all clean test bench mbr-demo help docker-image FORCE
+
+ifneq ($(HOST_OS)/$(HOST_ARCH),Linux/x86_64)
+
+all: docker-image
+	@$(DOCKER_RUN) make TARGET=$(DOCKER_ELF)
+	@mkdir -p $(BUILD_DIR) $(OBJ_DIR)
+	@if [ -n "$(HOST_CC)" ] && [ -f compiler/host/host_elf_runner.c ]; then \
+		"$(HOST_CC)" -O2 -Wall -Wextra -DLUMA_DOCKER_IMAGE='"$(DOCKER_IMAGE)"' -c compiler/host/host_elf_runner.c -o $(OBJ_DIR)/host_elf_runner.o; \
+	fi
+	@if [ "$(HOST_OS)/$(HOST_ARCH)" = "Darwin/arm64" ] && [ -n "$(HOST_CC)" ] && [ -f compiler/host/luma_fast_arm64.c ]; then \
+		cp compiler/host/host_luma_wrapper.sh $(BUILD_DIR)/luma_wrapper.sh; \
+		chmod +x $(BUILD_DIR)/luma_wrapper.sh; \
+		"$(HOST_CC)" -O3 -mcpu=native -Wall -Wextra -o $(TARGET) compiler/host/luma_fast_arm64.c; \
+		strip $(TARGET) 2>/dev/null || true; \
+		printf "Built native direct ARM64 compiler %s (%s bytes)\n" "$(TARGET)" "$$(stat -f%z $(TARGET))"; \
+	else \
+		cp compiler/host/host_luma_wrapper.sh $(TARGET); \
+		chmod +x $(TARGET); \
+		printf "Created host wrapper %s -> %s (%s/%s via Docker linux/amd64)\n" "$(TARGET)" "$(DOCKER_ELF)" "$(HOST_OS)" "$(HOST_ARCH)"; \
+	fi
+
+docker-image:
+	@command -v docker >/dev/null 2>&1 || { \
+		echo "error: Luma is a Linux x86_64 assembly compiler; Docker is required on $(HOST_OS)/$(HOST_ARCH)." >&2; \
+		exit 1; \
+	}
+	@docker info >/dev/null 2>&1 || { \
+		echo "error: Docker daemon is not running. Start Docker Desktop and retry." >&2; \
+		exit 1; \
+	}
+	@docker image inspect $(DOCKER_IMAGE) >/dev/null 2>&1 || \
+		docker build --platform linux/amd64 -t $(DOCKER_IMAGE) .
+
+test: docker-image
+	@$(DOCKER_RUN) make TARGET=$(DOCKER_ELF) test
+
+bench: docker-image
+	@$(DOCKER_RUN) make TARGET=$(DOCKER_ELF) bench
+
+mbr-demo: docker-image
+	@$(DOCKER_RUN) make TARGET=$(DOCKER_ELF) mbr-demo
+
+else
 
 all: $(TARGET)
 
@@ -78,15 +134,17 @@ $(OBJ_DIR)/%.o: %.s compiler/common/defs.inc $(GEN_DIR)/version.inc
 	$(AS) $(ASFLAGS) -o $@ $<
 
 test: $(TARGET)
-	@bash tests/run_tests.sh
+	@LUMA="$(CURDIR)/$(TARGET)" bash tests/run_tests.sh
 
 bench: $(TARGET)
-	@bash bench/run_bench.sh
+	@LUMA="$(CURDIR)/$(TARGET)" bash bench/run_bench.sh
 
 mbr-demo: $(TARGET)
 	@mkdir -p $(BUILD_DIR)
 	$(TARGET) build --target mbr examples/mbr_boot/src/main.lm -o $(BUILD_DIR)/mbr_boot.bin
 	@printf "MBR image: %s (%s bytes)\n" "$(BUILD_DIR)/mbr_boot.bin" "$$(stat -c%s $(BUILD_DIR)/mbr_boot.bin)"
+
+endif
 
 clean:
 	rm -rf $(BUILD_DIR) tests/.tmp
