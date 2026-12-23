@@ -23,6 +23,7 @@
         <ul>
           <li><a href="/learn/">Learn</a></li>
           <li><a href="/learn/get-started/">Install</a></li>
+          <li><a href="/benchmarks/">Benchmarks</a></li>
           <li><a href="/roadmap/" aria-current="page">Roadmap</a></li>
           <li><a href="https://github.com/PopsukKlinmonta/luma">GitHub</a></li>
         </ul>
@@ -59,7 +60,8 @@
               <tr><td>Fixed-size arrays with bounds checks, slice parameters</td><td class="status-yes">Done</td></tr>
               <tr><td><code>const</code> immutable / <code>let</code> mutable, <code>unsafe</code> blocks</td><td class="status-yes">Done</td></tr>
               <tr><td>Compile and runtime errors with file, line and column (function name in <code>--release</code>)</td><td class="status-yes">Done</td></tr>
-              <tr><td>Multi-file modules (<code>export function</code>, <code>import { a, b as c } from "./file.lm";</code>)</td><td class="status-yes">Done</td></tr>
+              <tr><td>Multi-file modules (<code>export function</code>, <code>import { a, b as c } from "./file.lm";</code>, <code>import * as ns</code>)</td><td class="status-yes">Done</td></tr>
+              <tr><td>Built-in zero-libc <code>"net"</code> TCP/UDP/HTTP module and <code>strEq(a, b)</code></td><td class="status-yes">Done</td></tr>
               <tr><td>Automatic parallelism for pure loops and recursion</td><td class="status-yes">Done</td></tr>
               <tr><td><code>luma new</code>, <code>build</code>, <code>run</code>, <code>check</code></td><td class="status-yes">Done</td></tr>
               <tr><td>Linux x86_64/ARM64 ELF64, signed macOS ARM64/x86_64 Mach-O, UEFI PE32+, 512-byte MBR, C FFI / <code>linux-kernel</code> <code>.o</code></td><td class="status-yes">Done</td></tr>
@@ -84,8 +86,8 @@
         <h3 id="v0-5">0.5: Tooling and collections</h3>
         <p><code>luma test</code> and <code>luma fmt</code>; <code>Vec</code>, <code>Map</code> and <code>Set</code>; threads, channels and atomics; packages in <code>luma.toml</code>; a language server for editors.</p>
 
-        <h3 id="v0-6">0.6: Interop and targets</h3>
-        <p><code>extern "C"</code> and <code>export "C"</code>; linking <code>.so</code> and <code>.a</code> files; inline assembly; UEFI, ARM Cortex-M, RISC-V and Xtensa backends; Linux kernel modules.</p>
+        <h3 id="v0-6">0.6: Interop and microcontrollers</h3>
+        <p>Direct <code>.so</code> and <code>.a</code> linking without an external linker; inline assembly; ARM Cortex-M, RISC-V and Xtensa microcontroller backends; full Linux kernel module helpers.</p>
 
         <p class="note">Every one of these is written in x86_64 assembly. Floating point, generics and an editor language server are each big jobs at that level, so expect this to take months, not weeks.</p>
 
@@ -169,6 +171,7 @@ function main() {
       <ul>
         <li><a href="/learn/">Learn</a></li>
         <li><a href="/learn/get-started/">Install</a></li>
+        <li><a href="/benchmarks/">Benchmarks</a></li>
         <li><a href="/roadmap/">Roadmap</a></li>
         <li><a href="https://github.com/PopsukKlinmonta/luma">Source code</a></li>
         <li><a href="https://github.com/PopsukKlinmonta/luma/issues">Report an issue</a></li>

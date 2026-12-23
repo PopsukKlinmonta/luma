@@ -1,0 +1,19 @@
+// Minimal HTTP/1.1 server benchmark in Luma (zero libc, built-in "net")
+import * as net from "net";
+
+function main() {
+    const srv = net.tcpListen("127.0.0.1", 18951);
+    if (srv < 0) {
+        println("error: bind failed");
+        return;
+    }
+    const resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nHello Luma\n";
+    while (true) {
+        const cli = net.tcpAccept(srv);
+        if (cli >= 0) {
+            const req = net.recv(cli, 1024);
+            const sent = net.send(cli, resp);
+            net.close(cli);
+        }
+    }
+}

@@ -23,6 +23,7 @@
         <ul>
           <li><a href="/learn/" aria-current="page">Learn</a></li>
           <li><a href="/learn/get-started/">Install</a></li>
+          <li><a href="/benchmarks/">Benchmarks</a></li>
           <li><a href="/roadmap/">Roadmap</a></li>
           <li><a href="https://github.com/PopsukKlinmonta/luma">GitHub</a></li>
         </ul>
@@ -69,12 +70,12 @@
       <h2 id="guides">Guides and examples</h2>
       <ul class="resources">
         <li>
-          <a href="/learn/bare-metal/">Bare metal: a 512-byte boot sector</a>
-          <p>Build a program that runs without an operating system, and boot it in QEMU.</p>
+          <a href="/learn/bare-metal/">Bare metal: MBR, UEFI and kernel objects</a>
+          <p>Build a 512-byte boot sector, a UEFI PE32+ app, or a freestanding <code>linux-kernel</code> ELF64 object file.</p>
         </li>
         <li>
           <a href="https://github.com/PopsukKlinmonta/luma/tree/main/examples">Example programs</a>
-          <p>Short, commented programs in the repository: sorting, loops, recursion, multi-file modules and the safety rules.</p>
+          <p>Short, commented programs in the repository: sorting, loops, recursion, multi-file modules, HTTP/TCP/UDP networking and the safety rules.</p>
         </li>
       </ul>
     </section>
@@ -91,8 +92,12 @@
           <p>The safety rules: what the compiler checks today, and the plan for pointers, heap memory and ownership.</p>
         </li>
         <li>
-          <a href="https://github.com/PopsukKlinmonta/luma/blob/main/docs/architecture/abi-and-ffi.md">ABI and C interop <span class="tag">planned</span></a>
-          <p>How Luma will call C libraries and be called from them.</p>
+          <a href="/benchmarks/">Benchmarks &amp; safety checks</a>
+          <p>Single-core and multi-core math, sorting, overflow/OOB safety matrix, memory footprint and HTTP/1.1 comparisons against C, Rust, Go and Python.</p>
+        </li>
+        <li>
+          <a href="https://github.com/PopsukKlinmonta/luma/blob/main/docs/architecture/abi-and-ffi.md">ABI and C interop</a>
+          <p><code>extern "C"</code> / <code>export "C"</code> and relocatable <code>.o</code> linking with C libraries, plus planned direct <code>.so</code>/<code>.a</code> linking.</p>
         </li>
         <li>
           <a href="/roadmap/">Roadmap</a>
@@ -127,6 +132,7 @@
       <ul>
         <li><a href="/learn/">Learn</a></li>
         <li><a href="/learn/get-started/">Install</a></li>
+        <li><a href="/benchmarks/">Benchmarks</a></li>
         <li><a href="/roadmap/">Roadmap</a></li>
         <li><a href="https://github.com/PopsukKlinmonta/luma">Source code</a></li>
         <li><a href="https://github.com/PopsukKlinmonta/luma/issues">Report an issue</a></li>

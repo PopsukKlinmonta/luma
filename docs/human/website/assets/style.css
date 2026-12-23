@@ -427,7 +427,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 
 .perf { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr); gap: var(--space-xl) var(--space-3xl); }
 .perf-notes { display: grid; gap: var(--space-md); color: var(--color-ink-2); font-size: var(--text-sm); align-content: start; }
-.perf tr.luma td:first-child { font-weight: 600; }
+tr.luma td:first-child { font-weight: 600; }
 
 /* ---------- Doc pages ---------- */
 

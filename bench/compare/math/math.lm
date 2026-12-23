@@ -1,0 +1,125 @@
+// Integer Math Benchmark in Luma (TypeScript-style syntax, v0.2.3)
+
+function isPrime(n: i64): i64 {
+    if (n < 2) {
+        return 0;
+    }
+    if (n == 2) {
+        return 1;
+    }
+    if (n % 2 == 0) {
+        return 0;
+    }
+    let d = 3;
+    while (d * d <= n) {
+        if (n % d == 0) {
+            return 0;
+        }
+        d += 2;
+    }
+    return 1;
+}
+
+function benchPrimes(limit: i64): i64 {
+    let count = 0;
+    for (const n of 2..=limit) {
+        if (isPrime(n) == 1) {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+function fib(n: i64): i64 {
+    if (n <= 1) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+function collatzSteps(start: i64): i64 {
+    let n = start;
+    let steps = 0;
+    while (n > 1) {
+        if (n % 2 == 0) {
+            n = n / 2;
+        } else {
+            n = 3 * n + 1;
+        }
+        steps += 1;
+    }
+    return steps;
+}
+
+function benchCollatz(limit: i64): i64 {
+    let total = 0;
+    for (const i of 1..=limit) {
+        total += collatzSteps(i);
+    }
+    return total;
+}
+
+function gcd(aIn: i64, bIn: i64): i64 {
+    let a = aIn;
+    let b = bIn;
+    while (b != 0) {
+        const t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+function benchGcd(n: i64): i64 {
+    let total = 0;
+    for (const i of 1..=n) {
+        for (const j of 1..=n) {
+            total += gcd(i, j);
+        }
+    }
+    return total;
+}
+
+function modPow(baseIn: i64, expIn: i64, modVal: i64): i64 {
+    let result = 1;
+    let base = baseIn % modVal;
+    let exp = expIn;
+    while (exp > 0) {
+        if (exp % 2 == 1) {
+            result = (result * base) % modVal;
+        }
+        base = (base * base) % modVal;
+        exp = exp / 2;
+    }
+    return result;
+}
+
+function benchModPow(count: i64): i64 {
+    const modVal = 1000000007;
+    let total = 0;
+    for (const i of 1..=count) {
+        total = (total + modPow(i + 2, i + 10, modVal)) % modVal;
+    }
+    return total;
+}
+
+function main() {
+    const r1 = benchPrimes(200000);
+    const r2 = fib(34);
+    const r3 = benchCollatz(200000);
+    const r4 = benchGcd(600);
+    const r5 = benchModPow(300000);
+
+    print("primes(200000): ");
+    println(r1);
+    print("fib(34): ");
+    println(r2);
+    print("collatz(200000): ");
+    println(r3);
+    print("gcd_sum(600): ");
+    println(r4);
+    print("mod_pow(300000): ");
+    println(r5);
+    print("checksum: ");
+    println(r1 + r2 + r3 + r4 + r5);
+}

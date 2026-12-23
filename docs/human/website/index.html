@@ -23,6 +23,7 @@
         <ul>
           <li><a href="/learn/">Learn</a></li>
           <li><a href="/learn/get-started/">Install</a></li>
+          <li><a href="/benchmarks/">Benchmarks</a></li>
           <li><a href="/roadmap/">Roadmap</a></li>
           <li><a href="https://github.com/PopsukKlinmonta/luma">GitHub</a></li>
         </ul>
@@ -290,18 +291,17 @@ println(sumSquares(1_000_000));</code></pre>
 
           <article class="trait">
             <div class="trait-text">
-              <h3>Tiny binaries, down to a boot sector</h3>
-              <p>Luma writes the machine code and the executable file itself, and only includes the runtime pieces your program uses. There is no libc and no garbage collector. The hello-world example builds to 434 bytes.</p>
-              <p>The same compiler can also produce a 512-byte BIOS boot sector that you can run in QEMU. <a href="/learn/bare-metal/">Read the bare-metal guide.</a></p>
+              <h3>Tiny binaries, from HTTP servers to boot sectors</h3>
+              <p>Luma writes the machine code and executable file itself, and only includes the runtime pieces your program uses. There is no libc and no garbage collector: hello world builds to 434 bytes, and a working zero-libc HTTP/1.1 server builds to 1.1&nbsp;KB with 84&nbsp;KB peak RAM.</p>
+              <p>The same compiler targets Linux x86_64/ARM64, signed macOS ARM64/x86_64 Mach-O, UEFI PE32+, C FFI / <code>linux-kernel</code> <code>.o</code> objects, and 512-byte BIOS boot sectors. <a href="/learn/bare-metal/">Read the bare-metal guide.</a></p>
             </div>
             <div>
               <figure class="code">
                 <figcaption>terminal</figcaption>
 <pre class="out"><code class="lang-out">$ luma build hello.lm -o hello
 Compiled -&gt; hello (434 bytes, multi-core default: 32 CPUs)
-$ ./hello
-Hello from Luma (pure-ASM compiler)!
-Answer = 42
+$ luma build --release examples/net_http_server.lm -o httpd
+Compiled -&gt; httpd (1192 bytes, multi-core default: 32 CPUs)
 $ luma build --target mbr boot.lm -o boot.bin
 Compiled -&gt; boot.bin (512 bytes, single-core mode)</code></pre>
               </figure>
@@ -311,8 +311,8 @@ Compiled -&gt; boot.bin (512 bytes, single-core mode)</code></pre>
           <article class="trait">
             <div class="trait-text">
               <h3>A compiler written in assembly</h3>
-              <p>The whole compiler is about 19,500 lines of x86_64 assembly, built with nothing but GNU <code>as</code> and <code>ld</code>. No C, no LLVM, no libc. It reads your source, checks it, optimizes it and writes the binary in a single process, typically in under a millisecond.</p>
-              <p>That keeps the toolchain small: the compiler is one static file of about 270&nbsp;KB.</p>
+              <p>The whole compiler is about 26,500 lines of x86_64 assembly, built with GNU <code>as</code> and <code>ld</code> on Linux or Apple <code>clang</code> (as assembler/linker) on macOS. No C, no LLVM, no libc. It reads your source, checks it, optimizes it and writes the binary in a single process, typically in under a millisecond.</p>
+              <p>That keeps the toolchain small: the Linux compiler is one static file of about 365&nbsp;KB.</p>
             </div>
             <div>
               <figure class="code">
@@ -321,7 +321,7 @@ Compiled -&gt; boot.bin (512 bytes, single-core mode)</code></pre>
 $ cd luma
 $ make
 $ ./build/luma --version
-luma 0.2.3 (6a570f4 2026-12-23)</code></pre>
+luma 0.2.3 (d159b59 2026-12-23)</code></pre>
               </figure>
             </div>
           </article>
@@ -332,28 +332,31 @@ luma 0.2.3 (6a570f4 2026-12-23)</code></pre>
     <section class="section" aria-labelledby="perf">
       <div class="wrap">
         <h2 id="perf">Performance</h2>
-        <p class="section-intro">An integer benchmark (prime counting, recursive Fibonacci, Collatz, GCD sums and modular exponentiation), with every program printing identical results.</p>
+        <p class="section-intro">An integer math benchmark (prime counting, recursive Fibonacci, Collatz, GCD sums and modular exponentiation), with every program printing identical results, alongside sorting and HTTP/1.1 checks.</p>
         <div class="perf">
           <div class="table-scroll">
             <table>
               <thead>
-                <tr><th scope="col">Build</th><th scope="col" class="num">Median time</th><th scope="col">Notes</th></tr>
+                <tr><th scope="col">Build</th><th scope="col" class="num">Median</th><th scope="col" class="num">Size</th><th scope="col">Notes</th></tr>
               </thead>
               <tbody>
-                <tr class="luma"><td>Luma (default)</td><td class="num">~27 ms</td><td>several cores, overflow checks on</td></tr>
-                <tr class="luma"><td>Luma <code>--single-core</code></td><td class="num">~47 ms</td><td>one thread, overflow checks on</td></tr>
-                <tr><td>C, <code>gcc -O3</code></td><td class="num">~48 ms</td><td>one thread, no overflow checks</td></tr>
-                <tr><td>Rust, <code>-O3</code> (release)</td><td class="num">~53 ms</td><td>one thread, no overflow checks</td></tr>
-                <tr><td>C, <code>gcc -O0</code></td><td class="num">~117 ms</td><td>one thread</td></tr>
-                <tr><td>Rust, debug</td><td class="num">~190 ms</td><td>one thread, overflow checks on</td></tr>
-                <tr><td>Python 3</td><td class="num">~2580 ms</td><td></td></tr>
+                <tr><td>Go (manual goroutines)</td><td class="num">13.7 ms</td><td class="num">2.39 MB</td><td>multi-core, wraps on overflow</td></tr>
+                <tr><td>C, <code>gcc -O3 -pthread</code></td><td class="num">23.7 ms</td><td class="num">16.2 KB</td><td>manual multi-core, no checks</td></tr>
+                <tr><td>Rust, <code>-O3</code> threads</td><td class="num">24.5 ms</td><td class="num">609 KB</td><td>manual multi-core, no checks</td></tr>
+                <tr class="luma"><td>Luma (default)</td><td class="num">30.8 ms</td><td class="num">4.6 KB</td><td>auto multi-core, overflow checks on</td></tr>
+                <tr class="luma"><td>Luma <code>--single-core</code></td><td class="num">46.3 ms</td><td class="num">2.7 KB</td><td>one thread, overflow checks on</td></tr>
+                <tr><td>C, <code>gcc -O3</code></td><td class="num">46.7 ms</td><td class="num">16.0 KB</td><td>one thread, no overflow checks</td></tr>
+                <tr><td>Rust, <code>-O3</code></td><td class="num">53.5 ms</td><td class="num">519 KB</td><td>one thread, no overflow checks</td></tr>
+                <tr><td>Rust, <code>-O3</code> + overflow</td><td class="num">70.8 ms</td><td class="num">523 KB</td><td>one thread, overflow checks on</td></tr>
+                <tr><td>Go (single-core)</td><td class="num">74.7 ms</td><td class="num">2.37 MB</td><td>one thread, wraps on overflow</td></tr>
+                <tr><td>Python 3</td><td class="num">2447 ms</td><td class="num">2.0 KB</td><td>one thread, arbitrary precision</td></tr>
               </tbody>
             </table>
           </div>
           <div class="perf-notes">
-            <p>Measured on an AMD Ryzen 9 5950X (16 cores, 32 threads).</p>
-            <p>Single-threaded, Luma with every overflow check on is level with <code>gcc -O3</code> (46.9&nbsp;ms vs 47.6&nbsp;ms median, within run-to-run noise) and about 11% faster than Rust <code>-O3</code>. Checks are only omitted where the compiler can prove they never fail, and error paths are kept out of the hot code. The faster default time comes from automatic parallelization.</p>
-            <p>The <code>--release</code> binary is 4.6&nbsp;KB (2.7&nbsp;KB with <code>--single-core</code>) and compiles in ~0.6&nbsp;ms. The harness is in <a href="https://github.com/PopsukKlinmonta/luma/tree/main/bench"><code>bench/</code></a>.</p>
+            <p>Measured on an AMD Ryzen 9 5950X (16 cores, 32 threads) against GCC 16.2, Rust 1.99.1, Go 1.27.4 and Python 3.14.10.</p>
+            <p>Single-threaded, Luma with every overflow check on matches <code>gcc -O3</code> without checks (46.3&nbsp;ms vs 46.7&nbsp;ms) and is ~1.5&times; faster than Rust <code>-O3</code> with overflow checks enabled. On multi-core, hand-written Go goroutines and C/Rust thread pools are faster; Luma reaches 30.8&nbsp;ms automatically with zero threading code.</p>
+            <p>The <code>--release</code> binary compiles in ~0.6&nbsp;ms with 256&nbsp;KB peak RSS. <a href="/benchmarks/">See full benchmarks (sorting, safety matrix &amp; HTTP/1.1).</a></p>
           </div>
         </div>
       </div>
@@ -362,7 +365,7 @@ luma 0.2.3 (6a570f4 2026-12-23)</code></pre>
     <section class="section" aria-labelledby="try">
       <div class="wrap">
         <h2 id="try">Try it</h2>
-        <p class="section-intro">You need a 64-bit Linux machine with <code>git</code>, <code>make</code> and GNU binutils. Nothing else.</p>
+        <p class="section-intro">You need a 64-bit Linux machine (with <code>git</code>, <code>make</code>, GNU binutils) or macOS (with Xcode Command Line Tools). Nothing else.</p>
         <ol class="steps">
           <li>
             <p>Get the source and build the compiler.</p>
@@ -388,6 +391,7 @@ make</code></pre>
       <ul>
         <li><a href="/learn/">Learn</a></li>
         <li><a href="/learn/get-started/">Install</a></li>
+        <li><a href="/benchmarks/">Benchmarks</a></li>
         <li><a href="/roadmap/">Roadmap</a></li>
         <li><a href="https://github.com/PopsukKlinmonta/luma">Source code</a></li>
         <li><a href="https://github.com/PopsukKlinmonta/luma/issues">Report an issue</a></li>

@@ -23,6 +23,7 @@
         <ul>
           <li><a href="/learn/">Learn</a></li>
           <li><a href="/learn/get-started/" aria-current="page">Install</a></li>
+          <li><a href="/benchmarks/">Benchmarks</a></li>
           <li><a href="/roadmap/">Roadmap</a></li>
           <li><a href="https://github.com/PopsukKlinmonta/luma">GitHub</a></li>
         </ul>
@@ -40,11 +41,10 @@
     <div class="prose">
       <h2 id="requirements"><a class="anchor" href="#requirements">What you need</a></h2>
       <ul>
-        <li>A 64-bit Linux machine on x86_64. Luma programs are Linux executables for now.</li>
-        <li><code>git</code> and <code>make</code>.</li>
-        <li>GNU binutils, which gives you the <code>as</code> assembler and the <code>ld</code> linker.</li>
+        <li>A 64-bit Linux machine (x86_64) with <code>git</code>, <code>make</code> and GNU binutils (<code>as</code> and <code>ld</code>), <strong>or</strong></li>
+        <li>A macOS machine (Apple Silicon via Rosetta or Intel x86_64) with Xcode Command Line Tools (<code>clang</code> assembles the pure-ASM compiler directly; no C compiler code is built).</li>
       </ul>
-      <p>There's no C compiler, LLVM or Rust toolchain involved. If you don't have the tools yet:</p>
+      <p>From either host, Luma can cross-compile for Linux x86_64, Linux ARM64, signed macOS ARM64/x86_64 Mach-O, UEFI PE32+, relocatable C FFI / <code>linux-kernel</code> <code>.o</code> objects, and 512-byte BIOS boot sectors. On Linux, install tools if needed:</p>
 <pre><code class="lang-sh"># Debian, Ubuntu
 sudo apt install git make binutils
 
@@ -61,7 +61,7 @@ cd luma
 make</code></pre>
       <p>This produces <code>build/luma</code>, a single static executable. Check that it works:</p>
 <pre class="out"><code class="lang-out">$ ./build/luma --version
-luma 0.2.3 (6a570f4 2026-12-23)</code></pre>
+luma 0.2.3 (d159b59 2026-12-23)</code></pre>
       <p>Run <code>luma -vV</code> for full build details including host architecture and detected CPU count.</p>
 
       <h3 id="path">Put it on your <code>PATH</code></h3>
@@ -75,8 +75,8 @@ luma --help</code></pre>
       <p>Create a file called <code>hello.lm</code>:</p>
       <figure class="code">
         <figcaption>hello.lm</figcaption>
-<pre><code class="lang-luma">let name = "Luma";
-let answer = 21 * 2;
+<pre><code class="lang-luma">const name = "Luma";
+const answer = 21 * 2;
 print("Hello from ");
 println(name);
 println(answer);</code></pre>
@@ -158,6 +158,7 @@ make bench</code></pre>
       <ul>
         <li><a href="/learn/">Learn</a></li>
         <li><a href="/learn/get-started/">Install</a></li>
+        <li><a href="/benchmarks/">Benchmarks</a></li>
         <li><a href="/roadmap/">Roadmap</a></li>
         <li><a href="https://github.com/PopsukKlinmonta/luma">Source code</a></li>
         <li><a href="https://github.com/PopsukKlinmonta/luma/issues">Report an issue</a></li>

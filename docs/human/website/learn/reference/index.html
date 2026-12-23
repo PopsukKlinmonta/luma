@@ -23,6 +23,7 @@
         <ul>
           <li><a href="/learn/" aria-current="page">Learn</a></li>
           <li><a href="/learn/get-started/">Install</a></li>
+          <li><a href="/benchmarks/">Benchmarks</a></li>
           <li><a href="/roadmap/">Roadmap</a></li>
           <li><a href="https://github.com/PopsukKlinmonta/luma">GitHub</a></li>
         </ul>
@@ -62,7 +63,7 @@ luma file.lm --single-core     # same, without automatic parallelism</code></pre
 
         <h3>Projects</h3>
 <pre><code class="lang-sh">luma new NAME [--template T]   # create a project
-luma build [--release] [--target T] [--single-core] [-o OUT] [FILE]
+luma build [--release] [--target T] [--obj|-c] [--single-core] [-o OUT] [FILE]
 luma run [--release] [--single-core] [FILE]
 luma check [FILE]              # type and safety checks only
 luma --version | -V | -vV      # version (add -v / --verbose for host and CPUs)
@@ -107,7 +108,7 @@ multicore = true</code></pre>
               <tr><td><code>name</code>, <code>version</code></td><td>Name of the project and its own version.</td></tr>
               <tr><td><code>edition</code></td><td>Language edition. The current one is <code>2026</code>.</td></tr>
               <tr><td><code>luma_version</code></td><td>Oldest compiler that may build this project (<code>E0502</code> otherwise).</td></tr>
-              <tr><td><code>target</code></td><td><code>x86_64</code> or <code>mbr</code>.</td></tr>
+              <tr><td><code>target</code></td><td><code>x86_64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x86_64</code>, <code>obj</code>, <code>linux-kernel</code>, <code>uefi</code> or <code>mbr</code>.</td></tr>
               <tr><td><code>multicore</code></td><td>Written by <code>luma new</code> but not read by the compiler yet. Use <code>@singleCore</code> or <code>--single-core</code> instead.</td></tr>
             </tbody>
           </table>
@@ -155,10 +156,12 @@ multicore = true</code></pre>
 
         <h2 id="modules"><a class="anchor" href="#modules">Modules</a></h2>
 <pre><code class="lang-luma">export function gcd(a: i64, b: i64): i64 { ... }
-import { gcd, gcd as greatestCommon } from "./lib/math";</code></pre>
+import { gcd, gcd as greatestCommon } from "./lib/math";
+import * as math from "./lib/math";
+import * as net from "net";</code></pre>
         <ul>
-          <li>Functions are private to their file unless declared <code>export function</code>.</li>
-          <li>Import paths are relative to the importing file's directory (or absolute); <code>.lm</code> is added when omitted.</li>
+          <li>Functions are private to their file unless declared <code>export function</code> (or <code>export "C" function</code> for C ABI object exports).</li>
+          <li>Import paths are relative to the importing file's directory (or absolute); <code>.lm</code> is added when omitted. Built-in <code>"net"</code> (also <code>"std/net"</code> / <code>"luma/net"</code>) provides native TCP/UDP sockets on hosted targets.</li>
           <li>Each file is loaded once (deduplicated by inode); import cycles are allowed.</li>
           <li>Imports are scoped to the importing file and are not re-exported.</li>
           <li>Only the main file may contain top-level statements; imported files hold imports, functions and directives.</li>
@@ -174,8 +177,8 @@ import { gcd, gcd as greatestCommon } from "./lib/math";</code></pre>
               <tr><td><code>strEq(a, b)</code></td><td>Compare two <code>str</code> values by content (returns <code>bool</code>).</td></tr>
               <tr><td><code>xs.len()</code></td><td>Number of elements in an array or slice.</td></tr>
               <tr><td><code>import * as net from "net"</code></td><td>Zero-libc POSIX TCP/UDP sockets (<code>tcpListen</code>, <code>tcpAccept</code>, <code>tcpConnect</code>, <code>send</code>, <code>recv</code>, <code>close</code>, <code>udpBind</code>, <code>udpSendTo</code>, <code>udpRecv</code>).</td></tr>
-              <tr><td><code>memRead(addr)</code></td><td>Read 64 bits from a raw address. Unsafe.</td></tr>
-              <tr><td><code>memWrite(addr, value)</code></td><td>Write 64 bits to a raw address. Unsafe.</td></tr>
+              <tr><td><code>memRead(addr)</code></td><td>Read 64 bits from a raw address (<code>memRead8</code>/<code>16</code>/<code>32</code> for narrower widths). Unsafe.</td></tr>
+              <tr><td><code>memWrite(addr, value)</code></td><td>Write 64 bits to a raw address (<code>memWrite8</code>/<code>16</code>/<code>32</code> for narrower widths). Unsafe.</td></tr>
             </tbody>
           </table>
         </div>
@@ -187,7 +190,11 @@ import { gcd, gcd as greatestCommon } from "./lib/math";</code></pre>
             <tbody>
               <tr><td><code>@luma("0.2.3")</code></td><td>Minimum compiler version for this file (<code>E0502</code> otherwise).</td></tr>
               <tr><td><code>@singleCore</code></td><td>Turn off automatic parallelism.</td></tr>
-              <tr><td><code>@target("x86_64")</code></td><td>Linux executable. The default.</td></tr>
+              <tr><td><code>@target("x86_64")</code></td><td>Linux x86_64 ELF64 executable. The default.</td></tr>
+              <tr><td><code>@target("linux-arm64")</code></td><td>Linux AArch64 ELF64 executable.</td></tr>
+              <tr><td><code>@target("macos-arm64")</code> / <code>"macos-x86_64"</code></td><td>Ad-hoc signed macOS Mach-O 64-bit executable.</td></tr>
+              <tr><td><code>@target("uefi")</code></td><td>UEFI x86_64 PE32+ <code>.efi</code> application.</td></tr>
+              <tr><td><code>@target("linux-kernel")</code> / <code>"obj"</code></td><td>Freestanding relocatable ELF64 <code>.o</code> object file (C ABI).</td></tr>
               <tr><td><code>@target("mbr")</code></td><td>512-byte boot sector. Only <code>print</code> and <code>println</code> of string literals are supported.</td></tr>
             </tbody>
           </table>
@@ -258,6 +265,7 @@ error: index out of bounds (index 5, length 3) at main.lm:9:13</code></pre>
       <ul>
         <li><a href="/learn/">Learn</a></li>
         <li><a href="/learn/get-started/">Install</a></li>
+        <li><a href="/benchmarks/">Benchmarks</a></li>
         <li><a href="/roadmap/">Roadmap</a></li>
         <li><a href="https://github.com/PopsukKlinmonta/luma">Source code</a></li>
         <li><a href="https://github.com/PopsukKlinmonta/luma/issues">Report an issue</a></li>

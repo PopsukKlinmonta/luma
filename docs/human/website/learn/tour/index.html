@@ -23,6 +23,7 @@
         <ul>
           <li><a href="/learn/" aria-current="page">Learn</a></li>
           <li><a href="/learn/get-started/">Install</a></li>
+          <li><a href="/benchmarks/">Benchmarks</a></li>
           <li><a href="/roadmap/">Roadmap</a></li>
           <li><a href="https://github.com/PopsukKlinmonta/luma">GitHub</a></li>
         </ul>
@@ -149,7 +150,7 @@ const words = ["one", "two", "three"];
 for (const w of words) {
     println(w);
 }</code></pre>
-        <p>Strings are limited for now. You can write string literals (with escapes like <code>\n</code> and <code>\t</code>), print them and keep them in arrays, but you can't join, compare or slice them yet. Real UTF-8 strings are planned for version 0.4.</p>
+        <p>Strings are currently literals plus buffers returned by <code>net.recv</code>. You can print them, keep them in arrays and compare two strings by content with <code>strEq(a, b)</code>. Full UTF-8 string manipulation (joining, slicing, formatting) is planned for version 0.4.</p>
 
         <h2 id="arrays"><a class="anchor" href="#arrays">Arrays</a></h2>
         <p>An array has a fixed length that's part of its type: <code>i64[5]</code> is five <code>i64</code> values. Arrays live inline, without any heap allocation.</p>
@@ -229,6 +230,24 @@ function helper(x: i64): i64 {
 const xs = [3, 4, 5];
 println(sum(xs));       // 12
 println(totalOf(xs));   // 12</code></pre>
+        </figure>
+        <p>Namespace imports (<code>import * as stats from "./stats/basic";</code>) and the built-in zero-libc <code>"net"</code> module for TCP/UDP/HTTP sockets also work on Linux and macOS:</p>
+        <figure class="code">
+          <figcaption>httpd.lm</figcaption>
+<pre><code class="lang-luma">import * as net from "net";
+
+function main() {
+    const srv = net.tcpListen(8080);
+    const resp = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nOK\n";
+    while (true) {
+        const cli = net.tcpAccept(srv);
+        if (cli &gt;= 0) {
+            const req = net.recv(cli, 4096);
+            net.send(cli, resp);
+            net.close(cli);
+        }
+    }
+}</code></pre>
         </figure>
         <p>Each file is loaded once even if several modules import it (and import cycles are allowed). Only the main file can hold top-level statements; imported files contain imports, functions and directives. Both compile errors and runtime errors point to the exact file they happen in.</p>
 
@@ -339,7 +358,7 @@ println(fib(30));   // 832040</code></pre>
             <tbody>
               <tr><td><code>@luma("0.2.3")</code></td><td>This file needs at least this compiler version.</td></tr>
               <tr><td><code>@singleCore</code></td><td>Don't parallelize anything in this file.</td></tr>
-              <tr><td><code>@target("mbr")</code></td><td>Build a 512-byte boot sector instead of a Linux program. See the <a href="/learn/bare-metal/">bare-metal guide</a>.</td></tr>
+              <tr><td><code>@target("...")</code></td><td>Pick an output target: <code>x86_64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x86_64</code>, <code>uefi</code>, <code>linux-kernel</code> or <code>mbr</code>. See the <a href="/learn/bare-metal/">bare-metal guide</a>.</td></tr>
             </tbody>
           </table>
         </div>
@@ -369,6 +388,7 @@ println(fib(30));   // 832040</code></pre>
       <ul>
         <li><a href="/learn/">Learn</a></li>
         <li><a href="/learn/get-started/">Install</a></li>
+        <li><a href="/benchmarks/">Benchmarks</a></li>
         <li><a href="/roadmap/">Roadmap</a></li>
         <li><a href="https://github.com/PopsukKlinmonta/luma">Source code</a></li>
         <li><a href="https://github.com/PopsukKlinmonta/luma/issues">Report an issue</a></li>
