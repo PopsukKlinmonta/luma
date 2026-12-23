@@ -9,7 +9,7 @@ Key facts for generating correct Luma code:
 - Types available: `i8`-`i64`, `u8`-`u64`, `bool`, `str` (literals only), fixed arrays `T[N]`, and slices `readonly T[]` / `T[]` as function parameters only.
 - Integer overflow, division by zero, bad shifts and out-of-bounds indexing stop the program with `error: ... at file:line:col` and exit code 101. Use `+%` to wrap and `+|` to saturate on purpose. Convert types with `as`.
 - `memRead`/`memWrite` (8/16/32/64), `unsafe const`/`let`, `unsafe function`, and `extern "C" function` calls must be inside `unsafe { ... }`.
-- Modules: one per file; mark functions `export function` and import them with `import { a, b as c } from "./file.lm";` (relative to the importing file, `.lm` optional).
+- Modules: one per file; mark functions `export function` and import them with `import { a, b as c } from "./file.lm";` or `import * as ns from ...;`. Built-in `"net"` module provides zero-libc TCP/UDP/HTTP sockets (`tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `close`, `udpBind`, `udpSendTo`, `udpRecv`), and `strEq(a, b)` compares strings.
 - Targets: `x86_64` (Linux ELF64), `linux-arm64` (AArch64 Linux ELF64), `macos-arm64` / `macos-x86_64` (ad-hoc signed Mach-O 64-bit), `obj` / `linux-kernel` (relocatable ELF64 `.o` with C FFI), `uefi` (x86_64 PE32+ `.efi`), `mbr` (512-byte boot sector).
 - NOT available yet, so do not generate them: floats, `char`, structs, enums, `switch`, `null`/`T?`, `Result`/`?`/`try`, string operations, dynamic or nested arrays, returning arrays, closures, generics, packages, binary literals (`0b...`).
 - Run a file with `luma file.lm`. Check without running: `luma check file.lm`. Projects: `luma new NAME`, `luma build`, `luma run`.

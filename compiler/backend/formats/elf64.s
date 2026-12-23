@@ -19,18 +19,26 @@ elf64_emit:
     push r12
     push r13
     push r14
+    push r15
 
     mov r12, qword ptr [rip + g_out_buf]
     mov r13, qword ptr [rip + g_code_len]
     mov r14, qword ptr [rip + g_rodata_len]
 
-    # Total file/mem size = 120 + code_len + rodata_len
-    lea rbx, [r13 + r14 + ELF_HDR_TOTAL]
+    # When g_bss_size > 0, add a second PT_LOAD (RW, p_filesz=0, p_memsz=g_bss_size)
+    mov r15d, ELF_HDR_TOTAL             # 120 (1 phdr) or 176 (2 phdrs)
+    cmp qword ptr [rip + g_bss_size], 0
+    je 1f
+    mov r15d, ELF_HDR_TOTAL + 56        # 176
+1:
+    # Total file size = hdr_total + code_len + rodata_len
+    lea rbx, [r13 + r14]
+    add rbx, r15
     mov qword ptr [rip + g_out_len], rbx
 
-    # Zero header area (120 bytes)
+    # Zero header area (120 or 176 bytes)
     mov rdi, r12
-    mov esi, ELF_HDR_TOTAL
+    mov esi, r15d
     call mem_zero
 
     # --- Elf64_Ehdr (64 bytes at offset 0) ---
@@ -50,19 +58,23 @@ elf64_emit:
     mov eax, 183                        # EM_AARCH64
 1:  mov word ptr [r12 + 18], ax         # e_machine
     mov dword ptr [r12 + 20], 1         # e_version = 1
-    mov rax, ELF_BASE_VADDR + ELF_HDR_TOTAL
-    mov qword ptr [r12 + 24], rax       # e_entry = 0x400078
+    lea rax, [r15 + ELF_BASE_VADDR]
+    mov qword ptr [r12 + 24], rax       # e_entry = 0x400000 + hdr_total
     mov qword ptr [r12 + 32], 64        # e_phoff = 64
     mov qword ptr [r12 + 40], 0         # e_shoff = 0
     mov dword ptr [r12 + 48], 0         # e_flags = 0
     mov word ptr [r12 + 52], 64         # e_ehsize = 64
     mov word ptr [r12 + 54], 56         # e_phentsize = 56
-    mov word ptr [r12 + 56], 1          # e_phnum = 1
+    mov eax, 1
+    cmp qword ptr [rip + g_bss_size], 0
+    je 1f
+    mov eax, 2
+1:  mov word ptr [r12 + 56], ax         # e_phnum = 1 or 2
     mov word ptr [r12 + 58], 0          # e_shentsize = 0
     mov word ptr [r12 + 60], 0          # e_shnum = 0
     mov word ptr [r12 + 62], 0          # e_shstrndx = 0
 
-    # --- Elf64_Phdr (56 bytes at offset 64) ---
+    # --- Elf64_Phdr 0 (56 bytes at offset 64): PF_R | PF_X ---
     mov dword ptr [r12 + 64 + 0],  1    # p_type = PT_LOAD
     mov dword ptr [r12 + 64 + 4],  5    # p_flags = PF_R | PF_X (read + exec)
     mov qword ptr [r12 + 64 + 8],  0    # p_offset = 0
@@ -73,8 +85,25 @@ elf64_emit:
     mov qword ptr [r12 + 64 + 40], rbx  # p_memsz = total
     mov qword ptr [r12 + 64 + 48], 0x1000 # p_align = 4096
 
-    # Copy .text machine code at offset 120
-    lea rdi, [r12 + ELF_HDR_TOTAL]
+    # --- Optional Elf64_Phdr 1 (56 bytes at offset 120): PF_R | PF_W (.bss) ---
+    mov rcx, qword ptr [rip + g_bss_size]
+    test rcx, rcx
+    jz .Le64_copy
+    lea rax, [rbx + 0xFFF]
+    and rax, -0x1000
+    add rax, ELF_BASE_VADDR             # page-aligned RW vaddr
+    mov dword ptr [r12 + 120 + 0],  1   # PT_LOAD
+    mov dword ptr [r12 + 120 + 4],  6   # PF_R | PF_W
+    mov qword ptr [r12 + 120 + 8],  0   # p_offset = 0 (aligned mod 0x1000 == p_vaddr mod 0x1000)
+    mov qword ptr [r12 + 120 + 16], rax # p_vaddr
+    mov qword ptr [r12 + 120 + 24], rax # p_paddr
+    mov qword ptr [r12 + 120 + 32], 0   # p_filesz = 0 (zero-filled)
+    mov qword ptr [r12 + 120 + 40], rcx # p_memsz = g_bss_size
+    mov qword ptr [r12 + 120 + 48], 0x1000
+
+.Le64_copy:
+    # Copy .text machine code at offset hdr_total
+    lea rdi, [r12 + r15]
     mov rsi, qword ptr [rip + g_code_buf]
     mov rdx, r13
     call mem_copy
@@ -82,7 +111,7 @@ elf64_emit:
     # Copy .rodata immediately after .text
     test r14, r14
     jz .Le64_done
-    lea rdi, [r12 + ELF_HDR_TOTAL]
+    lea rdi, [r12 + r15]
     add rdi, r13
     mov rsi, qword ptr [rip + g_rodata_buf]
     mov rdx, r14
@@ -90,6 +119,7 @@ elf64_emit:
 
 .Le64_done:
     xor eax, eax
+    pop r15
     pop r14
     pop r13
     pop r12

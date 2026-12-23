@@ -100,6 +100,7 @@
 
 # --- Source files (modules): the main file is module 0, imported files follow ---
 .equ MOD_MAX,               255
+.equ MOD_BUILTIN_NET,       0x7FFF0001
 .equ MOD_SHIFT,             6
 .equ MOD_OFF_DISP,          0    # path as shown in messages
 .equ MOD_OFF_KEY,           8    # normalized path, imports inside the file resolve against it
@@ -338,6 +339,7 @@
 .equ PATCH_TRAP_MOD,        4    # call to the trap entry of module <target> (more than one file)
 .equ PATCH_EXTERN,          5    # ELF64 .o R_X86_64_PLT32 relocation to extern fn_idx
 .equ PATCH_DATA,            6    # UEFI .data section RIP-relative reference
+.equ PATCH_BSS,             7    # Writable RW .bss base address (e.g. 64 KiB net recv ring)
 
 # --- UEFI .data Section Offsets (relative to .data start) ---
 .equ UEFI_DATA_IMGH,        0       # EFI_HANDLE ImageHandle
@@ -358,6 +360,16 @@
 .equ HELPER_PRINT_U64,      8
 .equ HELPER_TRAP,           9
 .equ HELPER_UEFI_WRITE,     10
+.equ HELPER_STR_EQ,         11
+.equ HELPER_NET_PARSE_IPV4, 12
+.equ HELPER_NET_TCP_LISTEN, 13
+.equ HELPER_NET_TCP_ACCEPT, 14
+.equ HELPER_NET_TCP_CONNECT,15
+.equ HELPER_NET_SEND,       16
+.equ HELPER_NET_RECV,       17
+.equ HELPER_NET_CLOSE,      18
+.equ HELPER_NET_UDP_BIND,   19
+.equ HELPER_NET_UDP_SENDTO, 20
 
 .equ HBIT_PRINT_STR,        1
 .equ HBIT_PRINT_NL,         2
@@ -370,6 +382,16 @@
 .equ HBIT_PRINT_U64,        256
 .equ HBIT_TRAP,             512
 .equ HBIT_UEFI_WRITE,       1024
+.equ HBIT_STR_EQ,           2048
+.equ HBIT_NET_PARSE_IPV4,   4096
+.equ HBIT_NET_TCP_LISTEN,   8192
+.equ HBIT_NET_TCP_ACCEPT,   16384
+.equ HBIT_NET_TCP_CONNECT,  32768
+.equ HBIT_NET_SEND,         65536
+.equ HBIT_NET_RECV,         131072
+.equ HBIT_NET_CLOSE,        262144
+.equ HBIT_NET_UDP_BIND,     524288
+.equ HBIT_NET_UDP_SENDTO,   1048576
 
 # --- Runtime trap kinds (passed to the trap helper in esi) ---
 .equ TRAP_OVERFLOW,         1
@@ -408,3 +430,13 @@
 .equ BUILTIN_MEM_WRITE8,    0x10008
 .equ BUILTIN_MEM_WRITE16,   0x10009
 .equ BUILTIN_MEM_WRITE32,   0x1000A
+.equ BUILTIN_STR_EQ,        0x1000B
+.equ BUILTIN_NET_TCP_LISTEN,0x1000C
+.equ BUILTIN_NET_TCP_ACCEPT,0x1000D
+.equ BUILTIN_NET_TCP_CONNECT,0x1000E
+.equ BUILTIN_NET_SEND,      0x1000F
+.equ BUILTIN_NET_RECV,      0x10010
+.equ BUILTIN_NET_CLOSE,     0x10011
+.equ BUILTIN_NET_UDP_BIND,  0x10012
+.equ BUILTIN_NET_UDP_SENDTO,0x10013
+.equ BUILTIN_NET_UDP_RECV,  0x10014

@@ -1,0 +1,33 @@
+// Native Zero-Libc TCP + UDP Loopback Test (Linux x86_64/ARM64 & macOS ARM64/x86_64)
+import { tcpListen, tcpAccept, tcpConnect, send, recv, close, udpBind, udpSendTo, udpRecv } from "net";
+
+function main() {
+    // 1. TCP Listen -> Connect -> Accept -> Send/Recv -> Close
+    const srv = tcpListen(18921);
+    const cli = tcpConnect("127.0.0.1", 18921);
+    const conn = tcpAccept(srv);
+
+    const s1 = send(cli, "PING_TCP_LUMA");
+    const req = recv(conn, 256);
+    println(req);
+    println(strEq(req, "PING_TCP_LUMA"));
+
+    const s2 = send(conn, "PONG_TCP_LUMA");
+    const resp = recv(cli, 256);
+    println(resp);
+    println(strEq(resp, "PONG_TCP_LUMA"));
+
+    close(cli);
+    close(conn);
+    close(srv);
+
+    // 2. UDP Bind -> SendTo -> Recv -> Close
+    const udp = udpBind(18922);
+    const u1 = udpSendTo(udp, "127.0.0.1", 18922, "HELLO_UDP_LUMA");
+    const umsg = udpRecv(udp, 256);
+    println(umsg);
+    println(strEq(umsg, "HELLO_UDP_LUMA"));
+    close(udp);
+
+    println(s1 + s2 + u1);
+}

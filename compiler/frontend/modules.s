@@ -181,6 +181,31 @@ mod_add:
 mod_import:
     push rbx
     push r12
+    # Built-in virtual modules: "net", "std/net", "luma/net"
+    push rdi
+    push rsi
+    push rdx
+    mov rdi, rsi
+    mov rsi, rdx
+    lea rdx, [rip + .Lmd_net1]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lmi_is_net
+    mov rdi, qword ptr [rsp + 8]
+    mov rsi, qword ptr [rsp]
+    lea rdx, [rip + .Lmd_net2]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lmi_is_net
+    mov rdi, qword ptr [rsp + 8]
+    mov rsi, qword ptr [rsp]
+    lea rdx, [rip + .Lmd_net3]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lmi_is_net
+    pop rdx
+    pop rsi
+    pop rdi
     mov rbx, qword ptr [rip + md_path_len]
     shl rdi, MOD_SHIFT
     lea rax, [rip + g_mod_tab]
@@ -198,6 +223,10 @@ mod_import:
     cmp rax, r12
     jae .Lmi_ret
     mov qword ptr [rip + md_path_len], rbx  # already loaded: drop the new copy of its path
+    jmp .Lmi_ret
+.Lmi_is_net:
+    add rsp, 24
+    mov eax, MOD_BUILTIN_NET
     jmp .Lmi_ret
 .Lmi_fail:
     lea rax, [rip + .Lmd_empty]
@@ -402,3 +431,6 @@ mod_resolve:
 
 SEC_RODATA
 .Lmd_empty:     .asciz ""
+.Lmd_net1:      .asciz "net"
+.Lmd_net2:      .asciz "std/net"
+.Lmd_net3:      .asciz "luma/net"

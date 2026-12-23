@@ -4001,6 +4001,7 @@ x86_64_codegen:
 
     mov qword ptr [rip + g_code_len], 0
     mov qword ptr [rip + g_rodata_len], 0
+    mov qword ptr [rip + g_bss_size], 0
     mov qword ptr [rip + g_patch_count], 0
     mov qword ptr [rip + g_used_helpers], 0
     mov qword ptr [rip + cg_loop_depth], 0
@@ -4231,7 +4232,7 @@ x86_64_codegen:
     call cg_patch_darwin_sys
 .Lcg_h9:
     test rbx, HBIT_TRAP
-    jz .Lcg_patch
+    jz .Lcg_emit_common_helpers
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_TRAP * 8], rax
     mov r13, rax
@@ -4254,7 +4255,7 @@ x86_64_codegen:
     xor ebx, ebx
 .Lcg_trap_mods:
     cmp rbx, qword ptr [rip + g_mod_count]
-    jae .Lcg_patch
+    jae .Lcg_emit_common_helpers
     lea rax, [rip + cg_mod_trap]
     cmp dword ptr [rax + rbx * 4], 0
     je .Lcg_trap_mnext
@@ -4308,7 +4309,7 @@ x86_64_codegen:
     mov edx, eax
     xor ecx, ecx
     call patch_add
-    jmp .Lcg_patch
+    jmp .Lcg_emit_common_helpers
 
 .Lcg_emit_helpers_kernel:
     test rbx, HBIT_PRINT_STR | HBIT_PRINT_NL | HBIT_PRINT_I64 | HBIT_PRINT_BOOL | HBIT_PRINT_U64
@@ -4337,7 +4338,7 @@ x86_64_codegen:
     call emit_bytes
 .Lcg_kh3:
     test rbx, HBIT_TRAP
-    jz .Lcg_patch
+    jz .Lcg_emit_common_helpers
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_TRAP * 8], rax
     # Point all per-module trap entries (multi-file builds) to the same ud2
@@ -4352,7 +4353,7 @@ x86_64_codegen:
 2:  # Freestanding kernel trap: ud2 (0F 0B), zero syscalls
     mov edi, 0x0F; call emit_u8
     mov edi, 0x0B; call emit_u8
-    jmp .Lcg_patch
+    jmp .Lcg_emit_common_helpers
 
 .Lcg_emit_helpers_uefi:
     test rbx, HBIT_PRINT_STR | HBIT_PRINT_NL | HBIT_PRINT_I64 | HBIT_PRINT_BOOL | HBIT_PRINT_U64 | HBIT_TRAP
@@ -4502,14 +4503,150 @@ x86_64_codegen:
     mov esi, PATCH_RODATA; mov edx, eax; xor ecx, ecx; call patch_add
 .Lcg_uh8:
     test rbx, HBIT_UEFI_WRITE
-    jz .Lcg_patch
+    jz .Lcg_emit_common_helpers
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_UEFI_WRITE * 8], r13
     lea rdi, [rip + .Lrt_uefi_write_start]
     mov esi, .Lrt_uefi_write_end - .Lrt_uefi_write_start
     call emit_bytes
-    lea edi, [r13 + (.Luw_p_conout - .Lrt_uefi_write_start - 4)]
+    lea edi, [r13 + .Luw_p_conout - .Lrt_uefi_write_start - 4]
     mov esi, PATCH_DATA; mov edx, UEFI_DATA_CONOUT; xor ecx, ecx; call patch_add
+
+.Lcg_emit_common_helpers:
+    mov rbx, qword ptr [rip + g_used_helpers]
+    lea r12, [rip + g_helper_offs]
+
+    # strEq works on every target (zero syscalls)
+    test rbx, HBIT_STR_EQ
+    jz .Lcg_ch_net
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_STR_EQ * 8], rax
+    lea rdi, [rip + .Lrt_str_eq_start]
+    mov esi, .Lrt_str_eq_end - .Lrt_str_eq_start
+    call emit_bytes
+
+.Lcg_ch_net:
+    test rbx, HBIT_NET_PARSE_IPV4 | HBIT_NET_TCP_LISTEN | HBIT_NET_TCP_ACCEPT | HBIT_NET_TCP_CONNECT | HBIT_NET_SEND | HBIT_NET_RECV | HBIT_NET_CLOSE | HBIT_NET_UDP_BIND | HBIT_NET_UDP_SENDTO
+    jz .Lcg_patch
+    # Native POSIX socket runtime requires hosted Linux or macOS executable target
+    cmp qword ptr [rip + g_target], TARGET_X86_64
+    je .Lcg_net_ok
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je .Lcg_net_ok
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lcg_net_err]
+    call write_cstr
+    inc qword ptr [rip + g_err_count]
+    mov rax, -1
+    jmp .Lcg_ret
+
+.Lcg_net_ok:
+    # tcpConnect and udpSendTo call parse_ipv4 internally
+    test rbx, HBIT_NET_TCP_CONNECT | HBIT_NET_UDP_SENDTO
+    jz 1f
+    or rbx, HBIT_NET_PARSE_IPV4
+1:  test rbx, HBIT_NET_PARSE_IPV4
+    jz .Lcg_nh_tl
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_NET_PARSE_IPV4 * 8], rax
+    lea rdi, [rip + .Lrt_net_parse_ipv4_start]
+    mov esi, .Lrt_net_parse_ipv4_end - .Lrt_net_parse_ipv4_start
+    call emit_bytes
+
+.Lcg_nh_tl:
+    test rbx, HBIT_NET_TCP_LISTEN
+    jz .Lcg_nh_ta
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_NET_TCP_LISTEN * 8], rax
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je 1f
+    lea rdi, [rip + .Llin_tl_start]; mov esi, .Llin_tl_end - .Llin_tl_start; jmp 2f
+1:  lea rdi, [rip + .Lmac_tl_start]; mov esi, .Lmac_tl_end - .Lmac_tl_start
+2:  call emit_bytes
+
+.Lcg_nh_ta:
+    test rbx, HBIT_NET_TCP_ACCEPT
+    jz .Lcg_nh_tc
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_NET_TCP_ACCEPT * 8], rax
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je 1f
+    lea rdi, [rip + .Llin_ta_start]; mov esi, .Llin_ta_end - .Llin_ta_start; jmp 2f
+1:  lea rdi, [rip + .Lmac_ta_start]; mov esi, .Lmac_ta_end - .Lmac_ta_start
+2:  call emit_bytes
+
+.Lcg_nh_tc:
+    test rbx, HBIT_NET_TCP_CONNECT
+    jz .Lcg_nh_sn
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_NET_TCP_CONNECT * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je 1f
+    lea rdi, [rip + .Llin_tc_start]; mov esi, .Llin_tc_end - .Llin_tc_start; call emit_bytes
+    lea edi, [r13 + .Llin_tc_p4 - .Llin_tc_start + 1]; jmp 2f
+1:  lea rdi, [rip + .Lmac_tc_start]; mov esi, .Lmac_tc_end - .Lmac_tc_start; call emit_bytes
+    lea edi, [r13 + .Lmac_tc_p4 - .Lmac_tc_start + 1]
+2:  mov esi, PATCH_HELPER; mov edx, HELPER_NET_PARSE_IPV4; xor ecx, ecx; call patch_add
+
+.Lcg_nh_sn:
+    test rbx, HBIT_NET_SEND
+    jz .Lcg_nh_rv
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_NET_SEND * 8], rax
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je 1f
+    lea rdi, [rip + .Llin_sn_start]; mov esi, .Llin_sn_end - .Llin_sn_start; jmp 2f
+1:  lea rdi, [rip + .Lmac_sn_start]; mov esi, .Lmac_sn_end - .Lmac_sn_start
+2:  call emit_bytes
+
+.Lcg_nh_rv:
+    test rbx, HBIT_NET_RECV
+    jz .Lcg_nh_cl
+    mov qword ptr [rip + g_bss_size], 0x10000
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_NET_RECV * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je 1f
+    lea rdi, [rip + .Llin_rv_start]; mov esi, .Llin_rv_end - .Llin_rv_start; call emit_bytes
+    lea edi, [r13 + .Llin_rv_bss - .Llin_rv_start + 3]; jmp 2f
+1:  lea rdi, [rip + .Lmac_rv_start]; mov esi, .Lmac_rv_end - .Lmac_rv_start; call emit_bytes
+    lea edi, [r13 + .Lmac_rv_bss - .Lmac_rv_start + 3]
+2:  mov esi, PATCH_BSS; xor edx, edx; xor ecx, ecx; call patch_add
+
+.Lcg_nh_cl:
+    test rbx, HBIT_NET_CLOSE
+    jz .Lcg_nh_ub
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_NET_CLOSE * 8], rax
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je 1f
+    lea rdi, [rip + .Llin_cl_start]; mov esi, .Llin_cl_end - .Llin_cl_start; jmp 2f
+1:  lea rdi, [rip + .Lmac_cl_start]; mov esi, .Lmac_cl_end - .Lmac_cl_start
+2:  call emit_bytes
+
+.Lcg_nh_ub:
+    test rbx, HBIT_NET_UDP_BIND
+    jz .Lcg_nh_us
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_NET_UDP_BIND * 8], rax
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je 1f
+    lea rdi, [rip + .Llin_ub_start]; mov esi, .Llin_ub_end - .Llin_ub_start; jmp 2f
+1:  lea rdi, [rip + .Lmac_ub_start]; mov esi, .Lmac_ub_end - .Lmac_ub_start
+2:  call emit_bytes
+
+.Lcg_nh_us:
+    test rbx, HBIT_NET_UDP_SENDTO
+    jz .Lcg_patch
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_NET_UDP_SENDTO * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je 1f
+    lea rdi, [rip + .Llin_us_start]; mov esi, .Llin_us_end - .Llin_us_start; call emit_bytes
+    lea edi, [r13 + .Llin_us_p4 - .Llin_us_start + 1]; jmp 2f
+1:  lea rdi, [rip + .Lmac_us_start]; mov esi, .Lmac_us_end - .Lmac_us_start; call emit_bytes
+    lea edi, [r13 + .Lmac_us_p4 - .Lmac_us_start + 1]
+2:  mov esi, PATCH_HELPER; mov edx, HELPER_NET_PARSE_IPV4; xor ecx, ecx; call patch_add
 
 .Lcg_patch:
     xor r12d, r12d
@@ -4532,6 +4669,7 @@ x86_64_codegen:
     cmp edx, PATCH_TRAP_MOD; je .Lcg_p_trap
     cmp edx, PATCH_EXTERN;  je .Lcg_p_extern
     cmp edx, PATCH_DATA;    je .Lcg_p_data
+    cmp edx, PATCH_BSS;     je .Lcg_p_bss
     jmp .Lcg_p_next
 .Lcg_p_trap:
     lea r9, [rip + cg_mod_trap]
@@ -4569,6 +4707,20 @@ x86_64_codegen:
     mov eax, 1
 1:  add rax, 0xFFF
     and rax, -0x1000
+    add rax, r8
+    jmp .Lcg_p_apply
+.Lcg_p_bss:
+    # bss_off = align_up_4k(code_hdr_off + code_len + rodata_len) - code_hdr_off + r8
+    mov edx, 176                            # ELF64 with 2 phdrs: 64 + 2*56 = 176
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    jne 1f
+    mov edx, 0x2C0                          # Mach-O x86_64 with __DATA: code_off = 0x2C0
+1:  mov rax, r15
+    add rax, qword ptr [rip + g_rodata_len]
+    add rax, rdx
+    add rax, 0xFFF
+    and rax, -0x1000
+    sub rax, rdx
     add rax, r8
 .Lcg_p_apply:
     lea r9, [rcx + 4]
@@ -6985,6 +7137,16 @@ cg_emit_expr:
     cmp ebx, BUILTIN_MEM_WRITE8;  je .Lcc_mem_write8
     cmp ebx, BUILTIN_MEM_WRITE16; je .Lcc_mem_write16
     cmp ebx, BUILTIN_MEM_WRITE32; je .Lcc_mem_write32
+    cmp ebx, BUILTIN_STR_EQ;      je .Lcc_str_eq
+    cmp ebx, BUILTIN_NET_TCP_LISTEN;  je .Lcc_net_listen
+    cmp ebx, BUILTIN_NET_TCP_ACCEPT;  je .Lcc_net_accept
+    cmp ebx, BUILTIN_NET_TCP_CONNECT; je .Lcc_net_connect
+    cmp ebx, BUILTIN_NET_SEND;        je .Lcc_net_send
+    cmp ebx, BUILTIN_NET_RECV;        je .Lcc_net_recv
+    cmp ebx, BUILTIN_NET_CLOSE;       je .Lcc_net_close
+    cmp ebx, BUILTIN_NET_UDP_BIND;    je .Lcc_net_udp_bind
+    cmp ebx, BUILTIN_NET_UDP_SENDTO;  je .Lcc_net_udp_sendto
+    cmp ebx, BUILTIN_NET_UDP_RECV;    je .Lcc_net_recv
 
     mov rax, rbx
     shl rax, FN_SHIFT
@@ -7504,6 +7666,101 @@ cg_emit_expr:
     call cg_emit_expr
     mov edi, 0x5F; call emit_u8
     mov edi, 0x89; call emit_u8; mov edi, 0x07; call emit_u8
+    jmp .Lce_ret
+
+.Lcc_str_eq:
+    mov r14d, HELPER_STR_EQ
+    mov r15d, HBIT_STR_EQ
+.Lcc_net_2arg_common:
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    mov rdi, r13; call cg_emit_expr
+    mov edi, 0x50; call emit_u8                     # push rax (arg0)
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    call cg_emit_expr
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC6; call emit_u8 # mov rsi, rax
+    mov edi, 0x5F; call emit_u8                     # pop rdi (arg0)
+    mov edi, r14d; mov esi, r15d; call emit_call_helper
+    jmp .Lce_ret
+
+.Lcc_net_listen:
+    mov r14d, HELPER_NET_TCP_LISTEN
+    mov r15d, HBIT_NET_TCP_LISTEN
+    jmp .Lcc_net_lb_common
+.Lcc_net_udp_bind:
+    mov r14d, HELPER_NET_UDP_BIND
+    mov r15d, HBIT_NET_UDP_BIND
+.Lcc_net_lb_common:
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 2
+    je .Lcc_net_lb_2arg
+    # 1-arg: (port) -> rdi = port, rsi = 0 (0.0.0.0)
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call cg_emit_expr
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC7; call emit_u8 # mov rdi, rax
+    mov edi, 0x31; call emit_u8; mov edi, 0xF6; call emit_u8                              # xor esi, esi
+    mov edi, r14d; mov esi, r15d; call emit_call_helper
+    jmp .Lce_ret
+.Lcc_net_lb_2arg:
+    # 2-arg: (ip_str, port) -> parse_ipv4(ip) -> rsi, port -> rdi
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    mov rdi, r13; call cg_emit_expr
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC7; call emit_u8 # mov rdi, rax
+    mov edi, HELPER_NET_PARSE_IPV4; mov esi, HBIT_NET_PARSE_IPV4; call emit_call_helper
+    mov edi, 0x50; call emit_u8                     # push rax (ip_net)
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    call cg_emit_expr
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC7; call emit_u8 # mov rdi, rax (port)
+    mov edi, 0x5E; call emit_u8                     # pop rsi (ip_net)
+    mov edi, r14d; mov esi, r15d; call emit_call_helper
+    jmp .Lce_ret
+
+.Lcc_net_accept:
+    mov r14d, HELPER_NET_TCP_ACCEPT
+    mov r15d, HBIT_NET_TCP_ACCEPT
+    jmp .Lcc_net_1arg_common
+.Lcc_net_close:
+    mov r14d, HELPER_NET_CLOSE
+    mov r15d, HBIT_NET_CLOSE
+.Lcc_net_1arg_common:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call cg_emit_expr
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC7; call emit_u8 # mov rdi, rax
+    mov edi, r14d; mov esi, r15d; call emit_call_helper
+    jmp .Lce_ret
+
+.Lcc_net_connect:
+    mov r14d, HELPER_NET_TCP_CONNECT
+    mov r15d, HBIT_NET_TCP_CONNECT
+    jmp .Lcc_net_2arg_common
+.Lcc_net_send:
+    mov r14d, HELPER_NET_SEND
+    mov r15d, HBIT_NET_SEND
+    jmp .Lcc_net_2arg_common
+.Lcc_net_recv:
+    mov r14d, HELPER_NET_RECV
+    mov r15d, HBIT_NET_RECV
+    jmp .Lcc_net_2arg_common
+
+.Lcc_net_udp_sendto:
+    # (fd, ip, port, msg) -> rdi, rsi, rdx, rcx
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    mov rdi, r13; call cg_emit_expr
+    mov edi, 0x50; call emit_u8                     # push fd
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
+    mov rdi, r13; call cg_emit_expr
+    mov edi, 0x50; call emit_u8                     # push ip
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
+    mov rdi, r13; call cg_emit_expr
+    mov edi, 0x50; call emit_u8                     # push port
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    call cg_emit_expr
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC1; call emit_u8 # mov rcx, rax (msg)
+    mov edi, 0x5A; call emit_u8                     # pop rdx (port)
+    mov edi, 0x5E; call emit_u8                     # pop rsi (ip)
+    mov edi, 0x5F; call emit_u8                     # pop rdi (fd)
+    mov edi, HELPER_NET_UDP_SENDTO; mov esi, HBIT_NET_UDP_SENDTO; call emit_call_helper
 
 .Lce_ret:
     pop r15
@@ -8137,6 +8394,238 @@ cg_patch_darwin_sys:
 .Lutr_s_fn:    .asciz " in function '"
 .Lutr_s_def:   .asciz "' (defined at "
 .Lrt_uefi_trap_end:
+
+# --- Pure-ASM String Equality & POSIX Network Runtime Helpers (Linux x86_64 & macOS x86_64) ---
+.Lrt_str_eq_start:
+1:  mov al, byte ptr [rdi]
+    mov dl, byte ptr [rsi]
+    cmp al, dl
+    jne 2f
+    test al, al
+    jz 3f
+    inc rdi
+    inc rsi
+    jmp 1b
+2:  xor eax, eax
+    ret
+3:  mov eax, 1
+    ret
+.Lrt_str_eq_end:
+
+.Lrt_net_parse_ipv4_start:
+    xor r8d, r8d
+    xor r9d, r9d
+    xor ecx, ecx
+1:  movzx eax, byte ptr [rdi]
+    test eax, eax
+    jz 4f
+    inc rdi
+    cmp eax, '.'
+    jne 2f
+    and r9d, 0xFF
+    shl r9d, cl
+    or r8d, r9d
+    add cl, 8
+    xor r9d, r9d
+    jmp 1b
+2:  sub eax, '0'
+    cmp eax, 9
+    ja 1b
+    imul r9d, r9d, 10
+    add r9d, eax
+    jmp 1b
+4:  and r9d, 0xFF
+    shl r9d, cl
+    or r8d, r9d
+    mov eax, r8d
+    ret
+.Lrt_net_parse_ipv4_end:
+
+.macro X64_NET_SYS is_mac, lin_n, mac_n
+    .if \is_mac
+        mov eax, 0x02000000 + \mac_n
+        syscall
+        jnc 99f
+        neg rax
+    99:
+    .else
+        mov eax, \lin_n
+        syscall
+    .endif
+.endm
+
+.macro X64_PACK_SA is_mac
+    .if \is_mac
+        mov word ptr [rsp], 0x0210
+    .else
+        mov word ptr [rsp], 0x0002
+    .endif
+    mov eax, r13d
+    xchg al, ah
+    mov word ptr [rsp + 2], ax
+    mov dword ptr [rsp + 4], r14d
+    mov qword ptr [rsp + 8], 0
+.endm
+
+.macro DEF_X64_NET_HELPERS pfx, is_mac
+.L\pfx\()_tl_start:
+    push rbx; push r12; push r13; push r14; sub rsp, 32
+    mov r13d, edi; mov r14d, esi
+    mov edi, 2; mov esi, 1; xor edx, edx
+    X64_NET_SYS \is_mac, 41, 97
+    test rax, rax; js 8f
+    mov r12, rax
+    mov dword ptr [rsp + 16], 1
+    mov rdi, r12
+    .if \is_mac
+        mov esi, 0xFFFF; mov edx, 4
+    .else
+        mov esi, 1; mov edx, 2
+    .endif
+    lea r10, [rsp + 16]; mov r8d, 4
+    X64_NET_SYS \is_mac, 54, 105
+    X64_PACK_SA \is_mac
+    mov rdi, r12; mov rsi, rsp; mov edx, 16
+    X64_NET_SYS \is_mac, 49, 104
+    test rax, rax; js 7f
+    mov rdi, r12; mov esi, 128
+    X64_NET_SYS \is_mac, 50, 106
+    test rax, rax; js 7f
+    mov rax, r12; jmp 8f
+7:  mov rbx, rax; mov rdi, r12
+    X64_NET_SYS \is_mac, 3, 6
+    mov rax, rbx
+8:  add rsp, 32; pop r14; pop r13; pop r12; pop rbx; ret
+.L\pfx\()_tl_end:
+
+.L\pfx\()_ta_start:
+    push r12; sub rsp, 16
+    xor esi, esi; xor edx, edx
+    X64_NET_SYS \is_mac, 43, 30
+    test rax, rax; js 8f
+    mov r12, rax
+    mov dword ptr [rsp], 1
+    mov rdi, r12; mov esi, 6; mov edx, 1; mov r10, rsp; mov r8d, 4
+    X64_NET_SYS \is_mac, 54, 105
+    mov rax, r12
+8:  add rsp, 16; pop r12; ret
+.L\pfx\()_ta_end:
+
+.L\pfx\()_tc_start:
+    push rbx; push r12; push r13; push r14; sub rsp, 32
+    mov r13d, esi
+.L\pfx\()_tc_p4:
+    .byte 0xE8; .long 0
+    mov r14d, eax
+    mov edi, 2; mov esi, 1; xor edx, edx
+    X64_NET_SYS \is_mac, 41, 97
+    test rax, rax; js 8f
+    mov r12, rax
+    X64_PACK_SA \is_mac
+    mov rdi, r12; mov rsi, rsp; mov edx, 16
+    X64_NET_SYS \is_mac, 42, 98
+    test rax, rax; js 7f
+    mov dword ptr [rsp + 16], 1
+    mov rdi, r12; mov esi, 6; mov edx, 1; lea r10, [rsp + 16]; mov r8d, 4
+    X64_NET_SYS \is_mac, 54, 105
+    mov rax, r12; jmp 8f
+7:  mov rbx, rax; mov rdi, r12
+    X64_NET_SYS \is_mac, 3, 6
+    mov rax, rbx
+8:  add rsp, 32; pop r14; pop r13; pop r12; pop rbx; ret
+.L\pfx\()_tc_end:
+
+.L\pfx\()_sn_start:
+    push rbx; push r12; push r13; push r14
+    mov rbx, rdi; mov r12, rsi; xor r13d, r13d; xor r14d, r14d
+1:  cmp byte ptr [r12 + r13], 0; je 2f; inc r13; jmp 1b
+2:  test r13, r13; jz 4f
+3:  mov rdi, rbx; mov rsi, r12; mov rdx, r13
+    X64_NET_SYS \is_mac, 1, 4
+    test rax, rax; jle 5f
+    add r14, rax; add r12, rax; sub r13, rax
+    jnz 3b
+4:  mov rax, r14; jmp 6f
+5:  test r14, r14; jnz 4b
+6:  pop r14; pop r13; pop r12; pop rbx; ret
+.L\pfx\()_sn_end:
+
+.L\pfx\()_rv_start:
+    push rbx; push r12; push r13; push r14; push r15
+    mov rbx, rdi; mov r12, rsi
+    cmp r12, 1; jge 1f; mov r12d, 1
+1:  cmp r12, 65500; jle 2f; mov r12d, 65500
+2:
+.L\pfx\()_rv_bss:
+    .byte 0x4C, 0x8D, 0x35; .long 0         # lea r14, [rip + bss]
+    mov r15, qword ptr [r14]                # ring cursor
+    lea rax, [r15 + r12 + 1]
+    cmp rax, 65520
+    jbe 3f
+    xor r15d, r15d
+3:  lea r13, [r14 + r15 + 16]               # buffer ptr
+    mov rdi, rbx; mov rsi, r13; mov rdx, r12
+    X64_NET_SYS \is_mac, 0, 3
+    test rax, rax; jns 4f
+    xor eax, eax
+4:  mov byte ptr [r13 + rax], 0
+    lea rdx, [r15 + rax + 8]
+    and rdx, -8
+    mov qword ptr [r14], rdx
+    mov rax, r13
+    pop r15; pop r14; pop r13; pop r12; pop rbx; ret
+.L\pfx\()_rv_end:
+
+.L\pfx\()_cl_start:
+    X64_NET_SYS \is_mac, 3, 6
+    ret
+.L\pfx\()_cl_end:
+
+.L\pfx\()_ub_start:
+    push rbx; push r12; push r13; push r14; sub rsp, 32
+    mov r13d, edi; mov r14d, esi
+    mov edi, 2; mov esi, 2; xor edx, edx
+    X64_NET_SYS \is_mac, 41, 97
+    test rax, rax; js 8f
+    mov r12, rax
+    mov dword ptr [rsp + 16], 1
+    mov rdi, r12
+    .if \is_mac
+        mov esi, 0xFFFF; mov edx, 4
+    .else
+        mov esi, 1; mov edx, 2
+    .endif
+    lea r10, [rsp + 16]; mov r8d, 4
+    X64_NET_SYS \is_mac, 54, 105
+    X64_PACK_SA \is_mac
+    mov rdi, r12; mov rsi, rsp; mov edx, 16
+    X64_NET_SYS \is_mac, 49, 104
+    test rax, rax; js 7f
+    mov rax, r12; jmp 8f
+7:  mov rbx, rax; mov rdi, r12
+    X64_NET_SYS \is_mac, 3, 6
+    mov rax, rbx
+8:  add rsp, 32; pop r14; pop r13; pop r12; pop rbx; ret
+.L\pfx\()_ub_end:
+
+.L\pfx\()_us_start:
+    push rbx; push r12; push r13; push r14; sub rsp, 32
+    mov rbx, rdi; mov r13d, edx; mov r12, rcx
+    mov rdi, rsi
+.L\pfx\()_us_p4:
+    .byte 0xE8; .long 0
+    mov r14d, eax
+    X64_PACK_SA \is_mac
+    xor edx, edx
+1:  cmp byte ptr [r12 + rdx], 0; je 2f; inc rdx; jmp 1b
+2:  mov rdi, rbx; mov rsi, r12; xor r10d, r10d; mov r8, rsp; mov r9d, 16
+    X64_NET_SYS \is_mac, 44, 133
+    add rsp, 32; pop r14; pop r13; pop r12; pop rbx; ret
+.L\pfx\()_us_end:
+.endm
+
+DEF_X64_NET_HELPERS lin, 0
+DEF_X64_NET_HELPERS mac, 1
 
 # Shrink-Wrap Helper & Multi-Core Work-Stealing Parallel `for..of` Runtime
 # cg_tre_shape(rdi=body block idx) -> rax = the tail return of a body shaped
@@ -9200,3 +9689,5 @@ SEC_RODATA
     .asciz "error[E0501]: extern \"C\" calls require object output (--obj or --target linux-kernel)\n  caused by: static ELF64 mode has no dynamic linker to resolve foreign symbols\n  help / what you can do: compile an object file with 'luma build --obj file.lm -o file.o' and link with 'cc file.o -l<lib>'\n"
 .Lcg_kern_print_err:
     .asciz "error[E0501]: print/println cannot be used with freestanding --target linux-kernel\n  caused by: kernel object files cannot invoke Linux userspace write syscalls\n  help / what you can do: remove print/println for '--target linux-kernel', or use '--obj' for hosted Linux C linking\n"
+.Lcg_net_err:
+    .asciz "error[E0501]: built-in 'net' module requires a hosted OS target (x86_64, linux-arm64, macos-arm64, macos-x86_64)\n  caused by: freestanding/object targets do not emit standalone POSIX socket syscalls\n  help / what you can do: build with a hosted target, or use extern \"C\" for custom socket linking\n"

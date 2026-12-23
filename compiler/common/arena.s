@@ -48,6 +48,8 @@ g_code_len:     .quad 0
 g_rodata_buf:   .quad 0
 .global g_rodata_len
 g_rodata_len:   .quad 0
+.global g_bss_size
+g_bss_size:     .quad 0
 
 .global g_out_buf
 g_out_buf:      .quad 0
@@ -82,7 +84,7 @@ g_release:      .quad 0
 .global g_used_helpers
 g_used_helpers: .quad 0
 .global g_helper_offs
-g_helper_offs:  .space 128  # 16 x qword code offsets for emitted helpers
+g_helper_offs:  .space 256  # 32 x qword code offsets for emitted helpers
 .global g_cur_fn_tok
 g_cur_fn_tok:   .quad 0     # token idx of current enclosing function (for 'used by:' diagnostics)
 

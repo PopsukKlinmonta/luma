@@ -704,5 +704,99 @@ else
     fail "TypeScript syntax test failed (out=[$TS_OUT], err=[$ERR_OLD_MUT])"
 fi
 
+# 17. Built-in "net" module (TCP/UDP/HTTP, `import * as net`, `import { ... } from "net"`, `strEq`)
+NET_EXP="$(printf 'PING_TCP_LUMA\ntrue\nPONG_TCP_LUMA\ntrue\nHELLO_UDP_LUMA\ntrue\n40')"
+NET_X64_OUT="$("$LUMA" "$ROOT/examples/net_tcp_udp_test.lm")"
+if [ "$NET_X64_OUT" = "$NET_EXP" ]; then
+    ok "net module TCP + UDP loopback + strEq on x86_64"
+else
+    fail "net_tcp_udp_test.lm x86_64 mismatch: [$NET_X64_OUT]"
+fi
+
+if command -v qemu-aarch64 >/dev/null 2>&1; then
+    "$LUMA" build --target linux-arm64 "$ROOT/examples/net_tcp_udp_test.lm" -o "$TMP/net_a64" >/dev/null
+    NET_A64_OUT="$(qemu-aarch64 "$TMP/net_a64")"
+    if [ "$NET_A64_OUT" = "$NET_EXP" ]; then
+        ok "net module TCP + UDP loopback + strEq on qemu-aarch64 ($(stat -c%s "$TMP/net_a64") bytes)"
+    else
+        fail "net_tcp_udp_test.lm qemu-aarch64 mismatch: [$NET_A64_OUT]"
+    fi
+fi
+
+# Live HTTP/1.1 request/response roundtrip using `import * as net from "net"` (single-request test)
+cat > "$TMP/http_loopback.lm" <<'EOF'
+import * as net from "net";
+
+function main() {
+    const srv = net.tcpListen("127.0.0.1", 18925);
+    const cli = net.tcpConnect("127.0.0.1", 18925);
+    const conn = net.tcpAccept(srv);
+    net.send(cli, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    const req = net.recv(conn, 4096);
+    const resp = "HTTP/1.1 200 OK\r\nContent-Length: 36\r\n\r\nHello from Luma Native HTTP Server!\n";
+    net.send(conn, resp);
+    const got = net.recv(cli, 4096);
+    println(strEq(got, resp));
+    net.close(cli);
+    net.close(conn);
+    net.close(srv);
+}
+EOF
+HTTP_OUT="$("$LUMA" "$TMP/http_loopback.lm")"
+if [ "$HTTP_OUT" = "true" ]; then
+    ok "HTTP/1.1 loopback roundtrip via 'import * as net from \"net\"'"
+else
+    fail "HTTP/1.1 loopback test mismatch: [$HTTP_OUT]"
+fi
+
+# Verify examples/net_http_server.lm compiles for x86_64, linux-arm64, macos-arm64, and macos-x86_64
+"$LUMA" build "$ROOT/examples/net_http_server.lm" -o "$TMP/http_x64" >/dev/null
+"$LUMA" build --target macos-arm64 "$ROOT/examples/net_http_server.lm" -o "$TMP/http_mac_a64" >/dev/null
+"$LUMA" build --target macos-x86_64 "$ROOT/examples/net_http_server.lm" -o "$TMP/http_mac_x64" >/dev/null
+if command -v python3 >/dev/null 2>&1 && python3 - "$TMP/http_mac_a64" "$TMP/http_mac_x64" <<'PYEOF'
+import hashlib, struct, sys
+for path, exp_cpu in [(sys.argv[1], 0x0100000C), (sys.argv[2], 0x01000007)]:
+    data = open(path, "rb").read()
+    magic, cpu, _, ftype, ncmds, sizeofcmds, flags, _ = struct.unpack_from("<IIIIIIII", data, 0)
+    assert magic == 0xFEEDFACF and cpu == exp_cpu and ftype == 2 and ncmds == 12 and sizeofcmds == 672
+    off = 32; sig_off = sig_sz = None; has_data = False
+    for _ in range(ncmds):
+        cmd, sz = struct.unpack_from("<II", data, off)
+        if cmd == 0x19 and data[off+8:off+14] == b"__DATA":
+            has_data = True
+        elif cmd == 0x1D:
+            sig_off, sig_sz = struct.unpack_from("<II", data, off + 8)
+        off += sz
+    assert has_data and sig_off + sig_sz == len(data)
+    cd = sig_off + 20
+    _, _, _, _, hash_off, _, _, n_slots, cl = struct.unpack_from(">IIIIIIIII", data, cd)
+    assert cl == sig_off
+    for s in range(n_slots):
+        p0 = s * 4096; p1 = min(p0 + 4096, sig_off)
+        assert data[cd + hash_off + s*32 : cd + hash_off + (s+1)*32] == hashlib.sha256(data[p0:p1]).digest()
+PYEOF
+then
+    ok "net_http_server.lm builds for x86_64 ($(stat -c%s "$TMP/http_x64") B), macos-arm64 & macos-x86_64 (__DATA + SHA-256)"
+else
+    fail "net_http_server.lm Mach-O __DATA / SHA-256 verification failed"
+fi
+
+# Net error checks: freestanding kernel rejects net with E0501; unimported tcpListen fails with E0302
+cat > "$TMP/net_kern_fail.lm" <<'EOF'
+@target("linux-kernel")
+import * as net from "net";
+function main() { const fd = net.tcpListen(8080); net.close(fd); }
+EOF
+ERR_NK="$("$LUMA" build "$TMP/net_kern_fail.lm" -o "$TMP/nk.o" 2>&1 || true)"
+cat > "$TMP/net_unimp_fail.lm" <<'EOF'
+function main() { println(tcpListen(8080)); }
+EOF
+ERR_NU="$("$LUMA" check "$TMP/net_unimp_fail.lm" 2>&1 || true)"
+if echo "$ERR_NK" | grep -q "error\[E0501\]" && echo "$ERR_NU" | grep -q "error\[E0302\]"; then
+    ok "net module diagnostics (E0501 on linux-kernel, E0302 when unimported)"
+else
+    fail "net diagnostics mismatch: nk=[$ERR_NK] nu=[$ERR_NU]"
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

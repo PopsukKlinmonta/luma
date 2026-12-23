@@ -41,6 +41,19 @@ println(greatestCommon(10, 4));
 - Directives in any file (`@singleCore`, `@luma("x.y.z")`, ...) apply to the whole program.
 - `from` is only special inside an import; it stays a normal name elsewhere. `import` is a keyword.
 
+## Built-in `"net"` module & namespace imports
+Namespace imports work for both built-in `"net"` (aliases `"std/net"`, `"luma/net"`) and local modules:
+```ts
+import * as net from "net";
+// or named imports:
+import { tcpListen, tcpAccept, tcpConnect, send, recv, close, udpBind, udpSendTo, udpRecv } from "net";
+```
+- `tcpListen(port)` / `tcpListen(ip, port)` -> `i64` (fd or `< 0`)
+- `tcpAccept(srvFd)` -> `i64`, `tcpConnect(ip, port)` -> `i64`
+- `send(fd, data: str)` -> `i64`, `recv(fd, maxBytes)` -> `str`, `close(fd)` -> `i64`
+- `udpBind(port)` / `udpBind(ip, port)` -> `i64`, `udpSendTo(fd, ip, port, msg)` -> `i64`, `udpRecv(fd, maxBytes)` -> `str`
+- Supported on hosted OS targets (`x86_64`, `linux-arm64`, `macos-arm64`, `macos-x86_64`), zero libc.
+
 ## Errors
 | Code | When |
 | :--- | :--- |

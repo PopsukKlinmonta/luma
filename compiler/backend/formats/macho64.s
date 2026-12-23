@@ -269,7 +269,7 @@ sha256_hash:
 macho64_emit:
     push rbp
     mov rbp, rsp
-    sub rsp, 64                             # locals
+    sub rsp, 80                             # locals: [-64]=code_off, [-72]=data_vmsize
     push rbx
     push r12
     push r13
@@ -288,8 +288,23 @@ macho64_emit:
     mov ebx, 0x4000
 1:  mov qword ptr [rbp - 16], rbx           # page_align
 
-    # text_size = align_up(MACHO_CODE_OFF + code_len + rodata_len, page_align)
-    lea rax, [r13 + r14 + MACHO_CODE_OFF]
+    # Optional RW __DATA segment when g_bss_size > 0
+    mov eax, MACHO_CODE_OFF                 # 0x280
+    xor edx, edx                            # data_vmsize = 0
+    mov rcx, qword ptr [rip + g_bss_size]
+    test rcx, rcx
+    jz 1f
+    mov eax, MACHO_CODE_OFF + 0x40          # 0x2C0 (adds 72B __DATA load cmd)
+    lea rdx, [rcx + rbx - 1]
+    lea r8, [rbx - 1]
+    not r8
+    and rdx, r8                             # data_vmsize = align_up(g_bss_size, page_align)
+1:  mov qword ptr [rbp - 64], rax           # code_off
+    mov qword ptr [rbp - 72], rdx           # data_vmsize
+
+    # text_size = align_up(code_off + code_len + rodata_len, page_align)
+    add rax, r13
+    add rax, r14
     lea rcx, [rbx - 1]
     add rax, rcx
     not rcx
@@ -335,8 +350,14 @@ macho64_emit:
 1:  mov dword ptr [r12 + 4],  eax           # cputype
     mov dword ptr [r12 + 8],  edx           # cpusubtype
     mov dword ptr [r12 + 12], MACHO_FILETYPE_EXEC
-    mov dword ptr [r12 + 16], MACHO_NCMDS
-    mov dword ptr [r12 + 20], MACHO_SIZEOFCMDS
+    mov eax, MACHO_NCMDS
+    mov ecx, MACHO_SIZEOFCMDS
+    cmp qword ptr [rbp - 72], 0
+    je 1f
+    inc eax                                 # 12 load commands
+    add ecx, 72                             # 672 bytes
+1:  mov dword ptr [r12 + 16], eax
+    mov dword ptr [r12 + 20], ecx
     mov dword ptr [r12 + 24], MACHO_FLAGS_PIE
 
     # --- 2. Load Command 1: LC_SEGMENT_64 __PAGEZERO (72 bytes at 0x20) ---
@@ -373,10 +394,12 @@ macho64_emit:
     lea rsi, [rip + .Lm_text_seg]
     mov edx, 6
     call mem_copy
-    mov rax, MACHO_BASE_VA + MACHO_CODE_OFF
+    mov rcx, qword ptr [rbp - 64]           # code_off
+    mov rax, MACHO_BASE_VA
+    add rax, rcx
     mov qword ptr [r12 + 0xB0 + 32], rax    # addr
     mov qword ptr [r12 + 0xB0 + 40], r13    # size = code_len
-    mov dword ptr [r12 + 0xB0 + 48], MACHO_CODE_OFF
+    mov dword ptr [r12 + 0xB0 + 48], ecx
     mov eax, 4
     cmp dword ptr [rbp - 4], 0
     je 1f
@@ -384,93 +407,119 @@ macho64_emit:
 1:  mov dword ptr [r12 + 0xB0 + 52], eax    # align (log2)
     mov dword ptr [r12 + 0xB0 + 64], 0x80000400 # S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS
 
-    # --- 4. Load Command 3: LC_SEGMENT_64 __LINKEDIT (72 bytes at 0x100) ---
-    mov dword ptr [r12 + 0x100 + 0], LC_SEGMENT_64
-    mov dword ptr [r12 + 0x100 + 4], 72
-    lea rdi, [r12 + 0x100 + 8]
+    # rbx = pointer to next load command (starts at r12 + 0x100)
+    lea rbx, [r12 + 0x100]
+
+    # --- Optional Load Command: LC_SEGMENT_64 __DATA (72 bytes, zero-filled RW .bss) ---
+    mov rax, qword ptr [rbp - 72]           # data_vmsize
+    test rax, rax
+    jz .Lm64_after_data
+    mov dword ptr [rbx + 0], LC_SEGMENT_64
+    mov dword ptr [rbx + 4], 72
+    lea rdi, [rbx + 8]
+    lea rsi, [rip + .Lm_data_seg]
+    mov edx, 6
+    call mem_copy
+    mov rax, MACHO_BASE_VA
+    add rax, r15                            # vmaddr = 0x100000000 + text_size
+    mov qword ptr [rbx + 24], rax
+    mov rax, qword ptr [rbp - 72]
+    mov qword ptr [rbx + 32], rax           # vmsize = data_vmsize
+    mov dword ptr [rbx + 56], 3             # maxprot = VM_PROT_READ | VM_PROT_WRITE
+    mov dword ptr [rbx + 60], 3             # initprot = VM_PROT_READ | VM_PROT_WRITE
+    add rbx, 72
+.Lm64_after_data:
+
+    # --- 4. LC_SEGMENT_64 __LINKEDIT (72 bytes at rbx + 0x00) ---
+    mov dword ptr [rbx + 0], LC_SEGMENT_64
+    mov dword ptr [rbx + 4], 72
+    lea rdi, [rbx + 8]
     lea rsi, [rip + .Lm_linkedit]
     mov edx, 10
     call mem_copy
     mov rax, MACHO_BASE_VA
     add rax, r15
-    mov qword ptr [r12 + 0x100 + 24], rax   # vmaddr = 0x100000000 + text_size
-    mov rbx, qword ptr [rbp - 16]           # page_align
+    add rax, qword ptr [rbp - 72]           # vmaddr = 0x100000000 + text_size + data_vmsize
+    mov qword ptr [rbx + 24], rax
+    mov rcx, qword ptr [rbp - 16]           # page_align
     mov r11, qword ptr [rbp - 56]           # le_size
-    lea rax, [r11 + rbx - 1]
-    lea rcx, [rbx - 1]
+    lea rax, [r11 + rcx - 1]
+    dec rcx
     not rcx
     and rax, rcx                            # le_vmsize = align_up(le_size, page_align)
-    mov qword ptr [r12 + 0x100 + 32], rax   # vmsize
-    mov qword ptr [r12 + 0x100 + 40], r15   # fileoff = text_size
-    mov qword ptr [r12 + 0x100 + 48], r11   # filesize = le_size
-    mov dword ptr [r12 + 0x100 + 56], 1     # maxprot = VM_PROT_READ
-    mov dword ptr [r12 + 0x100 + 60], 1     # initprot = VM_PROT_READ
+    mov qword ptr [rbx + 32], rax           # vmsize
+    mov qword ptr [rbx + 40], r15           # fileoff = text_size
+    mov qword ptr [rbx + 48], r11           # filesize = le_size
+    mov dword ptr [rbx + 56], 1             # maxprot = VM_PROT_READ
+    mov dword ptr [rbx + 60], 1             # initprot = VM_PROT_READ
 
-    # --- 5. Load Command 4: LC_DYLD_INFO_ONLY (48 bytes at 0x148) ---
-    mov dword ptr [r12 + 0x148 + 0], LC_DYLD_INFO_ONLY
-    mov dword ptr [r12 + 0x148 + 4], 48
+    # --- 5. LC_DYLD_INFO_ONLY (48 bytes at rbx + 0x48) ---
+    mov dword ptr [rbx + 0x48 + 0], LC_DYLD_INFO_ONLY
+    mov dword ptr [rbx + 0x48 + 4], 48
 
-    # --- 6. Load Command 5: LC_SYMTAB (24 bytes at 0x178) ---
-    mov dword ptr [r12 + 0x178 + 0],  LC_SYMTAB
-    mov dword ptr [r12 + 0x178 + 4],  24
-    mov dword ptr [r12 + 0x178 + 8],  r15d  # symoff = le_off
-    mov dword ptr [r12 + 0x178 + 16], r15d  # stroff = le_off
-    mov dword ptr [r12 + 0x178 + 20], 4     # strsize = 4
+    # --- 6. LC_SYMTAB (24 bytes at rbx + 0x78) ---
+    mov dword ptr [rbx + 0x78 + 0],  LC_SYMTAB
+    mov dword ptr [rbx + 0x78 + 4],  24
+    mov dword ptr [rbx + 0x78 + 8],  r15d   # symoff = le_off
+    mov dword ptr [rbx + 0x78 + 16], r15d   # stroff = le_off
+    mov dword ptr [rbx + 0x78 + 20], 4      # strsize = 4
 
-    # --- 7. Load Command 6: LC_DYSYMTAB (80 bytes at 0x190) ---
-    mov dword ptr [r12 + 0x190 + 0], LC_DYSYMTAB
-    mov dword ptr [r12 + 0x190 + 4], 80
+    # --- 7. LC_DYSYMTAB (80 bytes at rbx + 0x90) ---
+    mov dword ptr [rbx + 0x90 + 0], LC_DYSYMTAB
+    mov dword ptr [rbx + 0x90 + 4], 80
 
-    # --- 8. Load Command 7: LC_LOAD_DYLINKER (32 bytes at 0x1E0) ---
-    mov dword ptr [r12 + 0x1E0 + 0], LC_LOAD_DYLINKER
-    mov dword ptr [r12 + 0x1E0 + 4], 32
-    mov dword ptr [r12 + 0x1E0 + 8], 12
-    lea rdi, [r12 + 0x1E0 + 12]
+    # --- 8. LC_LOAD_DYLINKER (32 bytes at rbx + 0xE0) ---
+    mov dword ptr [rbx + 0xE0 + 0], LC_LOAD_DYLINKER
+    mov dword ptr [rbx + 0xE0 + 4], 32
+    mov dword ptr [rbx + 0xE0 + 8], 12
+    lea rdi, [rbx + 0xE0 + 12]
     lea rsi, [rip + .Lm_dyld]
     mov edx, 13
     call mem_copy
 
-    # --- 9. Load Command 8: LC_BUILD_VERSION (24 bytes at 0x200) ---
-    mov dword ptr [r12 + 0x200 + 0],  LC_BUILD_VERSION
-    mov dword ptr [r12 + 0x200 + 4],  24
-    mov dword ptr [r12 + 0x200 + 8],  1             # PLATFORM_MACOS
-    mov dword ptr [r12 + 0x200 + 12], 0x000B0000    # minos = 11.0.0
-    mov dword ptr [r12 + 0x200 + 16], 0x000E0000    # sdk   = 14.0.0
+    # --- 9. LC_BUILD_VERSION (24 bytes at rbx + 0x100) ---
+    mov dword ptr [rbx + 0x100 + 0],  LC_BUILD_VERSION
+    mov dword ptr [rbx + 0x100 + 4],  24
+    mov dword ptr [rbx + 0x100 + 8],  1             # PLATFORM_MACOS
+    mov dword ptr [rbx + 0x100 + 12], 0x000B0000    # minos = 11.0.0
+    mov dword ptr [rbx + 0x100 + 16], 0x000E0000    # sdk   = 14.0.0
 
-    # --- 10. Load Command 9: LC_MAIN (24 bytes at 0x218) ---
-    mov dword ptr [r12 + 0x218 + 0], LC_MAIN
-    mov dword ptr [r12 + 0x218 + 4], 24
-    mov qword ptr [r12 + 0x218 + 8], MACHO_CODE_OFF # entryoff
+    # --- 10. LC_MAIN (24 bytes at rbx + 0x118) ---
+    mov dword ptr [rbx + 0x118 + 0], LC_MAIN
+    mov dword ptr [rbx + 0x118 + 4], 24
+    mov rax, qword ptr [rbp - 64]                   # entryoff = code_off
+    mov qword ptr [rbx + 0x118 + 8], rax
 
-    # --- 11. Load Command 10: LC_LOAD_DYLIB libSystem (56 bytes at 0x230) ---
-    mov dword ptr [r12 + 0x230 + 0],  LC_LOAD_DYLIB
-    mov dword ptr [r12 + 0x230 + 4],  56
-    mov dword ptr [r12 + 0x230 + 8],  24
-    mov dword ptr [r12 + 0x230 + 12], 2             # timestamp
-    mov dword ptr [r12 + 0x230 + 16], 1356 << 16    # current_version
-    mov dword ptr [r12 + 0x230 + 20], 1 << 16       # compatibility_version
-    lea rdi, [r12 + 0x230 + 24]
+    # --- 11. LC_LOAD_DYLIB libSystem (56 bytes at rbx + 0x130) ---
+    mov dword ptr [rbx + 0x130 + 0],  LC_LOAD_DYLIB
+    mov dword ptr [rbx + 0x130 + 4],  56
+    mov dword ptr [rbx + 0x130 + 8],  24
+    mov dword ptr [rbx + 0x130 + 12], 2             # timestamp
+    mov dword ptr [rbx + 0x130 + 16], 1356 << 16    # current_version
+    mov dword ptr [rbx + 0x130 + 20], 1 << 16       # compatibility_version
+    lea rdi, [rbx + 0x130 + 24]
     lea rsi, [rip + .Lm_libsystem]
     mov edx, 26
     call mem_copy
 
-    # --- 12. Load Command 11: LC_CODE_SIGNATURE (16 bytes at 0x268) ---
-    mov dword ptr [r12 + 0x268 + 0], LC_CODE_SIGNATURE
-    mov dword ptr [r12 + 0x268 + 4], 16
+    # --- 12. LC_CODE_SIGNATURE (16 bytes at rbx + 0x168) ---
+    mov dword ptr [rbx + 0x168 + 0], LC_CODE_SIGNATURE
+    mov dword ptr [rbx + 0x168 + 4], 16
     mov rax, qword ptr [rbp - 24]           # sig_off
-    mov dword ptr [r12 + 0x268 + 8], eax
+    mov dword ptr [rbx + 0x168 + 8], eax
     mov rax, qword ptr [rbp - 48]           # sb_len
-    mov dword ptr [r12 + 0x268 + 12], eax
+    mov dword ptr [rbx + 0x168 + 12], eax
 
-    # --- Copy .text and .rodata at 0x280 ---
-    lea rdi, [r12 + MACHO_CODE_OFF]
+    # --- Copy .text and .rodata at code_off ---
+    mov rbx, qword ptr [rbp - 64]           # code_off
+    lea rdi, [r12 + rbx]
     mov rsi, qword ptr [rip + g_code_buf]
     mov rdx, r13
     call mem_copy
 
     test r14, r14
     jz .Lm64_sig
-    lea rdi, [r12 + MACHO_CODE_OFF]
+    lea rdi, [r12 + rbx]
     add rdi, r13
     mov rsi, qword ptr [rip + g_rodata_buf]
     mov rdx, r14
@@ -543,6 +592,7 @@ SEC_RODATA
 .Lm_pagezero:   .asciz "__PAGEZERO"
 .Lm_text_seg:   .asciz "__TEXT"
 .Lm_text_sect:  .asciz "__text"
+.Lm_data_seg:   .asciz "__DATA"
 .Lm_linkedit:   .asciz "__LINKEDIT"
 .Lm_dyld:       .asciz "/usr/lib/dyld"
 .Lm_libsystem:  .asciz "/usr/lib/libSystem.B.dylib"

@@ -89,8 +89,8 @@ sema_find_import:
     shl rax, IMP_SHIFT
     lea rcx, [rip + g_imp_tab]
     add rax, rcx
-    cmp dword ptr [rax + IMP_OFF_FN], -1
-    je .Lfi_next
+    cmp dword ptr [rax + IMP_OFF_FN], 0
+    jl .Lfi_next
     mov ecx, dword ptr [rax + IMP_OFF_MOD]
     cmp rcx, qword ptr [rip + g_cur_mod]
     jne .Lfi_next
@@ -118,7 +118,81 @@ sema_find_import:
     pop rbx
     ret
 
-# resolve_imports(): bind every imported name to the exported function it names
+# sema_find_ns_import(rdi=name_ptr, rsi=name_len) -> rax: namespace import index in g_imp_tab, or -1
+sema_find_ns_import:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13, rsi
+    xor ebx, ebx
+.Lfni_loop:
+    cmp rbx, qword ptr [rip + g_imp_count]
+    jae .Lfni_none
+    mov rax, rbx
+    shl rax, IMP_SHIFT
+    lea rcx, [rip + g_imp_tab]
+    add rax, rcx
+    cmp dword ptr [rax + IMP_OFF_FN], -2
+    jne .Lfni_next
+    mov ecx, dword ptr [rax + IMP_OFF_MOD]
+    cmp rcx, qword ptr [rip + g_cur_mod]
+    jne .Lfni_next
+    mov eax, dword ptr [rax + IMP_OFF_LOCAL]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, qword ptr [rax + TOK_OFF_PTR]
+    mov ecx, dword ptr [rax + TOK_OFF_LEN]
+    call slice_eq
+    test eax, eax
+    jnz .Lfni_found
+.Lfni_next:
+    inc rbx
+    jmp .Lfni_loop
+.Lfni_found:
+    mov rax, rbx
+    jmp .Lfni_ret
+.Lfni_none:
+    mov rax, -1
+.Lfni_ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# sema_net_builtin_by_name(rdi=ptr, rsi=len) -> eax (BUILTIN_NET_* or 0)
+sema_net_builtin_by_name:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13, rsi
+    lea rbx, [rip + .Lbi_net_tab]
+.Lsnb_loop:
+    mov rdx, qword ptr [rbx]
+    test rdx, rdx
+    jz .Lsnb_none
+    mov rdi, r12
+    mov rsi, r13
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lsnb_hit
+    add rbx, 16
+    jmp .Lsnb_loop
+.Lsnb_hit:
+    mov eax, dword ptr [rbx + 8]
+    jmp .Lsnb_ret
+.Lsnb_none:
+    xor eax, eax
+.Lsnb_ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# resolve_imports(): bind every imported name to the exported function or builtin it names
 resolve_imports:
     push rbx
     push r12
@@ -133,6 +207,15 @@ resolve_imports:
     shl r12, IMP_SHIFT
     lea rax, [rip + g_imp_tab]
     add r12, rax                            # r12 = import entry
+
+    # Namespace import (`import * as ns from "..."` / `import ns from "..."`)
+    cmp dword ptr [r12 + IMP_OFF_REMOTE], -1
+    je .Lri_ns
+
+    # Named import from built-in "net" module
+    cmp dword ptr [r12 + IMP_OFF_TARGET], MOD_BUILTIN_NET
+    je .Lri_net_named
+
     mov eax, dword ptr [r12 + IMP_OFF_TARGET]
     mov qword ptr [rip + g_cur_mod], rax
     mov eax, dword ptr [r12 + IMP_OFF_REMOTE]
@@ -146,6 +229,8 @@ resolve_imports:
     mov qword ptr [rip + g_cur_mod], rax
     test r13, r13
     js .Lri_missing
+    cmp r13, 0x10000
+    jae .Lri_missing
     mov rax, r13
     shl rax, FN_SHIFT
     add rax, qword ptr [rip + g_fns]
@@ -154,6 +239,54 @@ resolve_imports:
     jne .Lri_missing                        # imported there, not defined there
     test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXPORT
     jz .Lri_private
+    mov eax, dword ptr [r12 + IMP_OFF_LOCAL]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call sema_find_fn
+    test rax, rax
+    jns .Lri_dup
+    mov dword ptr [r12 + IMP_OFF_FN], r13d
+    jmp .Lri_next
+
+.Lri_ns:
+    mov eax, dword ptr [r12 + IMP_OFF_MOD]
+    mov qword ptr [rip + g_cur_mod], rax
+    mov eax, dword ptr [r12 + IMP_OFF_LOCAL]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call sema_find_ns_import
+    test rax, rax
+    jns .Lri_ns_dup
+    mov dword ptr [r12 + IMP_OFF_FN], -2    # resolved namespace
+    jmp .Lri_next
+.Lri_ns_dup:
+    shl rax, IMP_SHIFT
+    lea rcx, [rip + g_imp_tab]
+    mov r9d, dword ptr [rcx + rax + IMP_OFF_LOCAL]
+    inc r9
+    mov edi, dword ptr [r12 + IMP_OFF_LOCAL]
+    lea rsi, [rip + .Le_dup_code]
+    lea rdx, [rip + .Le_dup_imp_title]
+    lea rcx, [rip + .Le_dup_imp_cause]
+    lea r8, [rip + .Le_dup_imp_help]
+    jmp .Lri_report
+
+.Lri_net_named:
+    mov eax, dword ptr [r12 + IMP_OFF_MOD]
+    mov qword ptr [rip + g_cur_mod], rax
+    mov eax, dword ptr [r12 + IMP_OFF_REMOTE]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call sema_net_builtin_by_name
+    test eax, eax
+    jz .Lri_missing
+    mov r13d, eax                           # BUILTIN_NET_*
     mov eax, dword ptr [r12 + IMP_OFF_LOCAL]
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
@@ -210,6 +343,8 @@ resolve_imports:
 # sema_def_tok_of(r13=fn idx found for a clashing name) -> rax: token to show as the earlier
 # definition: the function's name, or the local name of the import it came from
 sema_def_tok_of:
+    cmp r13, 0x10000
+    jae 2f
     mov rax, r13
     shl rax, FN_SHIFT
     add rax, qword ptr [rip + g_fns]
@@ -219,6 +354,7 @@ sema_def_tok_of:
     jne 1f
     mov eax, edx
     ret
+2:  xor edx, edx
 1:  push rdx
     mov rax, rdi
     shl rax, TOK_SHIFT
@@ -2356,6 +2492,11 @@ sema_expr:
     mov r14, qword ptr [rax + TOK_OFF_PTR]
     mov r15d, dword ptr [rax + TOK_OFF_LEN]
 
+    # Qualified namespace call: `ns.method(...)` (NODE_OFF_B == ns_tok + 1)
+    mov rax, qword ptr [r12 + NODE_OFF_B]
+    test rax, rax
+    jnz .Lse_c_ns
+
     # Builtin: print
     mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_print]
     call slice_eq_cstr; test eax, eax; jnz .Lse_bi_print
@@ -2363,6 +2504,10 @@ sema_expr:
     # Builtin: println
     mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_println]
     call slice_eq_cstr; test eax, eax; jnz .Lse_bi_println
+
+    # Builtin: strEq(a: str, b: str): bool
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_str_eq]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_bi_str_eq
 
     # Builtin: mem_read (UNSAFE)
     mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_mem_read]
@@ -2387,13 +2532,74 @@ sema_expr:
     jmp .Lse_bi_utab
 .Lse_bi_utab_done:
 
-    # User-defined function
+    # User-defined function or imported builtin (e.g. `import { tcpListen } from "net"`)
     mov rdi, r14
     mov rsi, r15
     call sema_find_fn
     cmp rax, -1
-    jne .Lse_c_user
+    je .Lse_c_undef
+    cmp rax, 0x10000
+    jae .Lse_bi_net
+    jmp .Lse_c_user
 
+.Lse_c_ns:
+    dec rax                                 # ns_tok
+    mov rbx, rax
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call sema_find_ns_import
+    test rax, rax
+    js .Lse_c_ns_undef
+    shl rax, IMP_SHIFT
+    lea rcx, [rip + g_imp_tab]
+    mov eax, dword ptr [rcx + rax + IMP_OFF_TARGET]
+    cmp eax, MOD_BUILTIN_NET
+    je .Lse_c_ns_net
+    # User file module namespace: look up exported function in target module
+    push qword ptr [rip + g_cur_mod]
+    mov qword ptr [rip + g_cur_mod], rax
+    mov ebx, eax
+    mov rdi, r14
+    mov rsi, r15
+    call sema_find_fn
+    pop qword ptr [rip + g_cur_mod]
+    test rax, rax
+    js .Lse_c_undef
+    cmp rax, 0x10000
+    jae .Lse_c_undef
+    mov rcx, rax
+    shl rcx, FN_SHIFT
+    add rcx, qword ptr [rip + g_fns]
+    movzx edx, byte ptr [rcx + FN_OFF_MOD]
+    cmp edx, ebx
+    jne .Lse_c_undef
+    test dword ptr [rcx + FN_OFF_FLAGS], FLAG_EXPORT
+    jnz .Lse_c_user
+    jmp .Lse_c_undef
+.Lse_c_ns_net:
+    mov rdi, r14
+    mov rsi, r15
+    call sema_net_builtin_by_name
+    test eax, eax
+    jnz .Lse_bi_net
+    jmp .Lse_c_undef
+.Lse_c_ns_undef:
+    mov edi, ebx
+    lea rsi, [rip + .Le_undef_var_code]
+    lea rdx, [rip + .Le_undef_var_title]
+    lea rcx, [rip + .Le_undef_var_cause]
+    lea r8, [rip + .Le_undef_var_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    mov eax, TY_I64
+    jmp .Lse_ret
+
+.Lse_c_undef:
     # Undeclared function -> E0302
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
     lea rsi, [rip + .Le_undef_fn_code]
@@ -2442,6 +2648,152 @@ sema_expr:
     call diag_report_tok
     add rsp, 8
     jmp .Lse_ret_void
+
+.Lse_bi_str_eq:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_EQ
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_BOOL
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 2
+    jne .Lse_arity_err_bi
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    mov rdi, r13; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lse_bse_tyerr
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
+    mov rdi, r13; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; jne .Lse_bse_ok
+.Lse_bse_tyerr:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]
+    lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+.Lse_bse_ok:
+    mov eax, TY_BOOL
+    jmp .Lse_ret
+
+# Built-in "net" module function type-checking (eax = BUILTIN_NET_*)
+.Lse_bi_net:
+    mov dword ptr [r12 + NODE_OFF_SYM], eax
+    mov ebx, eax                            # builtin id
+    mov r13d, dword ptr [r12 + NODE_OFF_EXTRA] # argc
+    mov r14, qword ptr [r12 + NODE_OFF_A]   # arg0
+    cmp ebx, BUILTIN_NET_TCP_LISTEN; je .Lsbn_listen_bind
+    cmp ebx, BUILTIN_NET_UDP_BIND;   je .Lsbn_listen_bind
+    cmp ebx, BUILTIN_NET_TCP_ACCEPT; je .Lsbn_i64_1
+    cmp ebx, BUILTIN_NET_CLOSE;      je .Lsbn_i64_1
+    cmp ebx, BUILTIN_NET_TCP_CONNECT;je .Lsbn_str_i64
+    cmp ebx, BUILTIN_NET_SEND;       je .Lsbn_i64_str
+    cmp ebx, BUILTIN_NET_RECV;       je .Lsbn_recv
+    cmp ebx, BUILTIN_NET_UDP_RECV;   je .Lsbn_recv
+    cmp ebx, BUILTIN_NET_UDP_SENDTO; je .Lsbn_udp_sendto
+    jmp .Lse_arity_err_bi
+
+# (port: i64) OR (ip: str, port: i64) -> i64
+.Lsbn_listen_bind:
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp r13d, 1
+    je .Lsbn_i64_1
+    cmp r13d, 2
+    je .Lsbn_str_i64
+    jmp .Lse_arity_err_bi
+
+# (a: i64) -> i64
+.Lsbn_i64_1:
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov eax, TY_I64
+    jmp .Lse_ret
+
+# (ip: str, port: i64) -> i64
+.Lsbn_str_i64:
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp r13d, 2; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov eax, TY_I64
+    jmp .Lse_ret
+
+# (fd: i64, data: str) -> i64
+.Lsbn_i64_str:
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp r13d, 2; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov eax, TY_I64
+    jmp .Lse_ret
+
+# (fd: i64, maxBytes: i64) -> str
+.Lsbn_recv:
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_STR
+    cmp r13d, 2; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr_str
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr_str
+    mov eax, TY_STR
+    jmp .Lse_ret
+
+# (fd: i64, ip: str, port: i64, msg: str) -> i64
+.Lsbn_udp_sendto:
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp r13d, 4; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd r14, dword ptr [rax + NODE_OFF_NEXT]
+    mov rdi, r14; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd r14, dword ptr [rax + NODE_OFF_NEXT]
+    mov rdi, r14; mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd r14, dword ptr [rax + NODE_OFF_NEXT]
+    mov rdi, r14; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov eax, TY_I64
+    jmp .Lse_ret
+
+.Lsbn_tyerr_str:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]
+    lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov eax, TY_STR
+    jmp .Lse_ret
+.Lsbn_tyerr:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]
+    lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov eax, TY_I64
+    jmp .Lse_ret
 
 .Lse_bi_mem_read:
     mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_MEM_READ
@@ -2645,6 +2997,16 @@ g_ty_size:  .byte 0, 8, 1, 8, 8, 1, 2, 4, 1, 2, 4, 8     # bytes per array eleme
 .Ldir_luma:         .asciz "luma"
 .Lbi_print:         .asciz "print"
 .Lbi_println:       .asciz "println"
+.Lbi_str_eq:        .asciz "strEq"
+.Lbi_net_tl:        .asciz "tcpListen"
+.Lbi_net_ta:        .asciz "tcpAccept"
+.Lbi_net_tc:        .asciz "tcpConnect"
+.Lbi_net_sn:        .asciz "send"
+.Lbi_net_rv:        .asciz "recv"
+.Lbi_net_cl:        .asciz "close"
+.Lbi_net_ub:        .asciz "udpBind"
+.Lbi_net_us:        .asciz "udpSendTo"
+.Lbi_net_ur:        .asciz "udpRecv"
 .Lbi_mem_read:      .asciz "memRead"
 .Lbi_mem_write:     .asciz "memWrite"
 .Lbi_mem_read8:     .asciz "memRead8"
@@ -2664,6 +3026,17 @@ SEC_RELRO
     .quad .Lbi_mem_write16;  .long BUILTIN_MEM_WRITE16,    2, TY_VOID, 0
     .quad .Lbi_mem_write32;  .long BUILTIN_MEM_WRITE32,    2, TY_VOID, 0
     .quad 0, 0, 0
+.Lbi_net_tab:
+    .quad .Lbi_net_tl;       .long BUILTIN_NET_TCP_LISTEN, 0
+    .quad .Lbi_net_ta;       .long BUILTIN_NET_TCP_ACCEPT, 0
+    .quad .Lbi_net_tc;       .long BUILTIN_NET_TCP_CONNECT,0
+    .quad .Lbi_net_sn;       .long BUILTIN_NET_SEND,       0
+    .quad .Lbi_net_rv;       .long BUILTIN_NET_RECV,       0
+    .quad .Lbi_net_cl;       .long BUILTIN_NET_CLOSE,      0
+    .quad .Lbi_net_ub;       .long BUILTIN_NET_UDP_BIND,   0
+    .quad .Lbi_net_us;       .long BUILTIN_NET_UDP_SENDTO, 0
+    .quad .Lbi_net_ur;       .long BUILTIN_NET_UDP_RECV,   0
+    .quad 0, 0
 
 SEC_RODATA
 

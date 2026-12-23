@@ -11,7 +11,7 @@
 - **Safety**: `const` bindings and `readonly T[]` slices are immutable; overflow, division by zero, bad shifts and out-of-bounds indexing stop the program with a located error (exit 101). `memRead`/`memWrite` (8/16/32/64), `unsafe const`/`unsafe let`, `unsafe function`, and `extern "C" function` calls require `unsafe { ... }`.
 - **Concurrency**: pure `for .. of` reductions and pure binary recursion are parallelized automatically; opt out with `@singleCore` or `--single-core`. Output is identical either way.
 - **Targets that work**: `x86_64` (Linux ELF64), `linux-arm64` (AArch64 Linux ELF64), `macos-arm64` / `macos-x86_64` (ad-hoc signed Mach-O 64-bit), `obj` / `linux-kernel` (relocatable ELF64 `.o`), `uefi` (x86_64 PE32+ `.efi`), `mbr` (512-byte boot sector). Others report `E0501`.
-- **Modules**: one per file; `export function` + `import { f, g as h } from "./file.lm";`. See [parts/modules.md](parts/modules.md).
+- **Modules**: one per file; `export function`, `import { f, g as h } from "./file.lm";`, `import * as ns from ...;`, plus built-in `"net"` TCP/UDP/HTTP module (`tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `close`, `udpBind`, `udpSendTo`, `udpRecv`) and `strEq(a, b)`. See [parts/modules.md](parts/modules.md).
 - **Not available yet**: floats, structs, enums, `switch`, `T?`, `Result`/`try`, string operations, dynamic arrays, packages.
 
 ## Reference Parts

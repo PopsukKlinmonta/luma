@@ -48,9 +48,10 @@ function main() {
 | Operators | `+ - * / %`, wrapping `+% -% *%`, saturating `+\| -\| *\|`, bitwise `& \| ^ ~ << >>`, comparisons, `&& \|\|` (short-circuit), `!`, all compound assignments (`+= ... >>=`), `++ --` |
 | Arrays | literals `[1, 2, 3]` and `[0; 100]`, indexing, element assignment, `.len()`, `for (const v of xs)`, passing to functions as slices (`readonly T[]` or `T[]`) |
 | Functions | `function` (`fn` alias accepted), typed params (6 argument registers, a slice uses 2) and scalar return types, recursion, `unsafe function`, implicit `main` for top-level scripts |
-| Modules | one module per file, `export function`, `import { a, b as c } from "./file.lm";` relative to the importing file, private functions per file, errors located in the right file |
+| Modules | one module per file, `export function`, `import { a, b as c } from "./file.lm";`, namespace `import * as ns from ...;`, built-in `"net"` module (`tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `close`, `udpBind`, `udpSendTo`, `udpRecv`) |
 | Control flow | `if / else if / else`, `while`, C-style `for`, `for (const i of a..b)` and `a..=b`, `for (const v of xs)`, `break`, `continue`, `return` |
 | Safety | `const` (immutable) and `let` (mutable), `readonly T[]` slices, `unsafe { }` / `unsafe const` / `unsafe let` / `unsafe function` gates; runtime checks for overflow, division by zero, shift range and array bounds |
+| Builtins | `print`, `println`, `strEq(a, b)`, `xs.len()`, `memRead`/`memWrite` (8/16/32/64, `unsafe`) |
 | Errors | compile-time diagnostics `E0001`–`E0502`; runtime errors print `error: <what> at file:line:col` and exit with 101 |
 | Targets | Linux `x86_64` & `linux-arm64` ELF64, signed macOS `macos-arm64` & `macos-x86_64` Mach-O, relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` UEFI PE32+ (`.efi`), 16-bit real-mode 512-byte MBR (`print`/`println` of string literals only) |
 | FFI | `extern "C" function` (up to 16 scalar args, System V ABI, `unsafe` gated), `export "C" function` (`STB_GLOBAL`), `memRead8/16/32` & `memWrite8/16/32`, link `.o` with `cc`/`ld` |

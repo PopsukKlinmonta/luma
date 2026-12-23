@@ -528,8 +528,10 @@ parser_finish:
     leave
     ret
 
-# parse_import() -> eax (0 ok, -1 on error): `import { a, b as c } from "./path";`
-# Each name becomes an entry of g_imp_tab; sema resolves them once every function is known.
+# parse_import() -> eax (0 ok, -1 on error):
+#   import { a, b as c } from "./path";
+#   import * as ns from "net";
+#   import ns from "net";
 parse_import:
     push rbx
     push r12
@@ -537,12 +539,53 @@ parse_import:
     push r14
     push r15
     call advance                            # 'import'
+    mov r12, qword ptr [rip + g_imp_count]  # first entry of this import
+    call peek_kind
+    cmp eax, TOK_STAR
+    je .Lpi_star
+    cmp eax, TOK_IDENT
+    je .Lpi_default
     mov edi, TOK_LBRACE
     lea rsi, [rip + .Lerr_exp_lbrace]
     call expect
     cmp eax, -1
     je .Lpi_fail
-    mov r12, qword ptr [rip + g_imp_count]  # first entry of this import
+    jmp .Lpi_name
+
+# `import * as ns from "...";`
+.Lpi_star:
+    call advance                            # consume '*'
+    mov edi, TOK_AS
+    lea rsi, [rip + .Lerr_exp_as]
+    call expect
+    cmp eax, -1
+    je .Lpi_fail
+# `import ns from "...";`
+.Lpi_default:
+    mov edi, TOK_IDENT
+    lea rsi, [rip + .Lerr_exp_ident]
+    call expect
+    cmp eax, -1
+    je .Lpi_fail
+    mov r13d, eax                           # local namespace name tok
+    mov rax, qword ptr [rip + g_imp_count]
+    cmp rax, IMP_MAX
+    jb 1f
+    mov edi, TOK_EOF
+    lea rsi, [rip + .Lerr_imp_max]
+    call expect
+    jmp .Lpi_fail
+1:  shl rax, IMP_SHIFT
+    lea rcx, [rip + g_imp_tab]
+    add rax, rcx
+    mov rcx, qword ptr [rip + p_mod]
+    mov dword ptr [rax + IMP_OFF_MOD], ecx
+    mov dword ptr [rax + IMP_OFF_LOCAL], r13d
+    mov dword ptr [rax + IMP_OFF_REMOTE], -1 # -1 = namespace import
+    mov dword ptr [rax + IMP_OFF_FN], -1
+    inc qword ptr [rip + g_imp_count]
+    jmp .Lpi_after_spec
+
 .Lpi_name:
     call peek_kind
     cmp eax, TOK_RBRACE
@@ -592,6 +635,7 @@ parse_import:
     call expect
     cmp eax, -1
     je .Lpi_fail
+.Lpi_after_spec:
     call peek_kind                          # `from` is only a keyword here
     cmp eax, TOK_IDENT
     jne .Lpi_from
@@ -1841,6 +1885,8 @@ parse_primary:
     push r12
     push r13
     push r14
+    push r15
+    xor r15d, r15d          # namespace tok + 1 for qualified calls (0 = bare call)
 
     call peek_kind
     cmp eax, TOK_INT
@@ -2007,13 +2053,14 @@ parse_primary:
     mov qword ptr [rdx + NODE_OFF_A], r12
     jmp .Lpp_ret
 
-# `xs.len()`
+# `xs.len()` or `ns.method(args...)`
 .Lpp_dot_prop:
     call advance            # '.'
     call peek_kind
     cmp eax, TOK_IDENT
     jne .Lpp_prop_err
     call advance
+    mov r14, rax            # member ident tok idx
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
     mov rdi, qword ptr [rax + TOK_OFF_PTR]
@@ -2022,6 +2069,14 @@ parse_primary:
     call slice_eq_cstr
     test eax, eax
     jnz .Lpp_len_ok
+    call peek_kind
+    cmp eax, TOK_LPAREN
+    jne .Lpp_prop_bad
+    # Qualified namespace call: `ns.method(args...)`
+    lea r15, [rbx + 1]      # ns_tok + 1
+    mov rbx, r14            # method tok idx
+    jmp .Lpp_call
+.Lpp_prop_bad:
     dec qword ptr [rip + p_pos]
 .Lpp_prop_err:
     mov rdi, qword ptr [rip + p_pos]
@@ -2178,6 +2233,7 @@ parse_primary:
     mov esi, ebx
     call node_alloc
     mov qword ptr [rdx + NODE_OFF_A], r12
+    mov qword ptr [rdx + NODE_OFF_B], r15
     mov dword ptr [rdx + NODE_OFF_EXTRA], r14d
     jmp .Lpp_ret
 
@@ -2191,6 +2247,7 @@ parse_primary:
     mov rax, rbx
 
 .Lpp_ret:
+    pop r15
     pop r14
     pop r13
     pop r12
@@ -2262,6 +2319,7 @@ SEC_RODATA
 .Lerr_p_cause:          .asciz "syntax did not match the expected Luma grammar rule"
 .Lerr_p_help:           .asciz "insert or fix the missing punctuation or keyword at the highlighted position"
 .Lerr_exp_ident:        .asciz "expected an identifier"
+.Lerr_exp_as:           .asciz "expected 'as' after '*' in namespace import"
 .Lerr_exp_from:         .asciz "expected 'from' after the imported names"
 .Lerr_imp_max:          .asciz "too many imported names in one program (the limit is 4096)"
 .Lerr_exp_path:         .asciz "expected a file path in double quotes"

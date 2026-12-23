@@ -103,6 +103,8 @@ for (let i = 0; i < 10; i += 2) { ... }
 
 ## Builtins
 - `print(x)`, `println(x)`: integers, `bool`, `str`.
+- `strEq(a, b)`: compares two `str` values by content (`bool`).
+- Built-in `"net"` module (`import * as net from "net"` or named `import { ... } from "net"`): `tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `close`, `udpBind`, `udpSendTo`, `udpRecv`.
 - `memRead(addr)`, `memWrite(addr, val)`: **unsafe** 64-bit raw memory access.
 - `memRead8/16/32(addr)`, `memWrite8/16/32(addr, val)`: **unsafe** 8/16/32-bit raw memory access (`memRead8/16/32` return `u8`/`u16`/`u32`).
 
