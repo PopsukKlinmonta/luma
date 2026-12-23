@@ -3,4 +3,6 @@
 
 function main() {
     const ledPin = 25;
+    println("Hello ARM Cortex-M from Luma!");
+    println(ledPin);
 }

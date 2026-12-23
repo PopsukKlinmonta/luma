@@ -261,6 +261,8 @@ luma_entry:
     je .Lcb_write
     cmp rax, TARGET_RISCV64
     je .Lcb_write
+    cmp rax, TARGET_RISCV32
+    je .Lcb_write
     cmp rax, TARGET_WINDOWS_X64
     je .Lcb_write
     mov ecx, 0644
@@ -920,12 +922,17 @@ resolve_input_and_output:
     lea rax, [rip + .Ldef_out]
     cmp qword ptr [rip + m_build_lib], 0
     jne .Lriao_def_so
+    cmp qword ptr [rip + g_target], TARGET_ARM_CM
+    je .Lriao_def_uf2
     cmp qword ptr [rip + g_target], TARGET_OBJ
     je .Lriao_def_obj
     cmp qword ptr [rip + g_target], TARGET_KERNEL
     jne .Lriao_set_def
 .Lriao_def_obj:
     lea rax, [rip + .Ldef_out_o]
+    jmp .Lriao_set_def
+.Lriao_def_uf2:
+    lea rax, [rip + .Ldef_out_uf2]
     jmp .Lriao_set_def
 .Lriao_def_so:
     lea rax, [rip + .Ldef_out_so]
@@ -1206,6 +1213,7 @@ SEC_RODATA
 .Lf_lib:        .asciz "--lib"
 .Lcc_shared:    .asciz "-shared"
 .Ldef_out_so:   .asciz "libluma.so"
+.Ldef_out_uf2:  .asciz "a.uf2"
 .Lf_j:          .asciz "-j"
 .Lf_link:       .asciz "--link"
 .Lf_template:   .asciz "--template"
@@ -1281,7 +1289,7 @@ SEC_RODATA
 .Lerr_noval1:   .asciz "error: '"
 .Lerr_noval2:   .asciz "' needs a value after it\n"
 .Lerr_target1:  .asciz "error: unknown target '"
-.Lerr_target2:  .asciz "'\n  help / what you can do: use one of x86_64, linux-arm64, riscv64, macos-arm64, macos-x86_64, windows-x86_64, obj, linux-kernel, uefi, mbr\n"
+.Lerr_target2:  .asciz "'\n  help / what you can do: use one of x86_64, linux-arm64, riscv64, riscv32, arm-cortex-m, pico, macos-arm64, macos-x86_64, windows-x86_64, obj, linux-kernel, uefi, mbr\n"
 .Lerr_two1:     .asciz "error: more than one input file ('"
 .Lerr_two2:     .asciz "')\n  help / what you can do: pass a single .lm file\n"
 
@@ -1308,8 +1316,7 @@ SEC_RODATA
     .ascii "Usage: luma new <name> [--template <template>]\n\n"
     .ascii "Create a project directory <name> with luma.toml and src/main.lm.\n\n"
     .ascii "Options:\n"
-    .ascii "    --template <template>    app (default), lib, mbr, uefi, kernel\n"
-    .asciz "                             embedded (created, but does not build yet)\n"
+    .asciz "    --template <template>    app (default), lib, mbr, uefi, kernel, embedded\n"
 
 .Lhelp_build:
     .ascii "Usage: luma build [options] [FILE]\n\n"
@@ -1320,7 +1327,7 @@ SEC_RODATA
     .ascii "    --lib              build a native shared library (.so) exporting 'export \"C\"' symbols\n"
     .ascii "    --release            smaller binary; runtime errors name the function, not the line\n"
     .ascii "    --no-overflow-checks disable integer overflow traps (wrapping arithmetic; bounds checks stay on)\n"
-    .ascii "    --target <target>    x86_64 (default), linux-arm64, riscv64, macos-arm64, macos-x86_64, windows-x86_64, obj, linux-kernel, uefi, mbr\n"
+    .ascii "    --target <target>    x86_64 (default), linux-arm64, riscv64, riscv32, arm-cortex-m, pico, macos-arm64, macos-x86_64, windows-x86_64, obj, linux-kernel, uefi, mbr\n"
     .ascii "    --single-core        do not run loops on several cores\n"
     .asciz "    -j 1                 same as --single-core\n"
 

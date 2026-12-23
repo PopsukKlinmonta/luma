@@ -1698,5 +1698,123 @@ else
     fail "windows-x86_64 WinSock2 IAT verification failed"
 fi
 
+# RISC-V 32 (RV32IM static Linux ELF32) verified live on qemu-riscv32
+if command -v qemu-riscv32 >/dev/null 2>&1; then
+    RV32_OK=1
+    for ex in examples/scripts/hello.lm examples/scripts/fib.lm examples/scripts/loops.lm; do
+        eb="$(basename "$ex" .lm)"
+        "$LUMA" build --target riscv32 "$ex" -o "$TMP/rv32_${eb}" >/dev/null
+        readelf -h "$TMP/rv32_${eb}" | grep -q "ELF32" || RV32_OK=0
+        readelf -h "$TMP/rv32_${eb}" | grep -q "RISC-V" || RV32_OK=0
+        [ "$(qemu-riscv32 "$TMP/rv32_${eb}")" = "$("$LUMA" "$ex")" ] || RV32_OK=0
+    done
+    cat > "$TMP/rv32_full.lm" <<'EOF'
+function sort4(xs: i32[]) {
+    for (const i of 1..xs.len()) {
+        const key = xs[i];
+        let j = i - 1;
+        while (j >= 0 && xs[j] > key) { xs[j + 1] = xs[j]; j -= 1; }
+        xs[j + 1] = key;
+    }
+}
+function main() {
+    let a: i32[4] = [9, 2, 7, 4];
+    sort4(a);
+    for (const x of a) { println(x); }
+    unsafe { asm("nop; fence"); }
+    println(100 / 7);
+    println(100 % 7);
+    println(true);
+    println(false);
+}
+EOF
+    "$LUMA" build --target riscv32 "$TMP/rv32_full.lm" -o "$TMP/rv32_full" >/dev/null
+    RV32_EXP="$(printf '2\n4\n7\n9\n14\n2\ntrue\nfalse')"
+    [ "$(qemu-riscv32 "$TMP/rv32_full")" = "$RV32_EXP" ] || RV32_OK=0
+
+    # Verify RV32 runtime traps (div0, index OOB, i32 overflow) exit 101
+    for tsrc in \
+        'function main() { const a: i32 = 10; const b: i32 = 0; println(a / b); }' \
+        'function main() { let a: i32[2] = [1, 2]; const i: i32 = 5; println(a[i]); }' \
+        'function main() { const x: i32 = 2147483647; const y: i32 = 1; println(x + y); }'; do
+        printf '%s\n' "$tsrc" > "$TMP/rv32_trap.lm"
+        "$LUMA" build --target riscv32 "$TMP/rv32_trap.lm" -o "$TMP/rv32_trap" >/dev/null
+        TRC=0
+        qemu-riscv32 "$TMP/rv32_trap" >/dev/null 2>&1 || TRC=$?
+        [ "$TRC" -eq 101 ] || RV32_OK=0
+    done
+    if [ "$RV32_OK" -eq 1 ]; then
+        ok "riscv32 (RV32IM ELF32) passes hello/fib/loops/sort+slices/asm + div0/OOB/overflow traps live on qemu-riscv32"
+    else
+        fail "riscv32 qemu-riscv32 verification failed"
+    fi
+fi
+
+# ARM Cortex-M Thumb-2 + RP2040 UF2 firmware (--target arm-cortex-m / pico) + embedded project + LIVE QEMU boot
+CM_OK=1
+(cd "$TMP" && "$LUMA" new pico_proj --template embedded >/dev/null && cd pico_proj && "$LUMA" build >/dev/null)
+[ -s "$TMP/pico_proj/build/debug/pico_proj.uf2" ] || CM_OK=0
+cat > "$TMP/cm_test.lm" <<'EOF'
+@target("arm-cortex-m")
+@singleCore
+function fib(n: i32): i32 {
+    if (n <= 1) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+function main() {
+    println("CM_START");
+    println(fib(10));
+    println(-42);
+    println(100 / 7);
+    println(100 % 7);
+    let a: i32[4] = [3, 1, 4, 2];
+    let s: i32 = 0;
+    for (const x of a) { s += x; }
+    println(s);
+    println(true);
+    println(false);
+    unsafe {
+        asm("nop; dsb; isb");
+        memWrite32(0x4000C000, 33);
+        memWrite32(0x4000C000, 10);
+    }
+    println("CM_OK");
+}
+EOF
+"$LUMA" build --target pico "$TMP/cm_test.lm" -o "$TMP/cm_test.uf2" >/dev/null
+"$LUMA" build examples/embedded/src/main.lm -o "$TMP/emb_ex.uf2" >/dev/null
+python3 - "$TMP/cm_test.uf2" "$TMP/cm_test.bin" "$TMP/pico_proj/build/debug/pico_proj.uf2" "$TMP/emb_ex.uf2" <<'PY' || CM_OK=0
+import struct, sys
+def check_uf2(path, out_bin=None):
+    d = open(path, "rb").read()
+    assert len(d) > 0 and len(d) % 512 == 0
+    n = len(d) // 512
+    raw = bytearray()
+    for i in range(n):
+        b = d[i*512:(i+1)*512]
+        m0, m1, fl, addr, psz, bno, nb, fam = struct.unpack("<8I", b[:32])
+        mend, = struct.unpack("<I", b[508:512])
+        assert m0 == 0x0A324655 and m1 == 0x9E5D5157 and mend == 0x0AB16F30
+        assert fl == 0x2000 and fam == 0xE48BFF56
+        assert addr == 0x10000000 + i * 256 and psz == 256 and bno == i and nb == n
+        raw.extend(b[32:32+psz])
+    if out_bin:
+        open(out_bin, "wb").write(raw)
+check_uf2(sys.argv[1], sys.argv[2])
+check_uf2(sys.argv[3])
+check_uf2(sys.argv[4])
+PY
+if command -v qemu-system-arm >/dev/null 2>&1; then
+    timeout 1 qemu-system-arm -M lm3s6965evb -display none -serial file:"$TMP/cm_uart.txt" -kernel "$TMP/cm_test.bin" >/dev/null 2>&1 || true
+    CM_EXP="$(printf 'CM_START\n55\n-42\n14\n2\n10\ntrue\nfalse\n!\nCM_OK')"
+    CM_GOT="$(tr -d '\r' < "$TMP/cm_uart.txt" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}')"
+    [ "$CM_GOT" = "$CM_EXP" ] || CM_OK=0
+fi
+if [ "$CM_OK" -eq 1 ]; then
+    ok "arm-cortex-m / pico (Thumb-2 + RP2040 UF2 + embedded project) boots live on qemu-system-arm (lm3s6965evb UART0)"
+else
+    fail "arm-cortex-m / pico UF2 or QEMU Cortex-M3 boot verification failed"
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

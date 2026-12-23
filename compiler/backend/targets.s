@@ -166,13 +166,17 @@ backend_emit_for_target:
     ret
 
 .Lbe_arm:
-    call arm_target_report_status
-    mov rax, -1
+    call cortex_m_codegen
+    test rax, rax
+    jnz .Lbe_err
+    call uf2_emit
     ret
 
 .Lbe_rv:
-    call riscv_target_report_status
-    mov rax, -1
+    call riscv32_codegen
+    test rax, rax
+    jnz .Lbe_err
+    call elf32_emit
     ret
 
 .Lbe_xtensa:

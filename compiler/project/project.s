@@ -476,6 +476,8 @@ project_prepare_outpath:
     je .Lppo_efi
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
     je .Lppo_exe
+    cmp qword ptr [rip + g_target], TARGET_ARM_CM
+    je .Lppo_uf2
     cmp qword ptr [rip + g_target], TARGET_KERNEL
     je .Lppo_obj
     cmp qword ptr [rip + g_target], TARGET_OBJ
@@ -489,6 +491,9 @@ project_prepare_outpath:
     jmp .Lppo_append_ext
 .Lppo_exe:
     lea rsi, [rip + .Lext_exe]
+    jmp .Lppo_append_ext
+.Lppo_uf2:
+    lea rsi, [rip + .Lext_uf2]
     jmp .Lppo_append_ext
 .Lppo_obj:
     lea rsi, [rip + .Lext_obj]
@@ -567,6 +572,7 @@ SEC_RODATA
 .Lext_bin:      .asciz ".bin"
 .Lext_efi:      .asciz ".efi"
 .Lext_exe:      .asciz ".exe"
+.Lext_uf2:      .asciz ".uf2"
 .Lext_obj:      .asciz ".o"
 .Lempty_t:      .asciz ""
 
@@ -576,7 +582,7 @@ SEC_RODATA
 .Ltoml_p2c:     .asciz "\"\n\n[build]\ntarget = \""
 .Ltoml_p3:      .asciz "\"\nmulticore = true\n\n# [dependencies.native]\n# libs = [\"m\"]\n# paths = [\"./libs\"]\n"
 
-.Lgi_body:      .asciz "build/\n*.o\n*.bin\n*.efi\n"
+.Lgi_body:      .asciz "build/\n*.o\n*.bin\n*.efi\n*.uf2\n"
 .Llibs_body:    .asciz "# Native & Luma Libraries\nPlace C/Rust shared or static libraries (.so, .dll, .a) or local Luma modules here.\n"
 .Ltest_body:    .asciz "@test\nfunction test_basic() {\n    const expected = 42;\n    assert(expected == 20 + 22);\n}\n"
 
@@ -585,7 +591,7 @@ SEC_RODATA
 .Lsrc_mbr:      .asciz "@target(\"mbr\")\n@singleCore\n\n// 512-byte 16-bit Real Mode BIOS Master Boot Record\nfunction main() {\n    println(\"Booted Luma MBR!\");\n}\n"
 .Lsrc_uefi:     .asciz "@target(\"uefi\")\n@singleCore\n\n// UEFI PE32+ Application Skeleton\nfunction main() {\n    println(\"Hello UEFI from Luma!\");\n}\n"
 .Lsrc_kernel:   .asciz "@target(\"linux-kernel\")\n@singleCore\n\n// Freestanding OS / Linux Kernel Module Skeleton\nfunction main() {\n    const ok = 1;\n}\n"
-.Lsrc_emb:      .asciz "@target(\"arm-cortex-m\")\n@singleCore\n\n// Embedded MCU Skeleton (Pi Pico RP2040 / ESP32)\nfunction main() {\n    const ledPin = 25;\n}\n"
+.Lsrc_emb:      .asciz "@target(\"arm-cortex-m\")\n@singleCore\n\n// ARM Cortex-M / Raspberry Pi Pico (RP2040) UF2 Firmware\nfunction main() {\n    const ledPin = 25;\n    println(\"Hello ARM Cortex-M from Luma!\");\n    println(ledPin);\n}\n"
 
 .Lpn_ok1:       .asciz "Created Luma project '"
 .Lpn_ok2:       .asciz "' (template: "

@@ -48,12 +48,16 @@ ASM_COMMON_SRCS := \
 	compiler/backend/arm64/codegen.s \
 	compiler/backend/formats/elf64.s \
 	compiler/backend/formats/elf64_obj.s \
+	compiler/backend/formats/elf32.s \
 	compiler/backend/formats/macho64.s \
+	compiler/backend/formats/uf2.s \
 	compiler/backend/x86_16/mbr.s \
 	compiler/backend/formats/flat.s \
 	compiler/backend/arm/target.s \
+	compiler/backend/arm/cortex_m.s \
 	compiler/backend/riscv/target.s \
 	compiler/backend/riscv/codegen.s \
+	compiler/backend/riscv/rv32_codegen.s \
 	compiler/backend/xtensa/target.s \
 	compiler/backend/formats/pe32plus.s \
 	compiler/project/project.s \

@@ -1,11 +1,24 @@
 @target("arm-cortex-m")
 @singleCore
 
-// Raspberry Pi Pico (RP2040) / ESP32 bare-metal GPIO skeleton
+// ARM Cortex-M / Raspberry Pi Pico (RP2040) bare-metal UF2 firmware example
 unsafe function mmioWrite32(addr: i64, val: i64) {
-    memWrite(addr, val);
+    memWrite32(addr, val);
+}
+
+function fib(n: i32): i32 {
+    if (n <= 1) { return n; }
+    return fib(n - 1) + fib(n - 2);
 }
 
 function main() {
-    const ledPin = 25;
+    println("Luma ARM Cortex-M Firmware");
+    print("fib(10) = ");
+    println(fib(10));
+    unsafe {
+        asm("nop; dsb; isb");
+        mmioWrite32(0x4000C000, 79); // 'O' -> UART0
+        mmioWrite32(0x4000C000, 75); // 'K'
+        mmioWrite32(0x4000C000, 10); // '\n'
+    }
 }
