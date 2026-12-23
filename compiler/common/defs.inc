@@ -198,6 +198,7 @@
 .equ FLAG_TRE_RET,          32   # return stmt converted to tail-recursion loop jump
 .equ FLAG_PAR_LOOP,         64   # provably pure parallel for..of reduction loop
 .equ FLAG_PAR_MOD,          128  # parallel reduction uses `(acc + x) % C`
+.equ FLAG_EXTERN,           256  # extern "C" foreign function declaration (no body)
 .equ FLAG_LIT,              512  # NODE_INT written as a literal in source (adapts to context type)
 .equ FLAG_LIT_BIG,          1024 # literal value >= 2^63 (only fits u64)
 .equ FLAG_LIT_NEGBIG,       2048 # negated literal below i64.MIN (always out of range)
@@ -300,6 +301,7 @@
 .equ PATCH_RODATA,          2
 .equ PATCH_HELPER,          3
 .equ PATCH_TRAP_MOD,        4    # call to the trap entry of module <target> (more than one file)
+.equ PATCH_EXTERN,          5    # ELF64 .o R_X86_64_PLT32 relocation to extern fn_idx
 
 # --- Helper IDs & Bitmasks ---
 .equ HELPER_PRINT_STR,      0
@@ -345,9 +347,16 @@
 .equ TARGET_RISCV32,        5
 .equ TARGET_RISCV64,        6
 .equ TARGET_XTENSA,         7
+.equ TARGET_OBJ,            8    # Hosted Linux x86_64 relocatable ELF64 .o (for C/lib linking)
 
 # --- Builtin Function IDs (stored as negative or >= 0x10000 in NODE_OFF_SYM) ---
 .equ BUILTIN_PRINT,         0x10001
 .equ BUILTIN_PRINTLN,       0x10002
 .equ BUILTIN_MEM_READ,      0x10003
 .equ BUILTIN_MEM_WRITE,     0x10004
+.equ BUILTIN_MEM_READ8,     0x10005
+.equ BUILTIN_MEM_READ16,    0x10006
+.equ BUILTIN_MEM_READ32,    0x10007
+.equ BUILTIN_MEM_WRITE8,    0x10008
+.equ BUILTIN_MEM_WRITE16,   0x10009
+.equ BUILTIN_MEM_WRITE32,   0x1000A
