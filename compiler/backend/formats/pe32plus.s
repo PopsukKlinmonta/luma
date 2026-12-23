@@ -187,10 +187,10 @@ pe32plus_emit:
 # ==============================================================================
 .equ PE_IDATA_RAW_SIZE, 0x400
 .equ PE_WIN_IAT_OFF,    0x000
-.equ PE_WIN_ILT_OFF,    0x070   # 14 * 8 = 112 (0x70)
-.equ PE_WIN_IDT_OFF,    0x0E0   # 20B descriptor + 20B null = 40B (0x0E0..0x107)
-.equ PE_WIN_DLL_OFF,    0x108   # "kernel32.dll\0" (13B -> pad to 0x118)
-.equ PE_WIN_HNT_OFF,    0x118   # Hint/Name table entries (2-byte aligned)
+.equ PE_WIN_ILT_OFF,    0x080   # 16 * 8 = 128 (0x80)
+.equ PE_WIN_IDT_OFF,    0x100   # 20B descriptor + 20B null = 40B (0x100..0x127)
+.equ PE_WIN_DLL_OFF,    0x128   # "kernel32.dll\0" (13B -> pad to 0x138)
+.equ PE_WIN_HNT_OFF,    0x138   # Hint/Name table entries (2-byte aligned)
 
 .global pe32plus_win64_emit
 pe32plus_win64_emit:
@@ -298,7 +298,7 @@ pe32plus_win64_emit:
     mov dword ptr [r12 + 0xF4], PE_RELOC_VSIZE
     # DataDirectory[12] (IAT) at 0x128
     mov dword ptr [r12 + 0x128], eax        # idata_rva + 0
-    mov dword ptr [r12 + 0x12C], 112        # (13 + 1) * 8
+    mov dword ptr [r12 + 0x12C], 128        # (15 + 1) * 8
 
     # --- Section 0: .text (at 0x148) ---
     mov byte ptr  [r12 + 0x148 + 0], '.'
@@ -454,8 +454,11 @@ SEC_RODATA
 .Lpe_fn_10:     .asciz "GetEnvironmentVariableA"
 .Lpe_fn_11:     .asciz "GetTickCount64"
 .Lpe_fn_12:     .asciz "GetLastError"
+.Lpe_fn_13:     .asciz "VirtualAlloc"
+.Lpe_fn_14:     .asciz "VirtualFree"
 .p2align 3
 .Lpe_k32_names:
     .quad .Lpe_fn_0, .Lpe_fn_1, .Lpe_fn_2, .Lpe_fn_3
     .quad .Lpe_fn_4, .Lpe_fn_5, .Lpe_fn_6, .Lpe_fn_7
-    .quad .Lpe_fn_8, .Lpe_fn_9, .Lpe_fn_10, .Lpe_fn_11, .Lpe_fn_12
+    .quad .Lpe_fn_8, .Lpe_fn_9, .Lpe_fn_10, .Lpe_fn_11
+    .quad .Lpe_fn_12, .Lpe_fn_13, .Lpe_fn_14

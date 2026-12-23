@@ -139,6 +139,14 @@ parse_type_name:
     pop rdi
     test eax, eax
     jnz .Lpt_result
+    push rdi
+    push rsi
+    lea rdx, [rip + .Lstr_vec]
+    call slice_eq_cstr
+    pop rsi
+    pop rdi
+    test eax, eax
+    jnz .Lpt_vec
     call type_from_slice
     cmp eax, -1
     jne .Lpt_after_base
@@ -203,6 +211,21 @@ parse_type_name:
     cmp eax, -1
     jne .Lpt_ret
     jmp .Lpt_err
+.Lpt_vec:
+    # Vec<T>
+    mov edi, TOK_LT
+    lea rsi, [rip + .Lerr_exp_lt]
+    call expect
+    cmp eax, -1
+    je .Lpt_err
+    call parse_type_name
+    mov ebx, eax
+    call pt_check_elem
+    mov edi, TOK_GT
+    lea rsi, [rip + .Lerr_exp_gt]
+    call expect
+    lea eax, [rbx + TY_VEC_BASE]
+    jmp .Lpt_ret
 .Lpt_ret_base:
     mov eax, ebx
     jmp .Lpt_ret
@@ -2761,17 +2784,29 @@ parse_primary:
     je .Lpp_index
     cmp eax, TOK_LBRACE
     je .Lpp_try_struct_lit
+    cmp eax, TOK_LT
+    je .Lpp_try_vec_ctor
     cmp eax, TOK_DOT
     jne .Lpp_plain_ident
-    # `T.MIN` / `T.MAX` for numeric types, `Struct.SIZE`, or `Enum.Variant[(args...)]`
+    # `StringBuilder.new()`, `Vec.new()`, `T.MIN`/`T.MAX`/`T.parse`, `Struct.SIZE`, or `Enum.Variant`
     mov rax, rbx
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
     mov rdi, qword ptr [rax + TOK_OFF_PTR]
     mov esi, dword ptr [rax + TOK_OFF_LEN]
+    push rdi
+    push rsi
+    lea rdx, [rip + .Lstr_vec]
+    call slice_eq_cstr
+    pop rsi
+    pop rdi
+    test eax, eax
+    jnz .Lpp_vec_inferred_ctor
     call type_from_slice
     cmp eax, -1
     je .Lpp_dot_prop
+    cmp eax, TY_SB
+    je .Lpp_sb_ctor
     cmp eax, TY_ENUM_BASE
     jae .Lpp_enum_val
     cmp eax, TY_STRUCT_BASE
@@ -2859,6 +2894,63 @@ parse_primary:
     mov qword ptr [rdx + NODE_OFF_B], 0
     mov dword ptr [rdx + NODE_OFF_EXTRA], 1
     mov dword ptr [rdx + NODE_OFF_SYM], BUILTIN_INT_PARSE
+    mov dword ptr [rdx + NODE_OFF_AUX], r14d
+    jmp .Lpp_postfix
+
+# `Vec<T>.new()` -> NODE_CALL(SYM=BUILTIN_VEC_NEW, AUX=TY_VEC_BASE+T)
+.Lpp_try_vec_ctor:
+    mov rax, rbx; shl rax, TOK_SHIFT; add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_vec]
+    call slice_eq_cstr
+    test eax, eax
+    jz .Lpp_plain_ident
+    call advance            # consume '<'
+    call parse_type_name
+    push rbx                # preserve ident tok idx
+    mov ebx, eax
+    call pt_check_elem
+    mov r14d, ebx
+    pop rbx
+    mov edi, TOK_GT
+    lea rsi, [rip + .Lerr_exp_gt]
+    call expect
+    add r14d, TY_VEC_BASE   # vec_ty
+    mov edi, TOK_DOT
+    lea rsi, [rip + .Lerr_exp_dot]
+    call expect
+    jmp .Lpp_vec_new_finish
+
+.Lpp_vec_inferred_ctor:
+    mov r14d, TY_UNKNOWN    # inferred from `let v: Vec<T> = Vec.new();`
+    call advance            # consume '.'
+    jmp .Lpp_vec_new_finish
+
+.Lpp_sb_ctor:
+    mov r14d, TY_SB
+    call advance            # consume '.'
+.Lpp_vec_new_finish:
+    mov edi, TOK_IDENT
+    lea rsi, [rip + .Lerr_exp_ident]
+    call expect
+    mov edi, TOK_LPAREN
+    lea rsi, [rip + .Lerr_exp_lparen]
+    call expect
+    mov edi, TOK_RPAREN
+    lea rsi, [rip + .Lerr_exp_rparen]
+    call expect
+    mov edi, NODE_CALL
+    mov esi, ebx
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], -1
+    mov qword ptr [rdx + NODE_OFF_B], 0
+    mov dword ptr [rdx + NODE_OFF_EXTRA], 0
+    mov ecx, BUILTIN_VEC_NEW
+    cmp r14d, TY_SB
+    jne 1f
+    mov ecx, BUILTIN_SB_NEW
+1:  mov dword ptr [rdx + NODE_OFF_SYM], ecx
     mov dword ptr [rdx + NODE_OFF_AUX], r14d
     jmp .Lpp_postfix
 
@@ -3686,7 +3778,10 @@ SEC_RODATA
 .Lstr_size:     .asciz "SIZE"
 .Lstr_packed:   .asciz "packed"
 .Lstr_result:   .asciz "Result"
+.Lstr_vec:      .asciz "Vec"
 .Lstr_parse:    .asciz "parse"
+.Lty_sb:        .asciz "StringBuilder"
+.Lerr_exp_dot:  .asciz "expected '.' after Vec<T>"
 .Lty_isize:     .asciz "isize"
 .Lty_usize:     .asciz "usize"
 
@@ -3703,6 +3798,7 @@ SEC_RELRO
     .quad .Lty_u8,    TY_U8
     .quad .Lty_f32,   TY_F32
     .quad .Lty_f64,   TY_F64
+    .quad .Lty_sb,    TY_SB
     .quad .Lty_isize, TY_I64
     .quad .Lty_usize, TY_U64
     .quad .Lty_ptr,   TY_I64

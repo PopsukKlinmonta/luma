@@ -1,0 +1,100 @@
+function sumSlice(xs: readonly i64[]): i64 {
+    let total = 0;
+    for (const v of xs) { total += v; }
+    return total;
+}
+
+function doubleInPlace(xs: i64[]) {
+    for (const i of 0..xs.len()) {
+        xs[i] = xs[i] * 2;
+    }
+}
+
+function pushMore(mut v: Vec<i64>, x: i64) {
+    v.push(x);
+    v.push(x + 1);
+}
+
+function makeVec(n: i64): Vec<i64> {
+    let v: Vec<i64> = Vec.new();
+    for (const i of 0..n) {
+        v.push(i * 10);
+    }
+    return v;
+}
+
+function cloneFromRef(src: Vec<i64>): Vec<i64> {
+    let copy = src;
+    copy.push(999);
+    return copy;
+}
+
+function buildGreeting(name: str, count: i64): str {
+    let sb = StringBuilder.new();
+    sb.append("Hello, ");
+    sb.append(name);
+    sb.appendByte(33);
+    sb.append(" #");
+    sb.appendInt(count);
+    return sb.toString();
+}
+
+function main() {
+    let xs = Vec<i64>.new();
+    println(xs.isEmpty());
+    for (const i of 1..=600) {
+        xs.push(i);
+    }
+    println(xs.len());
+    println(xs.cap() >= 600);
+    println(xs[0]);
+    println(xs[599]);
+    println(sumSlice(xs));
+
+    let small = makeVec(4);
+    pushMore(small, 50);
+    doubleInPlace(small);
+    let total = 0;
+    for (const v of small) { total += v; }
+    println(total);
+
+    const cloned = cloneFromRef(small);
+    println(small.len());
+    println(cloned.len());
+    println(cloned[cloned.len() - 1]);
+
+    const p1 = small.pop() ?? -1;
+    println(p1);
+    small.clear();
+    println(small.len());
+    println(small.isEmpty());
+    const p2 = small.pop() ?? -7;
+    println(p2);
+
+    let loopPartsTotal = 0;
+    for (const k of 0..5) {
+        const tmp = "a:b:c".split(":");
+        loopPartsTotal += tmp.len();
+    }
+    println(loopPartsTotal);
+
+    const msg = buildGreeting("Luma", 42);
+    println(msg);
+
+    const parts = "alpha,beta,gamma,,end".split(",");
+    println(parts.len());
+    for (const s of parts) {
+        println(s);
+    }
+
+    let bytes = Vec<u8>.new();
+    bytes.push(65);
+    bytes.push(66);
+    println(bytes[0]);
+    println(bytes.pop() ?? 0);
+
+    let nums = Vec<f64>.new();
+    nums.push(1.5);
+    nums.push(2.25);
+    println((nums[0] + nums[1]).toString());
+}

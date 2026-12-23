@@ -923,7 +923,11 @@ sema_run:
     and edx, FLAG_MUT
     test edx, edx
     jz 1f
-    # `mut` parameters are supported for struct types (pass-by-mutable-reference)
+    # `mut` parameters are supported for struct, Vec<T>, and StringBuilder types (pass-by-mutable-reference)
+    cmp esi, TY_SB
+    jb 2f
+    cmp esi, TY_SLICE_BASE
+    jb 1f
     cmp esi, TY_STRUCT_BASE
     jb 2f
     cmp esi, TY_ENUM_BASE
@@ -1532,8 +1536,10 @@ sema_stmt:
     jae .Lss_ia_index
     cmp ecx, TY_STR
     je .Lss_ia_str_immut
-    cmp ecx, TY_SLICE_BASE
+    cmp ecx, TY_VEC_BASE + 1
     jb .Lss_ia_notidx
+    cmp ecx, TY_SLICE_BASE
+    jb .Lss_ia_array                        # Vec<T>: mutable check + element index
     # read-only slice
 .Lss_ia_str_immut:
     mov r9d, dword ptr [rbx + VAR_OFF_DEF_TOK]
@@ -1641,7 +1647,7 @@ sema_stmt:
     call sema_expr
     mov r13d, eax
     movzx ecx, al
-    cmp ecx, TY_SLICE_BASE
+    cmp ecx, TY_VEC_BASE + 1
     jb .Lss_fe_bad
     cmp ecx, TY_ARRAY_BASE + 16
     jb .Lss_fe_ok
@@ -2451,6 +2457,24 @@ sema_coerce:
     je .Lco_res_ctor
     cmp eax, NODE_RES_ERR
     je .Lco_res_ctor
+    # Contextual `Vec.new()` constructor: adopt expected Vec<T> type
+    cmp eax, NODE_CALL
+    jne .Lco_not_vnew
+    cmp dword ptr [rbx + NODE_OFF_SYM], BUILTIN_VEC_NEW
+    jne .Lco_not_vnew
+    cmp dword ptr [rbx + NODE_OFF_TYPE], TY_UNKNOWN
+    jne .Lco_not_vnew
+    cmp r12d, TY_VEC_BASE + 1
+    jb .Lco_not_vnew
+    cmp r12d, TY_SLICE_BASE
+    jae .Lco_not_vnew
+    mov dword ptr [rbx + NODE_OFF_TYPE], r12d
+    mov dword ptr [rbx + NODE_OFF_AUX], r12d
+    mov edi, r12d
+    call sema_alloc_temp_var
+    mov qword ptr [rbx + NODE_OFF_D], rax
+    jmp .Lco_ok
+.Lco_not_vnew:
     # Target is optional T? (TY_OPT_BASE..TY_RES_BASE-1): accept null or wrap inner T in-place
     cmp r12d, TY_OPT_BASE
     jb .Lco_not_opt
@@ -2956,7 +2980,7 @@ sema_slice_arg:
     jne .Lssa_bad
     mov eax, dword ptr [r12 + NODE_OFF_TYPE]
     movzx ecx, al
-    cmp ecx, TY_SLICE_BASE
+    cmp ecx, TY_VEC_BASE + 1
     jb .Lssa_bad
     cmp ecx, TY_ARRAY_BASE + 16
     jae .Lssa_bad
@@ -2969,8 +2993,11 @@ sema_slice_arg:
     cmp r13d, TY_MSLICE_BASE
     jb .Lssa_ok
     # mutable slice parameter
+    cmp ecx, TY_SLICE_BASE
+    jb .Lssa_chk_mut_var                    # Vec<T> -> T[] requires mutable Vec
     cmp ecx, TY_ARRAY_BASE
     jb .Lssa_slice_src
+.Lssa_chk_mut_var:
     mov rdi, r12
     call sema_var_ref
     test rax, rax
@@ -3125,7 +3152,7 @@ sema_expr:
     cmp eax, TY_STR
     je .Lse_index_str
     movzx ecx, al
-    cmp ecx, TY_SLICE_BASE
+    cmp ecx, TY_VEC_BASE + 1
     jb .Lse_noindex
     cmp ecx, TY_ARRAY_BASE + 16
     jae .Lse_noindex
@@ -3166,7 +3193,7 @@ sema_expr:
     cmp eax, TY_STR
     je .Lse_len_ok
     movzx ecx, al
-    cmp ecx, TY_SLICE_BASE
+    cmp ecx, TY_SB
     jb .Lse_noindex
     cmp ecx, TY_ARRAY_BASE + 16
     jae .Lse_noindex
@@ -3559,9 +3586,13 @@ sema_expr:
     jmp .Lse_c_args
 
 .Lse_c_lookup:
-    # Type-qualified `T.parse(s)` pre-tagged by parser
+    # Type-qualified `T.parse(s)`, `Vec<T>.new()`, `StringBuilder.new()` pre-tagged by parser
     cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_INT_PARSE
     je .Lse_bi_int_parse
+    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_VEC_NEW
+    je .Lse_bi_vec_new
+    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_SB_NEW
+    je .Lse_bi_sb_new
 
     mov eax, dword ptr [r12 + NODE_OFF_TOK]
     shl rax, TOK_SHIFT
@@ -3900,10 +3931,21 @@ sema_expr:
     mov r14, qword ptr [rax + TOK_OFF_PTR]
     mov r15d, dword ptr [rax + TOK_OFF_LEN]
 
-    # .toString() on int, float, bool, str
+    # .toString() on StringBuilder, int, float, bool, str
     mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_to_string]
     call slice_eq_cstr; test eax, eax; jnz .Lse_m_to_string
 
+    # StringBuilder methods (TY_SB)
+    cmp r13d, TY_SB
+    je .Lse_m_sb
+
+    # Vec<T> methods (TY_VEC_BASE+1 .. TY_SLICE_BASE-1)
+    cmp r13d, TY_VEC_BASE + 1
+    jb .Lse_m_chk_str
+    cmp r13d, TY_SLICE_BASE
+    jb .Lse_m_vec
+
+.Lse_m_chk_str:
     # Remaining methods require `str` receiver
     cmp r13d, TY_STR
     jne .Lse_m_unknown
@@ -3920,6 +3962,8 @@ sema_expr:
     call slice_eq_cstr; test eax, eax; jnz .Lse_m_str_contains
     mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_indexof]
     call slice_eq_cstr; test eax, eax; jnz .Lse_m_str_indexof
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_split]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_m_str_split
 
 .Lse_m_unknown:
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
@@ -3937,6 +3981,13 @@ sema_expr:
 .Lse_m_to_string:
     cmp dword ptr [r12 + NODE_OFF_EXTRA], 0
     jne .Lse_arity_err_bi
+    cmp r13d, TY_SB
+    jne .Lse_m_to_string_chk
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_SB_TO_STR
+    mov dword ptr [r12 + NODE_OFF_AUX], TY_SB
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_STR
+    mov eax, TY_STR
+    jmp .Lse_ret
 .Lse_m_to_string_chk:
     mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_TO_STRING
     mov dword ptr [r12 + NODE_OFF_AUX], r13d
@@ -4067,6 +4118,7 @@ sema_expr:
     cmp ebx, BUILTIN_FS_WRITE_FILE;  je .Lsbf_write_file
     cmp ebx, BUILTIN_FS_EXISTS;      je .Lsbf_exists
     cmp ebx, BUILTIN_FS_REMOVE;      je .Lsbf_remove
+    cmp ebx, BUILTIN_FS_READ_LINE;   je .Lsbf_read_line
     cmp ebx, BUILTIN_OS_ARGC;        je .Lsbo_argc
     cmp ebx, BUILTIN_OS_ARG;         je .Lsbo_arg
     cmp ebx, BUILTIN_OS_ENV;         je .Lsbo_env
@@ -4227,7 +4279,221 @@ sema_expr:
     mov eax, r15d
     jmp .Lse_ret
 
-# os.argc(): i64
+# fs.readLine(): str?
+.Lsbf_read_line:
+    call .Lsbf_check_hosted
+    mov r15d, TY_OPT_BASE + TY_STR
+    mov dword ptr [r12 + NODE_OFF_TYPE], r15d
+    mov edi, r15d; call sema_alloc_temp_var
+    mov qword ptr [r12 + NODE_OFF_D], rax
+    cmp r13d, 0; jne .Lse_arity_err_bi
+    mov eax, r15d
+    jmp .Lse_ret
+
+# Vec<T>.new() / Vec.new()
+.Lse_bi_vec_new:
+    call .Lsbf_check_hosted
+    mov r15d, dword ptr [r12 + NODE_OFF_AUX]
+    mov dword ptr [r12 + NODE_OFF_TYPE], r15d
+    cmp r15d, TY_UNKNOWN
+    je 1f
+    mov edi, r15d; call sema_alloc_temp_var
+    mov qword ptr [r12 + NODE_OFF_D], rax
+1:  mov eax, r15d
+    jmp .Lse_ret
+
+# StringBuilder.new()
+.Lse_bi_sb_new:
+    call .Lsbf_check_hosted
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_SB
+    mov edi, TY_SB; call sema_alloc_temp_var
+    mov qword ptr [r12 + NODE_OFF_D], rax
+    mov eax, TY_SB
+    jmp .Lse_ret
+
+# Helper: verify receiver expression of NODE_METHOD (r12) is a mutable variable (let / mut param)
+.Lse_m_req_mut:
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_IDENT
+    jne 2f
+    mov eax, dword ptr [rax + NODE_OFF_TOK]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call find_var
+    cmp rax, -1
+    je 2f
+    shl rax, VAR_SHIFT
+    add rax, qword ptr [rip + g_vars]
+    test dword ptr [rax + VAR_OFF_FLAGS], FLAG_MUT
+    jnz 1f
+    mov r9d, dword ptr [rax + VAR_OFF_DEF_TOK]
+    inc r9
+    jmp 3f
+2:  xor r9d, r9d
+3:  mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_immut_code]
+    lea rdx, [rip + .Le_immut_title]
+    lea rcx, [rip + .Le_immut_cause]
+    lea r8, [rip + .Le_immut_help]
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+1:  ret
+
+# str.split(delim: str): Vec<str>
+.Lse_m_str_split:
+    call .Lsbf_check_hosted
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_SPLIT
+    mov r15d, TY_VEC_BASE + TY_STR
+    mov dword ptr [r12 + NODE_OFF_TYPE], r15d
+    mov edi, r15d; call sema_alloc_temp_var
+    mov qword ptr [r12 + NODE_OFF_D], rax
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 1
+    jne .Lse_arity_err_bi
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbf_tyerr_r15
+    mov eax, r15d
+    jmp .Lse_ret
+
+# Vec<T> methods (r13d = TY_VEC_BASE + elem_ty)
+.Lse_m_vec:
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_push]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mv_push
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_pop]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mv_pop
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_len]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mv_len
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_cap]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mv_cap
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_isempty]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mv_isempty
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_clear]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mv_clear
+    jmp .Lse_m_unknown
+
+.Lse_mv_push:
+    call .Lse_m_req_mut
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_VEC_PUSH
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    and r13d, 15
+    mov dword ptr [r12 + NODE_OFF_AUX], r13d
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 1
+    jne .Lse_arity_err_bi
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    mov esi, r13d; call sema_coerce
+    cmp eax, -1; jne .Lse_ret_void
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]; lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]; lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d; push qword ptr [rip + g_cur_fn_tok]; call diag_report_tok; add rsp, 8
+    jmp .Lse_ret_void
+
+.Lse_mv_pop:
+    call .Lse_m_req_mut
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_VEC_POP
+    and r13d, 15
+    mov dword ptr [r12 + NODE_OFF_AUX], r13d
+    lea r15d, [r13d + TY_OPT_BASE]
+    mov dword ptr [r12 + NODE_OFF_TYPE], r15d
+    mov edi, r15d; call sema_alloc_temp_var
+    mov qword ptr [r12 + NODE_OFF_D], rax
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 0
+    jne .Lse_arity_err_bi
+    mov eax, r15d
+    jmp .Lse_ret
+
+.Lse_mv_len:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_VEC_LEN
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 0; jne .Lse_arity_err_bi
+    jmp .Lse_i64
+
+.Lse_mv_cap:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_VEC_CAP
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 0; jne .Lse_arity_err_bi
+    jmp .Lse_i64
+
+.Lse_mv_isempty:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_VEC_IS_EMPTY
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_BOOL
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 0; jne .Lse_arity_err_bi
+    mov eax, TY_BOOL
+    jmp .Lse_ret
+
+.Lse_mv_clear:
+    call .Lse_m_req_mut
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_VEC_CLEAR
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 0; jne .Lse_arity_err_bi
+    jmp .Lse_ret_void
+
+# StringBuilder methods (TY_SB)
+.Lse_m_sb:
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_append]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_msb_append
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_app_byte]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_msb_app_byte
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_app_int]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_msb_app_int
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_len]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mv_len
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_isempty]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_mv_isempty
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_clear]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_msb_clear
+    jmp .Lse_m_unknown
+
+.Lse_msb_append:
+    call .Lse_m_req_mut
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_SB_APPEND
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 1; jne .Lse_arity_err_bi
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; jne .Lse_ret_void
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]; lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]; lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d; push qword ptr [rip + g_cur_fn_tok]; call diag_report_tok; add rsp, 8
+    jmp .Lse_ret_void
+
+.Lse_msb_app_byte:
+    call .Lse_m_req_mut
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_SB_APPEND_BYTE
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 1; jne .Lse_arity_err_bi
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; mov esi, TY_U8; call sema_coerce
+    cmp eax, -1; jne .Lse_ret_void
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]; lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]; lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d; push qword ptr [rip + g_cur_fn_tok]; call diag_report_tok; add rsp, 8
+    jmp .Lse_ret_void
+
+.Lse_msb_app_int:
+    call .Lse_m_req_mut
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_SB_APPEND_INT
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 1; jne .Lse_arity_err_bi
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; jne .Lse_ret_void
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]; lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]; lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d; push qword ptr [rip + g_cur_fn_tok]; call diag_report_tok; add rsp, 8
+    jmp .Lse_ret_void
+
+.Lse_msb_clear:
+    call .Lse_m_req_mut
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_SB_CLEAR
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 0; jne .Lse_arity_err_bi
+    jmp .Lse_ret_void
 .Lsbo_argc:
     call .Lsbf_check_hosted
     mov qword ptr [rip + g_os_used], 1
@@ -5259,6 +5525,7 @@ SEC_RELRO
     .quad .Lbi_fs_wf;        .long BUILTIN_FS_WRITE_FILE,  0
     .quad .Lbi_fs_ex;        .long BUILTIN_FS_EXISTS,      0
     .quad .Lbi_fs_rm;        .long BUILTIN_FS_REMOVE,      0
+    .quad .Lbi_fs_rl;        .long BUILTIN_FS_READ_LINE,   0
     .quad 0, 0
 .Lbi_os_tab:
     .quad .Lbi_os_ac;        .long BUILTIN_OS_ARGC,        0
@@ -5477,6 +5744,16 @@ SEC_RODATA
 .Lbi_fs_wf:          .asciz "writeFile"
 .Lbi_fs_ex:          .asciz "exists"
 .Lbi_fs_rm:          .asciz "remove"
+.Lbi_fs_rl:          .asciz "readLine"
+.Lbi_m_push:         .asciz "push"
+.Lbi_m_pop:          .asciz "pop"
+.Lbi_m_cap:          .asciz "cap"
+.Lbi_m_isempty:      .asciz "isEmpty"
+.Lbi_m_clear:        .asciz "clear"
+.Lbi_m_append:       .asciz "append"
+.Lbi_m_app_byte:     .asciz "appendByte"
+.Lbi_m_app_int:      .asciz "appendInt"
+.Lbi_m_split:        .asciz "split"
 .Lbi_os_ac:          .asciz "argc"
 .Lbi_os_ag:          .asciz "arg"
 .Lbi_os_ev:          .asciz "env"

@@ -224,6 +224,10 @@ ty_agg_size:
     test edi, VMETA_BYREF
     jnz .Ltas_zero
     movzx ecx, dil
+    cmp ecx, TY_SB
+    jb .Ltas_zero
+    cmp ecx, TY_SLICE_BASE
+    jb .Ltas_vec
     cmp ecx, TY_OPT_BASE
     jb .Ltas_zero
     cmp ecx, TY_NULL
@@ -246,6 +250,9 @@ ty_agg_size:
     jnz 1f
     mov eax, 8
 1:  ret
+.Ltas_vec:
+    mov eax, 24
+    ret
 .Ltas_opt:
     mov eax, 16
     ret

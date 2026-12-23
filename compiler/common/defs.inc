@@ -235,6 +235,8 @@
 .equ TY_U64,                11
 .equ TY_F32,                12
 .equ TY_F64,                13
+.equ TY_SB,                 16   # StringBuilder (24 bytes: ptr, len, cap; auto-freed)
+.equ TY_VEC_BASE,           16   # Vec<T> = 16 + elem_ty (17..29, 24 bytes: ptr, len, cap; auto-freed)
 .equ TY_NULL,               254
 .equ TY_UNKNOWN,            255
 # Composite types: low byte = base + element type id, bits 16..31 = array length
@@ -456,7 +458,9 @@
 .equ WIN_IAT_GET_ENV_VAR_A, 10
 .equ WIN_IAT_GET_TICK_CNT64,11
 .equ WIN_IAT_GET_LAST_ERROR,12
-.equ WIN_IAT_K32_COUNT,     13
+.equ WIN_IAT_VIRTUAL_ALLOC, 13
+.equ WIN_IAT_VIRTUAL_FREE,  14
+.equ WIN_IAT_K32_COUNT,     15
 
 # --- UEFI .data Section Offsets (relative to .data start) ---
 .equ UEFI_DATA_IMGH,        0       # EFI_HANDLE ImageHandle
@@ -512,6 +516,17 @@
 .equ HELPER_OS_NOW_MS,      43
 .equ HELPER_OS_EXIT,        44
 .equ HELPER_WIN_WRITE,      45
+.equ HELPER_VEC_GROW,       46
+.equ HELPER_VEC_FREE,       47
+.equ HELPER_VEC_PUSH,       48
+.equ HELPER_VEC_POP,        49
+.equ HELPER_SB_APPEND,      50
+.equ HELPER_SB_APPEND_BYTE, 51
+.equ HELPER_SB_APPEND_INT,  52
+.equ HELPER_SB_TO_STR,      53
+.equ HELPER_STR_SPLIT,      54
+.equ HELPER_FS_READ_LINE,   55
+.equ HELPER_VEC_CLONE,      56
 
 .equ HBIT_PRINT_STR,        1
 .equ HBIT_PRINT_NL,         2
@@ -618,3 +633,18 @@
 .equ BUILTIN_OS_EXIT,       0x10026
 .equ BUILTIN_ADDR_OF,       0x10027
 .equ BUILTIN_FN_PTR,        0x10028
+.equ BUILTIN_VEC_NEW,       0x10029
+.equ BUILTIN_VEC_PUSH,      0x1002A
+.equ BUILTIN_VEC_POP,       0x1002B
+.equ BUILTIN_VEC_LEN,       0x1002C
+.equ BUILTIN_VEC_CAP,       0x1002D
+.equ BUILTIN_VEC_IS_EMPTY,  0x1002E
+.equ BUILTIN_VEC_CLEAR,     0x1002F
+.equ BUILTIN_SB_NEW,        0x10030
+.equ BUILTIN_SB_APPEND,     0x10031
+.equ BUILTIN_SB_APPEND_BYTE,0x10032
+.equ BUILTIN_SB_APPEND_INT, 0x10033
+.equ BUILTIN_SB_CLEAR,      0x10034
+.equ BUILTIN_SB_TO_STR,     0x10035
+.equ BUILTIN_STR_SPLIT,     0x10036
+.equ BUILTIN_FS_READ_LINE,  0x10037

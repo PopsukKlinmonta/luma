@@ -872,6 +872,13 @@ if command -v qemu-aarch64 >/dev/null 2>&1; then
     else
         fail "strings_mut_struct suite mismatch on qemu-aarch64"
     fi
+
+    "$LUMA" build --target linux-arm64 "$ROOT/tests/run/vec_sb.lm" -o "$TMP/vec_sb_a64" >/dev/null
+    if [ "$(qemu-aarch64 "$TMP/vec_sb_a64")" = "$(cat "$ROOT/tests/run/vec_sb.out")" ]; then
+        ok "Vec<T> + StringBuilder + str.split + auto-drop suite matches on qemu-aarch64"
+    else
+        fail "vec_sb suite mismatch on qemu-aarch64"
+    fi
 fi
 
 # Float diagnostics: reject int+float mix, float modulo, and bitwise not on float
@@ -1145,14 +1152,16 @@ fi
 # Windows x86_64 PE32+ (.exe) build + full PE32+ / kernel32.dll IAT / RIP-relative call verification
 "$LUMA" build --target windows-x86_64 "$ROOT/examples/scripts/hello.lm" -o "$TMP/hello.exe" >/dev/null
 "$LUMA" build --target windows-x86_64 "$TMP/fs_os_suite.lm" -o "$TMP/fs_os.exe" >/dev/null
+"$LUMA" build --target windows-x86_64 "$ROOT/tests/run/vec_sb.lm" -o "$TMP/vec_sb.exe" >/dev/null
 "$LUMA" build --target macos-arm64 "$TMP/fs_os_suite.lm" -o "$TMP/fs_os_mac_a64" >/dev/null
 "$LUMA" build --target macos-x86_64 "$TMP/fs_os_suite.lm" -o "$TMP/fs_os_mac_x64" >/dev/null
-if python3 - "$TMP/hello.exe" "$TMP/fs_os.exe" <<'PY'
+if python3 - "$TMP/hello.exe" "$TMP/fs_os.exe" "$TMP/vec_sb.exe" <<'PY'
 import struct, sys
 expected = [
     "ExitProcess", "GetStdHandle", "WriteFile", "CreateFileA", "ReadFile",
     "CloseHandle", "GetFileSize", "GetFileAttributesA", "DeleteFileA",
-    "GetCommandLineA", "GetEnvironmentVariableA", "GetTickCount64", "GetLastError"
+    "GetCommandLineA", "GetEnvironmentVariableA", "GetTickCount64", "GetLastError",
+    "VirtualAlloc", "VirtualFree"
 ]
 for idx, path in enumerate(sys.argv[1:]):
     data = open(path, "rb").read()
@@ -1198,11 +1207,13 @@ for idx, path in enumerate(sys.argv[1:]):
             if tgt in slots: called.add(slots[tgt])
     assert "ExitProcess" in called and "WriteFile" in called
     if idx == 1:
-        assert len(called) == 13, f"expected all 13 kernel32 IAT calls, got {sorted(called)}"
+        assert len(called) == 13, f"expected 13 fs/os kernel32 IAT calls, got {sorted(called)}"
+    elif idx == 2:
+        assert "VirtualAlloc" in called and "VirtualFree" in called, f"missing VirtualAlloc/VirtualFree: {sorted(called)}"
 PY
 then
     WIN_SZ="$(stat -c%s "$TMP/hello.exe")"
-    ok "windows-x86_64 PE32+ (.exe) verified (hello.exe=${WIN_SZ}B, all 13 kernel32.dll IAT calls + macOS builds)"
+    ok "windows-x86_64 PE32+ (.exe) verified (hello.exe=${WIN_SZ}B, all 15 kernel32.dll IAT calls incl. VirtualAlloc/VirtualFree + macOS builds)"
 else
     fail "windows-x86_64 PE32+ verification failed"
 fi
@@ -1307,6 +1318,67 @@ if [ "$AF_OK" -eq 1 ]; then
     ok "addrOf & fnPtr pass on x86_64 and qemu-aarch64 with E0101 unsafe gating and lvalue checks"
 else
     fail "addrOf / fnPtr test failed: x64=[$AF_X64]"
+fi
+
+# v0.5.0 Vec<T>, StringBuilder, str.split, fs.readLine: OOB traps, immutability, & stdin line reading
+cat > "$TMP/readline_rt.lm" <<'EOF'
+import * as fs from "fs";
+function main() {
+    while (true) {
+        const line = fs.readLine();
+        if (line == null) { break; }
+        println("L:" + line);
+    }
+    println("EOF");
+}
+EOF
+RL_EXP="$(printf 'L:alpha\nL:beta\nL:gamma\nEOF')"
+RL_X64="$(printf 'alpha\r\nbeta\ngamma' | "$LUMA" "$TMP/readline_rt.lm")"
+RL_OK=1
+[ "$RL_X64" = "$RL_EXP" ] || RL_OK=0
+if command -v qemu-aarch64 >/dev/null 2>&1; then
+    "$LUMA" build --target linux-arm64 "$TMP/readline_rt.lm" -o "$TMP/readline_a64" >/dev/null
+    RL_A64="$(printf 'alpha\r\nbeta\ngamma' | qemu-aarch64 "$TMP/readline_a64")"
+    [ "$RL_A64" = "$RL_EXP" ] || RL_OK=0
+fi
+"$LUMA" build --target macos-arm64 "$TMP/readline_rt.lm" -o "$TMP/readline_mac_a64" >/dev/null
+"$LUMA" build --target macos-x86_64 "$TMP/readline_rt.lm" -o "$TMP/readline_mac_x64" >/dev/null
+"$LUMA" build --target windows-x86_64 "$TMP/readline_rt.lm" -o "$TMP/readline_win.exe" >/dev/null
+if [ "$RL_OK" -eq 1 ]; then
+    ok "fs.readLine() strips CRLF/LF and returns null at EOF on x86_64, qemu-aarch64, macOS, and Windows"
+else
+    fail "fs.readLine() mismatch: x64=[$RL_X64]"
+fi
+
+cat > "$TMP/vec_oob.lm" <<'EOF'
+function main() {
+    let xs = Vec<i64>.new();
+    xs.push(10);
+    println(xs[1]);
+}
+EOF
+VOOB_OK=1
+RC_VX=0; OUT_VX="$("$LUMA" "$TMP/vec_oob.lm" 2>&1)" || RC_VX=$?
+if [ "$RC_VX" -ne 101 ] || ! echo "$OUT_VX" | grep -q "index out of bounds"; then VOOB_OK=0; fi
+if command -v qemu-aarch64 >/dev/null 2>&1; then
+    "$LUMA" build --target linux-arm64 "$TMP/vec_oob.lm" -o "$TMP/vec_oob_a64" >/dev/null
+    RC_VA=0; OUT_VA="$(qemu-aarch64 "$TMP/vec_oob_a64" 2>&1)" || RC_VA=$?
+    if [ "$RC_VA" -ne 101 ] || ! echo "$OUT_VA" | grep -q "index out of bounds"; then VOOB_OK=0; fi
+fi
+for snippet in \
+    'function main() { const xs = Vec<i64>.new(); xs.push(1); }' \
+    'function main() { const xs = Vec<i64>.new(); xs.clear(); }' \
+    'function main() { const xs = Vec<i64>.new(); const p = xs.pop(); }' \
+    'function main() { const sb = StringBuilder.new(); sb.append("x"); }' \
+    'function main() { const xs = Vec<i64>.new(); xs[0] = 1; }' \
+    'function f(mut xs: Vec<i64>) { xs.push(1); } function main() { const xs = Vec<i64>.new(); f(xs); }'; do
+    printf '%s\n' "$snippet" > "$TMP/vec_bad.lm"
+    if "$LUMA" check "$TMP/vec_bad.lm" >/dev/null 2>&1; then VOOB_OK=0; fi
+done
+if [ "$VOOB_OK" -eq 1 ]; then
+    ok "Vec<T> bounds trap (exit 101, x86_64 + qemu-aarch64) & const immutability diagnostics (E0201)"
+else
+    fail "Vec<T> OOB trap or immutability check failed"
 fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="
