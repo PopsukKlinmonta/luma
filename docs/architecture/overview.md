@@ -13,7 +13,7 @@ Source (.lm)
   ▼  compiler/diag/diagnostics.s     Diagnostics (file:line:col, snippet, caused by, used by, help)
   ▼  compiler/ir/opt.s               Constant folding/propagation, tail-recursion and parallelization analysis
   ▼  compiler/backend/<arch>/        Machine-code emitters (x86_64 and x86_16 MBR implemented; ARM, RISC-V, Xtensa planned)
-  ▼  compiler/backend/formats/       Binary writers (ELF64 and 512-byte MBR implemented; PE32+, UF2, .so/.dll planned)
+  ▼  compiler/backend/formats/       Binary writers (ELF64, relocatable ELF64 .o, and 512-byte MBR implemented; PE32+, UF2, .so/.dll planned)
   │
   ▼  Output binary (or immediate in-memory execution via memfd_create + execveat)
 ```
@@ -32,7 +32,8 @@ Because Luma emits machine code directly and includes only the runtime helpers a
 | `--target x86_64` | x86_64 (Linux) | Minimal ELF64 (~0.4–4 KB) | Working (v0.1) |
 | `--target mbr` | x86 16-bit Real Mode | 512-byte flat binary (`0x7C00`, `0xAA55`), print-only | Working (v0.1) |
 | `--target uefi` | x86_64 / AArch64 | PE32+ `.efi` (MS ABI) | Planned |
-| `--target linux-kernel` | x86_64 / ARM64 / RISC-V | Freestanding relocatable ELF `.o` | Planned |
+| `--obj` / `--target obj` | x86_64 (Linux) | Relocatable ELF64 `.o` (`extern`/`export "C"`) | Working |
+| `--target linux-kernel` | x86_64 (ARM64 / RISC-V planned) | Freestanding relocatable ELF64 `.o` (`ud2` traps, zero syscalls) | Working (x86_64) |
 | `--target arm-cortex-m` | ARM Thumb-2 (RP2040 / Pi Pico) | Flat bin / ELF32 / UF2 | Planned |
 | `--target riscv32` | RV32IMC (ESP32-C3/C6, RP2350) | Flat bin / ELF32 | Planned |
 | `--target riscv64` | RV64GC (SoCs, aerospace/satellites) | Flat bin / ELF64 | Planned |

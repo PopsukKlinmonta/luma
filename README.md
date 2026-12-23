@@ -34,7 +34,7 @@ fn main() {
 - **Safe by default**: immutable bindings unless `let mut`; integer overflow, division by zero and out-of-bounds indexing stop the program with a located error; raw memory and hardware access require explicit `unsafe`.
 - **Two CLI workflows**: run a file directly (`luma file.lm`) or use a Cargo-style project (`luma new`, `build`, `run`, `check`).
 - **Multi-core by default**: pure loops and recursions are parallelized automatically on multi-core hosts; opt out with `--single-core` or `@singleCore`.
-- **Small, freestanding output**: native ELF64 and 512-byte MBR boot sectors today; UEFI, Linux kernel, ARM Cortex-M, RISC-V, and Xtensa are planned.
+- **Small, freestanding output**: native ELF64 executables, relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), and 512-byte MBR boot sectors today; UEFI, ARM Cortex-M, RISC-V, and Xtensa are planned.
 - **Detailed diagnostics**: file, line, column, source highlight, cause, declaration site, enclosing function, and a suggested fix.
 
 ## Current Status (v0.2.3)
@@ -52,7 +52,8 @@ fn main() {
 | Control flow | `if / else if / else`, `while`, C-style `for`, `for (let i of a..b)` and `a..=b`, `for (let v of xs)`, `break`, `continue`, `return` |
 | Safety | immutable-by-default bindings, `let mut`, `unsafe { }` / `unsafe let` / `unsafe fn` gates; runtime checks for overflow, division by zero, shift range and array bounds |
 | Errors | compile-time diagnostics `E0001`–`E0502`; runtime errors print `error: <what> at file:line:col` and exit with 101 |
-| Targets | Linux `x86_64` ELF64, 16-bit real-mode 512-byte MBR (`print`/`println` of string literals only) |
+| Targets | Linux `x86_64` ELF64, relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), 16-bit real-mode 512-byte MBR (`print`/`println` of string literals only) |
+| FFI | `extern "C" fn` (up to 16 scalar args, System V ABI, `unsafe` gated), `export "C" fn` (`STB_GLOBAL`), `memRead8/16/32` & `memWrite8/16/32`, link `.o` with `cc`/`ld` |
 | Optimizer | register allocation, constant folding/propagation, strength reduction, constant div/mod via multiply, tail-recursion elimination, automatic parallelization of pure `for .. of` reductions and pure binary recursion |
 | Tooling | `luma new/build/run/check`, `luma.toml` with `edition` and `luma_version`, `@luma("x.y.z")` minimum-version check; version comes from [VERSION](VERSION) |
 
@@ -61,9 +62,9 @@ fn main() {
 - Floats, `char`, structs, enums, `match`, `null` / `T?`, `Result` / `?` / `try`-`catch` (planned for v0.3)
 - String operations (comparison, concatenation, parsing), dynamic arrays, returning arrays, nested arrays
 - Ownership/borrowing beyond slices (see [docs/architecture/memory-safety.md](docs/architecture/memory-safety.md))
-- FFI: `extern "C"`, `export "C"`, linking `.so`/`.dll`/`.a`, `luma build --lib`
+- Automatic native library linking via `luma.toml` (`[dependencies.native]`), `.so`/`.dll` emission (`luma build --lib`)
 - Generics, closures, formatter, test runner, LSP, packages
-- UEFI, Linux kernel, ARM, RISC-V, and Xtensa backends
+- UEFI, ARM, RISC-V, and Xtensa backends
 
 ## Performance
 
@@ -107,7 +108,7 @@ make bench
 - `compiler/` — compiler implementation (frontend, sema, diagnostics, optimizer, backends, CLI).
 - `std/` — placeholders for the planned standard library (`core`, `sync`, `ffi`, `targets`).
 - `docs/` — `human/` (guides, website, playground), `ai/` (LLM reference), `architecture/` (design).
-- `templates/` — templates for `luma new` (`app`, `lib`, `mbr`, `uefi`, `kernel`, `embedded`). Only `app`, `lib`, and `mbr` build today.
+- `templates/` — templates for `luma new` (`app`, `lib`, `mbr`, `uefi`, `kernel`, `embedded`). `app`, `lib`, `mbr`, and `kernel` build today.
 - `examples/` — scripts and bare-metal examples.
 - `tests/`, `bench/`, `tools/` — test suite, benchmarks, and QEMU helper scripts.
 
