@@ -1,9 +1,9 @@
 // expect-error: division by zero at
 // expect-release: division by zero in function 'd' (defined at div_zero.lm:3)
-fn d(a: i64, b: i64): i64 {
+function d(a: i64, b: i64): i64 {
     return a / b;
 }
 
-fn main() {
+function main() {
     println(d(10, 0));
 }

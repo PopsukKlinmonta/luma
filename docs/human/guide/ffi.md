@@ -1,15 +1,15 @@
 # Using C, Rust & Native Libraries
 
-Luma supports `extern "C" fn` declarations, `export "C" fn` definitions, and relocatable ELF64 `.o` emission (`luma build --obj` / `-c`, or `--target linux-kernel` for freestanding kernel objects).
+Luma supports `extern "C" function` declarations, `export "C" function` definitions, and relocatable ELF64 `.o` emission (`luma build --obj` / `-c`, or `--target linux-kernel` for freestanding kernel objects).
 
 ## Calling C Libraries
 
 Declare foreign C functions with `extern "C"` (up to 16 scalar System V AMD64 arguments) and call them inside `unsafe { ... }`:
 
 ```ts
-extern "C" fn puts(s: str): i32;
+extern "C" function puts(s: str): i32;
 
-fn main() {
+function main() {
     unsafe {
         puts("Hello from C!");
     }
@@ -26,7 +26,7 @@ cc app.o -o app
 ## Exporting Luma Functions to C
 
 ```ts
-export "C" fn lumaAdd(a: i64, b: i64): i64 {
+export "C" function lumaAdd(a: i64, b: i64): i64 {
     return a + b;
 }
 ```

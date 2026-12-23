@@ -1,4 +1,4 @@
 // Expected compile failure: E0203 (`break` outside a loop)
-fn main() {
+function main() {
     break;
 }

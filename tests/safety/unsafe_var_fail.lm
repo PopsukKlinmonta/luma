@@ -1,5 +1,5 @@
 // Expected compile failure: E0101 (unsafe binding accessed outside unsafe block)
-fn main() {
-    unsafe let rawPtr = 0xB8000;
+function main() {
+    unsafe const rawPtr = 0xB8000;
     println(rawPtr);
 }

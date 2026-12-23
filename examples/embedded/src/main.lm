@@ -2,10 +2,10 @@
 @singleCore
 
 // Raspberry Pi Pico (RP2040) / ESP32 bare-metal GPIO skeleton
-unsafe fn mmioWrite32(addr: i64, val: i64) {
+unsafe function mmioWrite32(addr: i64, val: i64) {
     memWrite(addr, val);
 }
 
-fn main() {
-    let ledPin = 25;
+function main() {
+    const ledPin = 25;
 }

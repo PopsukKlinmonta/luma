@@ -1,5 +1,5 @@
-fn main() {
-    let num = 1;
+function main() {
+    const num = 1;
     println("Hello from Luma!");
     println(num);
 }

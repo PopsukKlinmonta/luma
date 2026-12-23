@@ -1,17 +1,17 @@
 // Deep recursion inside a parallel loop body (regression: worker stack size).
-fn depth(n: i64): i64 {
+function depth(n: i64): i64 {
     if (n == 0) { return 0; }
     return depth(n - 1) * 1 + 1;
 }
 
-fn work(): i64 {
-    let mut total = 0;
-    for (let i of 0..200) {
+function work(): i64 {
+    let total = 0;
+    for (const i of 0..200) {
         total += depth(5000);
     }
     return total;
 }
 
-fn main() {
+function main() {
     println(work());
 }

@@ -1,6 +1,6 @@
 // Expected compile failure: E0401 (comparison on str values is not supported yet)
-fn main() {
-    let s = "a";
-    let same = s == "a";
+function main() {
+    const s = "a";
+    const same = s == "a";
     println(same);
 }

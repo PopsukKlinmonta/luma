@@ -1,7 +1,7 @@
-fn mod_pow(b: i64, e: i64, m: i64): i64 {
-    let mut result = 1;
-    let mut base = b % m;
-    let mut exp = e;
+function mod_pow(b: i64, e: i64, m: i64): i64 {
+    let result = 1;
+    let base = b % m;
+    let exp = e;
     while (exp > 0) {
         if (exp % 2 == 1) {
             result = (result * base) % m;
@@ -12,10 +12,10 @@ fn mod_pow(b: i64, e: i64, m: i64): i64 {
     return result;
 }
 
-fn digits(n: i64): i64 {
-    let mut x = n;
-    let mut last = 0;
-    let mut count = 0;
+function digits(n: i64): i64 {
+    let x = n;
+    let last = 0;
+    let count = 0;
     while (x != 0) {
         count += 1;
         last = x % 10;
@@ -24,9 +24,9 @@ fn digits(n: i64): i64 {
     return count * 100 + count;
 }
 
-fn used_after(n: i64): i64 {
-    let mut x = n;
-    let mut sq = 0;
+function used_after(n: i64): i64 {
+    let x = n;
+    let sq = 0;
     while (x > 0) {
         sq = (x % 1000) * (x % 1000);
         x = x / 3;
@@ -34,7 +34,7 @@ fn used_after(n: i64): i64 {
     return sq;
 }
 
-fn main() {
+function main() {
     println(mod_pow(2, 10, 1000000007));
     println(mod_pow(3, 0, 1000000007));
     println(mod_pow(-7, 13, 1000000007));

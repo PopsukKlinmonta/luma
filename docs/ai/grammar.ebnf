@@ -9,19 +9,19 @@ import_name    = IDENT [ "as" IDENT ] ;
 
 directive      = "@" IDENT [ "(" ( STRING | IDENT | INT ) ")" ] ;
 
-function_decl  = [ "export" ] [ "unsafe" ] "fn" IDENT
-                 "(" [ param_list ] ")" [ ":" type_name ] block ;
+function_decl  = [ ( "export" | "extern" ) [ STRING ] ] [ "unsafe" ] ( "function" | "fn" ) IDENT
+                 "(" [ param_list ] ")" [ ":" type_name ] ( block | ";" ) ;
 
-param_list     = param { "," param } ;
+param_list     = param { "," param } [ "," ] ;
 param          = IDENT ":" type_name ;
 
 scalar_type    = "i8" | "i16" | "i32" | "i64" | "isize"
                | "u8" | "u16" | "u32" | "u64" | "usize"
                | "bool" | "str" | "void" | "ptr" ;
 type_name      = scalar_type
-               | "[" scalar_type ";" INT "]"          (* fixed-size array *)
-               | "[" scalar_type "]"                  (* read-only slice, parameters only *)
-               | "mut" "[" scalar_type "]" ;          (* mutable slice, parameters only *)
+               | scalar_type "[" INT "]"              (* fixed-size array: T[N] *)
+               | scalar_type "[" "]"                  (* mutable slice, parameters only: T[] *)
+               | "readonly" scalar_type "[" "]" ;     (* read-only slice, parameters only: readonly T[] *)
 
 block          = [ "unsafe" ] "{" { stmt } "}" ;
 
@@ -37,7 +37,7 @@ stmt           = let_stmt
                | unsafe_block
                | expr_stmt ;
 
-let_stmt       = [ "unsafe" ] ( "let" [ "mut" ] | "const" ) IDENT
+let_stmt       = [ "unsafe" ] ( "const" | "let" ) IDENT
                  [ ":" type_name ] "=" ( expr | array_lit ) ";" ;
 
 assign_op      = "=" | "+=" | "-=" | "*=" | "/=" | "%="
@@ -47,8 +47,8 @@ index_assign_stmt = IDENT "[" expr "]" ( assign_op expr | "++" | "--" ) ";" ;
 return_stmt    = "return" [ expr ] ";" ;
 if_stmt        = "if" "(" expr ")" block [ "else" ( if_stmt | block ) ] ;
 while_stmt     = "while" "(" expr ")" block ;
-for_stmt       = "for" "(" "let" [ "mut" ] IDENT "of" expr ( ".." | "..=" ) expr ")" block
-               | "for" "(" "let" [ "mut" ] IDENT "of" IDENT ")" block      (* array or slice *)
+for_stmt       = "for" "(" ( "const" | "let" ) IDENT "of" expr ( ".." | "..=" ) expr ")" block
+               | "for" "(" ( "const" | "let" ) IDENT "of" IDENT ")" block  (* array or slice *)
                | "for" "(" [ let_stmt | assign_stmt | ";" ] [ expr ] ";" [ assign_no_semi | expr ] ")" block ;
 break_stmt     = "break" ";" ;
 continue_stmt  = "continue" ";" ;

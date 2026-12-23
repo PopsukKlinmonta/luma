@@ -280,4 +280,4 @@ mbr_codegen:
 
 SEC_RODATA
 .Lmbr_main_name: .asciz "main"
-.Lmbr_no_main:   .asciz "error[E0302]: MBR target requires 'fn main()' or top-level print statements\n"
+.Lmbr_no_main:   .asciz "error[E0302]: MBR target requires 'function main()' or top-level print statements\n"

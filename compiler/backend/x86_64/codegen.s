@@ -3120,6 +3120,8 @@ cg_range_loop_facts:
     push r12
     push r13
     mov r12, rdi
+    test dword ptr [r12 + NODE_OFF_FLAGS], FLAG_MUT
+    jnz 9f
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call cg_expr_range
     mov rbx, rax
@@ -9153,7 +9155,7 @@ SEC_RODATA
 .Lfc_swap_tab:  .byte TOK_EQ, TOK_NEQ, TOK_GT, TOK_GE, TOK_LT, TOK_LE
 .Lfc_inv_tab:   .byte TOK_NEQ, TOK_EQ, TOK_GE, TOK_GT, TOK_LE, TOK_LT
 .Lcg_main:      .asciz "main"
-.Lcg_no_main:   .asciz "error[E0302]: missing entry point function 'main'\n  caused by: executable targets require either 'fn main()' or top-level statements\n  help / what you can do: add 'fn main() { ... }' to your source file\n"
+.Lcg_no_main:   .asciz "error[E0302]: missing entry point function 'main'\n  caused by: executable targets require either 'function main()' or top-level statements\n  help / what you can do: add 'function main() { ... }' to your source file\n"
 # Narrow-type normalization: `movsx/movzx rcx, <low part of rax>` and the same into rax,
 # indexed by (type - TY_I8): i8, i16, i32, u8, u16, u32
 .Lnop_tab:  .byte 0x90,0,0,0,0,0,0,0, 0x66,0x90,0,0,0,0,0,0, 0x0F,0x1F,0x00,0,0,0,0,0, 0x0F,0x1F,0x40,0x00,0,0,0,0

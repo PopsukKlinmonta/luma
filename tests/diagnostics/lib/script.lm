@@ -1,4 +1,4 @@
-export fn one(): i64 {
+export function one(): i64 {
     return 1;
 }
 

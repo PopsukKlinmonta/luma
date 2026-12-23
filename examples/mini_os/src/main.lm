@@ -2,11 +2,11 @@
 @singleCore
 
 // Freestanding OS / Linux kernel module target skeleton
-unsafe fn writeVgaCell(offset: i64, entry: i64) {
-    let base = 0xB8000;
+unsafe function writeVgaCell(offset: i64, entry: i64) {
+    const base = 0xB8000;
     memWrite(base + offset, entry);
 }
 
-fn main() {
-    let status = 1;
+function main() {
+    const status = 1;
 }

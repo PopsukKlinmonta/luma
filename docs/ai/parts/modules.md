@@ -5,18 +5,18 @@ Status: v0.2.3. Every `.lm` file is a module. A program is the file passed to th
 ## Exporting and importing
 ```ts
 // lib/math.lm
-export fn gcd(a: i64, b: i64): i64 {
-    let mut x = a;
-    let mut y = b;
+export function gcd(a: i64, b: i64): i64 {
+    let x = a;
+    let y = b;
     while (y != 0) {
-        let t = x % y;
+        const t = x % y;
         x = y;
         y = t;
     }
     return x;
 }
 
-fn helper(x: i64): i64 {      // private: only lib/math.lm can call it
+function helper(x: i64): i64 {      // private: only lib/math.lm can call it
     return x * 2;
 }
 ```
@@ -31,7 +31,7 @@ println(greatestCommon(10, 4));
 ```
 
 ## Rules
-- Functions are private to their file. Mark a function `export fn` to let other files import it.
+- Functions are private to their file. Mark a function `export function` to let other files import it.
 - `import { a, b as c } from "path";` makes `a` and `c` callable in the importing file only. Imports are not re-exported.
 - Paths are relative to the importing file's directory (`"./x"`, `"../x"`, `"lib/x"`), or absolute (`"/opt/lib/x.lm"`). `.lm` is added when missing.
 - Each file is loaded once, however many files import it and by whichever path. Import cycles are allowed.
@@ -45,7 +45,7 @@ println(greatestCommon(10, 4));
 | Code | When |
 | :--- | :--- |
 | `E0305` | The imported file cannot be read. The message shows the resolved path. |
-| `E0306` | The imported file has no function with that name, or the function is not `export fn` (`defined at:` points to it). |
+| `E0306` | The imported file has no function with that name, or the function is not `export function` (`defined at:` points to it). |
 | `E0202` | An imported name clashes with a function or another import in the same file. |
 | `E0002` | A top-level statement in an imported file, or a malformed `import`. |
 

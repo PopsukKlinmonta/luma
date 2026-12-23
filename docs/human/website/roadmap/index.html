@@ -57,18 +57,18 @@
               <tr><td>Integers <code>i8</code> to <code>u64</code>, <code>MIN</code>/<code>MAX</code>, <code>as</code> casts</td><td class="status-yes">Done</td></tr>
               <tr><td>Overflow checks, wrapping and saturating operators</td><td class="status-yes">Done</td></tr>
               <tr><td>Fixed-size arrays with bounds checks, slice parameters</td><td class="status-yes">Done</td></tr>
-              <tr><td>Immutable by default, <code>unsafe</code> blocks</td><td class="status-yes">Done</td></tr>
+              <tr><td><code>const</code> immutable / <code>let</code> mutable, <code>unsafe</code> blocks</td><td class="status-yes">Done</td></tr>
               <tr><td>Compile and runtime errors with file, line and column (function name in <code>--release</code>)</td><td class="status-yes">Done</td></tr>
-              <tr><td>Multi-file modules (<code>export fn</code>, <code>import { a, b as c } from "./file.lm";</code>)</td><td class="status-yes">Done</td></tr>
+              <tr><td>Multi-file modules (<code>export function</code>, <code>import { a, b as c } from "./file.lm";</code>)</td><td class="status-yes">Done</td></tr>
               <tr><td>Automatic parallelism for pure loops and recursion</td><td class="status-yes">Done</td></tr>
               <tr><td><code>luma new</code>, <code>build</code>, <code>run</code>, <code>check</code></td><td class="status-yes">Done</td></tr>
-              <tr><td>Linux x86_64 executables, 512-byte boot sectors</td><td class="status-yes">Done</td></tr>
-              <tr><td>Floats, structs, enums, <code>match</code></td><td class="status-no">0.3</td></tr>
+              <tr><td>Linux x86_64/ARM64 ELF64, signed macOS ARM64/x86_64 Mach-O, UEFI PE32+, 512-byte MBR, C FFI / <code>linux-kernel</code> <code>.o</code></td><td class="status-yes">Done</td></tr>
+              <tr><td>Floats, structs, enums, <code>switch</code></td><td class="status-no">0.3</td></tr>
               <tr><td>Optional values (<code>T?</code>), <code>Result</code>, <code>?</code>, <code>try</code>/<code>catch</code></td><td class="status-no">0.3</td></tr>
               <tr><td>UTF-8 strings, files, input, command-line arguments</td><td class="status-no">0.4</td></tr>
               <tr><td><code>Vec</code>/<code>Map</code>/<code>Set</code>, threads and channels</td><td class="status-no">0.5</td></tr>
               <tr><td><code>luma fmt</code>, <code>luma test</code>, packages, editor support (LSP)</td><td class="status-no">0.5</td></tr>
-              <tr><td>Calling C, inline assembly, UEFI, ARM, RISC-V, ESP32</td><td class="status-no">0.6</td></tr>
+              <tr><td>Direct <code>.so</code>/<code>.a</code> linking, inline assembly, ARM Cortex-M, RISC-V, ESP32</td><td class="status-no">0.6</td></tr>
             </tbody>
           </table>
         </div>
@@ -76,7 +76,7 @@
         <h2 id="versions"><a class="anchor" href="#versions">Upcoming versions</a></h2>
 
         <h3 id="v0-3">0.3: Data and errors</h3>
-        <p><code>f32</code> and <code>f64</code>; structs; enums that carry data, with <code>match</code>; optional types with <code>null</code> and TypeScript-style narrowing; <code>Result</code>, the <code>?</code> operator and <code>try</code>/<code>catch</code>; <code>panic("message")</code>.</p>
+        <p><code>f32</code> and <code>f64</code>; structs; enums that carry data, with <code>switch</code>; optional types with <code>null</code> and TypeScript-style narrowing; <code>Result</code>, the <code>?</code> operator and <code>try</code>/<code>catch</code>; <code>panic("message")</code>.</p>
 
         <h3 id="v0-4">0.4: Strings, memory and I/O</h3>
         <p>UTF-8 string slices and a <code>String</code> builder; parsing and formatting; an allocator and ownership rules; files, standard input, arguments, environment variables and time.</p>
@@ -98,15 +98,15 @@ enum Shape {
     Rect(f64, f64),
 }
 
-fn area(s: Shape): f64 {
-    match (s) {
-        Circle(r) =&gt; 3.14159 * r * r,
-        Rect(w, h) =&gt; w * h,
+function area(s: Shape): f64 {
+    switch (s) {
+        case Circle(r): return 3.14159 * r * r;
+        case Rect(w, h): return w * h;
     }
 }
 
 // null is only allowed on `?` types, and checks narrow the type
-fn describe(port: u16?) {
+function describe(port: u16?) {
     if (port != null) {
         println(port + 1);   // port is a u16 here
     }
@@ -114,20 +114,20 @@ fn describe(port: u16?) {
 
 enum ParseError { Empty, BadDigit(i64) }
 
-fn parsePort(text: str): Result&lt;u16, ParseError&gt; {
+function parsePort(text: str): Result&lt;u16, ParseError&gt; {
     if (text.len() == 0) { return err(ParseError.Empty); }
-    let n = u16.parse(text)?;   // `?` hands the error to the caller
+    const n = u16.parse(text)?; // `?` hands the error to the caller
     return ok(n);
 }
 
-fn main() {
+function main() {
     try {
-        let p = parsePort("8080")?;
+        const p = parsePort("8080")?;
         println(p);
     } catch (e) {
-        match (e) {
-            Empty =&gt; println("empty input"),
-            BadDigit(i) =&gt; println("bad digit at", i),
+        switch (e) {
+            case Empty: println("empty input");
+            case BadDigit(i): println("bad digit at", i);
         }
     }
 }</code></pre>
@@ -136,11 +136,11 @@ fn main() {
         <h2 id="decisions"><a class="anchor" href="#decisions">Settled decisions</a></h2>
         <p>These won't change:</p>
         <ul>
-          <li><code>let x = 1</code> is an <code>i64</code>.</li>
+          <li><code>const x = 1</code> / <code>let x = 1</code> infers <code>i64</code>.</li>
           <li>Overflow always stops the program. <code>+%</code> wraps and <code>+|</code> saturates, on purpose.</li>
           <li>Errors are values (<code>Result</code> and <code>?</code>), with <code>try</code>/<code>catch</code> as syntax on top.</li>
           <li><code>camelCase</code> for functions and variables, <code>PascalCase</code> for types.</li>
-          <li><code>let</code>, <code>let mut</code>, <code>unsafe let</code>, <code>unsafe fn</code> and <code>unsafe { }</code> stay as they are.</li>
+          <li>TypeScript-style syntax: <code>function</code> (<code>fn</code> alias), <code>const</code>/<code>let</code>, <code>T[N]</code>/<code>T[]</code>/<code>readonly T[]</code>, <code>unsafe const</code>/<code>let</code>/<code>function</code>/<code>{ }</code>.</li>
         </ul>
 
         <h2 id="influences"><a class="anchor" href="#influences">Influences</a></h2>
@@ -149,8 +149,8 @@ fn main() {
           <table>
             <thead><tr><th scope="col">From</th><th scope="col">What</th></tr></thead>
             <tbody>
-              <tr><td>TypeScript</td><td>The shape of the syntax, <code>T?</code> with narrowing, the look of <code>try</code>/<code>catch</code>, <code>camelCase</code></td></tr>
-              <tr><td>Rust</td><td>Enums with data, <code>match</code>, <code>Result</code>, <code>?</code>, <code>unsafe</code></td></tr>
+              <tr><td>TypeScript</td><td>Syntax (<code>function</code>, <code>const</code>/<code>let</code>, <code>T[N]</code>/<code>T[]</code>/<code>readonly T[]</code>, <code>switch</code>), <code>T?</code> with narrowing, <code>try</code>/<code>catch</code>, <code>camelCase</code></td></tr>
+              <tr><td>Rust</td><td>Enums with data, <code>Result</code>, <code>?</code>, <code>unsafe</code></td></tr>
               <tr><td>Zig</td><td>Wrapping and saturating operators, trapping on overflow, a freestanding standard library</td></tr>
               <tr><td>Go</td><td>One official tool for building, testing and formatting</td></tr>
               <tr><td>C and Odin</td><td>Simple memory layout, the C ABI</td></tr>

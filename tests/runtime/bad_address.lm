@@ -1,5 +1,5 @@
 // expect-signal: SIGSEGV
-fn main() {
+function main() {
     unsafe {
         println(memRead(0));
     }

@@ -3,7 +3,7 @@ import { clamp } from "./lib/numbers.lm";
 import { sumTo } from "./lib/series";
 
 // A private helper with the same name as one inside lib/numbers.lm
-fn step(x: i64): i64 {
+function step(x: i64): i64 {
     return x + 100;
 }
 
@@ -12,5 +12,5 @@ println(leastCommon(4, 6));
 println(clamp(250, 0, 200));
 println(sumTo(10));
 println(step(1));
-let from = 7;
+const from = 7;
 println(from);

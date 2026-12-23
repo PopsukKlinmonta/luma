@@ -1,16 +1,16 @@
 // `&&` and `||` must not evaluate the right side when the left side decides the result.
-fn side(): bool {
+function side(): bool {
     println("rhs evaluated");
     return true;
 }
 
-fn safeDivCheck(a: i64, b: i64): bool {
+function safeDivCheck(a: i64, b: i64): bool {
     return b != 0 && a / b > 1;
 }
 
-fn main() {
-    let f = false;
-    let t = true;
+function main() {
+    const f = false;
+    const t = true;
     if (f && side()) { println("wrong"); }
     if (t || side()) { println("or ok"); }
     if (f || side()) { println("or rhs ok"); }

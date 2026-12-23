@@ -2,10 +2,10 @@
 // Run directly: ./build/luma examples/scripts/sort.lm
 
 // Insertion sort: simple and fast for small arrays.
-fn insertionSort(xs: mut [i64]) {
-    for (let i of 1..xs.len()) {
-        let key = xs[i];
-        let mut j = i - 1;
+function insertionSort(xs: i64[]) {
+    for (const i of 1..xs.len()) {
+        const key = xs[i];
+        let j = i - 1;
         while (j >= 0 && xs[j] > key) {
             xs[j + 1] = xs[j];
             j -= 1;
@@ -15,15 +15,15 @@ fn insertionSort(xs: mut [i64]) {
 }
 
 // Quicksort (Lomuto partition) on xs[lo..=hi].
-fn quickSort(xs: mut [i64], lo: i64, hi: i64) {
+function quickSort(xs: i64[], lo: i64, hi: i64) {
     if (lo >= hi) {
         return;
     }
-    let pivot = xs[hi];
-    let mut store = lo;
-    for (let i of lo..hi) {
+    const pivot = xs[hi];
+    let store = lo;
+    for (const i of lo..hi) {
         if (xs[i] < pivot) {
-            let tmp = xs[i];
+            const tmp = xs[i];
             xs[i] = xs[store];
             xs[store] = tmp;
             store += 1;
@@ -35,8 +35,8 @@ fn quickSort(xs: mut [i64], lo: i64, hi: i64) {
     quickSort(xs, store + 1, hi);
 }
 
-fn isSorted(xs: [i64]): bool {
-    for (let i of 1..xs.len()) {
+function isSorted(xs: readonly i64[]): bool {
+    for (const i of 1..xs.len()) {
         if (xs[i - 1] > xs[i]) {
             return false;
         }
@@ -44,24 +44,24 @@ fn isSorted(xs: [i64]): bool {
     return true;
 }
 
-fn printAll(xs: [i64]) {
-    for (let v of xs) {
+function printAll(xs: readonly i64[]) {
+    for (const v of xs) {
         print(v);
         print(" ");
     }
     println("");
 }
 
-fn main() {
-    let mut small = [5, 3, 8, 1, 9, 2, 7, 4, 6, 0];
+function main() {
+    let small = [5, 3, 8, 1, 9, 2, 7, 4, 6, 0];
     insertionSort(small);
     printAll(small);
     println(isSorted(small));
 
     // 2000 pseudo-random numbers from a linear congruential generator
-    let mut big = [0; 2000];
-    let mut seed = 12345;
-    for (let i of 0..big.len()) {
+    let big = [0; 2000];
+    let seed = 12345;
+    for (const i of 0..big.len()) {
         seed = (seed * 1103515245 + 12345) % 2147483648;
         big[i] = seed % 100000;
     }

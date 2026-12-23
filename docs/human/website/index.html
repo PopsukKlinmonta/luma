@@ -39,16 +39,16 @@
           <a class="button" href="/learn/get-started/">Get started</a>
           <a class="button quiet" href="/learn/tour/">Take the tour</a>
         </div>
-        <p class="hero-status">Version 0.2.3 for Linux x86_64. Luma is early and still changing. <a href="/roadmap/">See what works today.</a></p>
+        <p class="hero-status">Version 0.2.3 for Linux x86_64/ARM64 and macOS ARM64/x86_64. Luma is early and still changing. <a href="/roadmap/">See what works today.</a></p>
       </div>
 
       <div>
         <figure class="code">
           <figcaption>sort.lm</figcaption>
-<pre><code class="lang-luma">fn insertionSort(xs: mut [i64]) {
-    for (let i of 1..xs.len()) {
-        let key = xs[i];
-        let mut j = i - 1;
+<pre><code class="lang-luma">function insertionSort(xs: i64[]) {
+    for (const i of 1..xs.len()) {
+        const key = xs[i];
+        let j = i - 1;
         while (j &gt;= 0 &amp;&amp; xs[j] &gt; key) {
             xs[j + 1] = xs[j];
             j -= 1;
@@ -57,10 +57,10 @@
     }
 }
 
-fn main() {
-    let mut data = [5, 3, 8, 1, 9, 2];
+function main() {
+    let data = [5, 3, 8, 1, 9, 2];
     insertionSort(data);
-    for (let v of data) {
+    for (const v of data) {
         print(v);
         print(" ");
     }
@@ -129,7 +129,7 @@ fn main() {
         <div class="principles">
           <div>
             <h3>Nothing important is implicit</h3>
-            <p>Values never change, wrap around or lose bits silently. If they can, the code says so with <code>mut</code>, <code>+%</code> or <code>as</code>, and raw memory access sits inside <code>unsafe</code>. What you read is what runs.</p>
+            <p>Values never wrap around or lose bits silently. Use <code>const</code> vs <code>let</code>, <code>readonly T[]</code> vs <code>T[]</code>, <code>+%</code> or <code>as</code> when you mean it, and raw memory access sits inside <code>unsafe</code>. What you read is what runs.</p>
           </div>
           <div>
             <h3>Syntax you've already seen</h3>
@@ -154,7 +154,7 @@ fn main() {
           <div>
             <figure class="code">
               <figcaption>area.lm</figcaption>
-<pre><code class="lang-luma">fn area(w: i64, h: i64): i64 {
+<pre><code class="lang-luma">function area(w: i64, h: i64): i64 {
     return w * h;
 }
 
@@ -169,7 +169,7 @@ error[E0303]: wrong number of arguments in function call
  5 | println(area(3));
    |         ^^^^
   caused by: the argument count passed here does not match the function parameter list
-  defined at: area.lm:1:4 ('area')
+  defined at: area.lm:1:10 ('area')
   used by: function 'main'
   help / what you can do: add or remove arguments so the call matches the function signature shown at 'defined at'</code></pre>
             </figure>
@@ -200,7 +200,7 @@ $ luma area.lm
             <div>
               <figure class="code">
                 <figcaption>overflow.lm</figcaption>
-<pre><code class="lang-luma">let small: u8 = 200;
+<pre><code class="lang-luma">const small: u8 = 200;
 println(small +% 100);  // wraps on purpose
 println(small +| 100);  // saturates at u8.MAX
 println(small + 100);   // stops the program</code></pre>
@@ -217,13 +217,13 @@ error: integer overflow at overflow.lm:4:15</code></pre>
 
           <article class="trait">
             <div class="trait-text">
-              <h3>Immutable unless you write <code>mut</code></h3>
-              <p>Bindings are read-only by default. If you change one by accident, the compiler points at the line, shows where the name was declared, and tells you what to do about it.</p>
+              <h3><code>const</code> is immutable, <code>let</code> is mutable</h3>
+              <p>Just like TypeScript, <code>const</code> bindings and <code>readonly T[]</code> slices cannot be modified. If you change one by accident, the compiler points at the line, shows where the name was declared, and tells you what to do about it.</p>
             </div>
             <div>
               <figure class="code">
                 <figcaption>count.lm</figcaption>
-<pre><code class="lang-luma">let total = 10;
+<pre><code class="lang-luma">const total = 10;
 total = total + 1;</code></pre>
               </figure>
               <figure class="code">
@@ -234,10 +234,10 @@ error[E0201]: cannot assign to immutable binding
    |
  2 | total = total + 1;
    | ^^^^^
-  caused by: variables declared with 'let' or 'const' are memory-safe and immutable by default
-  defined at: count.lm:1:5 ('total')
+  caused by: variables declared with 'const' (and function parameters) are immutable
+  defined at: count.lm:1:7 ('total')
   used by: function 'main'
-  help / what you can do: change the declaration to 'let mut &lt;name&gt; = ...;' if you intend to mutate this variable</code></pre>
+  help / what you can do: change 'const' to 'let' if you intend to mutate this variable</code></pre>
               </figure>
             </div>
           </article>
@@ -245,14 +245,14 @@ error[E0201]: cannot assign to immutable binding
           <article class="trait">
             <div class="trait-text">
               <h3>Unsafe code is fenced off</h3>
-              <p>Luma is meant for kernels and hardware, so raw memory access is allowed, but only inside an <code>unsafe</code> block. An address stored with <code>unsafe let</code> can't be touched from safe code at all.</p>
+              <p>Luma is meant for kernels and hardware, so raw memory access is allowed, but only inside an <code>unsafe</code> block. An address stored with <code>unsafe const</code> or <code>unsafe let</code> can't be touched from safe code at all.</p>
               <p>The risky parts of a program are always marked, which makes them easy to find and review.</p>
             </div>
             <div>
               <figure class="code">
                 <figcaption>vga.lm</figcaption>
 <pre><code class="lang-luma">// Put a white "H" in the corner of VGA text memory.
-unsafe let vga = 0xB8000;
+unsafe const vga = 0xB8000;
 
 unsafe {
     memWrite(vga, 0x0F48);
@@ -270,9 +270,9 @@ unsafe {
             <div>
               <figure class="code">
                 <figcaption>squares.lm</figcaption>
-<pre><code class="lang-luma">fn sumSquares(n: i64): i64 {
-    let mut total = 0;
-    for (let i of 0..n) {
+<pre><code class="lang-luma">function sumSquares(n: i64): i64 {
+    let total = 0;
+    for (const i of 0..n) {
         total += i * i;
     }
     return total;

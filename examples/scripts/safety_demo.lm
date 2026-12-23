@@ -3,22 +3,22 @@
 
 @singleCore
 
-fn computeSafe(base: i64): i64 {
-    let fixed = 10;          // Safe & immutable by default
-    let mut acc = base;      // Safe & explicitly mutable
+function computeSafe(base: i64): i64 {
+    const fixed = 10;          // Safe & immutable by default
+    let acc = base;      // Safe & explicitly mutable
     acc = acc + fixed;
     return acc;
 }
 
-fn main() {
-    let result = computeSafe(32);
+function main() {
+    const result = computeSafe(32);
     print("Safe computation result = ");
     println(result);
 
     // Explicit unsafe binding: only accessible inside `unsafe { ... }`
-    unsafe let rawAddr = 0x1000;
+    unsafe const rawAddr = 0x1000;
     unsafe {
-        let addrCopy = rawAddr;
+        const addrCopy = rawAddr;
         print("Unsafe address inspected inside unsafe block = ");
         println(addrCopy);
     }

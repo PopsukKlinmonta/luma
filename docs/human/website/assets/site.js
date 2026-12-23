@@ -3,7 +3,7 @@
 (function () {
   "use strict";
 
-  var KEYWORDS = /^(fn|let|mut|const|if|else|while|for|of|break|continue|return|unsafe|true|false|as|export|import|from|extern|struct|enum|match|try|catch|null)$/;
+  var KEYWORDS = /^(function|fn|let|const|readonly|if|else|while|for|of|break|continue|return|unsafe|true|false|as|export|import|from|extern|struct|enum|switch|case|default|try|catch|null)$/;
   var TYPES = /^(i8|i16|i32|i64|u8|u16|u32|u64|isize|usize|bool|str|void|f32|f64|Result|Shape|Point|ParseError)$/;
 
   function esc(s) {

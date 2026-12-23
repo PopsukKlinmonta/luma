@@ -2,7 +2,7 @@ import { area, secret } from "./lib/shapes";
 import { perimeter } from "./lib/shapes";
 import { broken } from "./lib/shapes";
 
-fn area(): i64 {
+function area(): i64 {
     return 0;
 }
 

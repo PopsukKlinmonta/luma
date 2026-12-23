@@ -65,56 +65,56 @@
         <p>A Luma file can be a plain script. Statements at the top level run from top to bottom:</p>
 <pre><code class="lang-luma">println("Hello, world!");</code></pre>
         <p>Once a program grows, write a <code>main</code> function. That's where the program starts, and it can call other functions defined anywhere in the file:</p>
-<pre><code class="lang-luma">fn greet() {
+<pre><code class="lang-luma">function greet() {
     println("Hello!");
 }
 
-fn main() {
+function main() {
     greet();
     greet();
 }</code></pre>
         <p><code>print</code> writes a value, <code>println</code> writes a value and a newline. Both accept integers, booleans and strings. Comments are <code>// to the end of the line</code> or <code>/* between markers */</code>; block comments don't nest.</p>
 
         <h2 id="bindings"><a class="anchor" href="#bindings">Bindings</a></h2>
-        <p>You name values with <code>let</code>. A <code>let</code> binding can't be changed after it's set. If you want to change it later, write <code>let mut</code>.</p>
-<pre><code class="lang-luma">let width = 80;          // immutable, type inferred as i64
-let height: i32 = 24;    // type written out
-let mut cursor = 0;      // mutable
+        <p>Just like TypeScript, <code>const</code> creates an immutable binding and <code>let</code> creates a mutable one. Both are memory-safe (checked arithmetic and bounds checks).</p>
+<pre><code class="lang-luma">const width = 80;        // immutable, type inferred as i64
+const height: i32 = 24;  // type written out
+let cursor = 0;          // mutable
 const MAX_LINES = 1000;  // constant
 
 cursor += 1;
 cursor = cursor * 10;
 println(cursor);         // 10</code></pre>
-        <p>Assigning to <code>width</code> here would be a compile error, <code>E0201</code>. The compiler would show you where <code>width</code> was declared and suggest adding <code>mut</code>.</p>
+        <p>Assigning to <code>width</code> here would be a compile error, <code>E0201</code>. The compiler shows where <code>width</code> was declared and suggests changing <code>const</code> to <code>let</code>.</p>
         <p>The convention is <code>camelCase</code> for variables and functions and <code>UPPER_CASE</code> for constants.</p>
 
         <h2 id="integers"><a class="anchor" href="#integers">Integers</a></h2>
         <p>Luma has signed and unsigned integers in four sizes: <code>i8</code>, <code>i16</code>, <code>i32</code>, <code>i64</code> and <code>u8</code>, <code>u16</code>, <code>u32</code>, <code>u64</code>. <code>isize</code> and <code>usize</code> are 64-bit. Without a type, a number is an <code>i64</code>.</p>
-<pre><code class="lang-luma">let a = 42;              // i64, the default
-let b: u8 = 255;
-let c: i16 = -300;
+<pre><code class="lang-luma">const a = 42;            // i64, the default
+const b: u8 = 255;
+const c: i16 = -300;
 
 println(u8.MAX);         // 255
 println(i32.MIN);        // -2147483648
 
-let wide: i64 = c;       // i16 to i64 can't lose anything, so it's allowed
-let low = 300 as u8;     // narrowing needs `as`, and truncates
+const wide: i64 = c;     // i16 to i64 can't lose anything, so it's allowed
+const low = 300 as u8;   // narrowing needs `as`, and truncates
 println(low);            // 44</code></pre>
-        <p>Numbers can be written as <code>1_000_000</code> or in hex as <code>0xFF</code>. A literal that doesn't fit its type, like <code>let a: u8 = 300;</code>, is rejected when you compile.</p>
+        <p>Numbers can be written as <code>1_000_000</code> or in hex as <code>0xFF</code>. A literal that doesn't fit its type, like <code>const a: u8 = 300;</code>, is rejected when you compile.</p>
         <p>Conversions that could lose information never happen silently. Going from a wider type to a narrower one, or from signed to unsigned, needs an explicit <code>as</code>:</p>
         <figure class="code">
           <figcaption>bytes.lm</figcaption>
-<pre><code class="lang-luma">let big: i64 = 1000;
-let byte: u8 = big;</code></pre>
+<pre><code class="lang-luma">const big: i64 = 1000;
+const byte: u8 = big;</code></pre>
         </figure>
         <figure class="code">
           <figcaption>terminal</figcaption>
 <pre class="out"><code class="lang-out">$ luma bytes.lm
 error[E0401]: type mismatch in variable initialization
-  --&gt; bytes.lm:2:5
+  --&gt; bytes.lm:2:7
    |
- 2 | let byte: u8 = big;
-   |     ^^^^
+ 2 | const byte: u8 = big;
+   |       ^^^^
   caused by: the initializer expression type does not match the explicit type annotation
   used by: function 'main'
   help / what you can do: update the type annotation or change the initializer expression to match</code></pre>
@@ -123,7 +123,7 @@ error[E0401]: type mismatch in variable initialization
         <h2 id="arithmetic"><a class="anchor" href="#arithmetic">Arithmetic</a></h2>
         <p>The usual operators work as you'd expect: <code>+ - * / %</code>, comparisons, bitwise <code>&amp; | ^ ~</code> and shifts <code>&lt;&lt; &gt;&gt;</code>. Both sides of an operator must have the same type.</p>
         <p>The difference from C is what happens at the edges. If a result doesn't fit its type, the program stops with an error instead of wrapping around. When wrapping or clamping is what you actually want, there are separate operators for it:</p>
-<pre><code class="lang-luma">let x: u8 = 250;
+<pre><code class="lang-luma">const x: u8 = 250;
 
 println(x +% 10);    // 4    wraps around
 println(x +| 10);    // 255  sticks at the top
@@ -131,7 +131,7 @@ println(x -| 255);   // 0    sticks at the bottom
 println(7 / 2);      // 3    integer division
 println(7 % 2);      // 1
 
-let flags: u8 = 0x0A;
+const flags: u8 = 0x0A;
 println(flags &amp; 0x02);   // 2
 println(flags | 0x01);   // 11
 println(flags &lt;&lt; 2);     // 40</code></pre>
@@ -140,64 +140,64 @@ println(flags &lt;&lt; 2);     // 40</code></pre>
 
         <h2 id="bools-strings"><a class="anchor" href="#bools-strings">Booleans and strings</a></h2>
         <p><code>bool</code> is <code>true</code> or <code>false</code>, and prints as such. <code>&amp;&amp;</code> and <code>||</code> short-circuit.</p>
-<pre><code class="lang-luma">let ready = true;
-let count = 3;
+<pre><code class="lang-luma">const ready = true;
+const count = 3;
 println(ready &amp;&amp; count &gt; 2);   // true
 println(!ready);               // false
 
-let words = ["one", "two", "three"];
-for (let w of words) {
+const words = ["one", "two", "three"];
+for (const w of words) {
     println(w);
 }</code></pre>
         <p>Strings are limited for now. You can write string literals (with escapes like <code>\n</code> and <code>\t</code>), print them and keep them in arrays, but you can't join, compare or slice them yet. Real UTF-8 strings are planned for version 0.4.</p>
 
         <h2 id="arrays"><a class="anchor" href="#arrays">Arrays</a></h2>
-        <p>An array has a fixed length that's part of its type: <code>[i64; 5]</code> is five <code>i64</code> values. Arrays live inline, without any heap allocation.</p>
-<pre><code class="lang-luma">let primes = [2, 3, 5, 7, 11];   // [i64; 5]
-let mut grid: [u8; 4] = [0; 4];  // four zeros
+        <p>An array has a fixed length that's part of its type: <code>i64[5]</code> is five <code>i64</code> values. Arrays live inline, without any heap allocation.</p>
+<pre><code class="lang-luma">const primes = [2, 3, 5, 7, 11];   // i64[5]
+let grid: u8[4] = [0; 4];          // four zeros
 
 grid[0] = 9;
 grid[1] += 1;
 
-println(primes.len());           // 5
-println(primes[2]);              // 5
+println(primes.len());             // 5
+println(primes[2]);                // 5
 
-for (let p of primes) {
+for (const p of primes) {
     print(p);
     print(" ");
 }
-println("");                     // 2 3 5 7 11</code></pre>
+println("");                       // 2 3 5 7 11</code></pre>
         <p>Every index is checked. If the index is a constant and it's out of range, that's a compile error. Otherwise the program stops at run time and tells you the index, the length and the line. Assigning one array to another copies the elements.</p>
 
         <h2 id="functions"><a class="anchor" href="#functions">Functions and slices</a></h2>
-        <p>Functions declare their parameter types, and their return type after a colon. Functions that return nothing leave it off.</p>
-<pre><code class="lang-luma">fn gcd(a: u64, b: u64): u64 {
+        <p>Functions declare their parameter types, and their return type after a colon. Functions that return nothing leave it off. (<code>fn</code> is also accepted as a short alias for <code>function</code>.)</p>
+<pre><code class="lang-luma">function gcd(a: u64, b: u64): u64 {
     if (b == 0) {
         return a;
     }
     return gcd(b, a % b);
 }
 
-fn main() {
+function main() {
     println(gcd(1071, 462));   // 21
 }</code></pre>
-        <p>To pass an array to a function, take a slice. <code>[i64]</code> is a read-only view of any number of <code>i64</code> values; <code>mut [i64]</code> lets the function change them, and the caller has to pass a <code>let mut</code> array.</p>
-<pre><code class="lang-luma">fn sum(xs: [i64]): i64 {
-    let mut total = 0;
-    for (let v of xs) {
+        <p>To pass an array to a function, take a slice. <code>readonly i64[]</code> is a read-only view of any number of <code>i64</code> values; <code>i64[]</code> lets the function change them, and the caller has to pass a <code>let</code> array.</p>
+<pre><code class="lang-luma">function sum(xs: readonly i64[]): i64 {
+    let total = 0;
+    for (const v of xs) {
         total += v;
     }
     return total;
 }
 
-fn double(xs: mut [i64]) {
-    for (let i of 0..xs.len()) {
+function double(xs: i64[]) {
+    for (const i of 0..xs.len()) {
         xs[i] *= 2;
     }
 }
 
-fn main() {
-    let mut nums = [1, 2, 3, 4];
+function main() {
+    let nums = [1, 2, 3, 4];
     println(sum(nums));   // 10
     double(nums);
     println(sum(nums));   // 20
@@ -205,19 +205,19 @@ fn main() {
         <p>A function can take up to six parameters, and a slice counts as two. Functions can't return arrays yet.</p>
 
         <h2 id="modules"><a class="anchor" href="#modules">Modules</a></h2>
-        <p>Every <code>.lm</code> file is a module. Functions are private to their file unless marked <code>export fn</code>:</p>
+        <p>Every <code>.lm</code> file is a module. Functions are private to their file unless marked <code>export function</code>:</p>
         <figure class="code">
           <figcaption>stats/basic.lm</figcaption>
-<pre><code class="lang-luma">export fn sum(xs: [i64]): i64 {
-    let mut total = 0;
-    for (let v of xs) {
+<pre><code class="lang-luma">export function sum(xs: readonly i64[]): i64 {
+    let total = 0;
+    for (const v of xs) {
         total += v;
     }
     return total;
 }
 
 // Private to this file
-fn helper(x: i64): i64 {
+function helper(x: i64): i64 {
     return x * 2;
 }</code></pre>
         </figure>
@@ -226,7 +226,7 @@ fn helper(x: i64): i64 {
           <figcaption>main.lm</figcaption>
 <pre><code class="lang-luma">import { sum, sum as totalOf } from "./stats/basic";
 
-let xs = [3, 4, 5];
+const xs = [3, 4, 5];
 println(sum(xs));       // 12
 println(totalOf(xs));   // 12</code></pre>
         </figure>
@@ -234,7 +234,7 @@ println(totalOf(xs));   // 12</code></pre>
 
         <h2 id="control-flow"><a class="anchor" href="#control-flow">Control flow</a></h2>
         <p><code>if</code>, <code>while</code> and <code>for</code> look like TypeScript. Conditions go in parentheses and bodies always need braces.</p>
-<pre><code class="lang-luma">fn classify(n: i64) {
+<pre><code class="lang-luma">function classify(n: i64) {
     if (n &lt; 0) {
         println("negative");
     } else if (n == 0) {
@@ -243,25 +243,25 @@ println(totalOf(xs));   // 12</code></pre>
         println("positive");
     }
 }</code></pre>
-        <p>The most common loop is <code>for .. of</code> over a range or an array. <code>a..b</code> stops before <code>b</code>, <code>a..=b</code> includes it, and the loop variable can't be changed inside the loop.</p>
-<pre><code class="lang-luma">for (let i of 0..3) { print(i); }     // 012
-for (let i of 1..=3) { print(i); }    // 123</code></pre>
+        <p>The most common loop is <code>for .. of</code> over a range or an array. <code>a..b</code> stops before <code>b</code>, <code>a..=b</code> includes it, and <code>const</code> keeps the loop variable read-only.</p>
+<pre><code class="lang-luma">for (const i of 0..3) { print(i); }   // 012
+for (const i of 1..=3) { print(i); }  // 123</code></pre>
         <p>The classic three-part <code>for</code> loop and <code>while</code> are there when you need more control:</p>
-<pre><code class="lang-luma">for (let mut i = 10; i &gt; 0; i -= 3) {
+<pre><code class="lang-luma">for (let i = 10; i &gt; 0; i -= 3) {
     print(i);
     print(" ");
 }
 println("");                         // 10 7 4 1
 
-let mut n = 27;
-let mut steps = 0;
+let n = 27;
+let steps = 0;
 while (n != 1) {
     if (n % 2 == 0) { n /= 2; } else { n = 3 * n + 1; }
     steps++;
 }
 println(steps);                      // 111</code></pre>
         <p><code>break</code> leaves a loop and <code>continue</code> skips to the next round, in every kind of loop:</p>
-<pre><code class="lang-luma">for (let i of 0..100) {
+<pre><code class="lang-luma">for (const i of 0..100) {
     if (i % 2 == 0) { continue; }
     if (i &gt; 7) { break; }
     print(i);
@@ -272,17 +272,17 @@ println("");                         // 1357</code></pre>
         <p>Luma has two kinds of errors.</p>
         <p><strong>Compile errors</strong> are found before the program runs. Each one has a code, the exact position, the line with the problem underlined, the cause, and a suggestion:</p>
 <pre class="out"><code class="lang-out">error[E0402]: integer literal does not fit in the expected type
-  --&gt; lit.lm:1:13
+  --&gt; lit.lm:1:15
    |
- 1 | let a: u8 = 300;
-   |             ^^^
+ 1 | const a: u8 = 300;
+   |               ^^^
   caused by: the value is outside the range of the integer type required here
   used by: function 'main'
   help / what you can do: use a wider type, or check the limits with constants like u8.MAX and i32.MIN</code></pre>
         <p><strong>Runtime errors</strong> happen when a check fails while the program runs: overflow, division by zero, a shift that's too large, or an index out of bounds. The program prints one line and exits with code 101:</p>
         <figure class="code">
           <figcaption>div.lm</figcaption>
-<pre><code class="lang-luma">fn divide(a: i64, b: i64): i64 {
+<pre><code class="lang-luma">function divide(a: i64, b: i64): i64 {
     return a / b;
 }
 
@@ -297,20 +297,20 @@ error: division by zero at div.lm:2:14</code></pre>
 
         <h2 id="unsafe"><a class="anchor" href="#unsafe">Unsafe code</a></h2>
         <p>Some programs need to read and write raw memory: drivers, boot loaders, kernels. Luma allows it, but only inside an <code>unsafe</code> block, so it's always clear where the dangerous parts are.</p>
-<pre><code class="lang-luma">unsafe fn poke(addr: i64, value: i64) {
+<pre><code class="lang-luma">unsafe function poke(addr: i64, value: i64) {
     memWrite(addr, value);
 }
 
-fn main() {
-    unsafe let port = 0x3F8;
+function main() {
+    unsafe const port = 0x3F8;
     unsafe {
         poke(port, 65);
     }
 }</code></pre>
         <ul>
-          <li><code>memRead(addr)</code> and <code>memWrite(addr, value)</code> read and write 64-bit values at an address.</li>
-          <li>An <code>unsafe fn</code> can do unsafe things in its body, but can only be called from inside an <code>unsafe</code> block.</li>
-          <li>A binding made with <code>unsafe let</code> can only be used inside an <code>unsafe</code> block. It's a way to mark raw addresses so they can't leak into ordinary code.</li>
+          <li><code>memRead(addr)</code> and <code>memWrite(addr, value)</code> (plus 8/16/32-bit variants) read and write at a raw address.</li>
+          <li>An <code>unsafe function</code> can do unsafe things in its body, but can only be called from inside an <code>unsafe</code> block.</li>
+          <li>A binding made with <code>unsafe const</code> or <code>unsafe let</code> can only be used inside an <code>unsafe</code> block. It's a way to mark raw addresses so they can't leak into ordinary code.</li>
         </ul>
         <p>Breaking any of these rules is compile error <code>E0101</code>. Inside the block, you're responsible: a bad address will crash the program, and <code>luma</code> reports which signal it died from.</p>
 
@@ -323,7 +323,7 @@ fn main() {
         <p>You don't write anything special and the output is identical. If you need a program to stay on one thread, for timing or debugging, add <code>@singleCore</code> at the top of the file or pass <code>--single-core</code>:</p>
 <pre><code class="lang-luma">@singleCore
 
-fn fib(n: i64): i64 {
+function fib(n: i64): i64 {
     if (n &lt; 2) { return n; }
     return fib(n - 1) + fib(n - 2);
 }
@@ -347,11 +347,11 @@ println(fib(30));   // 832040</code></pre>
         <h2 id="missing"><a class="anchor" href="#missing">Not here yet</a></h2>
         <p>That's the whole language today. It's enough for algorithms, number crunching and tiny freestanding programs, but a lot of everyday features are still missing:</p>
         <ul>
-          <li>floating-point numbers, <code>char</code>, structs and enums, <code>match</code></li>
+          <li>floating-point numbers, <code>char</code>, structs and enums, <code>switch</code></li>
           <li>optional values (<code>T?</code>) and <code>Result</code> error handling</li>
           <li>real strings, growable arrays, maps, reading files and input</li>
           <li>generics, closures and packages</li>
-          <li>calling C libraries, and targets other than Linux x86_64 and the boot sector</li>
+          <li>automatic <code>.so</code>/<code>.dll</code> linking and microcontroller targets (ARM Cortex-M, RISC-V, Xtensa)</li>
         </ul>
         <p>Most of these are planned for the next few versions. The <a href="/roadmap/">roadmap</a> has the order and a preview of what the code will look like.</p>
 

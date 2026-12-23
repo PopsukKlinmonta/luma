@@ -2,7 +2,7 @@
 @singleCore
 
 // UEFI x86_64 PE32+ (.efi) application example
-fn main() {
+function main() {
     println("Hello UEFI from Luma!");
     while (true) {}
 }

@@ -1,6 +1,6 @@
 // expect-error: index out of bounds (index -1, length 4) at
-fn main() {
-    let xs = [1, 2, 3, 4];
-    let i = -1;
+function main() {
+    const xs = [1, 2, 3, 4];
+    const i = -1;
     println(xs[i]);
 }

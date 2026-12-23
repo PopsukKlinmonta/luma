@@ -2,7 +2,7 @@
 // expect-release: integer overflow in function 'grow' (defined at lib/grow.lm:3)
 import { grow } from "./lib/grow";
 
-fn local(x: i64): i64 {
+function local(x: i64): i64 {
     return x / 1;
 }
 

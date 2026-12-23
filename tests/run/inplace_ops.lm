@@ -1,36 +1,36 @@
-fn scale(n: i64): i64 {
-    let mut a = n;
+function scale(n: i64): i64 {
+    let a = n;
     a = a * 3;
     a = a * -200;
     a = a * 100000;
     return a;
 }
 
-fn halves(n: i64): i64 {
-    let mut a = n;
+function halves(n: i64): i64 {
+    let a = n;
     if (a < 0) {
         a = 0 - a;
     }
     a = a / 8;
-    let mut b = n * n;
+    let b = n * n;
     b = b / 2;
     b = b % 256;
-    let mut c = n * n + 1000;
+    let c = n * n + 1000;
     c = c % 1024;
     c = c / 2;
     a = a % 4;
     return a * 1000000 + b * 1000 + c;
 }
 
-fn many(x: i64): i64 {
-    let mut a = x;
-    let mut b = x + 1;
-    let mut c = x + 2;
-    let mut d = x + 3;
-    let mut e = x + 4;
-    let mut f = x + 5;
-    let mut g = x + 6;
-    let mut h = x + 7;
+function many(x: i64): i64 {
+    let a = x;
+    let b = x + 1;
+    let c = x + 2;
+    let d = x + 3;
+    let e = x + 4;
+    let f = x + 5;
+    let g = x + 6;
+    let h = x + 7;
     a = a * 7;
     b = b * 7;
     c = c * 7;
@@ -42,7 +42,7 @@ fn many(x: i64): i64 {
     return a + b + c + d + e + f + g + h;
 }
 
-fn main() {
+function main() {
     println(scale(7));
     println(scale(-7));
     println(halves(37));

@@ -8,7 +8,7 @@ Luma emits tiny, freestanding machine code with zero runtime bloat — making it
 @target("mbr")
 @singleCore
 
-fn main() {
+function main() {
     println("Luma MBR booted!");
     println("Pure ASM -> 512-byte 16-bit Real Mode.");
 }
@@ -31,7 +31,7 @@ qemu-system-x86_64 -drive format=raw,file=boot.bin
 @target("uefi")
 @singleCore
 
-fn main() {
+function main() {
     println("Hello UEFI from Luma!");
     while (true) {}
 }
@@ -53,4 +53,4 @@ Or scaffold a project directly:
 ./build/luma new my_pico --template embedded
 ```
 
-> The `kernel` and `embedded` templates are scaffolds for planned targets. They are created but do not build yet in v0.2.3 (the compiler reports `E0501`).
+> The `kernel` template builds freestanding ELF64 `.o` objects (`--target linux-kernel`) today. The `embedded` template is a scaffold for planned MCU targets (ARM Cortex-M / RISC-V / Xtensa) and reports `E0501`.

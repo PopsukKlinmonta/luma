@@ -1,39 +1,39 @@
-fn fib(n: i64): i64 {
+function fib(n: i64): i64 {
     if (n <= 1) {
         return n;
     }
     return fib(n - 1) + fib(n - 2);
 }
 
-fn fact(n: i64): i64 {
+function fact(n: i64): i64 {
     if (n <= 1) {
         return 1;
     }
     return n * fact(n - 1);
 }
 
-fn sum_to(n: i64, acc: i64): i64 {
+function sum_to(n: i64, acc: i64): i64 {
     if (n == 0) {
         return acc;
     }
     return sum_to(n - 1, acc + n);
 }
 
-fn down(n: i64): i64 {
+function down(n: i64): i64 {
     if (n < 3) {
         return 7;
     }
     return down(n - 3);
 }
 
-fn tri(n: i64): i64 {
+function tri(n: i64): i64 {
     if (n <= 0) {
         return 0;
     }
     return n + tri(n - 1);
 }
 
-fn count_bits(n: i64): i64 {
+function count_bits(n: i64): i64 {
     if (n == 0) {
         return 0;
     }
@@ -43,11 +43,11 @@ fn count_bits(n: i64): i64 {
     return count_bits(n / 2);
 }
 
-fn walk(n: i64): i64 {
+function walk(n: i64): i64 {
     if (n <= 1) {
         return n;
     }
-    let mut k = 0;
+    let k = 0;
     while (k < 3) {
         if (k == 2) {
             return walk(n - 1);
@@ -57,14 +57,14 @@ fn walk(n: i64): i64 {
     return 0;
 }
 
-fn neg(n: i64): i64 {
+function neg(n: i64): i64 {
     if (n < 0) {
         return 0 - n;
     }
     return n;
 }
 
-fn main() {
+function main() {
     println(fib(20));
     println(fib(1));
     println(fib(-5));

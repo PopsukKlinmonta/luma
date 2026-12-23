@@ -124,7 +124,6 @@
 .equ TOK_STRING,            3
 
 .equ TOK_LET,               10
-.equ TOK_MUT,               11
 .equ TOK_CONST,             12
 .equ TOK_FN,                13
 .equ TOK_RETURN,            14
@@ -141,6 +140,7 @@
 .equ TOK_CONTINUE,          25
 .equ TOK_AS,                26
 .equ TOK_IMPORT,            27
+.equ TOK_READONLY,          28
 
 .equ TOK_LPAREN,            30
 .equ TOK_RPAREN,            31
@@ -220,9 +220,9 @@
 .equ TY_U64,                11
 .equ TY_UNKNOWN,            255
 # Composite types: low byte = base + element type id, bits 16..31 = array length
-.equ TY_SLICE_BASE,         32   # [T]      read-only slice (pointer + length)
-.equ TY_MSLICE_BASE,        48   # mut [T]  mutable slice
-.equ TY_ARRAY_BASE,         64   # [T; N]   fixed-size array stored inline
+.equ TY_SLICE_BASE,         32   # readonly T[] read-only slice (pointer + length)
+.equ TY_MSLICE_BASE,        48   # T[]          mutable slice
+.equ TY_ARRAY_BASE,         64   # T[N]         fixed-size array stored inline
 
 # --- Node Flags ---
 .equ FLAG_MUT,              1

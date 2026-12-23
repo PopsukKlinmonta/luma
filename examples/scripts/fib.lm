@@ -1,16 +1,16 @@
 // Recursive functions, loops, conditionals, and safe mutable bindings
 //   ./build/luma examples/scripts/fib.lm
 
-fn fib(n: i64): i64 {
+function fib(n: i64): i64 {
     if (n <= 1) {
         return n;
     }
     return fib(n - 1) + fib(n - 2);
 }
 
-fn sumTo(limit: i64): i64 {
-    let mut i = 1;
-    let mut total = 0;
+function sumTo(limit: i64): i64 {
+    let i = 1;
+    let total = 0;
     while (i <= limit) {
         total = total + i;
         i = i + 1;
@@ -18,9 +18,9 @@ fn sumTo(limit: i64): i64 {
     return total;
 }
 
-fn main() {
-    let f10 = fib(10);
-    let s100 = sumTo(100);
+function main() {
+    const f10 = fib(10);
+    const s100 = sumTo(100);
     print("fib(10) = ");
     println(f10);
     print("sum(1..100) = ");

@@ -1,6 +1,6 @@
 @target("mbr")
 @singleCore
 
-fn main() {
+function main() {
     println("Luma MBR Template Booted!");
 }

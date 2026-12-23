@@ -47,13 +47,6 @@ lex_keyword:
 
     mov rdi, rbx
     mov rsi, r12
-    lea rdx, [rip + .Lkw_mut]
-    call slice_eq_cstr
-    test eax, eax
-    jnz .Lret_mut
-
-    mov rdi, rbx
-    mov rsi, r12
     lea rdx, [rip + .Lkw_const]
     call slice_eq_cstr
     test eax, eax
@@ -61,10 +54,24 @@ lex_keyword:
 
     mov rdi, rbx
     mov rsi, r12
+    lea rdx, [rip + .Lkw_function]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_fn
+
+    mov rdi, rbx
+    mov rsi, r12
     lea rdx, [rip + .Lkw_fn]
     call slice_eq_cstr
     test eax, eax
     jnz .Lret_fn
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_readonly]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_readonly
 
     mov rdi, rbx
     mov rsi, r12
@@ -167,9 +174,9 @@ lex_keyword:
     mov eax, TOK_IDENT
     jmp .Lkw_done
 .Lret_let:      mov eax, TOK_LET;      jmp .Lkw_done
-.Lret_mut:      mov eax, TOK_MUT;      jmp .Lkw_done
 .Lret_const:    mov eax, TOK_CONST;    jmp .Lkw_done
 .Lret_fn:       mov eax, TOK_FN;       jmp .Lkw_done
+.Lret_readonly: mov eax, TOK_READONLY; jmp .Lkw_done
 .Lret_return:   mov eax, TOK_RETURN;   jmp .Lkw_done
 .Lret_if:       mov eax, TOK_IF;       jmp .Lkw_done
 .Lret_else:     mov eax, TOK_ELSE;     jmp .Lkw_done
@@ -867,10 +874,11 @@ lexer_run:
     ret
 
 SEC_RODATA
-.Lkw_let:    .asciz "let"
-.Lkw_mut:    .asciz "mut"
-.Lkw_const:  .asciz "const"
-.Lkw_fn:     .asciz "fn"
+.Lkw_let:      .asciz "let"
+.Lkw_const:    .asciz "const"
+.Lkw_function: .asciz "function"
+.Lkw_fn:       .asciz "fn"
+.Lkw_readonly: .asciz "readonly"
 .Lkw_return: .asciz "return"
 .Lkw_if:     .asciz "if"
 .Lkw_else:   .asciz "else"

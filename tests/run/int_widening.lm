@@ -1,20 +1,20 @@
 // Smaller integer types widen implicitly when no information can be lost.
-fn half(x: u16): u16 {
+function half(x: u16): u16 {
     return x / 2;
 }
 
-fn total(a: i64, b: i64): i64 {
+function total(a: i64, b: i64): i64 {
     return a + b;
 }
 
-fn main() {
-    let v: u8 = 40;
+function main() {
+    const v: u8 = 40;
     println(half(v));
     println(half(1000));
-    let small: i8 = -3;
-    let mid: i32 = 100000;
+    const small: i8 = -3;
+    const mid: i32 = 100000;
     println(total(small, mid));
-    let b: u8 = 255;
-    let wide: i16 = b;
+    const b: u8 = 255;
+    const wide: i16 = b;
     println(wide + 1);
 }

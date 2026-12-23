@@ -1,8 +1,8 @@
 // Arrays, slices, for-each, element assignment, typed element storage.
-fn insertionSort(xs: mut [i64]) {
-    for (let i of 1..xs.len()) {
-        let key = xs[i];
-        let mut j = i - 1;
+function insertionSort(xs: i64[]) {
+    for (const i of 1..xs.len()) {
+        const key = xs[i];
+        let j = i - 1;
         while (j >= 0 && xs[j] > key) {
             xs[j + 1] = xs[j];
             j -= 1;
@@ -11,49 +11,49 @@ fn insertionSort(xs: mut [i64]) {
     }
 }
 
-fn sum(xs: [i64]): i64 {
-    let mut total = 0;
-    for (let v of xs) {
+function sum(xs: readonly i64[]): i64 {
+    let total = 0;
+    for (const v of xs) {
         total += v;
     }
     return total;
 }
 
-fn isSorted(xs: [i64]): bool {
-    for (let i of 1..xs.len()) {
+function isSorted(xs: readonly i64[]): bool {
+    for (const i of 1..xs.len()) {
         if (xs[i - 1] > xs[i]) { return false; }
     }
     return true;
 }
 
-fn main() {
-    let mut data = [5, 3, 8, 1, 9, 2, 7, 4, 6, 0];
+function main() {
+    let data = [5, 3, 8, 1, 9, 2, 7, 4, 6, 0];
     println(isSorted(data));
     insertionSort(data);
-    for (let v of data) { print(v); print(" "); }
+    for (const v of data) { print(v); print(" "); }
     println("");
     println(isSorted(data));
     println(sum(data));
     println(data.len());
 
-    let mut bytes: [u8; 4] = [0; 4];
+    let bytes: u8[4] = [0; 4];
     bytes[0] = 250;
     bytes[1] = 255;
     bytes[2] += 7;
     bytes[3]++;
-    for (let b of bytes) { println(b); }
+    for (const b of bytes) { println(b); }
 
-    let flags = [true, false, true];
+    const flags = [true, false, true];
     println(flags[1]);
-    let names = ["a", "bb", "ccc"];
-    for (let n of names) { println(n); }
+    const names = ["a", "bb", "ccc"];
+    for (const n of names) { println(n); }
 
-    let copy = data;
+    const copy = data;
     println(copy[9]);
-    let mut big: [i32; 3] = [-2147483648, 0, 2147483647];
+    let big: i32[3] = [-2147483648, 0, 2147483647];
     println(big[0]);
     println(big[2]);
-    let mut grid = [0; 1000];
-    for (let i of 0..1000) { grid[i] = i * i; }
+    let grid = [0; 1000];
+    for (const i of 0..1000) { grid[i] = i * i; }
     println(grid[999]);
 }

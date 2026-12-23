@@ -78,16 +78,16 @@ luma help [COMMAND]            # short help, or help for one command</code></pre
               <tr><td><code>app</code></td><td>A Linux program (the default)</td><td class="status-yes">Yes</td></tr>
               <tr><td><code>lib</code></td><td>A library</td><td class="status-yes">Yes</td></tr>
               <tr><td><code>mbr</code></td><td>A 512-byte BIOS boot sector</td><td class="status-yes">Yes</td></tr>
-              <tr><td><code>uefi</code></td><td>A UEFI application</td><td class="status-no">Not yet</td></tr>
-              <tr><td><code>kernel</code></td><td>A freestanding kernel</td><td class="status-no">Not yet</td></tr>
+              <tr><td><code>uefi</code></td><td>A UEFI x86_64 PE32+ application</td><td class="status-yes">Yes</td></tr>
+              <tr><td><code>kernel</code></td><td>A freestanding Linux kernel ELF64 <code>.o</code></td><td class="status-yes">Yes</td></tr>
               <tr><td><code>embedded</code></td><td>Raspberry Pi Pico, ESP32</td><td class="status-no">Not yet</td></tr>
             </tbody>
           </table>
         </div>
-        <p>The last three create the project files, but building them reports <code>E0501</code> until their targets exist.</p>
+        <p><code>embedded</code> creates the project files, and building it reports <code>E0501</code> until its MCU backends land.</p>
 
         <h3>Targets</h3>
-        <p><code>--target x86_64</code> (default) produces a Linux ELF64 executable. <code>--target mbr</code> produces a 512-byte boot sector. Other target names are recognised but not implemented; see the <a href="/roadmap/">roadmap</a>.</p>
+        <p>Working targets: <code>x86_64</code> (Linux ELF64), <code>linux-arm64</code> (AArch64 Linux ELF64), <code>macos-arm64</code> and <code>macos-x86_64</code> (signed Mach-O 64-bit), <code>obj</code> / <code>linux-kernel</code> (relocatable ELF64 <code>.o</code>), <code>uefi</code> (x86_64 PE32+ <code>.efi</code>), and <code>mbr</code> (512-byte boot sector).</p>
 
         <h2 id="project-file"><a class="anchor" href="#project-file">Project file</a></h2>
         <p>Every project has a <code>luma.toml</code> at its root:</p>
@@ -122,8 +122,8 @@ multicore = true</code></pre>
               <tr><td><code>u8</code> <code>u16</code> <code>u32</code> <code>u64</code></td><td>Unsigned integers. <code>usize</code> is the same as <code>u64</code>.</td></tr>
               <tr><td><code>bool</code></td><td><code>true</code> or <code>false</code>.</td></tr>
               <tr><td><code>str</code></td><td>String literals. Escapes: <code>\n \r \t \0 \" \\</code>.</td></tr>
-              <tr><td><code>[T; N]</code></td><td>Fixed-size array of <code>N</code> values, 1 to 65535.</td></tr>
-              <tr><td><code>[T]</code>, <code>mut [T]</code></td><td>Slice (pointer and length). Only as a function parameter.</td></tr>
+              <tr><td><code>T[N]</code></td><td>Fixed-size array of <code>N</code> values, 1 to 65535.</td></tr>
+              <tr><td><code>readonly T[]</code>, <code>T[]</code></td><td>Slice (pointer and length). Only as a function parameter (read-only vs mutable).</td></tr>
               <tr><td><code>void</code></td><td>No value. The default return type.</td></tr>
             </tbody>
           </table>
@@ -154,10 +154,10 @@ multicore = true</code></pre>
         <p>Assignment: <code>=</code> and every compound form, from <code>+=</code> to <code>&gt;&gt;=</code>. <code>x++</code> and <code>x--</code> are statements, not expressions.</p>
 
         <h2 id="modules"><a class="anchor" href="#modules">Modules</a></h2>
-<pre><code class="lang-luma">export fn gcd(a: i64, b: i64): i64 { ... }
+<pre><code class="lang-luma">export function gcd(a: i64, b: i64): i64 { ... }
 import { gcd, gcd as greatestCommon } from "./lib/math";</code></pre>
         <ul>
-          <li>Functions are private to their file unless declared <code>export fn</code>.</li>
+          <li>Functions are private to their file unless declared <code>export function</code>.</li>
           <li>Import paths are relative to the importing file's directory (or absolute); <code>.lm</code> is added when omitted.</li>
           <li>Each file is loaded once (deduplicated by inode); import cycles are allowed.</li>
           <li>Imports are scoped to the importing file and are not re-exported.</li>
@@ -198,18 +198,18 @@ import { gcd, gcd as greatestCommon } from "./lib/math";</code></pre>
    |
  2 | total = total + 1;
    | ^^^^^
-  caused by: variables declared with 'let' or 'const' are memory-safe and immutable by default
-  defined at: count.lm:1:5 ('total')
+  caused by: variables declared with 'const' (and function parameters) are immutable
+  defined at: count.lm:1:7 ('total')
   used by: function 'main'
-  help / what you can do: change the declaration to 'let mut &lt;name&gt; = ...;' if you intend to mutate this variable</code></pre>
+  help / what you can do: change 'const' to 'let' if you intend to mutate this variable</code></pre>
         <div class="table-scroll">
           <table>
             <thead><tr><th scope="col">Code</th><th scope="col">Meaning</th><th scope="col">Usual fix</th></tr></thead>
             <tbody>
               <tr id="E0001"><td><code>E0001</code></td><td>Unexpected character, or a string that's never closed.</td><td>Fix the typo or close the <code>"</code>.</td></tr>
               <tr id="E0002"><td><code>E0002</code></td><td>Unexpected token, or a missing <code>;</code> <code>)</code> <code>}</code>.</td><td>Add what's missing at the marked spot.</td></tr>
-              <tr id="E0101"><td><code>E0101</code></td><td>Unsafe operation, <code>unsafe fn</code> call or <code>unsafe let</code> binding used in safe code.</td><td>Move it inside <code>unsafe { }</code>.</td></tr>
-              <tr id="E0201"><td><code>E0201</code></td><td>Assigning to a <code>let</code> or <code>const</code> binding.</td><td>Declare it with <code>let mut</code>.</td></tr>
+              <tr id="E0101"><td><code>E0101</code></td><td>Unsafe operation, <code>unsafe function</code> / <code>extern "C"</code> call, or <code>unsafe const</code>/<code>let</code> binding used in safe code.</td><td>Move it inside <code>unsafe { }</code>.</td></tr>
+              <tr id="E0201"><td><code>E0201</code></td><td>Assigning to a <code>const</code> binding or <code>readonly T[]</code> slice.</td><td>Change <code>const</code> to <code>let</code>, or use <code>T[]</code>.</td></tr>
               <tr id="E0202"><td><code>E0202</code></td><td>The same name declared twice in one scope, or an import clashes with a local name.</td><td>Rename one of them (or use <code>as</code> on the import).</td></tr>
               <tr id="E0203"><td><code>E0203</code></td><td><code>break</code> or <code>continue</code> outside a loop.</td><td>Use <code>return</code>, or move it into the loop.</td></tr>
               <tr id="E0301"><td><code>E0301</code></td><td>Unknown variable.</td><td>Declare it before using it, or fix the spelling.</td></tr>
@@ -217,11 +217,11 @@ import { gcd, gcd as greatestCommon } from "./lib/math";</code></pre>
               <tr id="E0303"><td><code>E0303</code></td><td>Wrong number of arguments.</td><td>Match the function's parameters.</td></tr>
               <tr id="E0304"><td><code>E0304</code></td><td>Too many parameters (the limit is 6, and a slice counts as 2).</td><td>Use fewer parameters.</td></tr>
               <tr id="E0305"><td><code>E0305</code></td><td>Imported file could not be opened.</td><td>Check the path shown in the error (relative to the importing file).</td></tr>
-              <tr id="E0306"><td><code>E0306</code></td><td>Imported function does not exist or is not <code>export fn</code>.</td><td>Check the name or mark the function <code>export fn</code>.</td></tr>
+              <tr id="E0306"><td><code>E0306</code></td><td>Imported function does not exist or is not <code>export function</code>.</td><td>Check the name or mark the function <code>export function</code>.</td></tr>
               <tr id="E0401"><td><code>E0401</code></td><td>Type mismatch: in an assignment, an operator, a call, a return or a cast.</td><td>Make the types match, or convert with <code>as</code>.</td></tr>
-              <tr id="E0402"><td><code>E0402</code></td><td>Integer literal doesn't fit its type, like <code>let a: u8 = 300;</code></td><td>Use a wider type.</td></tr>
+              <tr id="E0402"><td><code>E0402</code></td><td>Integer literal doesn't fit its type, like <code>const a: u8 = 300;</code></td><td>Use a wider type.</td></tr>
               <tr id="E0403"><td><code>E0403</code></td><td>Constant array index out of range.</td><td>Use an index between 0 and length minus 1.</td></tr>
-              <tr id="E0501"><td><code>E0501</code></td><td>Target or feature not available.</td><td>Use <code>x86_64</code> or <code>mbr</code>.</td></tr>
+              <tr id="E0501"><td><code>E0501</code></td><td>Target or feature not available.</td><td>Use a supported target (<code>x86_64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x86_64</code>, <code>obj</code>, <code>linux-kernel</code>, <code>uefi</code>, <code>mbr</code>).</td></tr>
               <tr id="E0502"><td><code>E0502</code></td><td>The project or file needs a newer compiler.</td><td>Update Luma.</td></tr>
             </tbody>
           </table>

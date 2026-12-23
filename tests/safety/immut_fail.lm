@@ -1,6 +1,6 @@
 // Expected compile failure: E0201 (cannot assign to immutable binding)
-fn main() {
-    let num = 1;
+function main() {
+    const num = 1;
     num = 2;
     println(num);
 }

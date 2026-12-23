@@ -1,6 +1,6 @@
 # Luma Roadmap
 
-Planned language features and milestones. Existing decisions that stay: `let` with type inference, `let mut`, `unsafe let`, `unsafe fn`, `unsafe { }`.
+Planned language features and milestones. Syntax follows TypeScript: `function` (`fn` alias kept during transition), `const` (immutable) and `let` (mutable) with type inference, `T[N]`/`T[]`/`readonly T[]`, `unsafe const`/`unsafe let`, `unsafe function`, `unsafe { }`, and `switch` in v0.3.
 
 > [!NOTE]
 > Corrections: `1.0` is a float (`f64`), not `long`. In C/Java `long` is a 64-bit integer, which is Luma's `i64`. `null` isn't a `bool`; it means "no value" and is only allowed on `?` types.
@@ -9,16 +9,16 @@ Planned language features and milestones. Existing decisions that stay: `let` wi
 
 ```ts
 // --- Type inference: no need to write types ---
-let name = "Luma";          // str (UTF-8)
-let count = 42;             // i64 (default integer)
-let ratio = 1.5;            // f64 (default float)
-let ok = true;              // bool, prints "true"
+const name = "Luma";        // str (UTF-8)
+const count = 42;           // i64 (default integer)
+const ratio = 1.5;          // f64 (default float)
+const ok = true;            // bool, prints "true"
 let port: u16? = null;      // optional: null is only allowed on `?` types
 
 // --- Explicit widths when you want them ---
-let small: u8 = 200;
-let delta: i32 = -5;
-let pi: f32 = 3.14;
+const small: u8 = 200;
+const delta: i32 = -5;
+const pi: f32 = 3.14;
 
 // --- Limits ---
 println(i16.MAX);           // 32767
@@ -27,26 +27,26 @@ println(i64.MIN);           // -9223372036854775808
 println(u8.MAX);            // 255
 
 // --- Overflow is never silent ---
-let a: u8 = 250;
-let b = a + 10;             // runtime error: integer overflow at file.lm:23:11
-let c = a +% 10;            // 4   (explicit wrapping)
-let d = a +| 10;            // 255 (explicit saturating)
+const a: u8 = 250;
+const b = a + 10;           // runtime error: integer overflow at file.lm:23:11
+const c = a +% 10;          // 4   (explicit wrapping)
+const d = a +| 10;          // 255 (explicit saturating)
 
 // --- Conversions ---
-let n = i32.parse("123")?;  // Result<i32, ParseError>
-let s = n.toString();       // "123"
-let w: i64 = n;             // widening: implicit, always safe
-let t = i16.from(n)?;       // narrowing: checked, returns Result
-let u = n as u8;            // explicit truncation: allowed, but visible
+const n = i32.parse("123")?;  // Result<i32, ParseError>
+const s = n.toString();       // "123"
+const w: i64 = n;             // widening: implicit, always safe
+const t = i16.from(n)?;       // narrowing: checked, returns Result
+const u = n as u8;            // explicit truncation: allowed, but visible
 
 // --- Arrays with bounds checks ---
-let mut xs = [5, 3, 8, 1];  // [i64; 4]
+let xs = [5, 3, 8, 1];      // i64[4]
 xs[2] = 9;
 xs[10] = 1;                 // compile error (constant index), runtime error otherwise
-for (let v of xs) { println(v); }
+for (const v of xs) { println(v); }
 println(xs.len());
 
-// --- Structs, enums with data, match ---
+// --- Structs, enums with data, switch ---
 struct Point { x: f64, y: f64 }
 
 enum Shape {
@@ -54,15 +54,15 @@ enum Shape {
     Rect(f64, f64),
 }
 
-fn area(s: Shape): f64 {
-    match (s) {
-        Circle(r) => 3.14159 * r * r,
-        Rect(w, h) => w * h,
+function area(s: Shape): f64 {
+    switch (s) {
+        case Circle(r): return 3.14159 * r * r;
+        case Rect(w, h): return w * h;
     }
 }
 
 // --- Null safety with TypeScript-style narrowing ---
-fn describe(p: u16?) {
+function describe(p: u16?) {
     if (p != null) {
         println(p + 1);     // p is u16 here
     }
@@ -72,20 +72,20 @@ fn describe(p: u16?) {
 // --- Errors: Result + `?`, with try/catch as syntax ---
 enum ParseError { Empty, BadDigit(i64) }
 
-fn parsePort(text: str): Result<u16, ParseError> {
+function parsePort(text: str): Result<u16, ParseError> {
     if (text.len() == 0) { return err(ParseError.Empty); }
-    let n = u16.parse(text)?;   // `?` returns the error to the caller
+    const n = u16.parse(text)?;   // `?` returns the error to the caller
     return ok(n);
 }
 
-fn main() {
+function main() {
     try {
-        let p = parsePort("8080")?;   // inside try, `?` jumps to catch
+        const p = parsePort("8080")?; // inside try, `?` jumps to catch
         println(p);
     } catch (e) {
-        match (e) {
-            Empty => println("empty input"),
-            BadDigit(i) => println("bad digit at", i),
+        switch (e) {
+            case Empty: println("empty input");
+            case BadDigit(i): println("bad digit at", i);
         }
     }
 }
@@ -104,20 +104,20 @@ fn main() {
 | | Fixed arrays, slice parameters | ✅ v0.2.0 | — |
 | | Structs | ❌ | v0.3 |
 | | UTF-8 strings + slices | literals only | v0.4 |
-| | Enums with data + `match` | ❌ | v0.3 |
+| | Enums with data + `switch` | ❌ | v0.3 |
 | | No implicit null (`T?`) | no null at all | v0.3 |
 | | `Result<T, E>`, `?`, `try/catch` | ❌ | v0.3 |
-| | Immutable by default | ✅ | — |
+| | `const` immutable / `let` mutable | ✅ | — |
 | **Safety** | Bounds checking | ✅ v0.2.0 | — |
 | | Overflow trap + `+%` / `+\|` | ✅ v0.2.0, cheaper checks in v0.2.1 | — |
-| | `unsafe` boundary | ✅ (`unsafe {}`, `unsafe let`, `unsafe fn`) | inline asm, port I/O in v0.6 |
+| | `unsafe` boundary | ✅ (`unsafe {}`, `unsafe const`/`let`, `unsafe function`) | inline asm, port I/O in v0.6 |
 | | C FFI | ✅ `extern "C"`, `export "C"`, `--obj`/`-c` (ELF64 `.o`) | `.so`/`.a` direct linking in v0.6 |
 | **Std lib** | Vec / Map / Set | ❌ | v0.4–v0.5 |
 | | Files, stdin/stdout/stderr, paths | stdout print only | v0.4 |
 | | Parse / split / format / builder | ❌ | v0.4 |
 | | Args, env, exit codes, time | exit code only | v0.4 |
 | | Threads, channels, atomics | automatic parallel loops only | v0.5 |
-| **Tooling** | Modules / imports | ✅ v0.2.3: `export fn`, `import { f as g } from "./file.lm";` | — |
+| **Tooling** | Modules / imports | ✅ v0.2.3: `export function`, `import { f as g } from "./file.lm";` | — |
 | | Build system + package manager | `luma new/build/run/check`, no packages | packages v0.5 |
 | | Formatter (`luma fmt`) | ❌ | v0.5 |
 | | Test runner (`luma test`) | ❌ | v0.5 |
@@ -144,8 +144,8 @@ flowchart LR
 | **v0.2 Types & arrays** ✅ released | real `i8`–`u64`, `isize`/`usize`, `MIN`/`MAX`, `as` casts, overflow traps + `+%`/`+\|`, fixed arrays with bounds checks, slices, `for (let v of xs)`, bitwise ops, `%=`, `true`/`false` printing, runtime errors with file:line, camelCase builtins |
 | **v0.2.1 Faster checks** ✅ released | error paths moved out of the hot code, checks the compiler can prove safe are dropped (e.g. `n - 1` after `if (n <= 1) return`), cheaper `x * c` checks, rotated loops, 16-byte aligned functions and loop bodies, shared per-function error paths with `--release` |
 | **v0.2.2 Single-core speed** ✅ released | single-core benchmark level with `gcc -O3` and ahead of Rust `-O3` with every check still on: value ranges for mutable variables and across loops, one-compare `x * c` checks, branchless if/else selects, one level of inlining for binary recursion, base cases answered before the prologue, register argument passing, dead last-iteration assignments skipped |
-| **v0.2.3 Modules** ✅ released | one module per file, `export fn`, `import { a, b as c } from "./file.lm";`, private functions per file, each file loaded once (cycles allowed), compile and runtime errors name the file they come from |
-| **v0.3 Data & errors** | `f32`/`f64`, structs, enums with data, `match`, `T?` + `null` + narrowing, `Result`, `?`, `try/catch`, `panic("msg")` |
+| **v0.2.3 Modules** ✅ released | one module per file, `export function`, `import { a, b as c } from "./file.lm";`, private functions per file, each file loaded once (cycles allowed), compile and runtime errors name the file they come from |
+| **v0.3 Data & errors** | `f32`/`f64`, structs, enums with data, `switch`, `T?` + `null` + narrowing, `Result`, `?`, `try/catch`, `panic("msg")` |
 | **v0.4 Strings, memory, I/O** | UTF-8 `str` slices, `String` builder, `parse`/`toString`/format, allocator + ownership rules, files, stdin, args, env, time |
 | **v0.5 Tooling & collections** | `luma test`, `luma fmt`, `Vec`/`Map`/`Set`, threads/channels/atomics, packages in `luma.toml`, LSP |
 | **v0.6 FFI & targets** | direct `.so`/`.a` linking, inline asm, UEFI AArch64, ARM Cortex-M, RISC-V, Xtensa (`extern "C"`/`export "C"`, `--obj`, `linux-kernel`, `linux-arm64`, `macos-arm64`, `macos-x86_64`, and UEFI x86_64 already work) |
@@ -189,8 +189,8 @@ I don't need to clone the repositories. I know these languages' designs and will
 
 | From | What |
 | :--- | :--- |
-| TypeScript | syntax shape, `T?` + narrowing, `try/catch` look, `camelCase` |
-| Rust | enums with data, `match`, `Option`/`Result`, `?`, `unsafe` |
+| TypeScript | syntax (`function`, `const`/`let`, `T[N]`/`T[]`/`readonly T[]`, `switch`), `T?` + narrowing, `try/catch` look, `camelCase` |
+| Rust | enums with data, `Option`/`Result`, `?`, `unsafe` |
 | Zig | `+%` wrapping and `+\|` saturating ops, trap-on-overflow, freestanding std split |
 | Go | one official tool for build/test/fmt |
 | Odin / C | simple memory layout, C ABI for FFI |
@@ -200,7 +200,7 @@ I don't need to clone the repositories. I know these languages' designs and will
 
 | Topic | Decision |
 | :--- | :--- |
-| Default integer for `let x = 1` | `i64` |
+| Default integer for `const x = 1` / `let x = 1` | `i64` |
 | Errors | `Result` + `?` + `try/catch` syntax, no hidden exceptions |
 | Naming | `camelCase` functions and variables, `PascalCase` types. Builtins and examples were renamed in v0.2.0 (`memRead`, `memWrite`, `@singleCore`). |
 | Overflow | always traps; `+%` wraps and `+\|` saturates on purpose |

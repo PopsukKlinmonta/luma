@@ -1,20 +1,20 @@
 // Expected compile failures: E0403 (constant index), E0201 (immutable array), element/length/indexing/slice errors
-fn bump(xs: mut [i64]) {
+function bump(xs: i64[]) {
     xs[0] += 1;
 }
 
-fn total(xs: [i64]): i64 {
+function total(xs: readonly i64[]): i64 {
     xs[0] = 1;
     return 0;
 }
 
-fn main() {
-    let xs = [1, 2, 3];
+function main() {
+    const xs = [1, 2, 3];
     println(xs[5]);
     xs[0] = 9;
-    let mixed = [1, true];
-    let short: [i64; 3] = [1, 2];
-    let n = 5;
+    const mixed = [1, true];
+    const short: i64[3] = [1, 2];
+    const n = 5;
     println(n[0]);
     bump(xs);
 }

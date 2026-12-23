@@ -1,7 +1,7 @@
 // Loop shapes: guards, break/continue, empty ranges, long bodies, nested loops.
-fn tri(n: i64): i64 {
-    let mut s = 0;
-    let mut i = 0;
+function tri(n: i64): i64 {
+    let s = 0;
+    let i = 0;
     while (i < n) {
         i += 1;
         if (i % 3 == 0) {
@@ -15,9 +15,9 @@ fn tri(n: i64): i64 {
     return s;
 }
 
-fn classic(n: i64): i64 {
-    let mut s = 0;
-    for (let mut i = 0; i < n; i += 1) {
+function classic(n: i64): i64 {
+    let s = 0;
+    for (let i = 0; i < n; i += 1) {
         if (i == 4) {
             continue;
         }
@@ -26,12 +26,12 @@ fn classic(n: i64): i64 {
     return s;
 }
 
-fn ranges(a: i64, b: i64): i64 {
-    let mut s = 0;
-    for (let i of a..b) {
+function ranges(a: i64, b: i64): i64 {
+    let s = 0;
+    for (const i of a..b) {
         s += i;
     }
-    for (let j of a..=b) {
+    for (const j of a..=b) {
         if (j == 7) {
             break;
         }
@@ -40,9 +40,9 @@ fn ranges(a: i64, b: i64): i64 {
     return s;
 }
 
-fn long_body(n: i64): i64 {
-    let mut x = 1;
-    let mut k = 0;
+function long_body(n: i64): i64 {
+    let x = 1;
+    let k = 0;
     while (k < n) {
         x = (x * 5 + 3) % 1000003;
         x = (x * 9 + 7) % 1000003;
@@ -59,10 +59,10 @@ fn long_body(n: i64): i64 {
     return x;
 }
 
-fn nested(n: i64): i64 {
-    let mut c = 0;
-    for (let i of 0..n) {
-        let mut j = 0;
+function nested(n: i64): i64 {
+    let c = 0;
+    for (const i of 0..n) {
+        let j = 0;
         while (j < i) {
             c += 1;
             j += 1;
@@ -71,14 +71,14 @@ fn nested(n: i64): i64 {
     return c;
 }
 
-fn fib(n: i64): i64 {
+function fib(n: i64): i64 {
     if (n <= 1) {
         return n;
     }
     return fib(n - 1) + fib(n - 2);
 }
 
-fn main() {
+function main() {
     println(tri(10));
     println(tri(100));
     println(tri(0));

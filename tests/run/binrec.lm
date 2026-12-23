@@ -1,32 +1,32 @@
-fn fib(n: i64): i64 {
+function fib(n: i64): i64 {
     if (n <= 1) {
         return n;
     }
     return fib(n - 1) + fib(n - 2);
 }
 
-fn trib(n: i64): i64 {
+function trib(n: i64): i64 {
     if (n < 3) {
         return 1;
     }
     return trib(n - 1) + trib(n - 3);
 }
 
-fn halves(n: i64): i64 {
+function halves(n: i64): i64 {
     if (n == 0) {
         return 5;
     }
     return halves(n / 2) + halves(n / 3) * 2;
 }
 
-fn big(n: i64): i64 {
+function big(n: i64): i64 {
     if (n <= 1) {
         return 2305843009213693952;
     }
     return big(n - 1) + big(n - 2);
 }
 
-fn main() {
+function main() {
     println(fib(25));
     println(fib(2));
     println(fib(0));

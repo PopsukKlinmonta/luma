@@ -1,7 +1,7 @@
 // Ordering helpers
 
-export fn isSorted(xs: [i64]): bool {
-    for (let i of 1..xs.len()) {
+export function isSorted(xs: readonly i64[]): bool {
+    for (const i of 1..xs.len()) {
         if (xs[i - 1] > xs[i]) {
             return false;
         }
@@ -9,10 +9,10 @@ export fn isSorted(xs: [i64]): bool {
     return true;
 }
 
-export fn insertionSort(xs: mut [i64]) {
-    for (let i of 1..xs.len()) {
-        let key = xs[i];
-        let mut j = i - 1;
+export function insertionSort(xs: i64[]) {
+    for (const i of 1..xs.len()) {
+        const key = xs[i];
+        let j = i - 1;
         while (j >= 0 && xs[j] > key) {
             xs[j + 1] = xs[j];
             j -= 1;

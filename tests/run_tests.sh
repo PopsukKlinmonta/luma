@@ -137,7 +137,7 @@ if echo "$ERR_OUT" | grep -q "error\[E0201\]" \
    && echo "$ERR_OUT" | grep -q "defined at:" \
    && echo "$ERR_OUT" | grep -q "used by: function 'main'" \
    && echo "$ERR_OUT" | grep -q "help / what you can do:"; then
-    ok "Safety E0201 (immutable by default) with full rich diagnostic output"
+    ok "Safety E0201 (const immutability) with full rich diagnostic output"
 else
     fail "Safety E0201 diagnostic missing required fields:\n$ERR_OUT"
 fi
@@ -181,7 +181,7 @@ fi
 ERR_VER="$("$LUMA" check "$ROOT/tests/diagnostics/version_too_new_fail.lm" 2>&1 || true)"
 mkdir -p "$TMP/ver_proj/src"
 printf '[package]\nname = "vtest"\nversion = "0.1.0"\nedition = "2026"\nluma_version = "9.9.9"\n' > "$TMP/ver_proj/luma.toml"
-printf 'fn main() { println(1); }\n' > "$TMP/ver_proj/src/main.lm"
+printf 'function main() { println(1); }\n' > "$TMP/ver_proj/src/main.lm"
 ERR_TOML="$(cd "$TMP/ver_proj" && "$LUMA" build 2>&1 || true)"
 if echo "$ERR_VER" | grep -q "error\[E0502\]" && echo "$ERR_TOML" | grep -q "error\[E0502\]"; then
     ok "Compiler version enforcement E0502 (@luma directive & luma.toml luma_version)"
@@ -327,7 +327,7 @@ fi
 
 cat > "$TMP/kern_print_fail.lm" <<'EOF'
 @target("linux-kernel")
-fn main() { println("nope"); }
+function main() { println("nope"); }
 EOF
 ERR_KP="$("$LUMA" build "$TMP/kern_print_fail.lm" -o "$TMP/kp.o" 2>&1 || true)"
 if echo "$ERR_KP" | grep -q "error\[E0501\]"; then
@@ -337,11 +337,11 @@ else
 fi
 
 cat > "$TMP/ffi_safety_fail.lm" <<'EOF'
-extern "C" fn c_ping(x: i64): i64;
-fn main() {
-    let a = c_ping(1);
+extern "C" function c_ping(x: i64): i64;
+function main() {
+    const a = c_ping(1);
     memWrite32(a, 0);
-    let b = memRead32(a);
+    const b = memRead32(a);
     println(b);
 }
 EOF
@@ -354,8 +354,8 @@ else
 fi
 
 cat > "$TMP/ffi_static_fail.lm" <<'EOF'
-extern "C" fn puts(s: str): i32;
-fn main() { unsafe { puts("hi"); } }
+extern "C" function puts(s: str): i32;
+function main() { unsafe { puts("hi"); } }
 EOF
 ERR_ST="$("$LUMA" build "$TMP/ffi_static_fail.lm" -o "$TMP/st_bin" 2>&1 || true)"
 if echo "$ERR_ST" | grep -q "error\[E0501\]"; then
@@ -366,34 +366,34 @@ fi
 
 if command -v cc >/dev/null 2>&1; then
     cat > "$TMP/ffi_roundtrip.lm" <<'EOF'
-extern "C" fn sum9(
+extern "C" function sum9(
     a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64,
     a7: i64, a8: i64, a9: i64,
 ): i64;
-extern "C" fn neg32(): i32;
-extern "C" fn hi8(): u8;
-extern "C" fn c_puts(s: str): i32;
-extern "C" fn malloc(n: usize): i64;
-extern "C" fn free(p: i64);
+extern "C" function neg32(): i32;
+extern "C" function hi8(): u8;
+extern "C" function c_puts(s: str): i32;
+extern "C" function malloc(n: usize): i64;
+extern "C" function free(p: i64);
 
-export "C" fn lumaMulAdd(a: i64, b: i64, c: i64): i64 {
+export "C" function lumaMulAdd(a: i64, b: i64, c: i64): i64 {
     return a * b + c;
 }
 
-fn main() {
-    let mut s = 0;
-    let mut n: i32 = 0;
-    let mut u: u8 = 0;
-    let mut m32: u32 = 0;
-    let mut m16: u16 = 0;
-    let mut m8: u8 = 0;
+function main() {
+    let s = 0;
+    let n: i32 = 0;
+    let u: u8 = 0;
+    let m32: u32 = 0;
+    let m16: u16 = 0;
+    let m8: u8 = 0;
     unsafe {
         c_puts("C_FFI_OK");
         // Nested C calls inside >6-arg call verify 16-byte stack alignment throughout
         s = sum9(1, neg32(), 3, 4, 5, 6, hi8(), 8, 9);
         n = neg32();
         u = hi8();
-        let buf = malloc(16);
+        const buf = malloc(16);
         memWrite32(buf, 0xCAFEBABE);
         memWrite16(buf + 4, 0x1234);
         memWrite8(buf + 6, 0xAB);
@@ -435,7 +435,7 @@ EOF
     # Freestanding linux-kernel overflow traps with ud2 (SIGILL = 132) and zero syscalls
     cat > "$TMP/kern_trap.lm" <<'EOF'
 @target("linux-kernel")
-export "C" fn addU8(a: u8, b: u8): u8 { return a + b; }
+export "C" function addU8(a: u8, b: u8): u8 { return a + b; }
 EOF
     cat > "$TMP/kern_caller.c" <<'EOF'
 #include <stdint.h>
@@ -536,14 +536,14 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1 && [ -n "$OVMF_CODE" ]; then
     fi
 
     cat > "$TMP/uefi_app.lm" <<'EOF'
-fn fib(n: i64): i64 {
+function fib(n: i64): i64 {
     if (n <= 1) { return n; }
     return fib(n - 1) + fib(n - 2);
 }
-fn sort(xs: mut [i64]) {
-    for (let i of 1..xs.len()) {
-        let key = xs[i];
-        let mut j = i - 1;
+function sort(xs: i64[]) {
+    for (const i of 1..xs.len()) {
+        const key = xs[i];
+        let j = i - 1;
         while (j >= 0 && xs[j] > key) {
             xs[j + 1] = xs[j];
             j -= 1;
@@ -551,14 +551,14 @@ fn sort(xs: mut [i64]) {
         xs[j + 1] = key;
     }
 }
-fn main() {
+function main() {
     println(fib(10));
-    let mut sum = 0;
-    for (let i of 1..=100) { sum += i; }
+    let sum = 0;
+    for (const i of 1..=100) { sum += i; }
     println(sum);
-    let mut xs = [5, 3, 8, 1, 9, 2];
+    let xs = [5, 3, 8, 1, 9, 2];
     sort(xs);
-    for (let v of xs) { print(v); print(","); }
+    for (const v of xs) { print(v); print(","); }
     println("");
     println(i64.MIN);
     println(u64.MAX);
@@ -587,9 +587,9 @@ EOF
     fi
 
     cat > "$TMP/uefi_trap.lm" <<'EOF'
-fn overflowIt(x: u8): u8 { return x + 10; }
-fn main() {
-    let a: u8 = 250;
+function overflowIt(x: u8): u8 { return x + 10; }
+function main() {
+    const a: u8 = 250;
     println(overflowIt(a));
 }
 EOF
@@ -668,6 +668,40 @@ then
     ok "macos-arm64 ($(stat -c%s "$TMP/sort_mac_arm64") B) and macos-x86_64 ($(stat -c%s "$TMP/sort_mac_x64") B) signed Mach-O 64-bit + SHA-256 verified"
 else
     fail "Mach-O 64-bit / SHA-256 signature validation failed"
+fi
+
+# 16. TypeScript syntax features: `function` + `fn` alias, `const`/`let`, `let mut` migration diagnostic, mutable `for (let i of ...)`
+cat > "$TMP/ts_syntax.lm" <<'EOF'
+fn aliasAdd(a: i64, b: i64): i64 { return a + b; }
+function sumRo(xs: readonly i64[]): i64 {
+    let s = 0;
+    for (const v of xs) { s += v; }
+    return s;
+}
+function bumpFirst(xs: i64[]) { xs[0] += 10; }
+function main() {
+    const a: i64[3] = [1, 2, 3];
+    let b: i64[3] = [1, 2, 3];
+    bumpFirst(b);
+    let mut = 5;
+    mut += 2;
+    let jumps = 0;
+    for (let i of 0..6) {
+        jumps += 1;
+        i += 1;
+    }
+    println(aliasAdd(sumRo(a), sumRo(b)) + mut + jumps);
+}
+EOF
+TS_OUT="$("$LUMA" "$TMP/ts_syntax.lm")"
+cat > "$TMP/old_mut_fail.lm" <<'EOF'
+function main() { let mut x = 1; println(x); }
+EOF
+ERR_OLD_MUT="$("$LUMA" check "$TMP/old_mut_fail.lm" 2>&1 || true)"
+if [ "$TS_OUT" = "32" ] && echo "$ERR_OLD_MUT" | grep -q "error\[E0002\]: 'let mut' is no longer used"; then
+    ok "TypeScript syntax (function/fn alias, const/let, T[N]/T[]/readonly T[], let mut migration error)"
+else
+    fail "TypeScript syntax test failed (out=[$TS_OUT], err=[$ERR_OLD_MUT])"
 fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="

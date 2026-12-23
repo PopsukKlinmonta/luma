@@ -104,15 +104,13 @@ type_from_slice:
     pop rbx
     ret
 
-# parse_type_name() -> eax (type id; composite types per TY_*_BASE)
+# parse_type_name() -> eax (type id; TypeScript-style T, T[N], T[], readonly T[])
 parse_type_name:
     push rbx
     push r12
     call peek_kind
-    cmp eax, TOK_LBRACKET
-    je .Lpt_bracket
-    cmp eax, TOK_MUT
-    je .Lpt_mut
+    cmp eax, TOK_READONLY
+    je .Lpt_readonly
     cmp eax, TOK_IDENT
     jne .Lpt_err
     call advance
@@ -122,7 +120,7 @@ parse_type_name:
     mov esi, dword ptr [rax + TOK_OFF_LEN]
     call type_from_slice
     cmp eax, -1
-    jne .Lpt_ret
+    jne .Lpt_after_base
     dec qword ptr [rip + p_pos]     # point the diagnostic at the bad name
 .Lpt_err:
     mov rdi, qword ptr [rip + p_pos]
@@ -140,36 +138,53 @@ parse_type_name:
     pop rbx
     ret
 
-# `mut [T]`
-.Lpt_mut:
+# Check for trailing `[]` (mutable slice) or `[N]` (fixed array)
+.Lpt_after_base:
+    mov ebx, eax
+    call peek_kind
+    cmp eax, TOK_LBRACKET
+    jne .Lpt_ret_base
+    call pt_check_elem
+    call advance                    # consume '['
+    call peek_kind
+    cmp eax, TOK_RBRACKET
+    jne .Lpt_arr_len
+    call advance                    # consume ']'
+    lea eax, [rbx + TY_MSLICE_BASE] # T[] = mutable slice
+    jmp .Lpt_ret
+.Lpt_ret_base:
+    mov eax, ebx
+    jmp .Lpt_ret
+
+# `readonly T[]`
+.Lpt_readonly:
+    call advance                    # consume 'readonly'
+    call peek_kind
+    cmp eax, TOK_IDENT
+    jne .Lpt_err
     call advance
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call type_from_slice
+    cmp eax, -1
+    jne 1f
+    dec qword ptr [rip + p_pos]
+    jmp .Lpt_err
+1:  mov ebx, eax
+    call pt_check_elem
     mov edi, TOK_LBRACKET
     lea rsi, [rip + .Lerr_exp_lbrack]
     call expect
-    call parse_type_name
-    mov ebx, eax
-    call pt_check_elem
     mov edi, TOK_RBRACKET
     lea rsi, [rip + .Lerr_exp_rbrack]
     call expect
-    lea eax, [rbx + TY_MSLICE_BASE]
+    lea eax, [rbx + TY_SLICE_BASE]  # readonly T[] = read-only slice
     jmp .Lpt_ret
-# `[T]` or `[T; N]`
-.Lpt_bracket:
-    call advance
-    call parse_type_name
-    mov ebx, eax
-    call pt_check_elem
-    call peek_kind
-    cmp eax, TOK_SEMI
-    je .Lpt_arr_len
-    mov edi, TOK_RBRACKET
-    lea rsi, [rip + .Lerr_exp_rbrack]
-    call expect
-    lea eax, [rbx + TY_SLICE_BASE]
-    jmp .Lpt_ret
+
+# `T[N]` (after consuming `T` and `[`)
 .Lpt_arr_len:
-    call advance
     call peek_kind
     cmp eax, TOK_INT
     jne .Lpt_len_err
@@ -1137,12 +1152,14 @@ parse_stmt:
     jnz .Lps_assign
     jmp .Lps_expr
 
-# --- unsafe { ... } OR unsafe let ... ---
+# --- unsafe { ... } OR unsafe const/let ... ---
 .Lps_unsafe:
     call advance            # consume 'unsafe'
     call peek_kind
     cmp eax, TOK_LBRACE
     je .Lps_unsafe_block
+    cmp eax, TOK_CONST
+    je .Lps_unsafe_const
     cmp eax, TOK_LET
     je .Lps_unsafe_let
     # Unexpected after unsafe
@@ -1163,24 +1180,51 @@ parse_stmt:
     call parse_block
     jmp .Lps_ret
 
+.Lps_unsafe_const:
+    call advance            # consume 'const'
+    mov r12d, FLAG_UNSAFE | FLAG_CONST
+    jmp .Lps_let_after_kw
+
 .Lps_unsafe_let:
-    mov r12d, FLAG_UNSAFE
+    mov r12d, FLAG_UNSAFE | FLAG_MUT
     jmp .Lps_let_common
 
 .Lps_const:
     call advance            # consume 'const'
-    mov r12d, FLAG_CONST
+    mov r12d, FLAG_CONST    # immutable, safe by default
     jmp .Lps_let_after_kw
 
 .Lps_let:
-    xor r12d, r12d
+    mov r12d, FLAG_MUT      # mutable, safe by default (TypeScript style)
 .Lps_let_common:
     call advance            # consume 'let'
+    # Helpful error if old Rust-style `let mut <name>` is written (still allows `let mut = 1;`)
     call peek_kind
-    cmp eax, TOK_MUT
+    cmp eax, TOK_IDENT
     jne .Lps_let_after_kw
-    or r12d, FLAG_MUT
-    call advance
+    mov edi, 1
+    call peek_kind_n
+    cmp eax, TOK_IDENT
+    jne .Lps_let_after_kw
+    mov rax, qword ptr [rip + p_pos]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    lea rdx, [rip + .Lkw_mut_old]
+    call slice_eq_cstr
+    test eax, eax
+    jz .Lps_let_after_kw
+    mov rdi, qword ptr [rip + p_pos]
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_old_mut]
+    lea rcx, [rip + .Lerr_old_mut_cause]
+    lea r8, [rip + .Lerr_old_mut_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+    call advance            # skip 'mut' to continue cleanly
 .Lps_let_after_kw:
     mov edi, TOK_IDENT
     lea rsi, [rip + .Lerr_exp_ident]
@@ -1304,7 +1348,7 @@ parse_stmt:
     mov qword ptr [rdx + NODE_OFF_B], r13
     jmp .Lps_ret
 
-# --- For Loop: both `for (let i of start..[=]end)` AND `for (init; cond; step)` ---
+# --- For Loop: both `for (const|let i of start..[=]end | arr)` AND `for (init; cond; step)` ---
 .Lps_for:
     call advance
     mov rbx, rax            # 'for' tok
@@ -1312,30 +1356,22 @@ parse_stmt:
     lea rsi, [rip + .Lerr_exp_lparen]
     call expect
 
-    # Detect safe range form: `let [mut] ident of ...`
+    # Detect for..of form: `(const | let) ident of ...`
     call peek_kind
+    cmp eax, TOK_CONST
+    je .Lpf_chk_of
     cmp eax, TOK_LET
     jne .Lpf_classic
+.Lpf_chk_of:
     mov edi, 1
     call peek_kind_n
     cmp eax, TOK_IDENT
-    jne .Lpf_chk_mut_of
+    jne .Lpf_classic
     mov edi, 2
     call peek_tok_is_of
     test eax, eax
     jnz .Lpf_range
     jmp .Lpf_classic
-.Lpf_chk_mut_of:
-    cmp eax, TOK_MUT
-    jne .Lpf_classic
-    mov edi, 2
-    call peek_kind_n
-    cmp eax, TOK_IDENT
-    jne .Lpf_classic
-    mov edi, 3
-    call peek_tok_is_of
-    test eax, eax
-    jnz .Lpf_range
 
 # Classic TS `for (init; cond; step) { ... }`
 .Lpf_classic:
@@ -1409,15 +1445,14 @@ parse_stmt:
     mov qword ptr [rdx + NODE_OFF_D], rcx
     jmp .Lps_ret
 
-# Safe range `for (let [mut] i of start..[=]end) { ... }`
+# Safe range / element loop: `for (const|let i of start..[=]end | arr) { ... }`
 .Lpf_range:
-    call advance            # consume 'let'
-    xor r12d, r12d          # var flags (0 = safe immutable by default)
     call peek_kind
-    cmp eax, TOK_MUT
-    jne .Lpf_r_ident
-    or r12d, FLAG_MUT
-    call advance
+    mov r12d, FLAG_CONST    # const = immutable
+    cmp eax, TOK_LET
+    jne 1f
+    mov r12d, FLAG_MUT      # let = mutable
+1:  call advance            # consume 'const' or 'let'
 .Lpf_r_ident:
     mov edi, TOK_IDENT
     lea rsi, [rip + .Lerr_exp_ident]
@@ -2209,6 +2244,7 @@ SEC_RODATA
     .byte TOK_PERCENTEQ, TOK_PERCENT, TOK_AMPEQ, TOK_AMP, TOK_PIPEEQ, TOK_PIPE, TOK_CARETEQ, TOK_CARET
     .byte TOK_SHLEQ, TOK_SHL, TOK_SHREQ, TOK_SHR, 0, 0
 .Lkw_of:        .asciz "of"
+.Lkw_mut_old:   .asciz "mut"
 .Lty_i64:       .asciz "i64"
 .Lty_i32:       .asciz "i32"
 .Lty_i16:       .asciz "i16"
@@ -2236,7 +2272,7 @@ SEC_RODATA
 .Lerr_mod_title:        .asciz "cannot find the imported file"
 .Lerr_mod_cause:        .asciz "could not read "
 .Lerr_mod_help:         .asciz "import paths are relative to the importing file, e.g. import { f } from \"./util.lm\";"
-.Lerr_exp_fn:           .asciz "expected 'fn' keyword"
+.Lerr_exp_fn:           .asciz "expected 'function' (or 'fn') keyword"
 .Lerr_exp_lparen:       .asciz "expected '('"
 .Lerr_exp_rparen:       .asciz "expected ')'"
 .Lerr_exp_lbrace:       .asciz "expected '{'"
@@ -2245,23 +2281,26 @@ SEC_RODATA
 .Lerr_exp_assign:       .asciz "expected '=' in variable declaration"
 .Lerr_exp_semi:         .asciz "expected ';' at end of statement"
 .Lerr_exp_type:         .asciz "expected a valid type name"
-.Lerr_type_help:        .asciz "use a built-in type: i8, i16, i32, i64, u8, u16, u32, u64, isize, usize, bool, str, or void"
+.Lerr_type_help:        .asciz "use a built-in type (i8..u64, isize, usize, bool, str, void) or TypeScript array/slice syntax: T[N], T[], readonly T[]"
 .Lerr_exp_limit:        .asciz "expected MIN or MAX after an integer type name"
 .Lerr_exp_lbrack:       .asciz "expected '['"
 .Lerr_exp_rbrack:       .asciz "expected ']'"
 .Lerr_arr_elem:         .asciz "array and slice elements must be integers, bool or str"
 .Lerr_arr_elem_help:    .asciz "use an element type such as i64, u8, bool or str (nested arrays are not supported yet)"
 .Lerr_arr_len:          .asciz "expected an array length between 1 and 65535"
-.Lerr_arr_len_help:     .asciz "write a fixed size, e.g. [i64; 8] or [0; 8]"
+.Lerr_arr_len_help:     .asciz "write a fixed size, e.g. i64[8] or [0; 8]"
 .Lerr_arr_empty:        .asciz "array literals need at least one element"
 .Lerr_prop:             .asciz "unknown property"
 .Lerr_prop_help:        .asciz "arrays and slices support .len(); integer types support .MIN and .MAX"
 .Lerr_bad_target:       .asciz "can only assign to a variable or an array element"
 .Lerr_bad_target_help:  .asciz "write `name = value;` or `name[index] = value;`"
 .Lerr_limit_help:       .asciz "write e.g. i32.MAX or u8.MIN"
-.Lerr_exp_unsafe_body:  .asciz "expected '{' or 'let' after 'unsafe'"
-.Lerr_unsafe_help:      .asciz "write 'unsafe { ... }' for an unsafe block or 'unsafe let x = ...;' for an unsafe binding"
+.Lerr_exp_unsafe_body:  .asciz "expected '{', 'const', or 'let' after 'unsafe'"
+.Lerr_unsafe_help:      .asciz "write 'unsafe { ... }' for an unsafe block, or 'unsafe const/let x = ...;' for an unsafe binding"
+.Lerr_old_mut:          .asciz "'let mut' is no longer used in Luma"
+.Lerr_old_mut_cause:    .asciz "Luma uses TypeScript mutability: 'let' is mutable and 'const' is immutable"
+.Lerr_old_mut_help:     .asciz "remove 'mut' (use 'let x = ...;' for mutable variables or 'const x = ...;' for immutable ones)"
 .Lerr_exp_expr:         .asciz "expected an expression"
 .Lerr_expr_help:        .asciz "provide a literal, variable name, function call, or parenthesized expression"
 .Lerr_exp_range:        .asciz "expected '..' or '..=' in range for-loop"
-.Lerr_range_help:       .asciz "write 'for (let i of 0..10)' (exclusive) or 'for (let i of 0..=10)' (inclusive)"
+.Lerr_range_help:       .asciz "write 'for (const i of 0..10)' (exclusive) or 'for (const i of 0..=10)' (inclusive)"

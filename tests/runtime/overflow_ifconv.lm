@@ -1,7 +1,7 @@
 // expect-error: integer overflow at overflow_ifconv.lm:8:15
 // expect-release: integer overflow in function 'step' (defined at overflow_ifconv.lm:3)
-fn step(n: i64): i64 {
-    let mut x = n;
+function step(n: i64): i64 {
+    let x = n;
     if (x % 2 == 0) {
         x = x / 2;
     } else {
@@ -10,7 +10,7 @@ fn step(n: i64): i64 {
     return x;
 }
 
-fn main() {
+function main() {
     println(step(9223372036854775806));
     println(step(9223372036854775805));
 }

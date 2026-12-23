@@ -1,17 +1,17 @@
 // Parallel `(acc + x) % C` reduction with negative terms.
-fn g(i: i64): i64 {
+function g(i: i64): i64 {
     if (i % 2 == 0) { return i * 5; }
     return 0 - i * 7;
 }
 
-fn f(): i64 {
-    let mut t = 0;
-    for (let i of 0..5000) {
+function f(): i64 {
+    let t = 0;
+    for (const i of 0..5000) {
         t = (t + g(i)) % 1000;
     }
     return t;
 }
 
-fn main() {
+function main() {
     println(f());
 }

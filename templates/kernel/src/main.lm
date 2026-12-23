@@ -1,6 +1,6 @@
 @target("linux-kernel")
 @singleCore
 
-fn main() {
-    let ready = 1;
+function main() {
+    const ready = 1;
 }

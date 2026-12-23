@@ -13,20 +13,20 @@ Every Luma compiler error prints:
 | :--- | :--- | :--- | :--- |
 | `E0001` | Lexer | Unexpected character or unterminated string | Fix syntax or close quotes `"` |
 | `E0002` | Parser | Unexpected token / missing delimiter (`;`, `)`, `}`) | Insert expected token |
-| `E0101` | Memory Safety | Unsafe operation or `unsafe let` used in safe context | Wrap in `unsafe { ... }` or use safe `let` |
-| `E0201` | Mutability | Assignment to immutable `let` or `const` binding | Change declaration to `let mut <name> = ...` |
+| `E0101` | Memory Safety | Unsafe operation, `extern "C"` call, or `unsafe const`/`let` used in safe context | Wrap in `unsafe { ... }` or use safe `const`/`let` |
+| `E0201` | Mutability | Assignment to `const` binding or `readonly T[]` slice, or passing `const` array as `T[]` | Change `const` to `let`, or parameter to `readonly T[]` |
 | `E0202` | Scope | Duplicate variable or function name in same scope, or an imported name that clashes in the importing file | Rename binding or remove duplicate; `import { f as g }` |
 | `E0203` | Control Flow | `break` or `continue` used outside a loop | Move inside a `for`/`while` loop or use `return` |
-| `E0301` | Resolution | Undeclared variable | Declare with `let <name> = ...` before use |
-| `E0302` | Resolution | Undeclared function | Define `fn <name>(...)` or fix typo |
+| `E0301` | Resolution | Undeclared variable | Declare with `const` or `let` before use |
+| `E0302` | Resolution | Undeclared function | Define `function <name>(...)` or fix typo |
 | `E0303` | Call | Wrong number of arguments to function | Match parameter count of target function |
 | `E0304` | Call | Function needs more than 6 argument registers (a slice parameter uses 2) | Use fewer parameters |
 | `E0305` | Modules | Imported file cannot be read (the resolved path is shown) | Fix the path; it is relative to the importing file |
-| `E0306` | Modules | Imported function does not exist in that file, or is not `export fn` | Fix the name or add `export` to the definition |
+| `E0306` | Modules | Imported function does not exist in that file, or is not `export function` | Fix the name or add `export` to the definition |
 | `E0401` | Types | Type mismatch: assignment, operator operands of different types, call argument, return, invalid cast, negating an unsigned value, `str` comparison, array element/length/slice argument mismatch | Make types match or convert with `as` |
-| `E0402` | Types | Integer literal does not fit the expected type (e.g. `let a: u8 = 300;`) | Use a wider type; check `T.MIN` / `T.MAX` |
+| `E0402` | Types | Integer literal does not fit the expected type (e.g. `const a: u8 = 300;`) | Use a wider type; check `T.MIN` / `T.MAX` |
 | `E0403` | Bounds | Constant array index outside `0..length-1` | Use a valid index |
-| `E0501` | Target | Unsupported target or feature unavailable on target | Select supported target (`x86_64`, `mbr`) |
+| `E0501` | Target | Unsupported target or feature unavailable on target | Select a supported target (`x86_64`, `linux-arm64`, `macos-arm64`, `macos-x86_64`, `obj`, `linux-kernel`, `uefi`, `mbr`) |
 | `E0502` | Version | Project `luma_version` or `@luma("...")` requires newer compiler | Upgrade Luma or lower minimum version |
 
 ## Runtime Errors

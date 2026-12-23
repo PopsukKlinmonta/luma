@@ -7,10 +7,10 @@ Empowering humans and machines to build small, fast, and clear software.
 Luma is a low-level systems programming language with TypeScript-inspired syntax. Its compiler is written in x86_64 assembly (built with GNU `as` and `ld`, no C, Rust, or libc).
 
 ```ts
-fn insertionSort(xs: mut [i64]) {
-    for (let i of 1..xs.len()) {
-        let key = xs[i];
-        let mut j = i - 1;
+function insertionSort(xs: i64[]) {
+    for (const i of 1..xs.len()) {
+        const key = xs[i];
+        let j = i - 1;
         while (j >= 0 && xs[j] > key) {
             xs[j + 1] = xs[j];
             j -= 1;
@@ -19,10 +19,10 @@ fn insertionSort(xs: mut [i64]) {
     }
 }
 
-fn main() {
-    let mut data = [5, 3, 8, 1, 9, 2];
+function main() {
+    let data = [5, 3, 8, 1, 9, 2];
     insertionSort(data);
-    for (let v of data) { println(v); }
+    for (const v of data) { println(v); }
     println(u8.MAX);   // 255
 }
 ```
@@ -30,8 +30,8 @@ fn main() {
 ## Design Goals
 
 - **Assembly compiler**: written in x86_64 assembly, emitting machine code and binary formats directly.
-- **Readable syntax**: TypeScript-like, intended to be straightforward for both humans and LLMs.
-- **Safe by default**: immutable bindings unless `let mut`; integer overflow, division by zero and out-of-bounds indexing stop the program with a located error; raw memory and hardware access require explicit `unsafe`.
+- **Readable syntax**: TypeScript-style (`function`, `const`/`let`, `T[N]`, `T[]`, `readonly T[]`), intended to be straightforward for both humans and LLMs.
+- **Safe by default**: `const` is immutable and `let` is mutable (both memory-safe); integer overflow, division by zero and out-of-bounds indexing stop the program with a located error; raw memory and hardware access require explicit `unsafe`.
 - **Two CLI workflows**: run a file directly (`luma file.lm`) or use a Cargo-style project (`luma new`, `build`, `run`, `check`).
 - **Multi-core by default**: pure loops and recursions are parallelized automatically on multi-core hosts; opt out with `--single-core` or `@singleCore`.
 - **Small, freestanding output**: native Linux `x86_64`/`arm64` ELF64, signed macOS `arm64`/`x86_64` Mach-O, relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` UEFI PE32+ (`.efi`), and 512-byte MBR boot sectors today; ARM Cortex-M, RISC-V, and Xtensa are planned.
@@ -44,22 +44,22 @@ fn main() {
 | Area | What exists |
 | :--- | :--- |
 | Comments | `// line`, `/* block */` (not nestable) |
-| Types | `i8` `i16` `i32` `i64` `u8` `u16` `u32` `u64` (plus `isize`/`usize`), `bool`, `str` literals, fixed arrays `[T; N]`, slice parameters `[T]` / `mut [T]`. Type inference with `let`, `T.MIN` / `T.MAX`, `as` casts, lossless implicit widening. |
+| Types | `i8` `i16` `i32` `i64` `u8` `u16` `u32` `u64` (plus `isize`/`usize`), `bool`, `str` literals, fixed arrays `T[N]`, slice parameters `readonly T[]` / `T[]`. Type inference with `const`/`let`, `T.MIN` / `T.MAX`, `as` casts, lossless implicit widening. |
 | Operators | `+ - * / %`, wrapping `+% -% *%`, saturating `+\| -\| *\|`, bitwise `& \| ^ ~ << >>`, comparisons, `&& \|\|` (short-circuit), `!`, all compound assignments (`+= ... >>=`), `++ --` |
-| Arrays | literals `[1, 2, 3]` and `[0; 100]`, indexing, element assignment, `.len()`, `for (let v of xs)`, passing to functions as slices |
-| Functions | typed params (6 argument registers, a slice uses 2) and scalar return types, recursion, `unsafe fn`, implicit `main` for top-level scripts |
-| Modules | one module per file, `export fn`, `import { a, b as c } from "./file.lm";` relative to the importing file, private functions per file, errors located in the right file |
-| Control flow | `if / else if / else`, `while`, C-style `for`, `for (let i of a..b)` and `a..=b`, `for (let v of xs)`, `break`, `continue`, `return` |
-| Safety | immutable-by-default bindings, `let mut`, `unsafe { }` / `unsafe let` / `unsafe fn` gates; runtime checks for overflow, division by zero, shift range and array bounds |
+| Arrays | literals `[1, 2, 3]` and `[0; 100]`, indexing, element assignment, `.len()`, `for (const v of xs)`, passing to functions as slices (`readonly T[]` or `T[]`) |
+| Functions | `function` (`fn` alias accepted), typed params (6 argument registers, a slice uses 2) and scalar return types, recursion, `unsafe function`, implicit `main` for top-level scripts |
+| Modules | one module per file, `export function`, `import { a, b as c } from "./file.lm";` relative to the importing file, private functions per file, errors located in the right file |
+| Control flow | `if / else if / else`, `while`, C-style `for`, `for (const i of a..b)` and `a..=b`, `for (const v of xs)`, `break`, `continue`, `return` |
+| Safety | `const` (immutable) and `let` (mutable), `readonly T[]` slices, `unsafe { }` / `unsafe const` / `unsafe let` / `unsafe function` gates; runtime checks for overflow, division by zero, shift range and array bounds |
 | Errors | compile-time diagnostics `E0001`–`E0502`; runtime errors print `error: <what> at file:line:col` and exit with 101 |
 | Targets | Linux `x86_64` & `linux-arm64` ELF64, signed macOS `macos-arm64` & `macos-x86_64` Mach-O, relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` UEFI PE32+ (`.efi`), 16-bit real-mode 512-byte MBR (`print`/`println` of string literals only) |
-| FFI | `extern "C" fn` (up to 16 scalar args, System V ABI, `unsafe` gated), `export "C" fn` (`STB_GLOBAL`), `memRead8/16/32` & `memWrite8/16/32`, link `.o` with `cc`/`ld` |
+| FFI | `extern "C" function` (up to 16 scalar args, System V ABI, `unsafe` gated), `export "C" function` (`STB_GLOBAL`), `memRead8/16/32` & `memWrite8/16/32`, link `.o` with `cc`/`ld` |
 | Optimizer | register allocation, constant folding/propagation, strength reduction, constant div/mod via multiply, tail-recursion elimination, automatic parallelization of pure `for .. of` reductions and pure binary recursion |
 | Tooling | `luma new/build/run/check`, `luma.toml` with `edition` and `luma_version`, `@luma("x.y.z")` minimum-version check; version comes from [VERSION](VERSION) |
 
 ### Not implemented yet
 
-- Floats, `char`, structs, enums, `match`, `null` / `T?`, `Result` / `?` / `try`-`catch` (planned for v0.3)
+- Floats, `char`, structs, enums, `switch`, `null` / `T?`, `Result` / `?` / `try`-`catch` (planned for v0.3)
 - String operations (comparison, concatenation, parsing), dynamic arrays, returning arrays, nested arrays
 - Ownership/borrowing beyond slices (see [docs/architecture/memory-safety.md](docs/architecture/memory-safety.md))
 - Automatic native library linking via `luma.toml` (`[dependencies.native]`), `.so`/`.dll` emission (`luma build --lib`)

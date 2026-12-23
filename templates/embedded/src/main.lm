@@ -1,6 +1,6 @@
 @target("arm-cortex-m")
 @singleCore
 
-fn main() {
-    let ledPin = 25;
+function main() {
+    const ledPin = 25;
 }

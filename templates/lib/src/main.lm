@@ -1,7 +1,7 @@
-export fn lumaAdd(a: i64, b: i64): i64 {
+export function lumaAdd(a: i64, b: i64): i64 {
     return a + b;
 }
 
-fn main() {
+function main() {
     println(lumaAdd(20, 22));
 }

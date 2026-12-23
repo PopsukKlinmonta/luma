@@ -2,8 +2,8 @@
 // expect-release: index out of bounds (index 3, length 3) in function 'main' (defined at import_trap_main.lm:1)
 import { grow } from "./lib/grow";
 
-let xs = [1, 2, 3];
-let mut i = 0;
+const xs = [1, 2, 3];
+let i = 0;
 while (i < 4) {
     println(grow(xs[i]));
     i = xs[i] + 0;

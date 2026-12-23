@@ -2,12 +2,13 @@
 
 | Pattern | Allowed in safe code? | Diagnostic if violated |
 | :--- | :---: | :--- |
-| `let x = 1;` | Yes | — |
-| `x = 2;` (on `let x`) | **No** | `E0201` (immutable binding) |
-| `let mut x = 1; x = 2;` | Yes | — |
-| `unsafe let p = 0xB8000;` (declared) | Yes (marks `p` unsafe) | Reading/writing `p` outside `unsafe { }` triggers `E0101` |
-| `memRead(addr)` / `memWrite(addr, v)` | **No** | `E0101` (requires `unsafe { ... }`) |
-| Calling `unsafe fn foo()` | **No** | `E0101` (requires `unsafe { ... }`) |
+| `const x = 1;` | Yes | — |
+| `x = 2;` (on `const x`) | **No** | `E0201` (immutable binding) |
+| `let x = 1; x = 2;` | Yes | — |
+| `xs[0] = 1;` (on `readonly T[]` or `const` array) | **No** | `E0201` (read-only slice / immutable array) |
+| `unsafe const p = 0xB8000;` / `unsafe let p = ...;` | Yes (marks `p` unsafe) | Reading/writing `p` outside `unsafe { }` triggers `E0101` |
+| `memRead(addr)` / `memWrite(addr, v)` (8/16/32/64) | **No** | `E0101` (requires `unsafe { ... }`) |
+| Calling `unsafe function foo()` or `extern "C" function` | **No** | `E0101` (requires `unsafe { ... }`) |
 | `unsafe { memWrite(p, 42); }` | Yes | — |
 
-Rule of thumb for LLMs: Keep all application logic safe; isolate raw address/MMIO/FFI calls inside minimal `unsafe { ... }` blocks.
+Rule of thumb for LLMs: Prefer `const` and `readonly T[]` unless mutation is needed; keep all application logic safe and isolate raw address/MMIO/FFI calls inside minimal `unsafe { ... }` blocks.

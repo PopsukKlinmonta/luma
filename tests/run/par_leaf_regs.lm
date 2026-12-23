@@ -1,14 +1,14 @@
 // Parallel range loop in a function with no calls (regression: leaf register pool).
-fn tri(n: i64): i64 {
-    let mut total = 0;
-    for (let i of 0..n) {
-        let mut j = 0;
+function tri(n: i64): i64 {
+    let total = 0;
+    for (const i of 0..n) {
+        let j = 0;
         while (j < 3) { j += 1; }
         total += i;
     }
     return total;
 }
 
-fn main() {
+function main() {
     println(tri(1000));
 }

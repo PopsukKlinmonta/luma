@@ -467,14 +467,14 @@ SEC_RODATA
 
 .Lgi_body:      .asciz "build/\n*.o\n*.bin\n*.efi\n"
 .Llibs_body:    .asciz "# Native & Luma Libraries\nPlace C/Rust shared or static libraries (.so, .dll, .a) or local Luma modules here.\n"
-.Ltest_body:    .asciz "fn main() {\n    let expected = 42;\n    println(expected);\n}\n"
+.Ltest_body:    .asciz "function main() {\n    const expected = 42;\n    println(expected);\n}\n"
 
-.Lsrc_app:      .asciz "// Safe & fast Luma application (multi-core enabled by default)\nfn add(a: i64, b: i64): i64 {\n    return a + b;\n}\n\nfn main() {\n    let result = add(20, 22);\n    println(\"Hello from Luma!\");\n    println(result);\n}\n"
-.Lsrc_lib:      .asciz "// Luma library template (C ABI exportable)\nexport fn lumaAdd(a: i64, b: i64): i64 {\n    return a + b;\n}\n\nfn main() {\n    println(lumaAdd(10, 32));\n}\n"
-.Lsrc_mbr:      .asciz "@target(\"mbr\")\n@singleCore\n\n// 512-byte 16-bit Real Mode BIOS Master Boot Record\nfn main() {\n    println(\"Booted Luma MBR!\");\n}\n"
-.Lsrc_uefi:     .asciz "@target(\"uefi\")\n@singleCore\n\n// UEFI PE32+ Application Skeleton\nfn main() {\n    println(\"Hello UEFI from Luma!\");\n}\n"
-.Lsrc_kernel:   .asciz "@target(\"linux-kernel\")\n@singleCore\n\n// Freestanding OS / Linux Kernel Module Skeleton\nfn main() {\n    let ok = 1;\n}\n"
-.Lsrc_emb:      .asciz "@target(\"arm-cortex-m\")\n@singleCore\n\n// Embedded MCU Skeleton (Pi Pico RP2040 / ESP32)\nfn main() {\n    let ledPin = 25;\n}\n"
+.Lsrc_app:      .asciz "// Safe & fast Luma application (multi-core enabled by default)\nfunction add(a: i64, b: i64): i64 {\n    return a + b;\n}\n\nfunction main() {\n    const result = add(20, 22);\n    println(\"Hello from Luma!\");\n    println(result);\n}\n"
+.Lsrc_lib:      .asciz "// Luma library template (C ABI exportable)\nexport function lumaAdd(a: i64, b: i64): i64 {\n    return a + b;\n}\n\nfunction main() {\n    println(lumaAdd(10, 32));\n}\n"
+.Lsrc_mbr:      .asciz "@target(\"mbr\")\n@singleCore\n\n// 512-byte 16-bit Real Mode BIOS Master Boot Record\nfunction main() {\n    println(\"Booted Luma MBR!\");\n}\n"
+.Lsrc_uefi:     .asciz "@target(\"uefi\")\n@singleCore\n\n// UEFI PE32+ Application Skeleton\nfunction main() {\n    println(\"Hello UEFI from Luma!\");\n}\n"
+.Lsrc_kernel:   .asciz "@target(\"linux-kernel\")\n@singleCore\n\n// Freestanding OS / Linux Kernel Module Skeleton\nfunction main() {\n    const ok = 1;\n}\n"
+.Lsrc_emb:      .asciz "@target(\"arm-cortex-m\")\n@singleCore\n\n// Embedded MCU Skeleton (Pi Pico RP2040 / ESP32)\nfunction main() {\n    const ledPin = 25;\n}\n"
 
 .Lpn_ok1:       .asciz "Created Luma project '"
 .Lpn_ok2:       .asciz "' (template: "

@@ -1,10 +1,10 @@
 // Expected compile failures: E0301 (undeclared variable), E0401 (type mismatch), E0303 (arity)
-fn add(a: i64, b: i64): i64 {
+function add(a: i64, b: i64): i64 {
     return a + b;
 }
 
-fn main() {
-    let bad: i64 = "notAnInt";
-    let x = missingVar + 1;
-    let y = add(1);
+function main() {
+    const bad: i64 = "notAnInt";
+    const x = missingVar + 1;
+    const y = add(1);
 }

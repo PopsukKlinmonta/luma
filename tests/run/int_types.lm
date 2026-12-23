@@ -1,17 +1,17 @@
 // Fixed-width integers, limits, casts, wrapping/saturating and bitwise operators.
-fn main() {
+function main() {
     println(i8.MIN); println(i8.MAX); println(i16.MAX); println(i32.MIN); println(i32.MAX);
     println(i64.MIN); println(i64.MAX); println(u8.MAX); println(u16.MAX); println(u32.MAX); println(u64.MAX);
-    let small: u8 = 200;
-    let d: i32 = -5;
-    let w: i64 = d;
+    const small: u8 = 200;
+    const d: i32 = -5;
+    const w: i64 = d;
     println(small + 55);
     println(w * 3);
-    let a: u8 = 250;
+    const a: u8 = 250;
     println(a +% 10);
     println(a +| 10);
     println(a -| 255);
-    let big = i64.MAX;
+    const big = i64.MAX;
     println(big +| 1);
     println(i64.MIN -| 1);
     println(big *| -2);
@@ -22,19 +22,19 @@ fn main() {
     println(u64.MAX % 10);
     println(6 & 3); println(6 | 3); println(6 ^ 3); println(~0);
     println(1 << 10); println(-16 >> 2);
-    let m: u8 = 0xF0;
+    const m: u8 = 0xF0;
     println(~m);
     println(m >> 4);
-    let mut x = 17;
+    let x = 17;
     x %= 5; println(x);
     x <<= 3; println(x);
     x |= 1; println(x);
     println(x & 1 == 1);
     println(10 > 3);
-    let big2: u64 = 18446744073709551615;
+    const big2: u64 = 18446744073709551615;
     println(big2 > 5);
-    let n: u64 = 10;
+    const n: u64 = 10;
     println(n - 3);
-    let e: i8 = -128;
+    const e: i8 = -128;
     println(e / 2);
 }

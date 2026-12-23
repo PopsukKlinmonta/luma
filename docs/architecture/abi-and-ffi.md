@@ -1,6 +1,6 @@
 # Luma ABI, Native Libraries (.so / .dll / .a), and FFI
 
-> **Partially implemented.** `extern "C" fn` (up to 16 scalar System V args, `unsafe` gated), `export "C" fn` (`STB_GLOBAL`), and relocatable ELF64 `.o` output (`luma build --obj` / `-c` or `--target linux-kernel`) work today and link directly with `cc`/`ld` against C libraries. `[dependencies.native]` in `luma.toml` and `luma build --lib` (`.so`/`.dll`) are still planned.
+> **Partially implemented.** `extern "C" function` (up to 16 scalar System V args, `unsafe` gated), `export "C" function` (`STB_GLOBAL`), and relocatable ELF64 `.o` output (`luma build --obj` / `-c` or `--target linux-kernel`) work today and link directly with `cc`/`ld` against C libraries. `[dependencies.native]` in `luma.toml` and `luma build --lib` (`.so`/`.dll`) are still planned.
 
 The goal is for Luma to both **consume** and **build** native libraries interoperable with C, Rust, Zig, and OS kernels.
 
@@ -21,11 +21,11 @@ crypto_rs = { path = "libs/libcrypto_rs.so", abi = "C" }
 Declare foreign signatures with `extern "C"` and invoke them inside `unsafe { ... }` (because foreign C/Rust binaries cannot be statically verified by Luma's safe checker):
 
 ```ts
-extern "C" fn fast_crc32(ptr: u64, len: u64): u64;
+extern "C" function fastCrc32(ptr: u64, len: u64): u64;
 
-fn compute_checksum(addr: u64, size: u64): u64 {
+function computeChecksum(addr: u64, size: u64): u64 {
     unsafe {
-        return fast_crc32(addr, size);
+        return fastCrc32(addr, size);
     }
 }
 ```
@@ -35,7 +35,7 @@ fn compute_checksum(addr: u64, size: u64): u64 {
 Mark public ABI functions with `export "C"`:
 
 ```ts
-export "C" fn lumaAdd(a: i64, b: i64): i64 {
+export "C" function lumaAdd(a: i64, b: i64): i64 {
     return a + b;
 }
 ```

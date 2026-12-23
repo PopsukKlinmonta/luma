@@ -1,22 +1,22 @@
 // A function containing a parallel-eligible loop, called from a loop, must stay correct.
-fn inner(n: i64): i64 {
-    let mut s = 0;
-    for (let i of 0..n) {
-        let mut k = 0;
+function inner(n: i64): i64 {
+    let s = 0;
+    for (const i of 0..n) {
+        let k = 0;
         while (k < 2) { k += 1; }
         s += i;
     }
     return s;
 }
 
-fn outer(): i64 {
-    let mut total = 0;
-    for (let r of 0..300) {
+function outer(): i64 {
+    let total = 0;
+    for (const r of 0..300) {
         total += inner(200);
     }
     return total;
 }
 
-fn main() {
+function main() {
     println(outer());
 }

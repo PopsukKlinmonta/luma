@@ -1,12 +1,12 @@
-fn step(n: i64): i64 {
+function step(n: i64): i64 {
     return 3 * n + 1;
 }
 
-fn step2(n: i64): i64 {
+function step2(n: i64): i64 {
     return n * 7 - 1;
 }
 
-fn main() {
+function main() {
     println(step(5));
     println(step(-5));
     println(step(i64.MAX / 3));

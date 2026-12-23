@@ -1,8 +1,8 @@
 // expect-error: integer overflow at overflow_mul_bound.lm:10:19
 // expect-release: integer overflow in function 'steps' (defined at overflow_mul_bound.lm:3)
-fn steps(start: i64): i64 {
-    let mut n = start;
-    let mut k = 0;
+function steps(start: i64): i64 {
+    let n = start;
+    let k = 0;
     while (n > 1) {
         if (n % 2 == 0) {
             n = n / 2;
@@ -14,7 +14,7 @@ fn steps(start: i64): i64 {
     return k;
 }
 
-fn main() {
+function main() {
     println(steps(27));
     println(steps(3074457345618258603));
 }
