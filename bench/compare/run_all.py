@@ -106,7 +106,11 @@ def run_math_bench(runs: int) -> dict[str, dict]:
     # Single-core targets
     luma_1c = bdir / "luma_1c"
     ct = compile_cmd([str(LUMA), "build", "--release", "--single-core", str(mdir / "math.lm"), "-o", str(luma_1c)])
-    bins["Luma --single-core"] = ([str(luma_1c)], ct, luma_1c.stat().st_size, "1T, overflow checks ON")
+    bins["Luma 1C (ovf ON)"] = ([str(luma_1c)], ct, luma_1c.stat().st_size, "1T, overflow checks ON (default)")
+
+    luma_1c_no = bdir / "luma_1c_no"
+    ct = compile_cmd([str(LUMA), "build", "--release", "--single-core", "--no-overflow-checks", str(mdir / "math.lm"), "-o", str(luma_1c_no)])
+    bins["Luma 1C (ovf OFF)"] = ([str(luma_1c_no)], ct, luma_1c_no.stat().st_size, "1T, --no-overflow-checks")
 
     c_o3 = bdir / "c_o3"
     ct = compile_cmd(["gcc", "-O3", "-o", str(c_o3), str(mdir / "math.c")])
@@ -141,7 +145,11 @@ def run_math_bench(runs: int) -> dict[str, dict]:
     # Multi-core / multi-threaded targets
     luma_mc = bdir / "luma_mc"
     ct = compile_cmd([str(LUMA), "build", "--release", str(mdir / "math.lm"), "-o", str(luma_mc)])
-    bins["Luma (auto multi-core)"] = ([str(luma_mc)], ct, luma_mc.stat().st_size, "auto-MT, overflow checks ON")
+    bins["Luma MC (ovf ON)"] = ([str(luma_mc)], ct, luma_mc.stat().st_size, "auto-MT, overflow checks ON (default)")
+
+    luma_mc_no = bdir / "luma_mc_no"
+    ct = compile_cmd([str(LUMA), "build", "--release", "--no-overflow-checks", str(mdir / "math.lm"), "-o", str(luma_mc_no)])
+    bins["Luma MC (ovf OFF)"] = ([str(luma_mc_no)], ct, luma_mc_no.stat().st_size, "auto-MT, --no-overflow-checks")
 
     c_mt = bdir / "c_mt"
     ct = compile_cmd(["gcc", "-O3", "-pthread", "-o", str(c_mt), str(mdir / "math_mt.c")])
@@ -182,7 +190,7 @@ def run_math_bench(runs: int) -> dict[str, dict]:
             "note": note,
         }
 
-    print("Verified identical output across all 14 builds:")
+    print(f"Verified identical output across all {len(bins)} builds:")
     for line in (ref_out or "").splitlines():
         print(f"  {line}")
 
@@ -190,7 +198,8 @@ def run_math_bench(runs: int) -> dict[str, dict]:
     print(f"{'Target':<24} | {'Median ms':>9} | {'Min ms':>8} | {'Compile ms':>10} | {'Size (B)':>10} | {'Peak RSS':>9} | Notes")
     print("-" * 106)
     for name in [
-        "Luma --single-core",
+        "Luma 1C (ovf OFF)",
+        "Luma 1C (ovf ON)",
         "C (gcc -O3)",
         "C (gcc -O3 -ftrapv)",
         "Rust (-O3)",
@@ -208,10 +217,11 @@ def run_math_bench(runs: int) -> dict[str, dict]:
     print(f"{'Target':<24} | {'Median ms':>9} | {'Min ms':>8} | {'Compile ms':>10} | {'Size (B)':>10} | {'Peak RSS':>9} | Notes")
     print("-" * 106)
     for name in [
-        "Luma (auto multi-core)",
+        "Luma MC (ovf OFF)",
+        "Luma MC (ovf ON)",
+        "Go (goroutines)",
         "C (gcc -O3 pthreads)",
         "Rust (-O3 threads)",
-        "Go (goroutines)",
         "Python 3 (multiproc)",
     ]:
         r = results[name]
@@ -231,11 +241,19 @@ def run_sort_bench(runs: int) -> dict[str, dict]:
 
     luma_rel = bdir / "luma_sort"
     ct = compile_cmd([str(LUMA), "build", "--release", str(sdir / "sort.lm"), "-o", str(luma_rel)])
-    bins["Luma (--release)"] = ([str(luma_rel)], ct, luma_rel.stat().st_size, "bounds + overflow checks ON")
+    bins["Luma MC (ovf ON)"] = ([str(luma_rel)], ct, luma_rel.stat().st_size, "auto-MT, bounds + ovf checks ON")
+
+    luma_rel_no = bdir / "luma_sort_no"
+    ct = compile_cmd([str(LUMA), "build", "--release", "--no-overflow-checks", str(sdir / "sort.lm"), "-o", str(luma_rel_no)])
+    bins["Luma MC (ovf OFF)"] = ([str(luma_rel_no)], ct, luma_rel_no.stat().st_size, "auto-MT, bounds ON, --no-ovf")
 
     luma_1c = bdir / "luma_sort_1c"
     ct = compile_cmd([str(LUMA), "build", "--release", "--single-core", str(sdir / "sort.lm"), "-o", str(luma_1c)])
-    bins["Luma (--single-core)"] = ([str(luma_1c)], ct, luma_1c.stat().st_size, "bounds + overflow checks ON")
+    bins["Luma 1C (ovf ON)"] = ([str(luma_1c)], ct, luma_1c.stat().st_size, "1T, bounds + ovf checks ON")
+
+    luma_1c_no = bdir / "luma_sort_1c_no"
+    ct = compile_cmd([str(LUMA), "build", "--release", "--single-core", "--no-overflow-checks", str(sdir / "sort.lm"), "-o", str(luma_1c_no)])
+    bins["Luma 1C (ovf OFF)"] = ([str(luma_1c_no)], ct, luma_1c_no.stat().st_size, "1T, bounds ON, --no-ovf")
 
     c_o3 = bdir / "c_sort_o3"
     ct = compile_cmd(["gcc", "-O3", "-o", str(c_o3), str(sdir / "sort.c")])
@@ -324,12 +342,13 @@ def run_safety_and_mem_audit() -> tuple[list[tuple], dict[str, dict]]:
 
         lm_dbg = probe_compile_run(flm, [str(LUMA), "build", str(flm), "-o", str(d / "lm_dbg")], [str(d / "lm_dbg")])
         lm_rel = probe_compile_run(flm, [str(LUMA), "build", "--release", str(flm), "-o", str(d / "lm_rel")], [str(d / "lm_rel")])
+        lm_no = probe_compile_run(flm, [str(LUMA), "build", "--release", "--no-overflow-checks", str(flm), "-o", str(d / "lm_no")], [str(d / "lm_no")])
         c_o3 = probe_compile_run(fc, ["gcc", "-O3", "-o", str(d / "c_o3"), str(fc)], [str(d / "c_o3")])
         rs_dbg = probe_compile_run(frs, ["rustc", "-o", str(d / "rs_dbg"), str(frs)], [str(d / "rs_dbg")])
         rs_o3 = probe_compile_run(frs, ["rustc", "-C", "opt-level=3", "-o", str(d / "rs_o3"), str(frs)], [str(d / "rs_o3")])
         go_res = probe_compile_run(fgo, ["go", "build", "-o", str(d / "go_bin"), str(fgo)], [str(d / "go_bin")])
         py_res = probe_compile_run(fpy, None, [sys.executable, str(fpy)])
-        probes.append((label, lm_dbg, lm_rel, c_o3, rs_dbg, rs_o3, go_res, py_res))
+        probes.append((label, lm_dbg, lm_rel, lm_no, c_o3, rs_dbg, rs_o3, go_res, py_res))
 
     # 1. Signed i64 overflow
     add_case(
@@ -401,10 +420,11 @@ def run_safety_and_mem_audit() -> tuple[list[tuple], dict[str, dict]]:
         "x = 1\nx = 2\nprint(x)\n",
     )
 
-    print(f"{'Check':<31} | {'Luma dbg':<11} | {'Luma rel':<11} | {'C (-O3)':<11} | {'Rust dbg':<11} | {'Rust -O3':<11} | {'Go':<11} | {'Python'}")
+    print(f"{'Check':<31} | {'Luma def':<11} | {'Luma -noovf':<11} | {'C (-O3)':<11} | {'Rust dbg':<11} | {'Rust -O3':<11} | {'Go':<11} | {'Python'}")
     print("-" * 118)
-    for label, ld, lr, co, rd, ro, go, py in probes:
-        print(f"{label:<31} | {ld[0]:<11} | {lr[0]:<11} | {co[0]:<11} | {rd[0]:<11} | {ro[0]:<11} | {go[0]:<11} | {py[0]}")
+    for label, ld, lr, lno, co, rd, ro, go, py in probes:
+        assert ld[0] == lr[0], f"Luma debug vs release mismatch on {label}: {ld} vs {lr}"
+        print(f"{label:<31} | {lr[0]:<11} | {lno[0]:<11} | {co[0]:<11} | {rd[0]:<11} | {ro[0]:<11} | {go[0]:<11} | {py[0]}")
 
     # Also measure minimal Hello World binary size + Peak RSS across all 5 languages
     hdir = TMP / "hello"
@@ -467,6 +487,8 @@ def run_http_bench(reqs_seq: int, reqs_conc: int) -> dict[str, dict]:
     # Build servers
     luma_srv = bdir / "srv_luma"
     ct_lm = compile_cmd([str(LUMA), "build", "--release", str(hdir / "server.lm"), "-o", str(luma_srv)])
+    luma_srv_1c = bdir / "srv_luma_1c"
+    ct_lm_1c = compile_cmd([str(LUMA), "build", "--release", "--single-core", str(hdir / "server.lm"), "-o", str(luma_srv_1c)])
     c_srv = bdir / "srv_c"
     ct_c = compile_cmd(["gcc", "-O3", "-o", str(c_srv), str(hdir / "server.c")])
     rs_srv = bdir / "srv_rs"
@@ -475,7 +497,8 @@ def run_http_bench(reqs_seq: int, reqs_conc: int) -> dict[str, dict]:
     ct_go = compile_cmd(["go", "build", "-o", str(go_srv), str(hdir / "server.go")])
 
     servers = [
-        ("Luma (native net)", [str(luma_srv)], 18951, ct_lm, luma_srv.stat().st_size, "1-worker zero-libc POSIX"),
+        ("Luma (auto-MT net)", [str(luma_srv)], 18951, ct_lm, luma_srv.stat().st_size, "auto-MT 8W zero-libc POSIX"),
+        ("Luma (1C net)", [str(luma_srv_1c)], 18951, ct_lm_1c, luma_srv_1c.stat().st_size, "1-worker zero-libc POSIX"),
         ("C (gcc -O3)", [str(c_srv), "18952"], 18952, ct_c, c_srv.stat().st_size, "1-worker POSIX sockets"),
         ("Rust (-O3)", [str(rs_srv), "18953"], 18953, ct_rs, rs_srv.stat().st_size, "1-worker std::net"),
         ("Go (1-worker)", [str(go_srv), "18954"], 18954, ct_go, go_srv.stat().st_size, "1-worker net.Listen"),

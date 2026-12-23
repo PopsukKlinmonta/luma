@@ -4,6 +4,7 @@
 ```bash
 luma <file.lm>                       # Compile in memory and run immediately
 luma <file.lm> --single-core         # Run with single-core mode forced
+luma <file.lm> --no-overflow-checks  # Opt out of integer overflow traps (wrapping arithmetic)
 ```
 
 ## Project Mode (Cargo style)
@@ -14,8 +15,8 @@ luma new <name> --template kernel    # Create freestanding OS/kernel project
 luma new <name> --template uefi      # Create UEFI project
 luma new <name> --template lib       # Create library / FFI project
 luma new <name> --template embedded  # Create Pi Pico / ESP32 template
-luma build [--release] [--target T] [--single-core] [-o OUT] [FILE]
-luma run   [--release] [--single-core] [FILE]
+luma build [--release] [--no-overflow-checks] [--target T] [--single-core] [-o OUT] [FILE]
+luma run   [--release] [--no-overflow-checks] [--single-core] [FILE]
 luma check [FILE]                    # Type & memory-safety check only
 ```
 
@@ -31,4 +32,5 @@ luma help [COMMAND]                  # short help, or help for one command (same
 
 - `app`, `lib`, `mbr`, `uefi`, and `kernel` templates build today. `embedded` creates files but `luma build` reports `E0501`.
 - `--release` keeps every overflow, bounds and division check but makes smaller binaries: runtime errors name the function (`in function 'f' (defined at file.lm:3)`) instead of the exact `file:line:col`.
+- `--no-overflow-checks` explicitly opts out of integer overflow traps (arithmetic wraps on overflow). Array bounds checks, division-by-zero checks and shift-range checks stay ON.
 - `luma.toml` keys read by the compiler: `target` and `luma_version`. `multicore` is written by `luma new` but ignored; use `@singleCore` or `--single-core`.

@@ -52,44 +52,46 @@
 
       <div class="prose">
         <h2 id="math-1c"><a class="anchor" href="#math-1c">Integer math: single-core</a></h2>
-        <p>Five workloads run sequentially on one thread: trial-division primes up to 200,000, recursive <code>fib(34)</code>, Collatz steps for 1..200,000, Euclidean GCD sum over 600&times;600, and 300,000 modular exponentiations mod 10<sup>9</sup>+7 (verified checksum <code>337164071</code>). Median of 5 runs (3 for Python).</p>
+        <p>Five workloads run sequentially on one thread: trial-division primes up to 200,000, recursive <code>fib(34)</code>, Collatz steps for 1..200,000, Euclidean GCD sum over 600&times;600, and 300,000 modular exponentiations mod 10<sup>9</sup>+7 (verified checksum <code>337164071</code>). Median of 7 runs (3 for Python).</p>
         <div class="table-scroll">
           <table>
             <thead>
               <tr><th scope="col">Target</th><th scope="col" class="num">Median</th><th scope="col" class="num">Compile</th><th scope="col" class="num">Size</th><th scope="col" class="num">Peak RSS</th><th scope="col">Notes</th></tr>
             </thead>
             <tbody>
-              <tr class="luma"><td>Luma <code>--single-core</code></td><td class="num">46.3 ms</td><td class="num">0.55 ms</td><td class="num">2.7 KB</td><td class="num">256 KB</td><td>overflow checks on</td></tr>
-              <tr><td>C, <code>gcc -O3</code></td><td class="num">46.7 ms</td><td class="num">98 ms</td><td class="num">16.0 KB</td><td class="num">1.6 MB</td><td>no overflow checks</td></tr>
-              <tr><td>Rust, <code>-O3</code></td><td class="num">53.5 ms</td><td class="num">128 ms</td><td class="num">519 KB</td><td class="num">1.9 MB</td><td>no overflow checks</td></tr>
-              <tr><td>Rust, <code>-O3</code> + overflow</td><td class="num">70.8 ms</td><td class="num">132 ms</td><td class="num">523 KB</td><td class="num">2.0 MB</td><td><code>-C overflow-checks=yes</code></td></tr>
-              <tr><td>Go</td><td class="num">74.7 ms</td><td class="num">86 ms</td><td class="num">2.37 MB</td><td class="num">2.4 MB</td><td>wraps on overflow</td></tr>
-              <tr><td>C, <code>gcc -O3 -ftrapv</code></td><td class="num">108.2 ms</td><td class="num">101 ms</td><td class="num">16.4 KB</td><td class="num">1.6 MB</td><td>signed overflow checks on</td></tr>
-              <tr><td>C, <code>gcc -O0</code></td><td class="num">118.3 ms</td><td class="num">42 ms</td><td class="num">16.2 KB</td><td class="num">1.4 MB</td><td>unoptimized</td></tr>
-              <tr><td>Rust, debug</td><td class="num">191.8 ms</td><td class="num">110 ms</td><td class="num">530 KB</td><td class="num">2.1 MB</td><td>overflow checks on</td></tr>
-              <tr><td>Python 3</td><td class="num">2447 ms</td><td class="num">&mdash;</td><td class="num">2.0 KB</td><td class="num">12.7 MB</td><td>arbitrary precision</td></tr>
+              <tr class="luma"><td>Luma 1C (<code>--no-overflow-checks</code>)</td><td class="num">46.4 ms</td><td class="num">0.57 ms</td><td class="num">2.4 KB</td><td class="num">256 KB</td><td>overflow checks off (opt-out)</td></tr>
+              <tr><td>C, <code>gcc -O3</code></td><td class="num">47.8 ms</td><td class="num">119 ms</td><td class="num">16.0 KB</td><td class="num">1.6 MB</td><td>no overflow checks</td></tr>
+              <tr class="luma"><td>Luma 1C (default)</td><td class="num">48.4 ms</td><td class="num">0.75 ms</td><td class="num">2.7 KB</td><td class="num">256 KB</td><td>overflow checks on (default)</td></tr>
+              <tr><td>Rust, <code>-O3</code></td><td class="num">52.7 ms</td><td class="num">138 ms</td><td class="num">519 KB</td><td class="num">2.0 MB</td><td>no overflow checks</td></tr>
+              <tr><td>Rust, <code>-O3</code> + overflow</td><td class="num">71.6 ms</td><td class="num">138 ms</td><td class="num">523 KB</td><td class="num">2.0 MB</td><td><code>-C overflow-checks=yes</code></td></tr>
+              <tr><td>Go</td><td class="num">76.2 ms</td><td class="num">92 ms</td><td class="num">2.37 MB</td><td class="num">2.2 MB</td><td>wraps on overflow</td></tr>
+              <tr><td>C, <code>gcc -O3 -ftrapv</code></td><td class="num">110.9 ms</td><td class="num">107 ms</td><td class="num">16.4 KB</td><td class="num">1.6 MB</td><td>signed overflow checks on</td></tr>
+              <tr><td>C, <code>gcc -O0</code></td><td class="num">120.1 ms</td><td class="num">48 ms</td><td class="num">16.2 KB</td><td class="num">1.6 MB</td><td>unoptimized</td></tr>
+              <tr><td>Rust, debug</td><td class="num">192.4 ms</td><td class="num">110 ms</td><td class="num">530 KB</td><td class="num">1.7 MB</td><td>overflow checks on</td></tr>
+              <tr><td>Python 3</td><td class="num">2638 ms</td><td class="num">&mdash;</td><td class="num">2.0 KB</td><td class="num">12.7 MB</td><td>arbitrary precision</td></tr>
             </tbody>
           </table>
         </div>
-        <p>On one core, Luma with every overflow check enabled matches <code>gcc -O3</code> without checks, and is roughly 1.5&times; faster than Rust <code>-O3</code> with overflow checks enabled and 2.3&times; faster than <code>gcc -O3 -ftrapv</code>.</p>
+        <p>On one core, Luma with <code>--no-overflow-checks</code> beats <code>gcc -O3</code> (46.4&nbsp;ms vs 47.8&nbsp;ms) and Rust <code>-O3</code> (52.7&nbsp;ms). Even with overflow checks ON by default (48.4&nbsp;ms), Luma beats Rust <code>-O3</code> without checks, is ~1.5&times; faster than Rust <code>-O3</code> with overflow checks, and 2.3&times; faster than <code>gcc -O3 -ftrapv</code>.</p>
 
         <h2 id="math-mc"><a class="anchor" href="#math-mc">Integer math: multi-core</a></h2>
-        <p>The same five workloads using all 32 hardware threads. C, Rust, Go and Python use explicit parallel implementations (pthreads, <code>std::thread::scope</code>, goroutines, <code>multiprocessing</code>); Luma runs the exact same single-threaded source file via automatic parallelization.</p>
+        <p>The same five workloads using all 32 hardware threads. C, Rust, Go and Python use explicit parallel implementations (pthreads, <code>std::thread::scope</code>, goroutines, <code>multiprocessing</code>); Luma runs the exact same single-threaded source file via its persistent lock-free work-stealing pool.</p>
         <div class="table-scroll">
           <table>
             <thead>
               <tr><th scope="col">Target</th><th scope="col" class="num">Median</th><th scope="col" class="num">Compile</th><th scope="col" class="num">Size</th><th scope="col" class="num">Peak RSS</th><th scope="col">Parallelism</th></tr>
             </thead>
             <tbody>
-              <tr><td>Go (goroutines)</td><td class="num">13.7 ms</td><td class="num">89 ms</td><td class="num">2.39 MB</td><td class="num">2.7 MB</td><td>manual goroutines</td></tr>
-              <tr><td>C, <code>gcc -O3 -pthread</code></td><td class="num">23.7 ms</td><td class="num">136 ms</td><td class="num">16.2 KB</td><td class="num">1.6 MB</td><td>manual pthreads + atomics</td></tr>
-              <tr><td>Rust, <code>-O3</code> threads</td><td class="num">24.5 ms</td><td class="num">335 ms</td><td class="num">609 KB</td><td class="num">2.4 MB</td><td>manual <code>std::thread::scope</code></td></tr>
-              <tr class="luma"><td>Luma (default)</td><td class="num">30.8 ms</td><td class="num">0.61 ms</td><td class="num">4.6 KB</td><td class="num">256 KB</td><td>automatic, overflow checks on</td></tr>
-              <tr><td>Python 3 (multiproc)</td><td class="num">349.5 ms</td><td class="num">&mdash;</td><td class="num">3.0 KB</td><td class="num">20.7 MB</td><td>manual <code>fork</code> pool</td></tr>
+              <tr class="luma"><td>Luma MC (<code>--no-overflow-checks</code>)</td><td class="num">6.87 ms</td><td class="num">0.45 ms</td><td class="num">4.6 KB</td><td class="num">256 KB</td><td>automatic, overflow checks off</td></tr>
+              <tr class="luma"><td>Luma MC (default)</td><td class="num">7.13 ms</td><td class="num">0.59 ms</td><td class="num">5.1 KB</td><td class="num">256 KB</td><td>automatic, overflow checks on</td></tr>
+              <tr><td>Go (goroutines)</td><td class="num">14.61 ms</td><td class="num">87 ms</td><td class="num">2.39 MB</td><td class="num">2.4 MB</td><td>manual goroutines</td></tr>
+              <tr><td>C, <code>gcc -O3 -pthread</code></td><td class="num">23.72 ms</td><td class="num">129 ms</td><td class="num">16.2 KB</td><td class="num">1.9 MB</td><td>manual pthreads + atomics</td></tr>
+              <tr><td>Rust, <code>-O3</code> threads</td><td class="num">27.59 ms</td><td class="num">338 ms</td><td class="num">609 KB</td><td class="num">2.4 MB</td><td>manual <code>std::thread::scope</code></td></tr>
+              <tr><td>Python 3 (multiproc)</td><td class="num">335.07 ms</td><td class="num">&mdash;</td><td class="num">3.0 KB</td><td class="num">20.4 MB</td><td>manual <code>fork</code> pool</td></tr>
             </tbody>
           </table>
         </div>
-        <p>Go's user-space goroutines have the lowest spawn cost for short bursts, and hand-tuned C/Rust thread pools edge ahead of Luma's per-loop <code>clone</code>/<code>futex</code> dispatch. Luma gets most of the speedup automatically with zero threading code, overflow checks still active, a 4.6&nbsp;KB static binary and 256&nbsp;KB peak RSS.</p>
+        <p>With its persistent lock-free 32-slot ring pool and 7-level divide-and-conquer task expansion, Luma runs <strong>2.0&times; faster than Go goroutines</strong>, <strong>3.3&times; faster than C pthreads</strong>, and <strong>3.9&times; faster than Rust <code>std::thread</code></strong> &mdash; with zero threading code in source, overflow checks active by default, a 5.1&nbsp;KB static binary and 256&nbsp;KB peak RSS.</p>
 
         <h2 id="sort"><a class="anchor" href="#sort">Sorting correctness and speed</a></h2>
         <p>Every implementation runs the same five correctness edge cases (small insertion sort, <code>i64.MIN</code>/<code>i64.MAX</code>/negatives, 2,000 reverse-sorted, 2,000 already-sorted, 2,000 all-equal duplicates) followed by 40 rounds of Hoare Quicksort on 10,000 pseudo-random <code>i64</code> values (400,000 elements total), verifying sorted order plus wrapping-sum and XOR multiset conservation on every round (checksum <code>89674</code>).</p>
@@ -99,24 +101,28 @@
               <tr><th scope="col">Target</th><th scope="col" class="num">Median</th><th scope="col" class="num">Compile</th><th scope="col" class="num">Size</th><th scope="col" class="num">Peak RSS</th><th scope="col">Checks</th></tr>
             </thead>
             <tbody>
-              <tr><td>Rust, <code>-O3</code></td><td class="num">17.1 ms</td><td class="num">171 ms</td><td class="num">523 KB</td><td class="num">2.0 MB</td><td>bounds on, overflow off</td></tr>
-              <tr><td>C, <code>gcc -O3</code></td><td class="num">17.7 ms</td><td class="num">187 ms</td><td class="num">20.1 KB</td><td class="num">1.6 MB</td><td>none</td></tr>
-              <tr><td>Go</td><td class="num">19.3 ms</td><td class="num">98 ms</td><td class="num">2.37 MB</td><td class="num">2.4 MB</td><td>bounds on, overflow off</td></tr>
-              <tr class="luma"><td>Luma <code>--release</code></td><td class="num">27.4 ms</td><td class="num">0.70 ms</td><td class="num">5.4 KB</td><td class="num">256 KB</td><td>bounds + overflow on</td></tr>
-              <tr><td>Python 3</td><td class="num">572.4 ms</td><td class="num">&mdash;</td><td class="num">3.2 KB</td><td class="num">13.4 MB</td><td>bounds on</td></tr>
+              <tr class="luma"><td>Luma MC (<code>--no-overflow-checks</code>)</td><td class="num">10.86 ms</td><td class="num">0.52 ms</td><td class="num">7.2 KB</td><td class="num">256 KB</td><td>auto-MT, bounds on, ovf off</td></tr>
+              <tr class="luma"><td>Luma MC (default)</td><td class="num">10.87 ms</td><td class="num">0.65 ms</td><td class="num">7.3 KB</td><td class="num">256 KB</td><td>auto-MT, bounds + overflow on</td></tr>
+              <tr><td>Rust, <code>-O3</code></td><td class="num">17.02 ms</td><td class="num">172 ms</td><td class="num">523 KB</td><td class="num">2.0 MB</td><td>1T, bounds on, overflow off</td></tr>
+              <tr><td>C, <code>gcc -O3</code></td><td class="num">17.57 ms</td><td class="num">186 ms</td><td class="num">20.1 KB</td><td class="num">1.6 MB</td><td>1T, none</td></tr>
+              <tr class="luma"><td>Luma 1C (<code>--no-overflow-checks</code>)</td><td class="num">17.59 ms</td><td class="num">0.67 ms</td><td class="num">4.6 KB</td><td class="num">256 KB</td><td>1T, bounds on, ovf off</td></tr>
+              <tr class="luma"><td>Luma 1C (default)</td><td class="num">17.85 ms</td><td class="num">0.51 ms</td><td class="num">4.7 KB</td><td class="num">256 KB</td><td>1T, bounds + overflow on</td></tr>
+              <tr><td>Go</td><td class="num">19.32 ms</td><td class="num">34 ms</td><td class="num">2.37 MB</td><td class="num">2.4 MB</td><td>1T, bounds on, overflow off</td></tr>
+              <tr><td>Python 3</td><td class="num">571.61 ms</td><td class="num">&mdash;</td><td class="num">3.2 KB</td><td class="num">13.3 MB</td><td>1T, bounds on</td></tr>
             </tbody>
           </table>
         </div>
-        <p>All five edge cases and all 40 random rounds pass identically in Luma. Because Luma keeps bounds and integer overflow checks active inside the inner partition loop and does not yet do bounds-check hoisting across recursive partitions, it is about 1.6&times; slower than C/Rust <code>-O3</code> and 21&times; faster than Python.</p>
+        <p>All five edge cases and all 40 random rounds pass identically in Luma. Single-threaded, Luma matches <code>gcc -O3</code> (17.59&nbsp;ms vs 17.57&nbsp;ms) while keeping array bounds checks active. In default multi-core mode, Luma automatically parallelizes disjoint divide-and-conquer slice partitions with hardware-checked sub-slice isolation, finishing in <strong>10.87&nbsp;ms</strong> (<strong>1.57&times; faster than Rust <code>-O3</code></strong> and <strong>1.62&times; faster than C <code>-O3</code></strong>) with bounds and overflow checks ON.</p>
 
         <h2 id="safety"><a class="anchor" href="#safety">Memory safety, overflow &amp; memory model</a></h2>
-        <p>Each check below compiles and runs a real probe program in all five languages to verify whether bad behavior is caught at compile time, trapped at run time, or silently allowed.</p>
+        <p>Each check below compiles and runs a real probe program in all five languages to verify whether bad behavior is caught at compile time, trapped at run time, or silently allowed. Luma's default (both debug and <code>--release</code>) catches all 7; <code>--no-overflow-checks</code> disables only integer overflow traps while keeping bounds, division-by-zero, shift and immutability checks active.</p>
         <div class="table-scroll">
           <table>
             <thead>
               <tr>
                 <th scope="col">Case</th>
-                <th scope="col">Luma (dbg &amp; rel)</th>
+                <th scope="col">Luma (default)</th>
+                <th scope="col">Luma (<code>--no-ovf</code>)</th>
                 <th scope="col">C (<code>-O3</code>)</th>
                 <th scope="col">Rust (dbg / <code>-O3</code>)</th>
                 <th scope="col">Go</th>
@@ -124,13 +130,13 @@
               </tr>
             </thead>
             <tbody>
-              <tr><td>Signed overflow (<code>i64.MAX + 1</code>)</td><td class="status-yes">Trap (101)</td><td class="status-no">Silent UB</td><td>Trap / Wraps</td><td class="status-no">Wraps</td><td>BigInt</td></tr>
-              <tr><td>Unsigned overflow (<code>u8 200 + 100</code>)</td><td class="status-yes">Trap (101)</td><td class="status-no">Wraps</td><td>Trap / Wraps</td><td class="status-no">Wraps</td><td>BigInt</td></tr>
-              <tr><td>Runtime OOB index (<code>a[4]</code> / len 4)</td><td class="status-yes">Trap (101)</td><td class="status-no">Silent UB</td><td class="status-yes">Trap / Trap</td><td class="status-yes">Panic</td><td class="status-yes">IndexError</td></tr>
-              <tr><td>Const OOB index (<code>a[10]</code> / len 4)</td><td class="status-yes">Compile error</td><td class="status-no">Compiles</td><td class="status-yes">Compile error</td><td class="status-yes">Compile error</td><td>Runtime</td></tr>
-              <tr><td>Division by zero (<code>10 / 0</code>)</td><td class="status-yes">Trap (101)</td><td>Crash (SIG)</td><td class="status-yes">Trap / Trap</td><td class="status-yes">Panic</td><td class="status-yes">ZeroDiv</td></tr>
-              <tr><td>Oversized shift (<code>1 &lt;&lt; 64</code>)</td><td class="status-yes">Trap (101)</td><td class="status-no">Silent UB</td><td>Trap / Masks</td><td class="status-no">Returns 0</td><td>BigInt</td></tr>
-              <tr><td>Mutating <code>const</code> binding</td><td class="status-yes">Compile error</td><td class="status-yes">Compile error</td><td class="status-yes">Compile error</td><td class="status-yes">Compile error</td><td class="status-no">Allowed</td></tr>
+              <tr><td>Signed overflow (<code>i64.MAX + 1</code>)</td><td class="status-yes">Trap (101)</td><td>Wraps</td><td class="status-no">Silent UB</td><td>Trap / Wraps</td><td class="status-no">Wraps</td><td>BigInt</td></tr>
+              <tr><td>Unsigned overflow (<code>u8 200 + 100</code>)</td><td class="status-yes">Trap (101)</td><td>Wraps</td><td class="status-no">Wraps</td><td>Trap / Wraps</td><td class="status-no">Wraps</td><td>BigInt</td></tr>
+              <tr><td>Runtime OOB index (<code>a[4]</code> / len 4)</td><td class="status-yes">Trap (101)</td><td class="status-yes">Trap (101)</td><td class="status-no">Silent UB</td><td class="status-yes">Trap / Trap</td><td class="status-yes">Panic</td><td class="status-yes">IndexError</td></tr>
+              <tr><td>Const OOB index (<code>a[10]</code> / len 4)</td><td class="status-yes">Compile error</td><td class="status-yes">Compile error</td><td class="status-no">Compiles</td><td class="status-yes">Compile error</td><td class="status-yes">Compile error</td><td>Runtime</td></tr>
+              <tr><td>Division by zero (<code>10 / 0</code>)</td><td class="status-yes">Trap (101)</td><td class="status-yes">Trap (101)</td><td>Crash (SIG)</td><td class="status-yes">Trap / Trap</td><td class="status-yes">Panic</td><td class="status-yes">ZeroDiv</td></tr>
+              <tr><td>Oversized shift (<code>1 &lt;&lt; 64</code>)</td><td class="status-yes">Trap (101)</td><td class="status-yes">Trap (101)</td><td class="status-no">Silent UB</td><td>Trap / Masks</td><td class="status-no">Returns 0</td><td>BigInt</td></tr>
+              <tr><td>Mutating <code>const</code> binding</td><td class="status-yes">Compile error</td><td class="status-yes">Compile error</td><td class="status-yes">Compile error</td><td class="status-yes">Compile error</td><td class="status-yes">Compile error</td><td class="status-no">Allowed</td></tr>
             </tbody>
           </table>
         </div>
@@ -144,39 +150,40 @@
             <tbody>
               <tr class="luma"><td>Luma <code>--release</code></td><td class="num">234 B</td><td class="num">256 KB</td><td>Zero libc, zero GC, stack arrays + static BSS</td></tr>
               <tr><td>C, <code>gcc -O3</code></td><td class="num">15.9 KB</td><td class="num">1.4 MB</td><td>Manual <code>malloc</code>/<code>free</code> + glibc</td></tr>
-              <tr><td>Rust, <code>-O3</code></td><td class="num">519 KB</td><td class="num">2.0 MB</td><td>Ownership/borrow checker + glibc</td></tr>
-              <tr><td>Go</td><td class="num">2.36 MB</td><td class="num">2.3 MB</td><td>Static runtime + concurrent GC</td></tr>
+              <tr><td>Rust, <code>-O3</code></td><td class="num">519 KB</td><td class="num">2.1 MB</td><td>Ownership/borrow checker + glibc</td></tr>
+              <tr><td>Go</td><td class="num">2.36 MB</td><td class="num">2.1 MB</td><td>Static runtime + concurrent GC</td></tr>
               <tr><td>Python 3</td><td class="num">15 B script</td><td class="num">12.7 MB</td><td>CPython VM + refcount + cyclic GC</td></tr>
             </tbody>
           </table>
         </div>
-        <p class="note"><strong>Honest status for v0.2.3:</strong> Luma does not yet have a heap allocator, dynamic collections (<code>Vec</code>/<code>Map</code>), or an ownership/borrow checker (those are planned for 0.4&ndash;0.5). Today's memory model is strictly deterministic stack-allocated fixed arrays, non-escaping slice views (<code>T[]</code> / <code>readonly T[]</code>), and an on-demand 64&nbsp;KiB static <code>.bss</code> receive ring buffer when <code>net.recv</code> is used.</p>
+        <p class="note"><strong>Honest status for v0.2.3:</strong> Luma does not yet have a heap allocator, dynamic collections (<code>Vec</code>/<code>Map</code>), or an ownership/borrow checker (those are planned for 0.4&ndash;0.5). Today's memory model is strictly deterministic stack-allocated fixed arrays, non-escaping slice views (<code>T[]</code> / <code>readonly T[]</code>), and an on-demand lock-free static <code>.bss</code> receive ring buffer when <code>net.recv</code> is used.</p>
 
         <h2 id="http"><a class="anchor" href="#http">HTTP/1.1 &amp; socket loopback</a></h2>
         <p>Minimal HTTP/1.1 servers returning the same 95-byte <code>200 OK</code> response (<code>Connection: close</code>) over loopback <code>127.0.0.1</code>, driven by a C <code>pthread</code> load generator (5,000 requests at 1 connection and 5,000 requests at 8 concurrent connections, verifying every body). Peak RSS is read from <code>/proc/&lt;pid&gt;/status</code> (<code>VmHWM</code>) after load.</p>
         <div class="table-scroll">
           <table>
             <thead>
-              <tr><th scope="col">Server</th><th scope="col" class="num">1-conn req/s</th><th scope="col" class="num">p50</th><th scope="col" class="num">8-conn req/s</th><th scope="col" class="num">Peak RSS</th><th scope="col" class="num">Size</th><th scope="col">Model</th></tr>
+              <tr><th scope="col">Server</th><th scope="col" class="num">1-conn req/s</th><th scope="col" class="num">p50</th><th scope="col" class="num">8-conn req/s</th><th scope="col" class="num">p99</th><th scope="col" class="num">Peak RSS</th><th scope="col" class="num">Size</th><th scope="col">Model</th></tr>
             </thead>
             <tbody>
-              <tr class="luma"><td>Luma (<code>"net"</code>)</td><td class="num">16,400</td><td class="num">58 &mu;s</td><td class="num">53,900</td><td class="num">84 KB</td><td class="num">1.1 KB</td><td>1-worker zero-libc POSIX</td></tr>
-              <tr><td>C, <code>gcc -O3</code></td><td class="num">16,500</td><td class="num">58 &mu;s</td><td class="num">58,600</td><td class="num">1.6 MB</td><td class="num">16.5 KB</td><td>1-worker POSIX sockets</td></tr>
-              <tr><td>Rust, <code>-O3</code></td><td class="num">17,000</td><td class="num">56 &mu;s</td><td class="num">57,100</td><td class="num">2.2 MB</td><td class="num">534 KB</td><td>1-worker <code>std::net</code></td></tr>
-              <tr><td>Go (1-worker)</td><td class="num">13,700</td><td class="num">68 &mu;s</td><td class="num">38,900</td><td class="num">9.0 MB</td><td class="num">3.19 MB</td><td>1-worker <code>net.Listen</code></td></tr>
-              <tr><td>Go (goroutines)</td><td class="num">12,200</td><td class="num">78 &mu;s</td><td class="num">73,800</td><td class="num">11.1 MB</td><td class="num">3.19 MB</td><td>goroutine per connection</td></tr>
-              <tr><td>Python 3</td><td class="num">15,400</td><td class="num">61 &mu;s</td><td class="num">41,200</td><td class="num">13.5 MB</td><td class="num">641 B</td><td>1-worker <code>socket</code></td></tr>
+              <tr class="luma"><td>Luma (default, <code>"net"</code>)</td><td class="num">16,180</td><td class="num">58.9 &mu;s</td><td class="num">97,002</td><td class="num">141.6 &mu;s</td><td class="num">308 KB</td><td class="num">1.5 KB</td><td>auto-MT 8W zero-libc POSIX</td></tr>
+              <tr class="luma"><td>Luma (<code>--single-core</code>)</td><td class="num">16,422</td><td class="num">58.5 &mu;s</td><td class="num">58,638</td><td class="num">243.8 &mu;s</td><td class="num">280 KB</td><td class="num">1.1 KB</td><td>1-worker zero-libc POSIX</td></tr>
+              <tr><td>Go (goroutines)</td><td class="num">12,932</td><td class="num">75.0 &mu;s</td><td class="num">78,364</td><td class="num">164.0 &mu;s</td><td class="num">10.9 MB</td><td class="num">3.19 MB</td><td>goroutine per connection</td></tr>
+              <tr><td>Rust, <code>-O3</code></td><td class="num">16,700</td><td class="num">57.5 &mu;s</td><td class="num">57,375</td><td class="num">237.2 &mu;s</td><td class="num">2.2 MB</td><td class="num">534 KB</td><td>1-worker <code>std::net</code></td></tr>
+              <tr><td>C, <code>gcc -O3</code></td><td class="num">16,561</td><td class="num">57.9 &mu;s</td><td class="num">53,932</td><td class="num">232.1 &mu;s</td><td class="num">1.6 MB</td><td class="num">16.5 KB</td><td>1-worker POSIX sockets</td></tr>
+              <tr><td>Python 3</td><td class="num">15,771</td><td class="num">60.6 &mu;s</td><td class="num">43,649</td><td class="num">276.3 &mu;s</td><td class="num">13.4 MB</td><td class="num">641 B</td><td>1-worker <code>socket</code></td></tr>
+              <tr><td>Go (1-worker)</td><td class="num">13,685</td><td class="num">68.5 &mu;s</td><td class="num">37,704</td><td class="num">293.8 &mu;s</td><td class="num">9.0 MB</td><td class="num">3.19 MB</td><td>1-worker <code>net.Listen</code></td></tr>
             </tbody>
           </table>
         </div>
-        <p>For single-worker POSIX sockets, Luma sits right alongside C and Rust (loopback throughput is kernel-bound) while using <strong>84&nbsp;KB of RAM</strong> and a <strong>1,149-byte</strong> static executable (18&times; less RAM than C, 25&times; less than Rust, and &gt;100&times; less than Go). Under 8-connection concurrency, Go's goroutine-per-connection server pulls ahead because Luma does not yet expose user-spawning threads or async I/O (planned for 0.5).</p>
+        <p>In default multi-core mode, Luma automatically parallelizes pure infinite <code>while (true) { net.tcpAccept(...); ... }</code> server loops across up to 8 POSIX worker threads backed by a lock-free receive ring, reaching <strong>97,002&nbsp;req/s</strong> at 8 concurrent connections (<strong>1.24&times; faster than Go goroutines</strong>) with <strong>141.6&nbsp;&mu;s p99 latency</strong>, <strong>308&nbsp;KB peak RSS</strong> (35&times; less RAM than Go), and a <strong>1,464-byte</strong> static executable. With <code>--single-core</code>, Luma's 1,089-byte 1-worker server still leads all 1-worker servers at 58,638&nbsp;req/s.</p>
 
         <h2 id="reproduce"><a class="anchor" href="#reproduce">Run it yourself</a></h2>
         <p>The entire comparison harness lives in <a href="https://github.com/PopsukKlinmonta/luma/tree/main/bench/compare"><code>bench/compare/</code></a> in the repository:</p>
 <pre><code class="lang-sh">git clone https://github.com/PopsukKlinmonta/luma.git
 cd luma
 make
-python3 bench/compare/run_all.py -n 5 --http-reqs 5000</code></pre>
+python3 bench/compare/run_all.py -n 7 --http-reqs 5000</code></pre>
       </div>
     </div>
   </main>

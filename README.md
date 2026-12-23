@@ -50,12 +50,12 @@ function main() {
 | Functions | `function` (`fn` alias accepted), typed params (6 argument registers, a slice uses 2) and scalar return types, recursion, `unsafe function`, implicit `main` for top-level scripts |
 | Modules | one module per file, `export function`, `import { a, b as c } from "./file.lm";`, namespace `import * as ns from ...;`, built-in `"net"` module (`tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `close`, `udpBind`, `udpSendTo`, `udpRecv`) |
 | Control flow | `if / else if / else`, `while`, C-style `for`, `for (const i of a..b)` and `a..=b`, `for (const v of xs)`, `break`, `continue`, `return` |
-| Safety | `const` (immutable) and `let` (mutable), `readonly T[]` slices, `unsafe { }` / `unsafe const` / `unsafe let` / `unsafe function` gates; runtime checks for overflow, division by zero, shift range and array bounds |
+| Safety | `const` (immutable) and `let` (mutable), `readonly T[]` slices, `unsafe { }` / `unsafe const` / `unsafe let` / `unsafe function` gates; runtime checks for overflow (ON by default, opt-out via `--no-overflow-checks`), division by zero, shift range and array bounds |
 | Builtins | `print`, `println`, `strEq(a, b)`, `xs.len()`, `memRead`/`memWrite` (8/16/32/64, `unsafe`) |
 | Errors | compile-time diagnostics `E0001`–`E0502`; runtime errors print `error: <what> at file:line:col` and exit with 101 |
 | Targets | Linux `x86_64` & `linux-arm64` ELF64, signed macOS `macos-arm64` & `macos-x86_64` Mach-O, relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` UEFI PE32+ (`.efi`), 16-bit real-mode 512-byte MBR (`print`/`println` of string literals only) |
 | FFI | `extern "C" function` (up to 16 scalar args, System V ABI, `unsafe` gated), `export "C" function` (`STB_GLOBAL`), `memRead8/16/32` & `memWrite8/16/32`, link `.o` with `cc`/`ld` |
-| Optimizer | register allocation, constant folding/propagation, strength reduction, constant div/mod via multiply, tail-recursion elimination, automatic parallelization of pure `for .. of` reductions and pure binary recursion |
+| Optimizer | register allocation (leaf + call-free non-leaf), constant folding/propagation, strength reduction, constant div/mod via multiply, tail-recursion & do-while fusion, persistent lock-free work-stealing pool for pure `for .. of` reductions, binary recursion, divide-and-conquer slice recursion, and multi-worker `net.tcpAccept` loops |
 | Tooling | `luma new/build/run/check`, `luma.toml` with `edition` and `luma_version`, `@luma("x.y.z")` minimum-version check; version comes from [VERSION](VERSION) |
 
 ### Not implemented yet
@@ -69,19 +69,16 @@ function main() {
 
 ## Performance
 
-Measured on an AMD Ryzen 9 5950X (16 cores / 32 threads) with an integer benchmark (prime counting, recursive Fibonacci, Collatz, GCD sums, modular exponentiation), all outputs verified identical:
+Measured on an AMD Ryzen 9 5950X (16 cores / 32 threads, Linux x86_64) against GCC 16.2, Rust 1.99.1, Go 1.27.4, and Python 3.14.10 using `python3 bench/compare/run_all.py -n 7 --http-reqs 5000` (all outputs verified identical):
 
-| Build | Median runtime | Notes |
-| :--- | ---: | :--- |
-| Luma (default, multi-core) | ~28 ms | uses several cores, overflow checks on |
-| Luma `--single-core` | ~47 ms | single thread, overflow checks on |
-| C `gcc -O3` | ~47 ms | single thread, no overflow checks |
-| Rust `-O3` (release) | ~52 ms | single thread, no overflow checks |
-| C `gcc -O0` | ~116 ms | single thread |
-| Rust debug | ~196 ms | single thread, overflow checks on |
-| Python 3 | ~2600 ms | |
+| Benchmark | Luma (default, ovf ON) | Luma (`--no-overflow-checks`) | C (`gcc -O3`) | Rust (`-O3`) | Go | Python 3 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Math, multi-core (median) | **7.13 ms** (auto-MT) | **6.87 ms** (auto-MT) | 23.72 ms (pthreads) | 27.59 ms (threads) | 14.61 ms (goroutines) | 335.07 ms |
+| Math, single-core (median) | 48.35 ms (`--single-core`) | **46.35 ms** (`--single-core`) | 47.77 ms | 52.69 ms | 76.23 ms | 2637.63 ms |
+| Sorting 40 × 10k `i64` (median) | **10.87 ms** (auto-MT) / 17.85 ms (1C) | **10.86 ms** (auto-MT) / 17.59 ms (1C) | 17.57 ms | 17.02 ms | 19.32 ms | 571.61 ms |
+| HTTP/1.1 loopback (8 conns) | **97,002 req/s** (308 KB RSS) | — | 53,932 req/s | 57,375 req/s | 78,364 req/s (goroutines) | 43,649 req/s |
 
-Single-threaded, Luma with every overflow check on is level with `gcc -O3` (46.9 ms vs 47.4 ms median, within run-to-run noise) and about 10% faster than Rust `-O3`; the multi-core number comes from automatic parallelization. Checks are only left out where the compiler can prove they never fail, and error paths are kept out of the hot code. The `--release` binary is 4.5 KB (2.7 KB with `--single-core`) and compiles in under 1 ms.
+Overflow, array bounds, division-by-zero and shift-range checks are ON by default in both debug and `--release` builds (exit 101 on violation); `--no-overflow-checks` explicitly opts out of integer overflow traps while keeping bounds, division and shift checks active. Binaries compile in under 1 ms (2.4–7.3 KB, 256 KB peak RSS). Full tables and safety matrix are published at [luma.mindhas403.dev/benchmarks/](https://luma.mindhas403.dev/benchmarks/).
 
 ## Usage
 

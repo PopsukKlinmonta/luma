@@ -59,17 +59,18 @@
         <h2 id="cli"><a class="anchor" href="#cli">Command line</a></h2>
         <h3>Running a single file</h3>
 <pre><code class="lang-sh">luma file.lm                   # compile in memory and run
-luma file.lm --single-core     # same, without automatic parallelism</code></pre>
+luma file.lm --single-core     # same, without automatic parallelism
+luma file.lm --no-overflow-checks # wrap on integer overflow (bounds/div0/shift stay on)</code></pre>
 
         <h3>Projects</h3>
 <pre><code class="lang-sh">luma new NAME [--template T]   # create a project
-luma build [--release] [--target T] [--obj|-c] [--single-core] [-o OUT] [FILE]
-luma run [--release] [--single-core] [FILE]
+luma build [--release] [--no-overflow-checks] [--target T] [--obj|-c] [--single-core] [-o OUT] [FILE]
+luma run [--release] [--no-overflow-checks] [--single-core] [FILE]
 luma check [FILE]              # type and safety checks only
 luma --version | -V | -vV      # version (add -v / --verbose for host and CPUs)
 luma version                   # Go-style version line
 luma help [COMMAND]            # short help, or help for one command</code></pre>
-        <p>Without <code>FILE</code>, <code>build</code>, <code>run</code> and <code>check</code> use the project in the current directory. <code>--release</code> keeps every overflow, bounds and division check, but shrinks the binary by reporting the function name on runtime errors instead of the exact line and column.</p>
+        <p>Without <code>FILE</code>, <code>build</code>, <code>run</code> and <code>check</code> use the project in the current directory. <code>--release</code> keeps every overflow, bounds and division check, but shrinks the binary by reporting the function name on runtime errors instead of the exact line and column. Pass <code>--no-overflow-checks</code> to opt out of integer overflow traps (arithmetic wraps; bounds, division-by-zero and shift checks remain active).</p>
 
         <h3>Templates</h3>
         <div class="table-scroll">
@@ -237,7 +238,7 @@ import * as net from "net";</code></pre>
         </div>
 
         <h2 id="runtime"><a class="anchor" href="#runtime">Runtime errors</a></h2>
-        <p>These checks are on in every build. When one fails, the program prints a single line to standard error and exits with code <strong>101</strong>:</p>
+        <p>These checks are on by default in both debug and <code>--release</code> builds (integer overflow traps can be disabled explicitly with <code>--no-overflow-checks</code>; bounds, division-by-zero and shift checks stay on). When a check fails, the program prints a single line to standard error and exits with code <strong>101</strong>:</p>
 <pre class="out"><code class="lang-out">error: integer overflow at main.lm:12:15
 error: division by zero at main.lm:4:14
 error: shift amount out of range at main.lm:7:20

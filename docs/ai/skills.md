@@ -10,7 +10,7 @@ Use this guide whenever writing, compiling, or debugging Luma (`.lm`) code.
 - **Project**: Use Cargo-style project mode:
   ```bash
   luma new my_project [--template app|lib|mbr|uefi|kernel]
-  luma build [--release] [--target x86_64|linux-arm64|macos-arm64|macos-x86_64|obj|linux-kernel|uefi|mbr] [--single-core]
+  luma build [--release] [--no-overflow-checks] [--target x86_64|linux-arm64|macos-arm64|macos-x86_64|obj|linux-kernel|uefi|mbr] [--single-core]
   luma run
   luma check
   ```
@@ -32,7 +32,7 @@ Use this guide whenever writing, compiling, or debugging Luma (`.lm`) code.
 6. Use `@target("mbr")` when writing a 16-bit 512-byte Master Boot Record sector.
 7. `print(...)` / `println(...)` accept integers, `bool` and `str`, not arrays.
 8. Name functions and variables in `camelCase`.
-9. Pick the narrowest integer type that fits the data (`u8` for bytes). Overflow stops the program; use `+%` to wrap or `+|` to saturate on purpose. Convert between types with `as`.
+9. Pick the narrowest integer type that fits the data (`u8` for bytes). Overflow checks are ON by default and stop the program (exit 101); use `+%` to wrap, `+|` to saturate, or `--no-overflow-checks` to opt out globally (bounds/div0/shift checks stay ON). Convert between types with `as`.
 10. Pass arrays to functions as slices: `readonly T[]` to read, `T[]` to modify (the caller's array must be declared with `let`). Fixed arrays are typed `T[N]`. Functions cannot return arrays yet.
 11. Not available in v0.2.3: floats, structs, enums, `switch`, `null`/`T?`, `Result`/`try`, string comparison or concatenation, dynamic arrays, packages.
 12. `&&` and `||` short-circuit, so `b != 0 && a / b > 1` is safe.
