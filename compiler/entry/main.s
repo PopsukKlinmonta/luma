@@ -16,6 +16,10 @@ m_argv:         .quad 0
 m_in_file:      .quad 0
 m_out_file:     .quad 0
 m_template:     .quad 0
+m_link_count:   .quad 0
+m_link_args:    .space 64 * 8   # native linker flags/files (-l*, -L*, -Wl,*, --link <file>)
+m_cc_argv:      .space 72 * 8
+m_tmp_obj_path: .space 128
 
 SEC_TEXT
 
@@ -217,6 +221,22 @@ luma_entry:
     call resolve_input_and_output
     test eax, eax
     jnz .Lexit_fail
+    # Native linking mode (-l / -L / --link): compile to ELF64 .o then invoke host `cc`
+    cmp qword ptr [rip + m_link_count], 0
+    je .Lcb_direct
+    cmp qword ptr [rip + m_cli_target], TARGET_OBJ
+    je .Lcb_direct
+    mov qword ptr [rip + g_target], TARGET_OBJ
+    call compile_pipeline
+    test eax, eax
+    jnz .Lexit_fail
+    call link_with_cc
+    test eax, eax
+    jnz .Lexit_fail
+    xor edi, edi
+    call sys_exit
+
+.Lcb_direct:
     call compile_pipeline
     test eax, eax
     jnz .Lexit_fail
@@ -346,6 +366,7 @@ parse_common_flags:
     mov qword ptr [rip + g_release], 0
     mov qword ptr [rip + g_single_core], 0
     mov qword ptr [rip + g_no_ovf_checks], 0
+    mov qword ptr [rip + m_link_count], 0
 
 .Lpcf_loop:
     cmp r12, qword ptr [rip + m_argc]
@@ -360,15 +381,55 @@ parse_common_flags:
     mov rdi, rbx; lea rsi, [rip + .Lf_obj];     call cstr_eq; test eax, eax; jnz .Lpcf_obj
     mov rdi, rbx; lea rsi, [rip + .Lf_c];       call cstr_eq; test eax, eax; jnz .Lpcf_obj
     mov rdi, rbx; lea rsi, [rip + .Lf_j];       call cstr_eq; test eax, eax; jnz .Lpcf_j
+    mov rdi, rbx; lea rsi, [rip + .Lf_link];    call cstr_eq; test eax, eax; jnz .Lpcf_link_file
 
+    # Pass-through native linker flags: -l<lib>, -L<dir>, -Wl,<arg>, -l <lib>, -L <dir>
     cmp byte ptr [rbx], '-'
     jne 1f
-    cmp byte ptr [rbx + 1], 0
+    movzx eax, byte ptr [rbx + 1]
+    cmp al, 'l'; je .Lpcf_link_flag
+    cmp al, 'L'; je .Lpcf_link_flag
+    cmp al, 'W'
+    jne 2f
+    cmp byte ptr [rbx + 2], 'l'
+    jne 2f
+    cmp byte ptr [rbx + 3], ','
+    je .Lpcf_link_push
+2:  cmp byte ptr [rbx + 1], 0
     jne .Lpcf_bad_flag
 1:  cmp qword ptr [rip + m_in_file], 0
     jne .Lpcf_two_files
     mov qword ptr [rip + m_in_file], rbx
     jmp .Lpcf_next
+
+.Lpcf_link_flag:
+    cmp byte ptr [rbx + 2], 0
+    jne .Lpcf_link_push
+    # Two-token form: -l <name> or -L <dir>
+    mov rax, qword ptr [rip + m_link_count]
+    cmp rax, 62; jae .Lpcf_next
+    lea rcx, [rip + m_link_args]
+    mov qword ptr [rcx + rax * 8], rbx
+    inc rax
+    mov qword ptr [rip + m_link_count], rax
+    inc r12
+    cmp r12, qword ptr [rip + m_argc]
+    jae .Lpcf_no_value
+    mov rbx, qword ptr [r13 + r12 * 8]
+.Lpcf_link_push:
+    mov rax, qword ptr [rip + m_link_count]
+    cmp rax, 64; jae .Lpcf_next
+    lea rcx, [rip + m_link_args]
+    mov qword ptr [rcx + rax * 8], rbx
+    inc rax
+    mov qword ptr [rip + m_link_count], rax
+    jmp .Lpcf_next
+.Lpcf_link_file:
+    inc r12
+    cmp r12, qword ptr [rip + m_argc]
+    jae .Lpcf_no_value
+    mov rbx, qword ptr [r13 + r12 * 8]
+    jmp .Lpcf_link_push
 
 .Lpcf_rel:
     mov qword ptr [rip + g_release], 1
@@ -616,6 +677,99 @@ do_run_mode:
     mov eax, 1
     ret
 
+# link_with_cc() -> eax (0 ok, 1 err): writes temp .o, runs host cc, removes temp .o
+link_with_cc:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+
+    # Build "/tmp/luma_link_<pid>.o"
+    call sys_getpid
+    mov r12d, eax
+    lea rdi, [rip + m_tmp_obj_path]
+    lea rsi, [rip + .Ltmp_obj_pref]
+    mov edx, 15
+    call mem_copy
+    lea rcx, [rip + m_tmp_obj_path + 15]
+    sub rsp, 32
+    lea r8, [rsp + 31]
+    mov eax, r12d
+    xor r9d, r9d
+1:  xor edx, edx
+    mov r10d, 10
+    div r10d
+    add dl, '0'
+    dec r8
+    mov byte ptr [r8], dl
+    inc r9d
+    test eax, eax
+    jnz 1b
+2:  mov al, byte ptr [r8]
+    mov byte ptr [rcx], al
+    inc r8
+    inc rcx
+    dec r9d
+    jnz 2b
+    add rsp, 32
+    mov byte ptr [rcx], '.'
+    mov byte ptr [rcx + 1], 'o'
+    mov byte ptr [rcx + 2], 0
+
+    # Write ELF64 .o into temp file
+    lea rdi, [rip + m_tmp_obj_path]
+    mov rsi, qword ptr [rip + g_out_buf]
+    mov rdx, qword ptr [rip + g_out_len]
+    mov ecx, 0644
+    call write_entire_file
+    test rax, rax
+    js .Llwc_err
+
+    # Build argv: ["cc", tmp_obj, "-o", m_out_file, m_link_args..., NULL]
+    lea rbx, [rip + m_cc_argv]
+    lea rax, [rip + .Lcc_arg0];       mov qword ptr [rbx + 0], rax
+    lea rax, [rip + m_tmp_obj_path];  mov qword ptr [rbx + 8], rax
+    lea rax, [rip + .Lf_out];         mov qword ptr [rbx + 16], rax
+    mov rax, qword ptr [rip + m_out_file]; mov qword ptr [rbx + 24], rax
+    mov r13d, 4
+    xor ecx, ecx
+    lea rdx, [rip + m_link_args]
+3:  cmp rcx, qword ptr [rip + m_link_count]
+    jae 4f
+    mov rax, qword ptr [rdx + rcx * 8]
+    mov qword ptr [rbx + r13 * 8], rax
+    inc r13
+    inc rcx
+    jmp 3b
+4:  mov qword ptr [rbx + r13 * 8], 0
+
+    mov rdi, rbx
+    call sys_spawn_cc
+    mov r12d, eax
+    lea rdi, [rip + m_tmp_obj_path]
+    call sys_unlink
+    test r12d, r12d
+    jnz .Llwc_cc_fail
+
+    mov edi, STDOUT_FD; lea rsi, [rip + .Llnk_ok1]; call write_cstr
+    mov edi, STDOUT_FD; mov rsi, qword ptr [rip + m_out_file]; call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + .Llnk_ok2]; call write_cstr
+    xor eax, eax
+    jmp .Llwc_ret
+.Llwc_cc_fail:
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lerr_cc_fail]
+    call write_cstr
+.Llwc_err:
+    mov eax, 1
+.Llwc_ret:
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
 SEC_RODATA
 .Lf_help:       .asciz "--help"
 .Lf_h:          .asciz "-h"
@@ -629,7 +783,13 @@ SEC_RODATA
 .Lf_obj:        .asciz "--obj"
 .Lf_c:          .asciz "-c"
 .Lf_j:          .asciz "-j"
+.Lf_link:       .asciz "--link"
 .Lf_template:   .asciz "--template"
+.Ltmp_obj_pref: .asciz "/tmp/luma_link_"
+.Lcc_arg0:      .asciz "cc"
+.Llnk_ok1:      .asciz "Linked -> "
+.Llnk_ok2:      .asciz " (native C/FFI via cc)\n"
+.Lerr_cc_fail:  .asciz "error: native linker (cc) failed\n"
 .Ls_one:        .asciz "1"
 
 .Lc_new:        .asciz "new"
@@ -677,7 +837,7 @@ SEC_RODATA
 .Lerr_noval1:   .asciz "error: '"
 .Lerr_noval2:   .asciz "' needs a value after it\n"
 .Lerr_target1:  .asciz "error: unknown target '"
-.Lerr_target2:  .asciz "'\n  help / what you can do: use one of x86_64, linux-arm64, macos-arm64, macos-x86_64, obj, linux-kernel, uefi, mbr\n"
+.Lerr_target2:  .asciz "'\n  help / what you can do: use one of x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64, obj, linux-kernel, uefi, mbr\n"
 .Lerr_two1:     .asciz "error: more than one input file ('"
 .Lerr_two2:     .asciz "')\n  help / what you can do: pass a single .lm file\n"
 

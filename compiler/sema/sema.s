@@ -3529,6 +3529,22 @@ sema_expr:
 
 # --- Function Call Resolution & Safety Gate ---
 .Lse_call:
+    # Intercept `fnPtr(funcName)` before evaluating args as variables
+    cmp qword ptr [r12 + NODE_OFF_B], 0
+    jne .Lse_c_args_start
+    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_INT_PARSE
+    je .Lse_c_args_start
+    mov eax, dword ptr [r12 + NODE_OFF_TOK]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    lea rdx, [rip + .Lbi_fn_ptr]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lse_bi_fn_ptr
+
+.Lse_c_args_start:
     # First type-check all argument expressions
     mov r13, qword ptr [r12 + NODE_OFF_A]
 .Lse_c_args:
@@ -3591,6 +3607,10 @@ sema_expr:
     # Builtin: mem_write (UNSAFE)
     mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_mem_write]
     call slice_eq_cstr; test eax, eax; jnz .Lse_bi_mem_write
+
+    # Builtin: addrOf(lvalue): ptr (UNSAFE)
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_addr_of]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_bi_addr_of
 
     # Table-driven unsafe builtins (memRead8/16/32, memWrite8/16/32)
     lea rbx, [rip + .Lbi_unsafe_tab]
@@ -4318,6 +4338,109 @@ sema_expr:
     cmp dword ptr [r12 + NODE_OFF_EXTRA], 1
     je .Lse_i64
     jmp .Lse_arity_err_bi
+
+# addrOf(lvalue): ptr (UNSAFE — returns raw memory address of a local/param/field/element)
+.Lse_bi_addr_of:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_ADDR_OF
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp qword ptr [rip + s_in_unsafe], 0
+    jne 1f
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_unsafe_code]
+    lea rdx, [rip + .Le_unsafe_op_title]
+    lea rcx, [rip + .Le_unsafe_op_cause]
+    lea r8, [rip + .Le_unsafe_op_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+1:  cmp dword ptr [r12 + NODE_OFF_EXTRA], 1
+    jne .Lse_arity_err_bi
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov ecx, dword ptr [rax + NODE_OFF_KIND]
+    cmp ecx, NODE_IDENT; je .Lse_ao_ok
+    cmp ecx, NODE_FIELD; je .Lse_ao_ok
+    cmp ecx, NODE_INDEX; je .Lse_ao_ok
+    mov edi, dword ptr [rax + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_ao_lval_title]
+    lea rcx, [rip + .Le_ao_lval_cause]
+    lea r8, [rip + .Le_ao_lval_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+.Lse_ao_ok:
+    mov eax, TY_I64
+    jmp .Lse_ret
+
+# fnPtr(funcName): ptr (UNSAFE — returns raw code address of a defined Luma function)
+.Lse_bi_fn_ptr:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_FN_PTR
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp qword ptr [rip + s_in_unsafe], 0
+    jne 1f
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_unsafe_code]
+    lea rdx, [rip + .Le_unsafe_op_title]
+    lea rcx, [rip + .Le_unsafe_op_cause]
+    lea r8, [rip + .Le_unsafe_op_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+1:  cmp dword ptr [r12 + NODE_OFF_EXTRA], 1
+    jne .Lse_arity_err_bi
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_IDENT
+    jne .Lse_fp_bad
+    mov eax, dword ptr [rax + NODE_OFF_TOK]
+    push rax
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call sema_find_fn
+    pop rcx
+    test rax, rax
+    js .Lse_fp_undef
+    cmp rax, 0x10000
+    jae .Lse_fp_undef
+    mov rdx, rax; shl rdx, FN_SHIFT; add rdx, qword ptr [rip + g_fns]
+    test dword ptr [rdx + FN_OFF_FLAGS], FLAG_EXTERN
+    jnz .Lse_fp_bad
+    mov dword ptr [r12 + NODE_OFF_AUX], eax
+    mov qword ptr [r12 + NODE_OFF_A], -1
+    mov eax, TY_I64
+    jmp .Lse_ret
+.Lse_fp_undef:
+    mov edi, ecx
+    lea rsi, [rip + .Le_undef_fn_code]
+    lea rdx, [rip + .Le_undef_fn_title]
+    lea rcx, [rip + .Le_undef_fn_cause]
+    lea r8, [rip + .Le_undef_fn_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov eax, TY_I64
+    jmp .Lse_ret
+.Lse_fp_bad:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_fp_bad_title]
+    lea rcx, [rip + .Le_fp_bad_cause]
+    lea r8, [rip + .Le_fp_bad_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov eax, TY_I64
+    jmp .Lse_ret
 
 .Lse_bi_mem_write:
     mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_MEM_WRITE
@@ -5363,3 +5486,11 @@ SEC_RODATA
 .Le_fsos_title:      .asciz "'fs' and 'os' modules require a hosted OS target"
 .Le_fsos_cause:      .asciz "freestanding targets (linux-kernel, mbr, uefi) have no hosted filesystem or process environment"
 .Le_fsos_help:       .asciz "compile for a hosted target (x86_64, linux-arm64, macos-arm64, macos-x86_64, or windows-x86_64)"
+.Lbi_addr_of:        .asciz "addrOf"
+.Lbi_fn_ptr:         .asciz "fnPtr"
+.Le_ao_lval_title:   .asciz "addrOf() requires a variable, struct field, or array element"
+.Le_ao_lval_cause:   .asciz "temporary expressions and literals do not have a stable memory address"
+.Le_ao_lval_help:    .asciz "store the value in a variable first, then pass it to addrOf(x)"
+.Le_fp_bad_title:    .asciz "fnPtr() requires the name of a defined Luma function"
+.Le_fp_bad_cause:    .asciz "only non-extern Luma functions can be converted to a raw function pointer"
+.Le_fp_bad_help:     .asciz "pass a defined function name, e.g. 'const cb = fnPtr(onEvent);'"

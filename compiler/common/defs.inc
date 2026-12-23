@@ -319,6 +319,7 @@
 .equ FLAG_FN_PAR_SLICE_DC,  16384 # FnSym flag: pure divide-and-conquer slice recursion
 .equ FLAG_PAR_ACCEPT,       16384 # NODE_WHILE flag: pure infinite net.tcpAccept server loop
 .equ FLAG_FN_SRET,          32768 # FnSym flag: returns aggregate via hidden first pointer param
+.equ FLAG_EXPORT_C,         65536 # FnSym flag: export "C" function (System V xmm float params/return)
 .equ FN_MUT_SHIFT,          24    # FnSym flags bits 24..31: mut-param bitmask for params 0..7
 .equ FLAG_UNWRAP_OPT,       16384 # NODE_IDENT flag: narrowed T? variable (load [ptr + 8])
 .equ FLAG_CASE_ENUM,        1     # NODE_CASE flag: enum variant pattern (vs scalar literal)
@@ -615,3 +616,5 @@
 .equ BUILTIN_OS_ENV,        0x10024
 .equ BUILTIN_OS_NOW_MS,     0x10025
 .equ BUILTIN_OS_EXIT,       0x10026
+.equ BUILTIN_ADDR_OF,       0x10027
+.equ BUILTIN_FN_PTR,        0x10028

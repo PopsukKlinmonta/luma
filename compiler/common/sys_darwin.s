@@ -523,7 +523,47 @@ run_elf_in_memory:
     leave
     ret
 
+.global sys_getpid
+sys_getpid:
+    jmp _getpid
+
+.global sys_spawn_cc
+sys_spawn_cc:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 16
+    push rbx
+    push r12
+    mov r12, rdi
+    call _fork
+    test eax, eax
+    js 8f
+    jnz 1f
+    lea rdi, [rip + .Ldcc_name]
+    mov rsi, r12
+    call _execvp
+    mov edi, 127
+    call sys_exit
+1:  mov edi, eax
+    lea rsi, [rbp - 8]
+    xor edx, edx
+    call _waitpid
+    test eax, eax
+    js 8f
+    mov eax, dword ptr [rbp - 8]
+    test eax, 0x7F
+    jnz 8f
+    shr eax, 8
+    and eax, 0xFF
+    jmp 9f
+8:  mov eax, -1
+9:  pop r12
+    pop rbx
+    leave
+    ret
+
 SEC_RODATA
+.Ldcc_name:     .asciz "cc"
 .Lsc_ncpu:      .asciz "hw.logicalcpu"
 .Lsc_arm64:     .asciz "hw.optional.arm64"
 .Ldtmp_pref:    .asciz "/tmp/luma_run_"

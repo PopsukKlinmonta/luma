@@ -123,12 +123,12 @@ elf64_obj_emit:
 
 .Leo_after_rodata:
     # --- 3. Build .symtab and .strtab simultaneously ---
-    # Exact symbol count = 3 (NULL, .text, .rodata) + g_fn_count
+    # Exact symbol count = 4 (NULL, .text, .rodata, .bss) + g_fn_count
     add rbx, 7
     and rbx, -8
     mov qword ptr [rip + eo_symtab_off], rbx
     mov rax, qword ptr [rip + g_fn_count]
-    add rax, 3
+    add rax, 4
     imul rax, rax, 24
     mov qword ptr [rip + eo_symtab_sz], rax
     add rbx, rax
@@ -145,8 +145,11 @@ elf64_obj_emit:
     # Sym 2: .rodata section (STB_LOCAL | STT_SECTION = 0x03, shndx = 2)
     mov edi, 2; xor esi, esi; mov edx, 0x03; mov ecx, 2; xor r8d, r8d
     call eo_write_sym
+    # Sym 3: .bss section (STB_LOCAL | STT_SECTION = 0x03, shndx = 8)
+    mov edi, 3; xor esi, esi; mov edx, 0x03; mov ecx, 8; xor r8d, r8d
+    call eo_write_sym
 
-    mov r15d, 3                         # next sym_idx
+    mov r15d, 4                         # next sym_idx
 
     # Pass A: STB_LOCAL defined functions (not extern, not export, not "main")
     xor ebx, ebx
@@ -253,6 +256,8 @@ elf64_obj_emit:
 
     cmp edx, PATCH_RODATA
     je .Leo_r_rodata
+    cmp edx, PATCH_BSS
+    je .Leo_r_bss
     cmp edx, PATCH_EXTERN
     je .Leo_r_extern
     jmp .Leo_r_next
@@ -261,6 +266,16 @@ elf64_obj_emit:
     # R_X86_64_PC32 against sym 2 (.rodata), addend = rodata_off - 4
     mov qword ptr [r12 + r14 + 0], rcx  # r_offset
     mov rax, 0x200000002                # (2 << 32) | R_X86_64_PC32
+    mov qword ptr [r12 + r14 + 8], rax  # r_info
+    lea rax, [r8 - 4]
+    mov qword ptr [r12 + r14 + 16], rax # r_addend
+    add r14, 24
+    jmp .Leo_r_next
+
+.Leo_r_bss:
+    # R_X86_64_PC32 against sym 3 (.bss), addend = bss_off - 4
+    mov qword ptr [r12 + r14 + 0], rcx  # r_offset
+    mov rax, 0x300000002                # (3 << 32) | R_X86_64_PC32
     mov qword ptr [r12 + r14 + 8], rax  # r_info
     lea rax, [r8 - 4]
     mov qword ptr [r12 + r14 + 16], rax # r_addend
@@ -295,13 +310,13 @@ elf64_obj_emit:
     call mem_copy
     add r14, .Leo_shstrtab_end - .Leo_shstrtab
 
-    # --- 6. Emit 8 Section Headers (8 * 64 = 512 bytes, 8-byte aligned) ---
+    # --- 6. Emit 9 Section Headers (9 * 64 = 576 bytes, 8-byte aligned) ---
     add r14, 7
     and r14, -8
     mov qword ptr [rip + eo_shdr_off], r14
 
     lea rdi, [r12 + r14]
-    mov esi, 512
+    mov esi, 576
     call mem_zero
 
     lea rbx, [r12 + r14]                # shdr table base
@@ -375,6 +390,15 @@ elf64_obj_emit:
     mov qword ptr [rbx + 448 + 24], r14
     mov qword ptr [rbx + 448 + 48], 1
 
+    # Section 8: .bss (sh_name = 68, SHT_NOBITS, SHF_ALLOC | SHF_WRITE)
+    mov dword ptr [rbx + 512 + 0],  68  # sh_name = ".bss"
+    mov dword ptr [rbx + 512 + 4],  8   # SHT_NOBITS
+    mov qword ptr [rbx + 512 + 8],  3   # SHF_ALLOC | SHF_WRITE
+    mov qword ptr [rbx + 512 + 24], r14
+    mov rax, qword ptr [rip + g_bss_size]
+    mov qword ptr [rbx + 512 + 32], rax
+    mov qword ptr [rbx + 512 + 48], 64
+
     # --- 7. Fill Elf64_Ehdr ---
     mov byte ptr  [r12 + 0],  0x7F
     mov byte ptr  [r12 + 1],  'E'
@@ -389,10 +413,10 @@ elf64_obj_emit:
     mov qword ptr [r12 + 40], r14       # e_shoff
     mov word ptr  [r12 + 52], 64        # e_ehsize
     mov word ptr  [r12 + 58], 64        # e_shentsize
-    mov word ptr  [r12 + 60], 8         # e_shnum
+    mov word ptr  [r12 + 60], 9         # e_shnum
     mov word ptr  [r12 + 62], 6         # e_shstrndx = .shstrtab
 
-    lea rax, [r14 + 512]
+    lea rax, [r14 + 576]
     mov qword ptr [rip + g_out_len], rax
 
     xor eax, eax
@@ -414,4 +438,5 @@ SEC_RODATA
     .asciz ".strtab"                    # 34: ".strtab"
     .asciz ".shstrtab"                  # 42: ".shstrtab"
     .asciz ".note.GNU-stack"            # 52: ".note.GNU-stack"
+    .asciz ".bss"                       # 68: ".bss"
 .Leo_shstrtab_end:

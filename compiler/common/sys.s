@@ -417,7 +417,133 @@ run_elf_in_memory:
     leave
     ret
 
+# sys_spawn_cc(rdi=argv_null_terminated) -> eax (child exit code, or -1 if cc not found)
+# Searches PATH in g_envp for "cc" (zero libc, works on NixOS/Debian/Fedora/Alpine).
+.global sys_spawn_cc
+sys_spawn_cc:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 544                        # [rbp-528]: path buf (512B), [rbp-536]: status
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi                        # argv
+
+    mov eax, SYS_FORK
+    syscall
+    test rax, rax
+    js .Lscc_err
+    jnz .Lscc_parent
+
+    # Child: scan g_envp for "PATH="
+    mov r13, qword ptr [rip + g_envp]
+    test r13, r13
+    jz .Lscc_fallbacks
+.Lscc_env_loop:
+    mov rbx, qword ptr [r13]
+    test rbx, rbx
+    jz .Lscc_fallbacks
+    cmp dword ptr [rbx], 0x48544150     # "PATH"
+    jne .Lscc_env_next
+    cmp byte ptr [rbx + 4], '='
+    je .Lscc_path_found
+.Lscc_env_next:
+    add r13, 8
+    jmp .Lscc_env_loop
+
+.Lscc_path_found:
+    add rbx, 5                          # start of PATH value
+.Lscc_dir_loop:
+    cmp byte ptr [rbx], 0
+    je .Lscc_fallbacks
+    lea rdi, [rbp - 528]
+    xor ecx, ecx
+.Lscc_copy_dir:
+    mov al, byte ptr [rbx]
+    test al, al
+    jz .Lscc_try_dir
+    cmp al, ':'
+    je .Lscc_try_dir_colon
+    cmp ecx, 500
+    jae .Lscc_skip_rest
+    mov byte ptr [rdi + rcx], al
+    inc ecx
+    inc rbx
+    jmp .Lscc_copy_dir
+.Lscc_skip_rest:
+    inc rbx
+    mov al, byte ptr [rbx]
+    test al, al
+    jz .Lscc_try_dir
+    cmp al, ':'
+    jne .Lscc_skip_rest
+.Lscc_try_dir_colon:
+    inc rbx
+.Lscc_try_dir:
+    test ecx, ecx
+    jz .Lscc_dir_loop
+    mov byte ptr [rdi + rcx], '/'
+    mov byte ptr [rdi + rcx + 1], 'c'
+    mov byte ptr [rdi + rcx + 2], 'c'
+    mov byte ptr [rdi + rcx + 3], 0
+    mov rsi, r12
+    mov rdx, qword ptr [rip + g_envp]
+    mov eax, SYS_EXECVE
+    syscall
+    jmp .Lscc_dir_loop
+
+.Lscc_fallbacks:
+    lea rdi, [rip + .Lcc_fb1]
+    mov rsi, r12
+    mov rdx, qword ptr [rip + g_envp]
+    mov eax, SYS_EXECVE
+    syscall
+    lea rdi, [rip + .Lcc_fb2]
+    mov rsi, r12
+    mov rdx, qword ptr [rip + g_envp]
+    mov eax, SYS_EXECVE
+    syscall
+    mov edi, 127
+    call sys_exit
+
+.Lscc_parent:
+    mov rbx, rax
+    mov dword ptr [rbp - 536], 0
+    mov rdi, rbx
+    lea rsi, [rbp - 536]
+    xor edx, edx
+    xor r10d, r10d
+    mov eax, SYS_WAIT4
+    syscall
+    test rax, rax
+    js .Lscc_err
+    mov eax, dword ptr [rbp - 536]
+    test eax, 0x7F
+    jnz .Lscc_err
+    shr eax, 8
+    and eax, 0xFF
+    jmp .Lscc_ret
+.Lscc_err:
+    mov eax, -1
+.Lscc_ret:
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
+# sys_getpid() -> rax
+.global sys_getpid
+sys_getpid:
+    mov eax, SYS_GETPID
+    syscall
+    ret
+
 SEC_RODATA
+.Lcc_fb1:
+    .asciz "/usr/bin/cc"
+.Lcc_fb2:
+    .asciz "/run/current-system/sw/bin/cc"
 .Lmemfd_name:
     .asciz "luma_run"
 .Lempty_str:

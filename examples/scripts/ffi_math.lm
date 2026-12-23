@@ -1,0 +1,18 @@
+// Native C math library FFI example (links libm in one command):
+//   luma build examples/scripts/ffi_math.lm -lm -o math_demo && ./math_demo
+
+extern "C" function sin(x: f64): f64;
+extern "C" function cos(x: f64): f64;
+extern "C" function sqrt(x: f64): f64;
+extern "C" function hypot(x: f64, y: f64): f64;
+
+function main() {
+    unsafe {
+        const h = hypot(3.0, 4.0);
+        const s = sqrt(144.0);
+        const unit = sin(0.5) * sin(0.5) + cos(0.5) * cos(0.5);
+        println("hypot(3, 4) = " + h.toString());
+        println("sqrt(144)   = " + s.toString());
+        println("sin^2+cos^2 = " + unit.toString());
+    }
+}

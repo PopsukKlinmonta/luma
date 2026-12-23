@@ -1216,8 +1216,23 @@ arm64_codegen:
 .La64_p_fn:
     mov rax, r8; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
     mov esi, dword ptr [rax + FN_OFF_CODE_OFF]
+    mov eax, dword ptr [r14 + rcx]
+    and eax, 0x9F000000
+    cmp eax, 0x10000000
+    je .La64_p_fn_adr
     mov edi, ecx
     call a64_patch_b26
+    jmp .La64_p_next
+.La64_p_fn_adr:
+    mov rax, rsi
+    sub rax, rcx
+    mov edi, eax; and edi, 3; shl edi, 29
+    mov esi, eax; sar esi, 2; and esi, 0x7FFFF; shl esi, 5
+    or edi, esi
+    mov eax, dword ptr [r14 + rcx]
+    and eax, 0x9F00001F
+    or eax, edi
+    mov dword ptr [r14 + rcx], eax
     jmp .La64_p_next
 
 .La64_p_helper:
@@ -3279,6 +3294,8 @@ a64_emit_expr:
     cmp ebx, BUILTIN_OS_ENV;          je .Lac_os_env
     cmp ebx, BUILTIN_OS_NOW_MS;       je .Lac_os_now_ms
     cmp ebx, BUILTIN_OS_EXIT;         je .Lac_os_exit
+    cmp ebx, BUILTIN_ADDR_OF;         je .Lac_addr_of
+    cmp ebx, BUILTIN_FN_PTR;          je .Lac_fn_ptr
 
     # User function call (0..6 register slots; slice args expand to ptr + len; sret uses x0)
     mov rax, rbx
@@ -3609,6 +3626,63 @@ a64_emit_expr:
 
 .Lac_os_now_ms:
     mov edi, HELPER_OS_NOW_MS; xor esi, esi; call a64_emit_bl_helper
+    jmp .Lae_ret
+
+.Lac_addr_of:
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    shl r13, NODE_SHIFT
+    add r13, qword ptr [rip + g_nodes]
+    mov eax, dword ptr [r13 + NODE_OFF_KIND]
+    cmp eax, NODE_FIELD; je .Lac_ao_field
+    cmp eax, NODE_INDEX; je .Lac_ao_index
+    mov edi, dword ptr [r13 + NODE_OFF_SYM]
+    push rdi
+    call a64_var_type
+    pop rdi
+    test eax, VMETA_BYREF; jnz .Lac_ao_ld
+    movzx ecx, al
+    cmp ecx, TY_SLICE_BASE; jb .Lac_ao_lea
+    cmp ecx, TY_ARRAY_BASE; jb .Lac_ao_ld
+.Lac_ao_lea:
+    xor esi, esi; call a64_lea_var
+    jmp .Lae_ret
+.Lac_ao_ld:
+    xor esi, esi; call a64_load_var
+    jmp .Lae_ret
+.Lac_ao_field:
+    mov rdi, qword ptr [r13 + NODE_OFF_A]; call a64_emit_expr
+    mov esi, dword ptr [r13 + NODE_OFF_EXTRA]
+    test esi, esi; jz .Lae_ret
+    mov edi, 9; call a64_mov_imm64
+    mov edi, 0x8B090000; call a64_emit32    # add x0, x0, x9
+    jmp .Lae_ret
+.Lac_ao_index:
+    mov rdi, qword ptr [r13 + NODE_OFF_A]; call a64_emit_expr
+    mov ecx, dword ptr [r13 + NODE_OFF_AUX]
+    cmp ecx, TY_STR; je 1f
+    and ecx, 15
+    lea rdx, [rip + .La64_size_log]
+    movzx ecx, byte ptr [rdx + rcx]
+    test ecx, ecx; jz 1f
+    mov edi, 9; mov esi, ecx; call a64_mov_imm64
+    mov edi, 0x9AC92000; call a64_emit32    # lsl x0, x0, x9
+1:  call a64_push_x0
+    mov edi, dword ptr [r13 + NODE_OFF_SYM]
+    movzx ecx, byte ptr [r13 + NODE_OFF_AUX]
+    cmp ecx, TY_ARRAY_BASE; jb .Lac_aoi_ld
+    cmp ecx, TY_ARRAY_BASE + 16; jae .Lac_aoi_ld
+    xor esi, esi; call a64_lea_var; jmp 2f
+.Lac_aoi_ld:
+    xor esi, esi; call a64_load_var
+2:  mov edi, 9; call a64_pop
+    mov edi, 0x8B090000; call a64_emit32    # add x0, x0, x9
+    jmp .Lae_ret
+
+.Lac_fn_ptr:
+    mov rbx, qword ptr [rip + g_code_len]
+    mov edi, 0x10000000; call a64_emit32    # adr x0, delta (patched via PATCH_CALL_FN)
+    mov edi, ebx; mov esi, PATCH_CALL_FN; mov edx, dword ptr [r12 + NODE_OFF_AUX]; xor ecx, ecx
+    call patch_add
     jmp .Lae_ret
 
 .Lae_ret:

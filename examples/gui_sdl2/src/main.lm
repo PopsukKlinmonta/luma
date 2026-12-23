@@ -1,0 +1,70 @@
+// Cross-platform Native GUI Window Example via SDL2 C FFI
+// Build & run on Linux (with SDL2 dev package installed):
+//   luma build examples/gui_sdl2/src/main.lm -lSDL2 -o luma_gui && ./luma_gui
+
+extern "C" function SDL_Init(flags: u32): i32;
+extern "C" function SDL_CreateWindow(title: str, x: i32, y: i32, w: i32, h: i32, flags: u32): ptr;
+extern "C" function SDL_CreateRenderer(win: ptr, index: i32, flags: u32): ptr;
+extern "C" function SDL_SetRenderDrawColor(ren: ptr, r: u8, g: u8, b: u8, a: u8): i32;
+extern "C" function SDL_RenderClear(ren: ptr): i32;
+extern "C" function SDL_RenderFillRect(ren: ptr, rect: ptr): i32;
+extern "C" function SDL_RenderPresent(ren: ptr): void;
+extern "C" function SDL_PollEvent(ev: ptr): i32;
+extern "C" function SDL_Delay(ms: u32): void;
+extern "C" function SDL_DestroyRenderer(ren: ptr): void;
+extern "C" function SDL_DestroyWindow(win: ptr): void;
+extern "C" function SDL_Quit(): void;
+
+struct SDLRect {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+function main() {
+    const SDL_INIT_VIDEO: u32 = 0x20;
+    const SDL_WINDOWPOS_CENTERED: i32 = 0x2FFF0000;
+    const SDL_QUIT_EVENT: u32 = 0x100;
+
+    let boxRect = SDLRect { x: 80, y: 180, w: 120, h: 120 };
+    let vx: i32 = 4;
+    let eventBuf: u32[16] = [0; 16];
+
+    unsafe {
+        if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+            panic("SDL_Init failed");
+        }
+        const win = SDL_CreateWindow("Luma Native GUI (SDL2)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 640, 480, 0);
+        if (win == 0) {
+            SDL_Quit();
+            panic("SDL_CreateWindow failed");
+        }
+        const ren = SDL_CreateRenderer(win, -1, 2);
+
+        let running = true;
+        while (running) {
+            while (SDL_PollEvent(addrOf(eventBuf[0])) != 0) {
+                if (eventBuf[0] == SDL_QUIT_EVENT) {
+                    running = false;
+                }
+            }
+
+            boxRect.x += vx;
+            if (boxRect.x <= 20 || boxRect.x + boxRect.w >= 620) {
+                vx = -vx;
+            }
+
+            SDL_SetRenderDrawColor(ren, 18, 22, 34, 255);
+            SDL_RenderClear(ren);
+            SDL_SetRenderDrawColor(ren, 110, 231, 183, 255);
+            SDL_RenderFillRect(ren, addrOf(boxRect));
+            SDL_RenderPresent(ren);
+            SDL_Delay(16);
+        }
+
+        SDL_DestroyRenderer(ren);
+        SDL_DestroyWindow(win);
+        SDL_Quit();
+    }
+}

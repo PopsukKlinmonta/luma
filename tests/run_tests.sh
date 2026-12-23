@@ -1207,5 +1207,107 @@ else
     fail "windows-x86_64 PE32+ verification failed"
 fi
 
+# v0.4.2 C/Rust FFI: System V xmm0..xmm7 float ABI, export "C" callbacks, addrOf, fnPtr, .bss in .o, and one-command -l linking
+if command -v cc >/dev/null 2>&1; then
+    cat > "$TMP/ffi042.c" <<'EOF'
+#include <stdint.h>
+typedef struct { int64_t x, y, w, h; } Rect;
+double c_mix_args(int64_t a, double x, int64_t b, double y, float z,
+                  int64_t c, int64_t d, int64_t e, int64_t f, int64_t g) {
+    return (double)(a + b + c + d + e + f + g) + x * 2.0 + y + (double)z;
+}
+void c_mutate_rect(Rect *r, int64_t dx, int64_t dy) { r->x += dx; r->y += dy; r->w *= 2; }
+void c_inc_i64(int64_t *p, int64_t delta) { *p += delta; }
+double c_run_cb(double (*cb)(int64_t, double, double), int64_t n) {
+    double s = 0.0;
+    for (int64_t i = 1; i <= n; i++) s += cb(i, 0.25, 2.0);
+    return s;
+}
+EOF
+    cc -c "$TMP/ffi042.c" -o "$TMP/ffi042.o"
+    cat > "$TMP/ffi042.lm" <<'EOF'
+extern "C" function sqrt(x: f64): f64;
+extern "C" function pow(a: f64, b: f64): f64;
+extern "C" function c_mix_args(a: i64, x: f64, b: i64, y: f64, z: f32,
+                               c: i64, d: i64, e: i64, f: i64, g: i64): f64;
+extern "C" function c_mutate_rect(r: ptr, dx: i64, dy: i64): void;
+extern "C" function c_inc_i64(p: ptr, delta: i64): void;
+extern "C" function c_run_cb(cb: ptr, n: i64): f64;
+
+struct Rect { x: i64, y: i64, w: i64, h: i64 }
+
+export "C" function onFrame(frame: i64, dt: f64, scale: f64): f64 {
+    return (frame as f64) * dt * scale;
+}
+
+function main() {
+    let r = Rect { x: 10, y: 20, w: 100, h: 50 };
+    let val: i64 = 37;
+    let arr: i64[3] = [10, 20, 30];
+    unsafe {
+        println("libm:" + sqrt(81.0).toString() + "," + pow(2.0, 5.0).toString());
+        println("mix:" + c_mix_args(1, 1.5, 2, 0.5, 0.25 as f32, 3, 4, 5, 6, 7).toString());
+        c_mutate_rect(addrOf(r), 5, -10);
+        c_inc_i64(addrOf(val), 5);
+        c_inc_i64(addrOf(arr[1]), 22);
+        println("cb:" + c_run_cb(fnPtr(onFrame), 4).toString());
+    }
+    println("rect:" + r.x.toString() + "," + r.y.toString() + "," + r.w.toString() + "," + r.h.toString());
+    println("val:" + val.toString() + ",arr1:" + arr[1].toString());
+}
+EOF
+    "$LUMA" build "$TMP/ffi042.lm" --link "$TMP/ffi042.o" -lm -o "$TMP/ffi042_bin" >/dev/null
+    FFI042_OUT="$("$TMP/ffi042_bin")"
+    FFI042_EXP="$(printf 'libm:9,32\nmix:31.75\ncb:5\nrect:15,10,200,50\nval:42,arr1:42')"
+    "$LUMA" build "$ROOT/examples/scripts/ffi_math.lm" -lm -o "$TMP/ffi_math_bin" >/dev/null
+    "$LUMA" check "$ROOT/examples/gui_sdl2/src/main.lm" >/dev/null
+    if [ "$FFI042_OUT" = "$FFI042_EXP" ] && "$TMP/ffi_math_bin" | grep -q "hypot(3, 4) = 5"; then
+        ok "v0.4.2 C FFI (xmm0..7 floats, export \"C\" callbacks, addrOf, fnPtr, .bss, -lm/--link & GUI example check)"
+    else
+        fail "v0.4.2 C FFI mismatch: got=[$FFI042_OUT]"
+    fi
+fi
+
+# addrOf & fnPtr runtime parity on x86_64 and qemu-aarch64 + unsafe gate diagnostics
+cat > "$TMP/addr_fn_rt.lm" <<'EOF'
+struct Pair { a: i64, b: i64 }
+function dummy(): i64 { return 1; }
+function main() {
+    let p = Pair { a: 11, b: 22 };
+    let x: i64 = 55;
+    let arr: i64[2] = [100, 200];
+    unsafe {
+        memWrite(addrOf(p.b), 99);
+        memWrite(addrOf(x), 77);
+        memWrite(addrOf(arr[1]), 333);
+        println((fnPtr(dummy) != 0).toString());
+    }
+    println(p.a.toString() + "," + p.b.toString() + "," + x.toString() + "," + arr[1].toString());
+}
+EOF
+AF_EXP="$(printf 'true\n11,99,77,333')"
+AF_X64="$("$LUMA" "$TMP/addr_fn_rt.lm")"
+AF_OK=1
+[ "$AF_X64" = "$AF_EXP" ] || AF_OK=0
+if command -v qemu-aarch64 >/dev/null 2>&1; then
+    "$LUMA" build --target linux-arm64 "$TMP/addr_fn_rt.lm" -o "$TMP/addr_fn_a64" >/dev/null
+    [ "$(qemu-aarch64 "$TMP/addr_fn_a64")" = "$AF_EXP" ] || AF_OK=0
+fi
+for snippet in \
+    'function main() { let x = 1; const p = addrOf(x); println(p); }' \
+    'function f() {} function main() { const p = fnPtr(f); println(p); }' \
+    'function main() { unsafe { const p = addrOf(123); println(p); } }' \
+    'function main() { unsafe { const p = fnPtr(noSuchFn); println(p); } }'; do
+    printf '%s\n' "$snippet" > "$TMP/af_bad.lm"
+    if "$LUMA" check "$TMP/af_bad.lm" >/dev/null 2>&1; then
+        AF_OK=0
+    fi
+done
+if [ "$AF_OK" -eq 1 ]; then
+    ok "addrOf & fnPtr pass on x86_64 and qemu-aarch64 with E0101 unsafe gating and lvalue checks"
+else
+    fail "addrOf / fnPtr test failed: x64=[$AF_X64]"
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

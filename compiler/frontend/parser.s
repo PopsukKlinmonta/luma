@@ -1425,6 +1425,7 @@ parse_fn:
     call peek_kind
     cmp eax, TOK_STRING
     jne .Lpfn_chk_unsafe
+    or r12d, FLAG_EXPORT_C
     call advance            # optional ABI string, e.g. export "C" fn ...
     call peek_kind
     jmp .Lpfn_chk_unsafe
