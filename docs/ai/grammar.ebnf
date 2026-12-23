@@ -1,4 +1,4 @@
-(* Luma Formal Grammar v0.3.0 - EBNF *)
+(* Luma Formal Grammar v0.3.1 - EBNF *)
 
 program        = { directive | import_decl | enum_decl | struct_decl | function_decl | stmt } EOF ;
                  (* stmt only in the main file *)
@@ -30,6 +30,8 @@ base_type      = "i8" | "i16" | "i32" | "i64" | "isize"
                | "f32" | "f64" | "bool" | "str" | "void" | "ptr"
                | IDENT ;                              (* declared struct or enum *)
 type_name      = base_type
+               | base_type "?"                        (* optional scalar: T? *)
+               | "Result" "<" type_name "," type_name ">"
                | base_type "[" INT "]"                (* fixed-size array: T[N] *)
                | base_type "[" "]"                    (* mutable slice, parameters only: T[] *)
                | "readonly" base_type "[" "]" ;       (* read-only slice, parameters only: readonly T[] *)
@@ -43,6 +45,7 @@ stmt           = let_stmt
                | return_stmt
                | if_stmt
                | switch_stmt
+               | try_stmt
                | while_stmt
                | for_stmt
                | break_stmt
@@ -63,8 +66,10 @@ if_stmt        = "if" "(" expr ")" block [ "else" ( if_stmt | block ) ] ;
 switch_stmt    = "switch" "(" expr ")" "{" { switch_case } [ "default" ":" case_body ] "}" ;
 switch_case    = "case" case_pat ":" case_body ;
 case_pat       = [ "-" ] INT | "true" | "false"
+               | ( "ok" | "err" ) "(" IDENT ")"       (* Result<T, E> arm *)
                | [ IDENT "." ] IDENT [ "(" [ IDENT { "," IDENT } ] ")" ] ;
 case_body      = block [ "break" ";" ] | { stmt } [ "break" ";" ] ;
+try_stmt       = "try" block "catch" "(" IDENT ")" block ;
 while_stmt     = "while" "(" expr ")" block ;
 for_stmt       = "for" "(" ( "const" | "let" ) IDENT "of" expr ( ".." | "..=" ) expr ")" block
                | "for" "(" ( "const" | "let" ) IDENT "of" IDENT ")" block  (* array or slice *)
@@ -77,8 +82,9 @@ expr_stmt      = expr ";" ;
 array_lit      = "[" expr { "," expr } [ "," ] "]"
                | "[" expr ";" INT "]" ;
 
-(* Precedence, lowest first (same as Rust) *)
-expr           = logic_or ;
+(* Precedence, lowest first *)
+expr           = coalesce ;
+coalesce       = logic_or { "??" logic_or } ;
 logic_or       = logic_and { "||" logic_and } ;
 logic_and      = equality { "&&" equality } ;
 equality       = comparison { ( "==" | "!=" ) comparison } ;
@@ -91,10 +97,11 @@ term           = factor { ( "+" | "-" | "+%" | "-%" | "+|" | "-|" ) factor } ;
 factor         = cast { ( "*" | "/" | "%" | "*%" | "*|" ) cast } ;
 cast           = unary { "as" type_name } ;
 unary          = ( "-" | "!" | "~" ) unary | postfix ;
-postfix        = primary { "." IDENT } ;
+postfix        = primary { "." IDENT | "?" } ;
 
 primary        = INT | FLOAT | STRING
-               | "true" | "false"
+               | "true" | "false" | "null"
+               | ( "ok" | "err" ) "(" expr ")"
                | IDENT "." ( "MIN" | "MAX" | "SIZE" ) (* type limits & struct size *)
                | IDENT "." IDENT [ "(" [ arg_list ] ")" ] (* enum val or qualified call *)
                | IDENT "{" [ field_init { "," field_init } [ "," ] ] "}" (* struct literal *)

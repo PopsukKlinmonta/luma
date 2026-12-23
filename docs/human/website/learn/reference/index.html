@@ -35,7 +35,7 @@
     <div class="page-head">
       <p class="crumbs"><a href="/learn/">Learn</a> /</p>
       <h1>Reference</h1>
-      <p class="lede">Everything you might need to look up, on one page. Written for version 0.3.0. For explanations, read the <a href="/learn/tour/">tour</a> first.</p>
+      <p class="lede">Everything you might need to look up, on one page. Written for version 0.3.1. For explanations, read the <a href="/learn/tour/">tour</a> first.</p>
     </div>
 
     <div class="with-toc">
@@ -97,7 +97,7 @@ luma help [COMMAND]            # short help, or help for one command</code></pre
 name = "hello_app"
 version = "0.1.0"
 edition = "2026"
-luma_version = "0.3.0"
+luma_version = "0.3.1"
 
 [build]
 target = "x86_64"
@@ -127,6 +127,8 @@ multicore = true</code></pre>
               <tr><td><code>str</code></td><td>String literals. Escapes: <code>\n \r \t \0 \" \\</code>.</td></tr>
               <tr><td><code>struct</code></td><td>Value-typed record with C-ABI layout (or <code>@packed</code>), <code>Struct.SIZE</code>, nested structs and enums.</td></tr>
               <tr><td><code>enum</code></td><td>Unit enum (<code>==</code>/<code>!=</code>) or data-carrying tagged union; matched with exhaustive <code>switch</code>.</td></tr>
+              <tr><td><code>T?</code></td><td>Optional scalar (<code>T</code> or <code>null</code>); narrowed automatically by null checks and unwrapped with <code>??</code>.</td></tr>
+              <tr><td><code>Result&lt;T, E&gt;</code></td><td>Built-in tagged union (<code>ok(v)</code> / <code>err(e)</code>); matched with <code>switch</code>, propagated with <code>?</code>, caught with zero-cost <code>try</code>/<code>catch</code>.</td></tr>
               <tr><td><code>T[N]</code></td><td>Fixed-size array of <code>N</code> values, 1 to 65535.</td></tr>
               <tr><td><code>readonly T[]</code>, <code>T[]</code></td><td>Slice (pointer and length). Only as a function parameter (read-only vs mutable).</td></tr>
               <tr><td><code>void</code></td><td>No value. The default return type.</td></tr>
@@ -145,7 +147,8 @@ multicore = true</code></pre>
           <table>
             <thead><tr><th scope="col">Kind</th><th scope="col">Operators</th></tr></thead>
             <tbody>
-              <tr><td>Logical</td><td><code>||</code>, then <code>&amp;&amp;</code>. Both short-circuit.</td></tr>
+              <tr><td>Coalescing</td><td><code>??</code> (short-circuit nullish coalescing; unwraps <code>T?</code> or chains <code>T? ?? T?</code>)</td></tr>
+              <tr><td>Logical</td><td><code>||</code>, then <code>&amp;&amp;</code>. Both short-circuit and narrow <code>T?</code>.</td></tr>
               <tr><td>Comparison</td><td><code>==</code> <code>!=</code>, then <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code></td></tr>
               <tr><td>Bitwise</td><td><code>|</code>, then <code>^</code>, then <code>&amp;</code></td></tr>
               <tr><td>Shift</td><td><code>&lt;&lt;</code> <code>&gt;&gt;</code> (<code>&gt;&gt;</code> keeps the sign for signed types)</td></tr>
@@ -153,6 +156,7 @@ multicore = true</code></pre>
               <tr><td>Multiplicative</td><td><code>*</code> <code>/</code> <code>%</code>, wrapping <code>*%</code>, saturating <code>*|</code></td></tr>
               <tr><td>Cast</td><td><code>x as u8</code></td></tr>
               <tr><td>Unary</td><td><code>-x</code> <code>!x</code> <code>~x</code></td></tr>
+              <tr><td>Postfix</td><td><code>.field</code>, <code>?</code> (unwrap <code>Result&lt;T, E&gt;</code> or propagate <code>err</code>)</td></tr>
             </tbody>
           </table>
         </div>
@@ -179,6 +183,8 @@ import * as net from "net";</code></pre>
               <tr><td><code>print(x)</code></td><td>Write an integer, <code>f32</code>/<code>f64</code>, <code>bool</code> or <code>str</code> to standard output.</td></tr>
               <tr><td><code>println(x)</code></td><td>The same, followed by a newline.</td></tr>
               <tr><td><code>strEq(a, b)</code></td><td>Compare two <code>str</code> values by content (returns <code>bool</code>).</td></tr>
+              <tr><td><code>ok(v)</code>, <code>err(e)</code></td><td>Construct a <code>Result&lt;T, E&gt;</code> value (type inferred from context).</td></tr>
+              <tr><td><code>panic(msg)</code></td><td>Print <code>error: panic: &lt;msg&gt;</code> to stderr and exit with code 101 (<code>ud2</code> on <code>linux-kernel</code>).</td></tr>
               <tr><td><code>xs.len()</code></td><td>Number of elements in an array or slice.</td></tr>
               <tr><td><code>import * as net from "net"</code></td><td>Zero-libc POSIX TCP/UDP sockets (<code>tcpListen</code>, <code>tcpAccept</code>, <code>tcpConnect</code>, <code>send</code>, <code>recv</code>, <code>close</code>, <code>udpBind</code>, <code>udpSendTo</code>, <code>udpRecv</code>).</td></tr>
               <tr><td><code>memRead(addr)</code></td><td>Read 64 bits from a raw address (<code>memRead8</code>/<code>16</code>/<code>32</code> for narrower widths). Unsafe.</td></tr>
@@ -192,7 +198,7 @@ import * as net from "net";</code></pre>
           <table>
             <thead><tr><th scope="col">Directive</th><th scope="col">Meaning</th></tr></thead>
             <tbody>
-              <tr><td><code>@luma("0.3.0")</code></td><td>Minimum compiler version for this file (<code>E0502</code> otherwise).</td></tr>
+              <tr><td><code>@luma("0.3.1")</code></td><td>Minimum compiler version for this file (<code>E0502</code> otherwise).</td></tr>
               <tr><td><code>@packed</code></td><td>Pack fields of the following <code>struct</code> with 1-byte alignment.</td></tr>
               <tr><td><code>@singleCore</code></td><td>Turn off automatic parallelism.</td></tr>
               <tr><td><code>@target("x86_64")</code></td><td>Linux x86_64 ELF64 executable. The default.</td></tr>
@@ -235,7 +241,7 @@ import * as net from "net";</code></pre>
               <tr id="E0401"><td><code>E0401</code></td><td>Type mismatch: in an assignment, an operator, a call, a return or a cast.</td><td>Make the types match, or convert with <code>as</code>.</td></tr>
               <tr id="E0402"><td><code>E0402</code></td><td>Integer literal doesn't fit its type, like <code>const a: u8 = 300;</code></td><td>Use a wider type.</td></tr>
               <tr id="E0403"><td><code>E0403</code></td><td>Constant array index out of range.</td><td>Use an index between 0 and length minus 1.</td></tr>
-              <tr id="E0404"><td><code>E0404</code></td><td>Non-exhaustive <code>switch</code> on an enum.</td><td>Handle every variant or add a <code>default:</code> arm.</td></tr>
+              <tr id="E0404"><td><code>E0404</code></td><td>Non-exhaustive <code>switch</code> on an enum or <code>Result&lt;T, E&gt;</code>.</td><td>Handle every variant (<code>ok</code>/<code>err</code> for <code>Result</code>) or add a <code>default:</code> arm.</td></tr>
               <tr id="E0501"><td><code>E0501</code></td><td>Target or feature not available.</td><td>Use a supported target (<code>x86_64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, <code>macos-x86_64</code>, <code>obj</code>, <code>linux-kernel</code>, <code>uefi</code>, <code>mbr</code>).</td></tr>
               <tr id="E0502"><td><code>E0502</code></td><td>The project or file needs a newer compiler.</td><td>Update Luma.</td></tr>
             </tbody>

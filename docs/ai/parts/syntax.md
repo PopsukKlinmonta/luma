@@ -1,6 +1,6 @@
 # Luma Syntax Reference (`docs/ai/parts/syntax.md`)
 
-Status: v0.3.0. Everything on this page compiles today unless marked **Not supported**.
+Status: v0.3.1. Everything on this page compiles today unless marked **Not supported**.
 
 ## Naming
 `camelCase` for functions and variables, `PascalCase` for types (`struct` and `enum`).
@@ -21,6 +21,8 @@ Status: v0.3.0. Everything on this page compiles today unless marked **Not suppo
 | `str` | string literals only (escapes `\n \r \t \0 \" \\`); can be printed and stored in arrays/structs/enums |
 | `struct` | value-typed record with C-ABI alignment (or `@packed`), `StructName.SIZE`, nested structs & enums |
 | `enum` | unit enum (64-bit tag, supports `==`/`!=`) or data-carrying tagged union (up to 4 scalar fields per variant) |
+| `T?` | optional scalar (`i8`..`f64`, `bool`, `str`, `ptr`); holds either a value of type `T` or `null` (16 bytes `[hasVal, val]`) |
+| `Result<T, E>` | built-in tagged union of `ok(T)` or `err(E)` (supports scalar, optional, `struct`, and `enum` payloads) |
 | `T[N]` | fixed-size array of `N` elements (1..65535) of scalars/floats, stored inline |
 | `readonly T[]`, `T[]` | slices (pointer + length); function parameters only (`readonly T[]` is read-only, `T[]` is mutable) |
 | `void` | no return value |
@@ -29,7 +31,7 @@ Status: v0.3.0. Everything on this page compiles today unless marked **Not suppo
 - `const x = 1;` infers `i64`; `const f = 1.5;` infers `f64`. Numeric literals adapt to the expected type and integer literals are range checked (`E0402`).
 - Smaller integer types widen implicitly only when no value can be lost (`u8` → `i16`, `i32` → `i64`). Int ↔ float, `f32` ↔ `f64`, signed → unsigned, and narrowing need explicit `as`.
 - Limits & sizes: `i8.MIN`, `i32.MAX`, `u64.MAX`, `f32.MAX`, `f64.MIN`, `StructName.SIZE`.
-- **Not supported:** `char`, tuples, `null`/`T?`, string concatenation or slicing.
+- **Not supported:** `char`, tuples, string concatenation or slicing.
 
 ## Variables
 ```ts
@@ -43,14 +45,16 @@ unsafe let ptr = 0xB8000;    // mutable, only usable inside unsafe { }
 ## Operators (precedence low → high, same as Rust)
 | Level | Operators |
 | :--- | :--- |
-| logical | `\|\|`, then `&&` (short-circuit) |
-| comparison | `== !=`, then `< <= > >=` (unsigned compare for unsigned types) |
+| coalescing | `??` (short-circuit nullish coalescing; unwraps `T?` to `T` or chains `T? ?? T?`) |
+| logical | `\|\|`, then `&&` (short-circuit; narrows `T?` on the right-hand side) |
+| comparison | `== !=` (also `T? == null` / `T? != null`), then `< <= > >=` (unsigned compare for unsigned types) |
 | bitwise | `\|`, then `^`, then `&` |
 | shift | `<< >>` (`>>` is arithmetic for signed, logical for unsigned) |
 | additive | `+ -`, wrapping `+% -%`, saturating `+\| -\|` |
 | multiplicative | `* / %`, wrapping `*%`, saturating `*\|` |
 | cast | `x as u8` (truncates / sign-converts explicitly) |
 | unary | `-x`, `!x`, `~x` |
+| postfix | `.field`, `?` (`Result<T, E>` unwrap / propagate) |
 
 - Assignment: `= += -= *= /= %= &= \|= ^= <<= >>=`, `x++`, `x--` (statements, not expressions).
 - Integer overflow, division by zero and shifting by `>= bit width` stop the program (see Errors).
@@ -97,7 +101,54 @@ function area(s: Shape): f64 {
 - Struct literals require every declared field (in any order): `const p = Point { y: 4.0, x: 3.0 };`.
 - Field mutation (`p.x += 1.0;`, `box.origin.x = 2.0;`) requires the root struct variable to be declared with `let` (`E0201` on `const` or parameters).
 - Structs and tagged-union enums use value semantics (copied on assignment, passed by read-only reference, returned via hidden `sret` pointer; max 5 user params on `sret` functions).
-- `switch` arms never fall through (an optional trailing `break;` is accepted). Enum switches require all variants to be covered unless a `default:` arm is present (`E0404`); both qualified (`Shape.Circle(r)`) and shorthand (`Circle(r)`) patterns and `_` wildcards work.
+- `switch` arms never fall through (an optional trailing `break;` is accepted). Enum and `Result` switches require all variants to be covered unless a `default:` arm is present (`E0404`); both qualified (`Shape.Circle(r)`) and shorthand (`Circle(r)`) patterns and `_` wildcards work.
+
+## Optionals (`T?`), `Result<T, E>`, `?`, `try`/`catch`, and `panic`
+```ts
+function find(xs: readonly i64[], target: i64): i64? {
+    for (const i of 0..xs.len()) {
+        if (xs[i] == target) { return i; }
+    }
+    return null;
+}
+
+function describe(port: u16?): u16 {
+    if (port == null) { return 80; }
+    return port + 1;                   // narrowed to u16 after guard
+}
+
+enum ParseError { Empty, BadDigit(i64) }
+
+function parseNum(n: i64): Result<i64, ParseError> {
+    if (n == 0) { return err(ParseError.Empty); }
+    if (n < 0) { return err(ParseError.BadDigit(0 - n)); }
+    return ok(n * 10);
+}
+
+function loadTwo(a: i64, b: i64): Result<i64, ParseError> {
+    const x = parseNum(a)?;            // propagates err to caller
+    const y = parseNum(b)?;
+    return ok(x + y);
+}
+
+function demo() {
+    const p: u16? = null;
+    println(p ?? 8080);                // 8080 (short-circuit fallback)
+    try {
+        const v = loadTwo(3, -5)?;
+        println(v);
+    } catch (e) {                      // zero-cost jump from `?`; `_` ignores error
+        switch (e) {
+            case ParseError.Empty: println("empty");
+            case ParseError.BadDigit(d): println(d);
+        }
+    }
+}
+```
+- **No implicit `null`**: only `T?` may hold `null` (and `const x = null;` requires a type annotation like `const x: i64? = null;`).
+- **Control-flow narrowing**: `if (p != null)`, `if (p == null) { ... } else { ... }`, early-exit guards (`if (p == null) { return / break / continue / panic(...); }`), `while (p != null)`, and compound `&&` / `||` conditions (`a != null && b != null`, `a == null || b == null`) automatically narrow optional variables to `T`. Reassigning a mutable `let` optional un-narrows it until checked again.
+- **`try { ... } catch (e) { ... }`** is pure zero-cost syntax over `Result<T, E>` + `?` (no hidden exceptions or stack unwinding; works on freestanding/kernel targets). All `?` inside one `try` block must share the same error type `E`, which becomes the type of `e`. Inside a `Result`-returning function without an enclosing `try`, `?` returns `err(e)` directly from the function.
+- **`panic("msg")`**: prints `error: panic: <msg>` to stderr and exits with code 101 on hosted targets (writes to `ConOut` and aborts on UEFI; emits `ud2` on `linux-kernel`).
 
 ## Functions
 ```ts
@@ -128,7 +179,7 @@ for (let i = 0; i < 10; i += 2) { ... }
 `break` and `continue` work in all loops. **Not supported:** `do-while`, labeled `break`.
 
 ## Directives
-- `@luma("0.3.0")`: minimum compiler version (`E0502` if older).
+- `@luma("0.3.1")`: minimum compiler version (`E0502` if older).
 - `@packed`: pack struct fields with 1-byte alignment (placed immediately before `struct`).
 - `@singleCore`: disable automatic parallelization (`@single_core` still accepted).
 - `@target("x86_64")` (default) / `@target("linux-arm64")` / `@target("macos-arm64")` / `@target("macos-x86_64")` / `@target("obj")` / `@target("linux-kernel")` (freestanding `.o`) / `@target("uefi")` (x86_64 PE32+ `.efi`) / `@target("mbr")` (print-only 512-byte boot sector).
@@ -136,11 +187,14 @@ for (let i = 0; i < 10; i += 2) { ... }
 ## Builtins
 - `print(x)`, `println(x)`: integers, `f32`/`f64`, `bool`, `str`.
 - `strEq(a, b)`: compares two `str` values by content (`bool`).
+- `ok(v)`, `err(e)`: construct `Result<T, E>` values (typed from context: `return`, typed `const`/`let`, or assignment).
+- `panic(msg: str)`: prints `error: panic: <msg>` to stderr and exits 101 (`ud2` on `linux-kernel`).
 - Built-in `"net"` module (`import * as net from "net"` or named `import { ... } from "net"`): `tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `close`, `udpBind`, `udpSendTo`, `udpRecv`.
 - `memRead(addr)`, `memWrite(addr, val)`: **unsafe** 64-bit raw memory access.
 - `memRead8/16/32(addr)`, `memWrite8/16/32(addr, val)`: **unsafe** 8/16/32-bit raw memory access (`memRead8/16/32` return `u8`/`u16`/`u32`).
 
 ## Error Handling
+- Recoverable errors: `T?` + `null` + narrowing + `??`, and `Result<T, E>` + `ok`/`err` + exhaustive `switch` + `?` + zero-cost `try { ... } catch (e) { ... }`.
+- Unrecoverable invariants: `panic("msg")` (exits 101 with `error: panic: <msg>`).
 - Compile-time errors: see `errors.md`.
-- Runtime errors (overflow, division by zero, bad shift, out-of-bounds index) print `error: <what> at file:line:col` to stderr and exit with code 101.
-- **Not supported yet:** `Result`, `?`, `try/catch`, `T?` (planned for v0.3).
+- Runtime safety traps (overflow, division by zero, bad shift, out-of-bounds index) print `error: <what> at file:line:col` to stderr and exit with code 101.

@@ -34,7 +34,7 @@
   <main id="main" class="wrap">
     <div class="page-head">
       <h1>Roadmap</h1>
-      <p class="lede">Luma is at version 0.3.0. This page is the honest version of where it stands: what works, what's next, and the order it's coming in.</p>
+      <p class="lede">Luma is at version 0.3.1. This page is the honest version of where it stands: what works, what's next, and the order it's coming in.</p>
     </div>
 
     <div class="with-toc">
@@ -66,7 +66,7 @@
               <tr><td><code>luma new</code>, <code>build</code>, <code>run</code>, <code>check</code></td><td class="status-yes">Done</td></tr>
               <tr><td>Linux x86_64/ARM64 ELF64, signed macOS ARM64/x86_64 Mach-O, UEFI PE32+, 512-byte MBR, C FFI / <code>linux-kernel</code> <code>.o</code></td><td class="status-yes">Done</td></tr>
               <tr><td>Native <code>f32</code>/<code>f64</code> floats, <code>struct</code> (C-ABI + <code>@packed</code>), tagged-union <code>enum</code>, exhaustive <code>switch</code></td><td class="status-yes">Done</td></tr>
-              <tr><td>Optional values (<code>T?</code>), <code>Result</code>, <code>?</code>, <code>try</code>/<code>catch</code></td><td class="status-no">0.3.1</td></tr>
+              <tr><td>Optional values (<code>T?</code>) with narrowing, <code>??</code>, <code>Result&lt;T, E&gt;</code>, <code>?</code>, <code>try</code>/<code>catch</code>, <code>panic</code></td><td class="status-yes">Done</td></tr>
               <tr><td>UTF-8 strings, files, input, command-line arguments</td><td class="status-no">0.4</td></tr>
               <tr><td><code>Vec</code>/<code>Map</code>/<code>Set</code>, threads and channels</td><td class="status-no">0.5</td></tr>
               <tr><td><code>luma fmt</code>, <code>luma test</code>, packages, editor support (LSP)</td><td class="status-no">0.5</td></tr>
@@ -77,8 +77,8 @@
 
         <h2 id="versions"><a class="anchor" href="#versions">Upcoming versions</a></h2>
 
-        <h3 id="v0-3">0.3.0 (shipped) &amp; 0.3.1: Data and errors</h3>
-        <p><strong>Shipped in 0.3.0:</strong> native <code>f32</code> and <code>f64</code> (x86_64 SSE2 + ARM64 FP); <code>struct</code> with natural C-ABI alignment, <code>@packed</code>, <code>T.SIZE</code>, and nested aggregates; unit and data-carrying <code>enum</code> tagged unions; exhaustive <code>switch</code> (<code>E0404</code>) with payload destructuring.<br><strong>Next in 0.3.1:</strong> optional types (<code>T?</code>) with <code>null</code> and TypeScript-style narrowing; built-in <code>Result</code>, <code>?</code>, <code>try</code>/<code>catch</code>, and <code>panic("message")</code>.</p>
+        <h3 id="v0-3">0.3.0 &amp; 0.3.1 (shipped): Data and errors</h3>
+        <p><strong>Shipped in 0.3.0:</strong> native <code>f32</code> and <code>f64</code> (x86_64 SSE2 + ARM64 FP); <code>struct</code> with natural C-ABI alignment, <code>@packed</code>, <code>T.SIZE</code>, and nested aggregates; unit and data-carrying <code>enum</code> tagged unions; exhaustive <code>switch</code> (<code>E0404</code>) with payload destructuring.<br><strong>Shipped in 0.3.1:</strong> optional types (<code>T?</code>) with <code>null</code>, TypeScript-style control-flow narrowing, and short-circuit <code>??</code>; built-in <code>Result&lt;T, E&gt;</code> (<code>ok</code>/<code>err</code>, exhaustive <code>switch</code>), postfix <code>?</code> propagation, zero-cost <code>try</code>/<code>catch</code>, and <code>panic("message")</code> on x86_64, ARM64, UEFI, and <code>linux-kernel</code>.</p>
 
         <h3 id="v0-4">0.4: Strings, memory and I/O</h3>
         <p>UTF-8 string slices and a <code>String</code> builder; parsing and formatting; an allocator and ownership rules; files, standard input, arguments, environment variables and time.</p>
@@ -91,8 +91,8 @@
 
         <p class="note">Every one of these is written in x86_64 assembly. Floating point, generics and an editor language server are each big jobs at that level, so expect this to take months, not weeks.</p>
 
-        <h2 id="preview"><a class="anchor" href="#preview">Syntax preview (0.3.0 + upcoming 0.3.1)</a></h2>
-        <p>The first half (<code>struct</code>, <code>enum</code>, <code>f64</code>, <code>switch</code>) compiles today in 0.3.0; <code>T?</code>, <code>Result</code>, <code>?</code>, and <code>try</code>/<code>catch</code> are planned for 0.3.1.</p>
+        <h2 id="preview"><a class="anchor" href="#preview">Data &amp; error syntax (live in 0.3.1)</a></h2>
+        <p>Every line of this example compiles and runs today on both x86_64 and ARM64 in Luma 0.3.1.</p>
 <pre><code class="lang-luma">struct Point { x: f64, y: f64 }
 
 enum Shape {
@@ -105,6 +105,7 @@ function area(s: Shape): f64 {
         case Circle(r): return 3.14159 * r * r;
         case Rect(w, h): return w * h;
     }
+    return 0.0;
 }
 
 // null is only allowed on `?` types, and checks narrow the type
@@ -112,24 +113,26 @@ function describe(port: u16?) {
     if (port != null) {
         println(port + 1);   // port is a u16 here
     }
+    println(port ?? 8080);   // short-circuit nullish coalescing
 }
 
-enum ParseError { Empty, BadDigit(i64) }
+enum ParseError { Empty, BadPort(i64) }
 
-function parsePort(text: str): Result&lt;u16, ParseError&gt; {
-    if (text.len() == 0) { return err(ParseError.Empty); }
-    const n = u16.parse(text)?; // `?` hands the error to the caller
-    return ok(n);
+function checkPort(n: i64): Result&lt;u16, ParseError&gt; {
+    if (n == 0) { return err(ParseError.Empty); }
+    if (n &lt; 0 || n &gt; 65535) { return err(ParseError.BadPort(n)); }
+    return ok(n as u16);
 }
 
 function main() {
+    describe(null);
     try {
-        const p = parsePort("8080")?;
+        const p = checkPort(8080)?;
         println(p);
     } catch (e) {
         switch (e) {
-            case Empty: println("empty input");
-            case BadDigit(i): println("bad digit at", i);
+            case ParseError.Empty: println("empty input");
+            case ParseError.BadPort(bad): println(bad);
         }
     }
 }</code></pre>

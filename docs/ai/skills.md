@@ -30,13 +30,14 @@ Use this guide whenever writing, compiling, or debugging Luma (`.lm`) code.
    ```
 5. Use `@singleCore` when writing deterministic single-core code (e.g., boot sectors, single-core MCUs, or simple sequential tools).
 6. Use `@target("mbr")` when writing a 16-bit 512-byte Master Boot Record sector.
-7. `print(...)` / `println(...)` accept integers, `bool` and `str`, not arrays.
-8. Name functions and variables in `camelCase`.
+7. `print(...)` / `println(...)` accept integers, `f32`/`f64`, `bool`, and `str`, not arrays or structs.
+8. Name functions and variables in `camelCase` and `struct`/`enum` types in `PascalCase`.
 9. Pick the narrowest integer type that fits the data (`u8` for bytes). Overflow checks are ON by default and stop the program (exit 101); use `+%` to wrap, `+|` to saturate, or `--no-overflow-checks` to opt out globally (bounds/div0/shift checks stay ON). Convert between types with `as`.
 10. Pass arrays to functions as slices: `readonly T[]` to read, `T[]` to modify (the caller's array must be declared with `let`). Fixed arrays are typed `T[N]`. Functions cannot return arrays yet.
-11. Not available in v0.2.3: floats, structs, enums, `switch`, `null`/`T?`, `Result`/`try`, string comparison or concatenation, dynamic arrays, packages.
-12. `&&` and `||` short-circuit, so `b != 0 && a / b > 1` is safe.
-13. Split large programs into files. Mark shared functions `export function` and import them with `import { f, g as h } from "./lib/file.lm";` (paths are relative to the importing file). Only the main file may have top-level statements; keep helpers private unless another file needs them. See [parts/modules.md](parts/modules.md).
+11. Use `T?` + `null` for optional scalar values (narrowed automatically by `if (p != null)`, `if (p == null) { return ...; }`, `&&`/`||`, or unwrapped with `??`), `Result<T, E>` with `ok(v)` / `err(e)`, postfix `?`, exhaustive `switch`, and zero-cost `try { ... } catch (e) { ... }` for recoverable errors, and `panic("msg")` for unrecoverable invariants (exits 101).
+12. Not available in v0.3.1: `char`, string slicing/concatenation, dynamic arrays, user-defined generics, closures, packages.
+13. `&&` and `||` short-circuit, so `b != 0 && a / b > 1` and `p != null && p > 0` are safe.
+14. Split large programs into files. Mark shared functions `export function` and import them with `import { f, g as h } from "./lib/file.lm";` (paths are relative to the importing file). Only the main file may have top-level statements; keep helpers private unless another file needs them. See [parts/modules.md](parts/modules.md).
 
 ## 3. Debugging Compiler Diagnostics
 Luma's compiler errors are structured for fast automated repair:

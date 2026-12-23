@@ -26,7 +26,7 @@ Every Luma compiler error prints:
 | `E0401` | Types | Type mismatch: assignment, operator operands of different types, call argument, return, invalid cast, negating an unsigned value, `str` comparison, array element/length/slice argument mismatch | Make types match or convert with `as` |
 | `E0402` | Types | Integer literal does not fit the expected type (e.g. `const a: u8 = 300;`) | Use a wider type; check `T.MIN` / `T.MAX` |
 | `E0403` | Bounds | Constant array index outside `0..length-1` | Use a valid index |
-| `E0404` | Exhaustiveness | `switch` on an enum omits one or more variants without a `default:` arm | Add `case` arms for every missing variant, or add `default:` |
+| `E0404` | Exhaustiveness | `switch` on an enum or `Result<T, E>` omits one or more variants without a `default:` arm | Add `case` arms for every missing variant (`ok`/`err` for `Result`), or add `default:` |
 | `E0501` | Target | Unsupported target or feature unavailable on target | Select a supported target (`x86_64`, `linux-arm64`, `macos-arm64`, `macos-x86_64`, `obj`, `linux-kernel`, `uefi`, `mbr`) |
 | `E0502` | Version | Project `luma_version` or `@luma("...")` requires newer compiler | Upgrade Luma or lower minimum version |
 
@@ -38,6 +38,7 @@ error: integer overflow at main.lm:12:15
 error: division by zero at main.lm:4:14
 error: shift amount out of range at main.lm:7:20
 error: index out of bounds (index 5, length 3) at main.lm:9:13
+error: panic: <message>
 ```
 
 With `--release` the checks stay on, but each function shares one error path, so the message names the function instead of the exact line:
