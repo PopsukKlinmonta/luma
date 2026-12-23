@@ -97,7 +97,20 @@ type_from_slice:
     mov eax, dword ptr [rbx + 8]
     jmp .Ltfs_ret
 .Ltfs_none:
-    mov eax, -1
+    mov rdi, r12
+    mov rsi, r13
+    call enum_find
+    cmp eax, -1
+    je .Ltfs_try_struct
+    add eax, TY_ENUM_BASE
+    jmp .Ltfs_ret
+.Ltfs_try_struct:
+    mov rdi, r12
+    mov rsi, r13
+    call struct_find
+    cmp eax, -1
+    je .Ltfs_ret
+    add eax, TY_STRUCT_BASE
 .Ltfs_ret:
     pop r13
     pop r12
@@ -350,11 +363,21 @@ parser_module:
     jmp .Ltop_sync
 1:
 
+    # Top-level enum: [export] enum Name { ... }
+    cmp eax, TOK_ENUM
+    je .Ltop_enum
+
     # Function: [extern ["C"] | export ["C"]] [unsafe] fn ...
     cmp eax, TOK_FN
     je .Ltop_fn
     cmp eax, TOK_EXPORT
-    je .Ltop_fn
+    jne 2f
+    mov edi, 1
+    call peek_kind_n
+    cmp eax, TOK_ENUM
+    je .Ltop_export_enum
+    jmp .Ltop_fn
+2:
     cmp eax, TOK_EXTERN
     je .Ltop_fn
     cmp eax, TOK_UNSAFE
@@ -365,6 +388,14 @@ parser_module:
     cmp eax, TOK_FN
     je .Ltop_fn
     jmp .Ltop_stmt
+
+.Ltop_export_enum:
+    call advance            # consume 'export'
+.Ltop_enum:
+    call parse_enum
+    test eax, eax
+    jz .Ltop_loop
+    jmp .Ltop_sync
 
 .Ltop_directive:
     call parse_directive
@@ -762,6 +793,251 @@ parse_directive:
     pop r13
     pop r12
     pop rbx
+    ret
+
+# parse_enum() -> eax (0 ok, -1 on error)
+# Syntax: enum Name { Variant, Variant2(T0, T1), ... }
+parse_enum:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 24             # [rsp+0]=enum_id, [rsp+8]=vcount, [rsp+16]=max_fields
+
+    call advance            # consume 'enum'
+    mov edi, TOK_IDENT
+    lea rsi, [rip + .Lerr_exp_ident]
+    call expect
+    cmp eax, -1
+    je .Lpe_err
+    mov r12, rax            # enum name tok
+
+    # Check duplicate enum name
+    mov rax, r12
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov r13, qword ptr [rax + TOK_OFF_PTR]
+    mov r14d, dword ptr [rax + TOK_OFF_LEN]
+    mov rdi, r13
+    mov rsi, r14
+    call enum_find
+    cmp eax, -1
+    jne .Lpe_dup
+    mov rdi, r13
+    mov rsi, r14
+    call struct_find
+    cmp eax, -1
+    jne .Lpe_dup
+
+    mov rbx, qword ptr [rip + g_enum_count]
+    cmp rbx, ENUM_MAX
+    jae .Lpe_err
+    mov qword ptr [rsp + 0], rbx
+    mov qword ptr [rsp + 8], 0
+    mov qword ptr [rsp + 16], 0
+
+    mov r15, rbx
+    shl r15, ENUM_SHIFT
+    lea rax, [rip + g_enums]
+    add r15, rax
+    mov qword ptr [r15 + ENUM_OFF_NAME_PTR], r13
+    mov dword ptr [r15 + ENUM_OFF_NAME_LEN], r14d
+    mov dword ptr [r15 + ENUM_OFF_DEF_TOK], r12d
+    mov rax, qword ptr [rip + g_evar_count]
+    mov dword ptr [r15 + ENUM_OFF_VSTART], eax
+    mov dword ptr [r15 + ENUM_OFF_VCOUNT], 0
+    mov dword ptr [r15 + ENUM_OFF_MAX_FIELDS], 0
+    mov rax, qword ptr [rip + p_mod]
+    mov dword ptr [r15 + ENUM_OFF_MOD], eax
+    inc qword ptr [rip + g_enum_count]
+
+    mov edi, TOK_LBRACE
+    lea rsi, [rip + .Lerr_exp_lbrace]
+    call expect
+    cmp eax, -1
+    je .Lpe_err
+
+.Lpe_vloop:
+    call peek_kind
+    cmp eax, TOK_RBRACE
+    je .Lpe_close
+    cmp eax, TOK_EOF
+    je .Lpe_close
+    mov edi, TOK_IDENT
+    lea rsi, [rip + .Lerr_exp_ident]
+    call expect
+    cmp eax, -1
+    je .Lpe_err
+    mov r12, rax            # variant name tok
+
+    # Check duplicate variant name in this enum & variant limit (<= 64)
+    mov rax, r12
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov r13, qword ptr [rax + TOK_OFF_PTR]
+    mov r14d, dword ptr [rax + TOK_OFF_LEN]
+    mov edi, dword ptr [rsp + 0]
+    mov rsi, r13
+    mov rdx, r14
+    call enum_find_variant
+    cmp eax, -1
+    jne .Lpe_dup_var
+    cmp qword ptr [rsp + 8], 64
+    jae .Lpe_err
+    mov rax, qword ptr [rip + g_evar_count]
+    cmp rax, EVAR_MAX
+    jae .Lpe_err
+
+    # Populate EVAR entry
+    mov rbx, rax
+    inc qword ptr [rip + g_evar_count]
+    shl rbx, EVAR_SHIFT
+    lea rcx, [rip + g_evars]
+    add rbx, rcx
+    mov qword ptr [rbx + EVAR_OFF_NAME_PTR], r13
+    mov dword ptr [rbx + EVAR_OFF_NAME_LEN], r14d
+    mov eax, dword ptr [rsp + 8]
+    mov dword ptr [rbx + EVAR_OFF_TAG], eax
+    mov dword ptr [rbx + EVAR_OFF_NFIELDS], 0
+    mov dword ptr [rbx + EVAR_OFF_FTYPES], 0
+    mov dword ptr [rbx + EVAR_OFF_DEF_TOK], r12d
+    mov eax, dword ptr [rsp + 0]
+    mov dword ptr [rbx + EVAR_OFF_ENUM], eax
+    inc qword ptr [rsp + 8]
+    mov eax, dword ptr [rsp + 8]
+    mov dword ptr [r15 + ENUM_OFF_VCOUNT], eax
+
+    # Optional payload types: Variant(T0, T1, ...)
+    call peek_kind
+    cmp eax, TOK_LPAREN
+    jne .Lpe_after_v
+    call advance            # consume '('
+    xor r13d, r13d          # field count (0..4)
+    call peek_kind
+    cmp eax, TOK_RPAREN
+    je .Lpe_v_rparen
+.Lpe_floop:
+    call parse_type_name
+    mov r14d, eax
+    # Payload fields must be 8-byte scalars (ints, floats, bool, str, or unit enums)
+    cmp r14d, TY_VOID; je .Lpe_bad_field
+    cmp r14d, TY_PTR; je .Lpe_bad_field
+    cmp r14d, TY_F64; jbe .Lpe_field_ok
+    cmp r14d, TY_ENUM_BASE; jb .Lpe_bad_field
+    mov edi, r14d
+    call ty_agg_size
+    test eax, eax
+    jz .Lpe_field_ok
+.Lpe_bad_field:
+    mov rdi, qword ptr [rip + p_pos]
+    dec rdi
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_enum_field]
+    lea rcx, [rip + .Lerr_p_cause]
+    lea r8, [rip + .Lerr_enum_field_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+    mov r14d, TY_I64
+.Lpe_field_ok:
+    cmp r13d, 4
+    jae .Lpe_too_many_fields
+    mov byte ptr [rbx + EVAR_OFF_FTYPES + r13], r14b
+    inc r13d
+    jmp .Lpe_fnext
+.Lpe_too_many_fields:
+    mov rdi, r12
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_enum_maxf]
+    lea rcx, [rip + .Lerr_p_cause]
+    lea r8, [rip + .Lerr_enum_field_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+.Lpe_fnext:
+    call peek_kind
+    cmp eax, TOK_COMMA
+    jne .Lpe_v_rparen
+    call advance
+    call peek_kind
+    cmp eax, TOK_RPAREN
+    je .Lpe_v_rparen
+    jmp .Lpe_floop
+.Lpe_v_rparen:
+    mov edi, TOK_RPAREN
+    lea rsi, [rip + .Lerr_exp_rparen]
+    call expect
+    mov dword ptr [rbx + EVAR_OFF_NFIELDS], r13d
+    cmp r13, qword ptr [rsp + 16]
+    jbe .Lpe_after_v
+    mov qword ptr [rsp + 16], r13
+    mov dword ptr [r15 + ENUM_OFF_MAX_FIELDS], r13d
+
+.Lpe_after_v:
+    call peek_kind
+    cmp eax, TOK_COMMA
+    jne .Lpe_close
+    call advance
+    jmp .Lpe_vloop
+
+.Lpe_close:
+    mov edi, TOK_RBRACE
+    lea rsi, [rip + .Lerr_exp_rbrace]
+    call expect
+    cmp eax, -1
+    je .Lpe_err
+    cmp qword ptr [rsp + 8], 0
+    jne .Lpe_ok
+    mov rdi, qword ptr [rip + p_pos]
+    dec rdi
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_enum_empty]
+    lea rcx, [rip + .Lerr_p_cause]
+    lea r8, [rip + .Lerr_enum_field_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+.Lpe_ok:
+    xor eax, eax
+    jmp .Lpe_ret
+
+.Lpe_dup:
+    mov rdi, r12
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_dup_type]
+    lea rcx, [rip + .Lerr_p_cause]
+    lea r8, [rip + .Lerr_p_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lpe_err
+.Lpe_dup_var:
+    mov rdi, r12
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_dup_var]
+    lea rcx, [rip + .Lerr_p_cause]
+    lea r8, [rip + .Lerr_p_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+.Lpe_err:
+    mov eax, -1
+.Lpe_ret:
+    add rsp, 24
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
     ret
 
 # parse_fn() -> rax (node idx)
@@ -1178,6 +1454,8 @@ parse_stmt:
     je .Lps_while
     cmp eax, TOK_FOR
     je .Lps_for
+    cmp eax, TOK_SWITCH
+    je .Lps_switch
     cmp eax, TOK_BREAK
     je .Lps_break
     cmp eax, TOK_CONTINUE
@@ -1597,6 +1875,11 @@ parse_stmt:
     call parse_block
     jmp .Lps_ret
 
+# --- Switch Statement: `switch (expr) { case pat: ... [default: ...] }` ---
+.Lps_switch:
+    call parse_switch
+    jmp .Lps_ret
+
 # --- Expression Statement ---
 .Lps_expr:
     mov rbx, qword ptr [rip + p_pos]
@@ -2003,13 +2286,19 @@ parse_primary:
     je .Lpp_index
     cmp eax, TOK_DOT
     jne .Lpp_plain_ident
-    # `T.MIN` / `T.MAX` for integer type names
+    # `T.MIN` / `T.MAX` for numeric types, or `Enum.Variant[(args...)]`
     mov rax, rbx
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
     mov rdi, qword ptr [rax + TOK_OFF_PTR]
     mov esi, dword ptr [rax + TOK_OFF_LEN]
     call type_from_slice
+    cmp eax, -1
+    je .Lpp_dot_prop
+    cmp eax, TY_ENUM_BASE
+    jae .Lpp_enum_val
+    cmp eax, TY_STRUCT_BASE
+    jae .Lpp_dot_prop
     cmp eax, TY_I64
     je .Lpp_limit
     cmp eax, TY_I8
@@ -2064,6 +2353,94 @@ parse_primary:
     call node_alloc
     mov dword ptr [rdx + NODE_OFF_TYPE], r14d
     mov qword ptr [rdx + NODE_OFF_A], r13
+    jmp .Lpp_ret
+
+# `EnumName.Variant` or `EnumName.Variant(arg0, arg1, ...)`
+.Lpp_enum_val:
+    mov r14d, eax           # TY_ENUM_BASE + eid
+    call advance            # consume '.'
+    mov edi, TOK_IDENT
+    lea rsi, [rip + .Lerr_exp_ident]
+    call expect
+    cmp eax, -1
+    je .Lpp_ev_err
+    mov rbx, rax            # variant name tok
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov edi, r14d
+    sub edi, TY_ENUM_BASE
+    mov rsi, qword ptr [rax + TOK_OFF_PTR]
+    mov edx, dword ptr [rax + TOK_OFF_LEN]
+    call enum_find_variant
+    cmp eax, -1
+    je .Lpp_ev_unknown
+    mov r15d, eax           # ev_idx
+    mov r12, -1             # arg head
+    mov r13, -1             # arg tail
+    xor ecx, ecx            # argc
+    push rcx
+    call peek_kind
+    cmp eax, TOK_LPAREN
+    jne .Lpp_ev_make
+    call advance            # consume '('
+    call peek_kind
+    cmp eax, TOK_RPAREN
+    je .Lpp_ev_rparen
+.Lpp_ev_arg_loop:
+    call parse_expr
+    cmp rax, -1
+    je .Lpp_ev_rparen
+    inc qword ptr [rsp]
+    cmp r12, -1
+    jne .Lpp_ev_arg_tail
+    mov r12, rax
+    mov r13, rax
+    jmp .Lpp_ev_arg_next
+.Lpp_ev_arg_tail:
+    mov rcx, r13
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    mov dword ptr [rcx + NODE_OFF_NEXT], eax
+    mov r13, rax
+.Lpp_ev_arg_next:
+    call peek_kind
+    cmp eax, TOK_COMMA
+    jne .Lpp_ev_rparen
+    call advance
+    jmp .Lpp_ev_arg_loop
+.Lpp_ev_rparen:
+    mov edi, TOK_RPAREN
+    lea rsi, [rip + .Lerr_exp_rparen]
+    call expect
+.Lpp_ev_make:
+    pop r8                  # argc
+    push r8
+    mov edi, NODE_ENUM_VAL
+    mov esi, ebx
+    call node_alloc
+    pop r8
+    mov dword ptr [rdx + NODE_OFF_TYPE], r14d
+    mov qword ptr [rdx + NODE_OFF_A], r12
+    mov qword ptr [rdx + NODE_OFF_D], r8
+    mov rcx, r15
+    shl rcx, EVAR_SHIFT
+    lea r9, [rip + g_evars]
+    mov ecx, dword ptr [r9 + rcx + EVAR_OFF_TAG]
+    mov dword ptr [rdx + NODE_OFF_EXTRA], ecx
+    mov dword ptr [rdx + NODE_OFF_AUX], r15d
+    jmp .Lpp_ret
+.Lpp_ev_unknown:
+    mov rdi, rbx
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_enum_var]
+    lea rcx, [rip + .Lerr_p_cause]
+    lea r8, [rip + .Lerr_enum_var_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+.Lpp_ev_err:
+    mov rax, -1
     jmp .Lpp_ret
 # `xs[index]`
 .Lpp_index:
@@ -2281,6 +2658,322 @@ parse_primary:
     leave
     ret
 
+# parse_case_body() -> rax (NODE_BLOCK idx)
+# Parses statements inside a `case:` or `default:` arm until the next `case`, `default`, or `}`.
+# Supports both braced `{ ... }` and unbraced statement lists; a trailing `break;` ends the case.
+parse_case_body:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+
+    mov rbx, qword ptr [rip + p_pos]
+    call peek_kind
+    cmp eax, TOK_LBRACE
+    jne .Lpcb_stmts
+    xor edi, edi
+    call parse_block
+    mov r12, rax
+    # Allow optional trailing `break;` right after `{ ... }`
+    call peek_kind
+    cmp eax, TOK_BREAK
+    jne .Lpcb_chk_inner_brk
+    call advance
+    mov edi, TOK_SEMI
+    lea rsi, [rip + .Lerr_exp_semi]
+    call expect
+.Lpcb_chk_inner_brk:
+    mov rax, r12
+    jmp .Lpcb_ret
+
+.Lpcb_stmts:
+    mov r12, -1             # head
+    mov r13, -1             # tail
+.Lpcb_loop:
+    call peek_kind
+    cmp eax, TOK_CASE
+    je .Lpcb_done
+    cmp eax, TOK_DEFAULT
+    je .Lpcb_done
+    cmp eax, TOK_RBRACE
+    je .Lpcb_done
+    cmp eax, TOK_EOF
+    je .Lpcb_done
+    cmp eax, TOK_BREAK
+    jne .Lpcb_one
+    # Top-level `break;` exits this switch arm (does not break an enclosing loop)
+    call advance
+    mov edi, TOK_SEMI
+    lea rsi, [rip + .Lerr_exp_semi]
+    call expect
+    jmp .Lpcb_done
+.Lpcb_one:
+    call parse_stmt
+    cmp rax, -1
+    je .Lpcb_sync
+    cmp r12, -1
+    jne .Lpcb_tail
+    mov r12, rax
+    mov r13, rax
+    jmp .Lpcb_loop
+.Lpcb_tail:
+    mov rcx, r13
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    mov dword ptr [rcx + NODE_OFF_NEXT], eax
+    mov r13, rax
+    jmp .Lpcb_loop
+.Lpcb_sync:
+    call advance
+    jmp .Lpcb_loop
+
+.Lpcb_done:
+    mov edi, NODE_BLOCK
+    mov esi, ebx
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], r12
+.Lpcb_ret:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
+# parse_switch() -> rax (NODE_SWITCH idx or -1)
+parse_switch:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 40
+    # [rsp+0]  = switch tok
+    # [rsp+8]  = scrutinee expr node idx
+    # [rsp+16] = case head (-1)
+    # [rsp+24] = case tail (-1)
+    # [rsp+32] = default block idx (-1)
+
+    call advance            # consume 'switch'
+    mov qword ptr [rsp + 0], rax
+    mov edi, TOK_LPAREN
+    lea rsi, [rip + .Lerr_exp_lparen]
+    call expect
+    call parse_expr
+    mov qword ptr [rsp + 8], rax
+    mov edi, TOK_RPAREN
+    lea rsi, [rip + .Lerr_exp_rparen]
+    call expect
+    mov edi, TOK_LBRACE
+    lea rsi, [rip + .Lerr_exp_lbrace]
+    call expect
+    cmp eax, -1
+    je .Lpsw_err
+
+    mov qword ptr [rsp + 16], -1
+    mov qword ptr [rsp + 24], -1
+    mov qword ptr [rsp + 32], -1
+
+.Lpsw_loop:
+    call peek_kind
+    cmp eax, TOK_RBRACE
+    je .Lpsw_close
+    cmp eax, TOK_EOF
+    je .Lpsw_close
+    cmp eax, TOK_CASE
+    je .Lpsw_case
+    cmp eax, TOK_DEFAULT
+    je .Lpsw_default
+    # Unexpected token inside switch
+    mov rdi, qword ptr [rip + p_pos]
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_exp_case]
+    lea rcx, [rip + .Lerr_p_cause]
+    lea r8, [rip + .Lerr_case_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+    call advance
+    jmp .Lpsw_loop
+
+.Lpsw_default:
+    call advance            # consume 'default'
+    mov edi, TOK_COLON
+    lea rsi, [rip + .Lerr_exp_colon_case]
+    call expect
+    call parse_case_body
+    mov qword ptr [rsp + 32], rax
+    jmp .Lpsw_loop
+
+.Lpsw_case:
+    call advance            # consume 'case'
+    # Pattern can be:
+    #   - int literal or -int literal
+    #   - true / false
+    #   - EnumName.Variant[(b0, b1, ...)]
+    #   - Variant[(b0, b1, ...)]
+    call peek_kind
+    cmp eax, TOK_INT
+    je .Lpsw_lit
+    cmp eax, TOK_MINUS
+    je .Lpsw_lit
+    cmp eax, TOK_TRUE
+    je .Lpsw_lit
+    cmp eax, TOK_FALSE
+    je .Lpsw_lit
+    cmp eax, TOK_IDENT
+    je .Lpsw_enum_pat
+    mov rdi, qword ptr [rip + p_pos]
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_exp_case_pat]
+    lea rcx, [rip + .Lerr_p_cause]
+    lea r8, [rip + .Lerr_case_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+    call advance
+    jmp .Lpsw_loop
+
+.Lpsw_lit:
+    mov rbx, qword ptr [rip + p_pos]
+    call parse_unary        # parses int, -int, true, false
+    mov r12, rax            # literal expr node
+    mov edi, TOK_COLON
+    lea rsi, [rip + .Lerr_exp_colon_case]
+    call expect
+    call parse_case_body
+    mov r13, rax            # body block
+    mov edi, NODE_CASE
+    mov esi, ebx
+    call node_alloc
+    mov dword ptr [rdx + NODE_OFF_FLAGS], 0
+    mov qword ptr [rdx + NODE_OFF_A], r12
+    mov qword ptr [rdx + NODE_OFF_B], -1
+    mov qword ptr [rdx + NODE_OFF_C], r13
+    mov qword ptr [rdx + NODE_OFF_D], -1
+    jmp .Lpsw_append
+
+.Lpsw_enum_pat:
+    call advance
+    mov rbx, rax            # first ident tok (either Variant or EnumName)
+    mov r14, -1             # qual enum tok (-1 if shorthand)
+    call peek_kind
+    cmp eax, TOK_DOT
+    jne .Lpsw_ep_args
+    mov r14, rbx            # qualified: EnumName.Variant
+    call advance            # consume '.'
+    mov edi, TOK_IDENT
+    lea rsi, [rip + .Lerr_exp_ident]
+    call expect
+    cmp eax, -1
+    je .Lpsw_err
+    mov rbx, rax            # variant tok
+.Lpsw_ep_args:
+    mov r12, -1             # binding head
+    mov r13, -1             # binding tail
+    call peek_kind
+    cmp eax, TOK_LPAREN
+    jne .Lpsw_ep_colon
+    call advance            # consume '('
+    call peek_kind
+    cmp eax, TOK_RPAREN
+    je .Lpsw_ep_rparen
+.Lpsw_ep_bloop:
+    mov edi, TOK_IDENT
+    lea rsi, [rip + .Lerr_exp_ident]
+    call expect
+    cmp eax, -1
+    je .Lpsw_ep_rparen
+    mov esi, eax
+    mov edi, NODE_IDENT
+    call node_alloc
+    cmp r12, -1
+    jne .Lpsw_ep_btail
+    mov r12, rax
+    mov r13, rax
+    jmp .Lpsw_ep_bnext
+.Lpsw_ep_btail:
+    mov rcx, r13
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    mov dword ptr [rcx + NODE_OFF_NEXT], eax
+    mov r13, rax
+.Lpsw_ep_bnext:
+    call peek_kind
+    cmp eax, TOK_COMMA
+    jne .Lpsw_ep_rparen
+    call advance
+    jmp .Lpsw_ep_bloop
+.Lpsw_ep_rparen:
+    mov edi, TOK_RPAREN
+    lea rsi, [rip + .Lerr_exp_rparen]
+    call expect
+.Lpsw_ep_colon:
+    mov edi, TOK_COLON
+    lea rsi, [rip + .Lerr_exp_colon_case]
+    call expect
+    call parse_case_body
+    mov r15, rax            # body block
+    mov edi, NODE_CASE
+    mov esi, ebx            # variant tok
+    call node_alloc
+    mov dword ptr [rdx + NODE_OFF_FLAGS], FLAG_CASE_ENUM
+    mov qword ptr [rdx + NODE_OFF_A], -1
+    mov qword ptr [rdx + NODE_OFF_B], r12
+    mov qword ptr [rdx + NODE_OFF_C], r15
+    mov qword ptr [rdx + NODE_OFF_D], r14
+
+.Lpsw_append:
+    cmp qword ptr [rsp + 16], -1
+    jne .Lpsw_app_tail
+    mov qword ptr [rsp + 16], rax
+    mov qword ptr [rsp + 24], rax
+    jmp .Lpsw_loop
+.Lpsw_app_tail:
+    mov rcx, qword ptr [rsp + 24]
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    mov dword ptr [rcx + NODE_OFF_NEXT], eax
+    mov qword ptr [rsp + 24], rax
+    jmp .Lpsw_loop
+
+.Lpsw_close:
+    mov edi, TOK_RBRACE
+    lea rsi, [rip + .Lerr_exp_rbrace]
+    call expect
+    mov edi, NODE_SWITCH
+    mov esi, dword ptr [rsp + 0]
+    call node_alloc
+    mov rax, qword ptr [rsp + 8]
+    mov qword ptr [rdx + NODE_OFF_A], rax
+    mov rax, qword ptr [rsp + 16]
+    mov qword ptr [rdx + NODE_OFF_B], rax
+    mov rax, qword ptr [rsp + 32]
+    mov qword ptr [rdx + NODE_OFF_C], rax
+    # Return node idx of NODE_SWITCH
+    sub rdx, qword ptr [rip + g_nodes]
+    shr rdx, NODE_SHIFT
+    mov rax, rdx
+    jmp .Lpsw_ret
+
+.Lpsw_err:
+    mov rax, -1
+.Lpsw_ret:
+    add rsp, 40
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
 SEC_RODATA
 .Lstr_main:     .asciz "main"
 .Lstr_from:     .asciz "from"
@@ -2392,3 +3085,15 @@ SEC_RODATA
 .Lerr_expr_help:        .asciz "provide a literal, variable name, function call, or parenthesized expression"
 .Lerr_exp_range:        .asciz "expected '..' or '..=' in range for-loop"
 .Lerr_range_help:       .asciz "write 'for (const i of 0..10)' (exclusive) or 'for (const i of 0..=10)' (inclusive)"
+.Lerr_dup_type:         .asciz "duplicate type name"
+.Lerr_dup_var:          .asciz "duplicate enum variant name"
+.Lerr_enum_empty:       .asciz "enum must declare at least one variant"
+.Lerr_enum_field:       .asciz "enum payload field must be a scalar type (integer, float, bool, str, or unit enum)"
+.Lerr_enum_maxf:        .asciz "enum variant can have at most 4 payload fields"
+.Lerr_enum_field_help:  .asciz "use scalar types such as i64, f64, bool, or str (up to 4 fields per variant)"
+.Lerr_enum_var:         .asciz "unknown variant on enum"
+.Lerr_enum_var_help:    .asciz "check the spelling against the variants declared in the enum definition"
+.Lerr_exp_case:         .asciz "expected 'case' or 'default' inside switch block"
+.Lerr_exp_case_pat:     .asciz "expected a literal or enum variant pattern after 'case'"
+.Lerr_exp_colon_case:   .asciz "expected ':' after switch case pattern"
+.Lerr_case_help:        .asciz "write 'case 1: ...' or 'case Shape.Circle(r): ...' or 'default: ...'"

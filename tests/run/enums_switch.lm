@@ -1,0 +1,190 @@
+// Enums (unit + data-carrying tagged unions) and switch statements.
+
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+enum Shape {
+    Point,
+    Circle(f64),
+    Rect(f64, f64),
+    Labeled(str, i64, bool),
+}
+
+enum ResultI64 {
+    Ok(i64),
+    Err(str),
+}
+
+function colorCode(c: Color): i64 {
+    switch (c) {
+        case Color.Red: return 10;
+        case Color.Green: return 20;
+        case Color.Blue: return 30;
+    }
+    return -1;
+}
+
+function area(s: Shape): f64 {
+    switch (s) {
+        case Shape.Point: {
+            return 0.0;
+        }
+        case Shape.Circle(r): {
+            return 3.0 * r * r;
+        }
+        case Shape.Rect(w, h):
+            return w * h;
+        case Shape.Labeled(_, n, flag): {
+            if (flag) { return n as f64; }
+            return 0.0;
+        }
+    }
+    return -1.0;
+}
+
+function describeShape(s: Shape): str {
+    switch (s) {
+        case Point: return "point";
+        case Circle(_): return "circle";
+        case Rect(_, _): return "rect";
+        case Labeled(name, _, _): return name;
+    }
+    return "none";
+}
+
+function makeShape(kind: i64, a: f64, b: f64): Shape {
+    switch (kind) {
+        case 0:
+            return Shape.Point;
+        case 1:
+            return Shape.Circle(a);
+        case 2:
+            return Shape.Rect(a, b);
+        default:
+            return Shape.Labeled("custom", 77, true);
+    }
+    return Shape.Point;
+}
+
+function safeDiv(a: i64, b: i64): ResultI64 {
+    if (b == 0) {
+        return ResultI64.Err("div0");
+    }
+    return ResultI64.Ok(a / b);
+}
+
+function classify(n: i64): str {
+    let out = "other";
+    switch (n) {
+        case -5:
+            out = "neg5";
+            break;
+        case 0:
+            out = "zero";
+            break;
+        case 1: {
+            out = "one";
+        }
+        default:
+            out = "other";
+    }
+    return out;
+}
+
+function boolWord(b: bool): str {
+    switch (b) {
+        case true: return "yes";
+        case false: return "no";
+    }
+    return "?";
+}
+
+function main() {
+    // 1. Unit enum equality, inequality, and switch
+    const c1 = Color.Red;
+    const c2 = Color.Blue;
+    println(c1 == Color.Red);
+    println(c1 == c2);
+    println(c1 != c2);
+    println(colorCode(c1));
+    println(colorCode(Color.Green));
+    println(colorCode(c2));
+
+    // 2. Tagged union construction, passing by value, destructuring, wildcards
+    const p = Shape.Point;
+    const c = Shape.Circle(4.0);
+    const r = Shape.Rect(3.5, 2.0);
+    const lb = Shape.Labeled("box", 42, true);
+    const lb2 = Shape.Labeled("off", 42, false);
+    println(area(p));
+    println(area(c));
+    println(area(r));
+    println(area(lb));
+    println(area(lb2));
+    println(describeShape(p));
+    println(describeShape(c));
+    println(describeShape(r));
+    println(describeShape(lb));
+
+    // 3. Returning tagged unions (sret), value copy, and reassignment
+    let cur = makeShape(0, 0.0, 0.0);
+    println(area(cur));
+    cur = makeShape(1, 5.0, 0.0);
+    const saved = cur;
+    cur = makeShape(2, 6.0, 7.0);
+    println(area(saved));
+    println(area(cur));
+    println(describeShape(makeShape(99, 0.0, 0.0)));
+    println(area(makeShape(99, 0.0, 0.0)));
+
+    // 4. ResultI64 tagged union roundtrip
+    const r1 = safeDiv(100, 4);
+    const r2 = safeDiv(100, 0);
+    switch (r1) {
+        case ResultI64.Ok(v): println(v);
+        case ResultI64.Err(msg): println(msg);
+    }
+    switch (r2) {
+        case ResultI64.Ok(v): println(v);
+        case ResultI64.Err(msg): println(msg);
+    }
+
+    // 5. Scalar int & bool switch, negative cases, TS-style break inside loop
+    println(classify(-5));
+    println(classify(0));
+    println(classify(1));
+    println(classify(99));
+    println(boolWord(true));
+    println(boolWord(false));
+
+    let total = 0;
+    for (const i of 0..6) {
+        switch (i) {
+            case 2:
+                total += 100;
+                break;
+            case 4:
+                total += 1000;
+                break;
+            default:
+                total += i;
+        }
+    }
+    println(total);
+
+    // 6. Nested switch
+    let nested = 0;
+    switch (c1) {
+        case Color.Red: {
+            switch (r) {
+                case Shape.Rect(w, h): nested = (w * h) as i64;
+                default: nested = -1;
+            }
+        }
+        default: nested = -2;
+    }
+    println(nested);
+}

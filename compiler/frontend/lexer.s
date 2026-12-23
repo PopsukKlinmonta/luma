@@ -171,8 +171,48 @@ lex_keyword:
     test eax, eax
     jnz .Lret_import
 
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_enum]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_enum
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_switch]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_switch
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_case]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_case
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_default]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_default
+
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_struct]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_struct
+
     mov eax, TOK_IDENT
     jmp .Lkw_done
+.Lret_enum:     mov eax, TOK_ENUM;     jmp .Lkw_done
+.Lret_switch:   mov eax, TOK_SWITCH;   jmp .Lkw_done
+.Lret_case:     mov eax, TOK_CASE;     jmp .Lkw_done
+.Lret_default:  mov eax, TOK_DEFAULT;  jmp .Lkw_done
+.Lret_struct:   mov eax, TOK_STRUCT;   jmp .Lkw_done
 .Lret_let:      mov eax, TOK_LET;      jmp .Lkw_done
 .Lret_const:    mov eax, TOK_CONST;    jmp .Lkw_done
 .Lret_fn:       mov eax, TOK_FN;       jmp .Lkw_done
@@ -1102,6 +1142,11 @@ SEC_RODATA
 .Lkw_continue: .asciz "continue"
 .Lkw_as:       .asciz "as"
 .Lkw_import:   .asciz "import"
+.Lkw_enum:     .asciz "enum"
+.Lkw_switch:   .asciz "switch"
+.Lkw_case:     .asciz "case"
+.Lkw_default:  .asciz "default"
+.Lkw_struct:   .asciz "struct"
 .Lerr_big_title: .asciz "integer literal is too large"
 .Lerr_big_cause: .asciz "the literal does not fit in 64 bits (largest is u64.MAX = 18446744073709551615)"
 .Lerr_big_help:  .asciz "use a smaller value"

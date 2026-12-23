@@ -143,6 +143,7 @@
 .equ TOK_AS,                26
 .equ TOK_IMPORT,            27
 .equ TOK_READONLY,          28
+.equ TOK_ENUM,              29
 
 .equ TOK_LPAREN,            30
 .equ TOK_RPAREN,            31
@@ -196,6 +197,10 @@
 .equ TOK_PLUS_SAT,          79   # +|
 .equ TOK_MINUS_SAT,         80   # -|
 .equ TOK_STAR_SAT,          81   # *|
+.equ TOK_SWITCH,            82
+.equ TOK_CASE,              83
+.equ TOK_DEFAULT,           84
+.equ TOK_STRUCT,            85
 
 # --- Token Struct (32 bytes = 1 << 5) ---
 .equ TOK_OFF_KIND,          0
@@ -227,6 +232,53 @@
 .equ TY_SLICE_BASE,         32   # readonly T[] read-only slice (pointer + length)
 .equ TY_MSLICE_BASE,        48   # T[]          mutable slice
 .equ TY_ARRAY_BASE,         64   # T[N]         fixed-size array stored inline
+.equ TY_STRUCT_BASE,        128  # struct types (128..191, up to 64 structs)
+.equ TY_ENUM_BASE,          192  # enum types   (192..253, up to 62 enums)
+.equ VMETA_BYREF,           0x80000000 # g_var_meta bit 31: aggregate param passed as pointer
+
+# --- Enum & Struct Table Constants ---
+.equ ENUM_MAX,              62
+.equ ENUM_OFF_NAME_PTR,     0
+.equ ENUM_OFF_NAME_LEN,     8
+.equ ENUM_OFF_DEF_TOK,      12
+.equ ENUM_OFF_VSTART,       16
+.equ ENUM_OFF_VCOUNT,       20
+.equ ENUM_OFF_MAX_FIELDS,   24   # 0 = unit enum (scalar i64), 1..4 = tagged union
+.equ ENUM_OFF_MOD,          28
+.equ ENUM_SIZE,             32
+.equ ENUM_SHIFT,            5
+
+.equ EVAR_MAX,              512
+.equ EVAR_OFF_NAME_PTR,     0
+.equ EVAR_OFF_NAME_LEN,     8
+.equ EVAR_OFF_TAG,          12
+.equ EVAR_OFF_NFIELDS,      16
+.equ EVAR_OFF_FTYPES,       20   # 4 x u8 field types
+.equ EVAR_OFF_DEF_TOK,      24
+.equ EVAR_OFF_ENUM,         28
+.equ EVAR_SIZE,             32
+.equ EVAR_SHIFT,            5
+
+.equ STRUCT_MAX,            64
+.equ STRUCT_OFF_NAME_PTR,   0
+.equ STRUCT_OFF_NAME_LEN,   8
+.equ STRUCT_OFF_DEF_TOK,    12
+.equ STRUCT_OFF_FSTART,     16
+.equ STRUCT_OFF_FCOUNT,     20
+.equ STRUCT_OFF_SIZE,       24   # byte size (aligned to max_align, or packed)
+.equ STRUCT_OFF_FLAGS,      28   # bit 0 = packed, bits 8..15 = align, bits 16..23 = mod
+.equ STRUCT_SIZE,           32
+.equ STRUCT_SHIFT,          5
+
+.equ SFIELD_MAX,            512
+.equ SFIELD_OFF_NAME_PTR,   0
+.equ SFIELD_OFF_NAME_LEN,   8
+.equ SFIELD_OFF_OFFSET,     12
+.equ SFIELD_OFF_TYPE,       16
+.equ SFIELD_OFF_DEF_TOK,    20
+.equ SFIELD_OFF_STRUCT,     24
+.equ SFIELD_SIZE,           32
+.equ SFIELD_SHIFT,          5
 
 # --- Node Flags ---
 .equ FLAG_MUT,              1
@@ -246,6 +298,9 @@
 .equ FLAG_FN_SLICE_PARAMS,  8192 # FnSym flag: some parameter is a slice (passed as pointer + length)
 .equ FLAG_FN_PAR_SLICE_DC,  16384 # FnSym flag: pure divide-and-conquer slice recursion
 .equ FLAG_PAR_ACCEPT,       16384 # NODE_WHILE flag: pure infinite net.tcpAccept server loop
+.equ FLAG_FN_SRET,          32768 # FnSym flag: returns aggregate via hidden first pointer param
+.equ FLAG_CASE_ENUM,        1     # NODE_CASE flag: enum variant pattern (vs scalar literal)
+.equ FLAG_STRUCT_PACKED,    1     # StructSym flag: @packed (1-byte field alignment)
 
 # --- AST Node Kinds ---
 .equ NODE_PROGRAM,          1
@@ -264,6 +319,8 @@
 .equ NODE_BREAK,            14
 .equ NODE_CONTINUE,         15
 .equ NODE_FOR_EACH,         16   # TOK = loop var, A = NODE_IDENT array/slice, C = body, D(high 32) = hidden index var id
+.equ NODE_SWITCH,           17   # A = scrutinee expr, B = NODE_CASE list, C = default block/-1, SYM = scrut var, AUX = type
+.equ NODE_CASE,             18   # A = scalar lit/-1, B = binding ident list/-1, C = body block, D = qual tok/-1, EXTRA = tag
 .equ NODE_INT,              20
 .equ NODE_STR,              21
 .equ NODE_BOOL,             22
@@ -277,6 +334,7 @@
 .equ NODE_LEN,              30   # TOK = array ident: `xs.len()`
 .equ NODE_ARRAY_LIT,        31   # A = first element (linked by NEXT) or repeated value, EXTRA = count
 .equ NODE_FLOAT,            32   # A = IEEE-754 f64 (or f32 low 32 bits) raw bits
+.equ NODE_ENUM_VAL,         33   # A = payload args/-1, D = argc, EXTRA = tag, AUX = ev_idx, SYM = temp slot var_id
 
 # --- Node Struct (64 bytes = 1 << 6) ---
 .equ NODE_OFF_KIND,         0

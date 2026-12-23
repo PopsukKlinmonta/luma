@@ -90,6 +90,23 @@ g_helper_offs:  .space 256  # 32 x qword code offsets for emitted helpers
 .global g_cur_fn_tok
 g_cur_fn_tok:   .quad 0     # token idx of current enclosing function (for 'used by:' diagnostics)
 
+.global g_enums
+g_enums:        .space ENUM_MAX * ENUM_SIZE
+.global g_enum_count
+g_enum_count:   .quad 0
+.global g_evars
+g_evars:        .space EVAR_MAX * EVAR_SIZE
+.global g_evar_count
+g_evar_count:   .quad 0
+.global g_structs
+g_structs:      .space STRUCT_MAX * STRUCT_SIZE
+.global g_struct_count
+g_struct_count: .quad 0
+.global g_sfields
+g_sfields:      .space SFIELD_MAX * SFIELD_SIZE
+.global g_sfield_count
+g_sfield_count: .quad 0
+
 SEC_TEXT
 
 # arena_init() -> rax (0 ok, -1 err)
@@ -186,6 +203,151 @@ arena_reset:
     mov qword ptr [rip + g_err_count], rax
     mov qword ptr [rip + g_used_helpers], rax
     mov qword ptr [rip + g_cur_fn_tok], rax
+    mov qword ptr [rip + g_enum_count], rax
+    mov qword ptr [rip + g_evar_count], rax
+    mov qword ptr [rip + g_struct_count], rax
+    mov qword ptr [rip + g_sfield_count], rax
+    ret
+
+# ty_agg_size(edi=type or vmeta) -> eax: inline byte size (multiple of 8) for structs &
+# data-carrying enums; 0 for scalars, unit enums, slices, arrays, and VMETA_BYREF params.
+.global ty_agg_size
+ty_agg_size:
+    test edi, VMETA_BYREF
+    jnz .Ltas_zero
+    movzx ecx, dil
+    cmp ecx, TY_STRUCT_BASE
+    jb .Ltas_zero
+    cmp ecx, TY_UNKNOWN
+    jae .Ltas_zero
+    cmp ecx, TY_ENUM_BASE
+    jae .Ltas_enum
+    sub ecx, TY_STRUCT_BASE
+    cmp rcx, qword ptr [rip + g_struct_count]
+    jae .Ltas_zero
+    shl rcx, STRUCT_SHIFT
+    lea rax, [rip + g_structs]
+    mov eax, dword ptr [rax + rcx + STRUCT_OFF_SIZE]
+    add eax, 7
+    and eax, -8
+    test eax, eax
+    jnz 1f
+    mov eax, 8
+1:  ret
+.Ltas_enum:
+    sub ecx, TY_ENUM_BASE
+    cmp rcx, qword ptr [rip + g_enum_count]
+    jae .Ltas_zero
+    shl rcx, ENUM_SHIFT
+    lea rax, [rip + g_enums]
+    mov eax, dword ptr [rax + rcx + ENUM_OFF_MAX_FIELDS]
+    test eax, eax
+    jz .Ltas_zero
+    inc eax
+    shl eax, 3
+    ret
+.Ltas_zero:
+    xor eax, eax
+    ret
+
+# enum_find(rdi=ptr, rsi=len) -> eax (enum_id 0..61, or -1)
+.global enum_find
+enum_find:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13, rsi
+    xor ebx, ebx
+1:  cmp rbx, qword ptr [rip + g_enum_count]
+    jae 2f
+    mov rax, rbx
+    shl rax, ENUM_SHIFT
+    lea rcx, [rip + g_enums]
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, qword ptr [rcx + rax + ENUM_OFF_NAME_PTR]
+    mov ecx, dword ptr [rcx + rax + ENUM_OFF_NAME_LEN]
+    call slice_eq
+    test eax, eax
+    jnz 3f
+    inc rbx
+    jmp 1b
+3:  mov eax, ebx
+    jmp 4f
+2:  mov eax, -1
+4:  pop r13
+    pop r12
+    pop rbx
+    ret
+
+# enum_find_variant(edi=enum_id, rsi=ptr, rdx=len) -> eax (ev_idx in g_evars, or -1)
+.global enum_find_variant
+enum_find_variant:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rsi
+    mov r13, rdx
+    mov eax, edi
+    shl rax, ENUM_SHIFT
+    lea rcx, [rip + g_enums]
+    mov ebx, dword ptr [rcx + rax + ENUM_OFF_VSTART]
+    mov r14d, dword ptr [rcx + rax + ENUM_OFF_VCOUNT]
+    add r14d, ebx
+1:  cmp ebx, r14d
+    jae 2f
+    mov rax, rbx
+    shl rax, EVAR_SHIFT
+    lea rcx, [rip + g_evars]
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, qword ptr [rcx + rax + EVAR_OFF_NAME_PTR]
+    mov ecx, dword ptr [rcx + rax + EVAR_OFF_NAME_LEN]
+    call slice_eq
+    test eax, eax
+    jnz 3f
+    inc ebx
+    jmp 1b
+3:  mov eax, ebx
+    jmp 4f
+2:  mov eax, -1
+4:  pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# struct_find(rdi=ptr, rsi=len) -> eax (struct_id 0..63, or -1)
+.global struct_find
+struct_find:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13, rsi
+    xor ebx, ebx
+1:  cmp rbx, qword ptr [rip + g_struct_count]
+    jae 2f
+    mov rax, rbx
+    shl rax, STRUCT_SHIFT
+    lea rcx, [rip + g_structs]
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, qword ptr [rcx + rax + STRUCT_OFF_NAME_PTR]
+    mov ecx, dword ptr [rcx + rax + STRUCT_OFF_NAME_LEN]
+    call slice_eq
+    test eax, eax
+    jnz 3f
+    inc rbx
+    jmp 1b
+3:  mov eax, ebx
+    jmp 4f
+2:  mov eax, -1
+4:  pop r13
+    pop r12
+    pop rbx
     ret
 
 # node_alloc(rdi=kind, rsi=tok_idx) -> rax (new node idx), rdx (node ptr)

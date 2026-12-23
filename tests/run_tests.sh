@@ -844,6 +844,13 @@ if command -v qemu-aarch64 >/dev/null 2>&1; then
     else
         fail "f64/f32 floating-point suite mismatch on qemu-aarch64"
     fi
+
+    "$LUMA" build --target linux-arm64 "$ROOT/tests/run/enums_switch.lm" -o "$TMP/enums_a64" >/dev/null
+    if [ "$(qemu-aarch64 "$TMP/enums_a64")" = "$(cat "$ROOT/tests/run/enums_switch.out")" ]; then
+        ok "enum + tagged union + switch suite matches expected output on qemu-aarch64"
+    else
+        fail "enum + tagged union + switch suite mismatch on qemu-aarch64"
+    fi
 fi
 
 # Float diagnostics: reject int+float mix, float modulo, and bitwise not on float
@@ -861,6 +868,28 @@ if [ "$FLT_ERR_OK" -eq 1 ]; then
     ok "Float diagnostics reject int+float mix, float modulo, and bitwise not (E0401)"
 else
     fail "Float diagnostics missed invalid float expression"
+fi
+
+# Enum & switch diagnostics: E0404 non-exhaustive switch, wrong payload arity, immutable binding, unknown variant
+ENUM_ERR_OK=1
+printf 'enum C { A, B, C }\nfunction main() { const x = C.A; switch (x) { case C.A: println(1); } }\n' > "$TMP/enum_exh.lm"
+EXH_OUT="$("$LUMA" check "$TMP/enum_exh.lm" 2>&1 || true)"
+echo "$EXH_OUT" | grep -q "error\[E0404\]" || ENUM_ERR_OK=0
+
+for snippet in \
+    'enum S { Cir(f64) } function main() { const s = S.Cir(1.0, 2.0); }' \
+    'enum S { Cir(f64) } function main() { const s = S.Cir(1.0); switch (s) { case S.Cir(a, b): println(a); } }' \
+    'enum S { Cir(f64) } function main() { const s = S.Cir(1.0); switch (s) { case S.Cir(r): r = 2.0; } }' \
+    'enum A { X } enum B { Y } function main() { const a = A.X; switch (a) { case B.Y: println(1); default: {} } }'; do
+    printf '%s\n' "$snippet" > "$TMP/enum_bad.lm"
+    if "$LUMA" check "$TMP/enum_bad.lm" >/dev/null 2>&1; then
+        ENUM_ERR_OK=0
+    fi
+done
+if [ "$ENUM_ERR_OK" -eq 1 ]; then
+    ok "Enum/switch diagnostics enforce exhaustiveness (E0404), payload arity, immutability, and enum match"
+else
+    fail "Enum/switch diagnostics missed an invalid enum/switch case"
 fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="

@@ -463,6 +463,24 @@ add_var:
     test ebx, FLAG_MUT
     setz r10b
     mov byte ptr [r8 + r9 + VMETA_IMM_OFF], r10b
+    # Aggregates (data enums, structs): flag function; params are passed by reference (pointer)
+    push rax
+    mov edi, r13d
+    call ty_agg_size
+    test eax, eax
+    pop rax
+    jz .Lav_chk_slice
+    mov r11, qword ptr [rip + s_cur_fnsym]
+    test r11, r11
+    jz 1f
+    or dword ptr [r11 + FN_OFF_FLAGS], FLAG_FN_HAS_ARR
+1:  test ebx, FLAG_PARAM
+    jz .Lav_done
+    mov ecx, r13d
+    or ecx, VMETA_BYREF
+    mov dword ptr [r8 + r9 * 4], ecx
+    jmp .Lav_done
+.Lav_chk_slice:
     movzx r10d, r13b
     cmp r10d, TY_SLICE_BASE
     jb .Lav_done
@@ -481,6 +499,32 @@ add_var:
 .Lav_done:
 
     pop r13
+    pop r12
+    pop rbx
+    ret
+
+# sema_alloc_temp_var(edi=type) -> eax (unique per-function var_id)
+sema_alloc_temp_var:
+    push rbx
+    push r12
+    mov r12d, edi
+    mov rbx, qword ptr [rip + s_fn_var_total]
+    inc qword ptr [rip + s_fn_var_total]
+    sub qword ptr [rip + s_cur_stack_off], 8
+    mov r8, qword ptr [rip + g_var_meta]
+    mov r9, qword ptr [rip + s_fn_meta_base]
+    add r9, rbx
+    mov dword ptr [r8 + r9 * 4], r12d
+    mov byte ptr [r8 + r9 + VMETA_IMM_OFF], 0
+    mov edi, r12d
+    call ty_agg_size
+    test eax, eax
+    jz 1f
+    mov r11, qword ptr [rip + s_cur_fnsym]
+    test r11, r11
+    jz 1f
+    or dword ptr [r11 + FN_OFF_FLAGS], FLAG_FN_HAS_ARR
+1:  mov eax, ebx
     pop r12
     pop rbx
     ret
@@ -689,11 +733,19 @@ sema_run:
     call diag_report_tok
     add rsp, 8
 .Ls1_ret_ok:
+    # Aggregate return values use a hidden sret pointer in ABI reg 0
+    mov edi, dword ptr [r15 + FN_OFF_RET_TYPE]
+    call ty_agg_size
+    xor ebx, ebx                            # ABI slots
+    test eax, eax
+    jz .Ls1_no_sret
+    or dword ptr [r15 + FN_OFF_FLAGS], FLAG_FN_SRET | FLAG_FN_HAS_ARR
+    mov ebx, 1
+.Ls1_no_sret:
 
     # Copy up to 8 param types; count ABI registers (a slice uses two)
     mov rcx, qword ptr [r13 + NODE_OFF_A]   # first param node idx
     xor edx, edx
-    xor ebx, ebx                            # ABI slots
 .Ls1_pt_loop:
     cmp rcx, -1
     je .Ls1_pt_done
@@ -813,6 +865,15 @@ sema_run:
     add rax, qword ptr [rip + g_nodes]
     mov r14, rax                            # r14 = NODE_FN ptr
     mov r15, qword ptr [r14 + NODE_OFF_A]   # first param node idx
+
+    # Aggregate-returning functions reserve var_id 0 for the hidden sret pointer
+    test dword ptr [r13 + FN_OFF_FLAGS], FLAG_FN_SRET
+    jz .Ls2_param_loop
+    mov edi, TY_I64
+    call sema_alloc_temp_var
+    mov r8, qword ptr [rip + g_var_meta]
+    mov r9, qword ptr [rip + s_fn_meta_base]
+    mov byte ptr [r8 + r9 + VMETA_IMM_OFF], 1
 
 .Ls2_param_loop:
     cmp r15, -1
@@ -965,6 +1026,8 @@ sema_stmt:
     je .Lss_index_assign
     cmp eax, NODE_FOR_EACH
     je .Lss_for_each
+    cmp eax, NODE_SWITCH
+    je .Lss_switch
     cmp eax, NODE_EXPR_STMT
     je .Lss_expr
     jmp .Lss_ret
@@ -1517,8 +1580,305 @@ sema_stmt:
 .Lss_expr:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call sema_expr
+    jmp .Lss_ret
+
+.Lss_switch:
+    mov rdi, r12
+    call sema_switch
 
 .Lss_ret:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
+# sema_switch(rdi=NODE_SWITCH ptr)
+sema_switch:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 24             # [rsp+0]=cur_case_idx, [rsp+8]=ev_ptr, [rsp+16]=nfields
+
+    mov r12, rdi
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call sema_expr
+    mov r13d, eax           # scrutinee type
+    mov dword ptr [r12 + NODE_OFF_AUX], r13d
+
+    # Scrutinee must be int, bool, or enum
+    cmp r13d, TY_BOOL
+    je .Lsw_scrut_ok
+    cmp r13d, TY_ENUM_BASE
+    jb 1f
+    cmp r13d, TY_UNKNOWN
+    jb .Lsw_scrut_ok
+1:  mov edi, r13d
+    call ty_is_int
+    test eax, eax
+    jnz .Lsw_scrut_ok
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_sw_scrut_title]
+    lea rcx, [rip + .Le_sw_scrut_cause]
+    lea r8, [rip + .Le_sw_scrut_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov r13d, TY_I64
+    mov dword ptr [r12 + NODE_OFF_AUX], r13d
+
+.Lsw_scrut_ok:
+    # Allocate hidden slot to hold evaluated scrutinee (scalar value or enum ptr)
+    mov edi, TY_I64
+    call sema_alloc_temp_var
+    mov dword ptr [r12 + NODE_OFF_SYM], eax
+
+    xor r14d, r14d          # 64-bit bitmask of covered enum variants
+    mov r15, qword ptr [r12 + NODE_OFF_B]   # first NODE_CASE
+
+.Lsw_case_loop:
+    cmp r15, -1
+    je .Lsw_after_cases
+    mov qword ptr [rsp + 0], r15
+    mov rbx, r15
+    shl rbx, NODE_SHIFT
+    add rbx, qword ptr [rip + g_nodes]      # rbx = NODE_CASE ptr
+
+    cmp r13d, TY_ENUM_BASE
+    jb .Lsw_scalar_case
+
+    # --- Enum switch case ---
+    test dword ptr [rbx + NODE_OFF_FLAGS], FLAG_CASE_ENUM
+    jnz .Lsw_enum_qual
+    mov edi, dword ptr [rbx + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_sw_pat_title]
+    lea rcx, [rip + .Le_sw_pat_cause]
+    lea r8, [rip + .Le_sw_pat_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov rdi, qword ptr [rbx + NODE_OFF_C]
+    call sema_block
+    jmp .Lsw_case_next
+
+.Lsw_enum_qual:
+    mov rax, qword ptr [rbx + NODE_OFF_D]
+    cmp rax, -1
+    je .Lsw_enum_var
+    # Verify qualified enum name matches scrutinee enum
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call enum_find
+    mov ecx, r13d
+    sub ecx, TY_ENUM_BASE
+    cmp eax, ecx
+    je .Lsw_enum_var
+    mov edi, dword ptr [rbx + NODE_OFF_D]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_sw_enum_title]
+    lea rcx, [rip + .Le_sw_enum_cause]
+    lea r8, [rip + .Le_sw_pat_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+
+.Lsw_enum_var:
+    mov eax, dword ptr [rbx + NODE_OFF_TOK]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov edi, r13d
+    sub edi, TY_ENUM_BASE
+    mov rsi, qword ptr [rax + TOK_OFF_PTR]
+    mov edx, dword ptr [rax + TOK_OFF_LEN]
+    call enum_find_variant
+    cmp eax, -1
+    jne .Lsw_enum_found
+    mov edi, dword ptr [rbx + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_sw_var_title]
+    lea rcx, [rip + .Le_sw_var_cause]
+    lea r8, [rip + .Le_sw_pat_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov rdi, qword ptr [rbx + NODE_OFF_C]
+    call sema_block
+    jmp .Lsw_case_next
+
+.Lsw_enum_found:
+    mov dword ptr [rbx + NODE_OFF_AUX], eax # ev_idx
+    shl rax, EVAR_SHIFT
+    lea rcx, [rip + g_evars]
+    add rax, rcx
+    mov qword ptr [rsp + 8], rax            # ev_ptr
+    mov ecx, dword ptr [rax + EVAR_OFF_TAG]
+    mov dword ptr [rbx + NODE_OFF_EXTRA], ecx
+    mov edx, dword ptr [rax + EVAR_OFF_NFIELDS]
+    mov qword ptr [rsp + 16], rdx           # nfields
+    mov eax, ecx
+    bts r14, rax                            # mark variant covered
+
+    # Open scope for payload bindings
+    push qword ptr [rip + g_var_count]
+    inc qword ptr [rip + g_scope_depth]
+
+    mov r15, qword ptr [rbx + NODE_OFF_B]   # binding list head
+    xor ecx, ecx                            # binding index k
+.Lsw_bind_loop:
+    cmp r15, -1
+    je .Lsw_bind_done
+    push rcx
+    mov rax, r15
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]      # rax = binding NODE_IDENT ptr
+    cmp rcx, qword ptr [rsp + 32]           # compare k vs nfields (2 pushes: g_var_count + rcx)
+    jae .Lsw_bind_skip
+    mov rdx, qword ptr [rsp + 24]           # ev_ptr
+    movzx esi, byte ptr [rdx + EVAR_OFF_FTYPES + rcx]
+    mov dword ptr [rax + NODE_OFF_TYPE], esi
+    # Check wildcard "_"
+    mov edi, dword ptr [rax + NODE_OFF_TOK]
+    mov rdx, rdi
+    shl rdx, TOK_SHIFT
+    add rdx, qword ptr [rip + g_toks]
+    cmp dword ptr [rdx + TOK_OFF_LEN], 1
+    jne .Lsw_bind_reg
+    mov r8, qword ptr [rdx + TOK_OFF_PTR]
+    cmp byte ptr [r8], 95                   # '_'
+    jne .Lsw_bind_reg
+    mov dword ptr [rax + NODE_OFF_SYM], -1
+    jmp .Lsw_bind_skip
+.Lsw_bind_reg:
+    push rax
+    mov edx, FLAG_CONST
+    call add_var
+    shl rax, VAR_SHIFT
+    add rax, qword ptr [rip + g_vars]
+    mov edx, dword ptr [rax + VAR_OFF_ID]
+    pop rax
+    mov dword ptr [rax + NODE_OFF_SYM], edx
+.Lsw_bind_skip:
+    movsxd r15, dword ptr [rax + NODE_OFF_NEXT]
+    pop rcx
+    inc rcx
+    jmp .Lsw_bind_loop
+
+.Lsw_bind_done:
+    # Check k == nfields (after 1 push g_var_count, nfields is at [rsp+24])
+    cmp rcx, qword ptr [rsp + 24]
+    je .Lsw_bind_body
+    mov edi, dword ptr [rbx + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_arity_code]
+    lea rdx, [rip + .Le_sw_arity_title]
+    lea rcx, [rip + .Le_sw_arity_cause]
+    lea r8, [rip + .Le_sw_arity_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+
+.Lsw_bind_body:
+    mov rdi, qword ptr [rbx + NODE_OFF_C]
+    call sema_block
+    dec qword ptr [rip + g_scope_depth]
+    pop qword ptr [rip + g_var_count]
+    jmp .Lsw_case_next
+
+    # --- Scalar (int / bool) switch case ---
+.Lsw_scalar_case:
+    test dword ptr [rbx + NODE_OFF_FLAGS], FLAG_CASE_ENUM
+    jz .Lsw_sc_lit
+    mov edi, dword ptr [rbx + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_sw_pat_title]
+    lea rcx, [rip + .Le_sw_pat_cause]
+    lea r8, [rip + .Le_sw_pat_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lsw_sc_body
+.Lsw_sc_lit:
+    mov rdi, qword ptr [rbx + NODE_OFF_A]
+    call sema_expr
+    mov rdi, qword ptr [rbx + NODE_OFF_A]
+    mov esi, r13d
+    call sema_coerce
+    cmp eax, -1
+    jne .Lsw_sc_body
+    mov edi, dword ptr [rbx + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_sw_pat_title]
+    lea rcx, [rip + .Le_sw_pat_cause]
+    lea r8, [rip + .Le_sw_pat_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+.Lsw_sc_body:
+    mov rdi, qword ptr [rbx + NODE_OFF_C]
+    call sema_block
+
+.Lsw_case_next:
+    mov r15, qword ptr [rsp + 0]
+    mov rax, r15
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    movsxd r15, dword ptr [rax + NODE_OFF_NEXT]
+    jmp .Lsw_case_loop
+
+.Lsw_after_cases:
+    mov rdi, qword ptr [r12 + NODE_OFF_C]
+    cmp rdi, -1
+    je .Lsw_chk_exhaust
+    call sema_block
+    jmp .Lsw_ret
+
+.Lsw_chk_exhaust:
+    cmp r13d, TY_ENUM_BASE
+    jb .Lsw_ret
+    mov eax, r13d
+    sub eax, TY_ENUM_BASE
+    shl rax, ENUM_SHIFT
+    lea rcx, [rip + g_enums]
+    mov ecx, dword ptr [rcx + rax + ENUM_OFF_VCOUNT]
+    mov rax, -1
+    cmp ecx, 64
+    jae 1f
+    mov rax, 1
+    shl rax, cl
+    dec rax
+1:  mov rdx, r14
+    and rdx, rax
+    cmp rdx, rax
+    je .Lsw_ret
+    # Non-exhaustive enum switch -> E0404
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_exh_code]
+    lea rdx, [rip + .Le_exh_title]
+    lea rcx, [rip + .Le_exh_cause]
+    lea r8, [rip + .Le_exh_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+
+.Lsw_ret:
+    add rsp, 24
+    pop r15
     pop r14
     pop r13
     pop r12
@@ -2187,6 +2547,8 @@ sema_expr:
     je .Lse_binary
     cmp eax, NODE_CALL
     je .Lse_call
+    cmp eax, NODE_ENUM_VAL
+    je .Lse_enum_val
     jmp .Lse_i64
 
 .Lse_i64:  mov eax, TY_I64;  jmp .Lse_ret
@@ -2487,7 +2849,22 @@ sema_expr:
     call ty_is_float
     test eax, eax
     jnz .Lse_bin_bool
-    jmp .Lse_bin_tyerr
+    # Unit enums support == and != (compared as i64 tags)
+    cmp r15d, TY_ENUM_BASE
+    jb .Lse_bin_tyerr
+    cmp r15d, TY_UNKNOWN
+    jae .Lse_bin_tyerr
+    mov edi, r15d
+    call ty_agg_size
+    test eax, eax
+    jnz .Lse_bin_tyerr
+    mov ecx, dword ptr [r12 + NODE_OFF_EXTRA]
+    cmp ecx, TOK_EQ
+    je 1f
+    cmp ecx, TOK_NEQ
+    jne .Lse_bin_tyerr
+1:  mov dword ptr [r12 + NODE_OFF_AUX], TY_I64
+    jmp .Lse_bin_bool
 .Lse_bin_arith:
     mov edi, r15d
     call ty_is_int
@@ -3067,6 +3444,87 @@ sema_expr:
 .Lse_cu_ret:
     mov eax, dword ptr [rbx + FN_OFF_RET_TYPE]
     mov dword ptr [r12 + NODE_OFF_TYPE], eax
+    test dword ptr [rbx + FN_OFF_FLAGS], FLAG_FN_SRET
+    jz .Lse_ret
+    push rax
+    mov edi, eax
+    call sema_alloc_temp_var
+    mov qword ptr [r12 + NODE_OFF_D], rax
+    pop rax
+    jmp .Lse_ret
+
+.Lse_enum_val:
+    # Type-check all payload argument expressions
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+.Lse_ev_args:
+    cmp r13, -1
+    je .Lse_ev_arity
+    mov rdi, r13
+    call sema_expr
+    mov rax, r13
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
+    jmp .Lse_ev_args
+.Lse_ev_arity:
+    mov eax, dword ptr [r12 + NODE_OFF_AUX]
+    shl rax, EVAR_SHIFT
+    lea rbx, [rip + g_evars]
+    add rbx, rax                            # rbx = EVAR ptr
+    mov eax, dword ptr [rbx + EVAR_OFF_NFIELDS]
+    cmp rax, qword ptr [r12 + NODE_OFF_D]
+    je .Lse_ev_types
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_arity_code]
+    lea rdx, [rip + .Le_ev_arity_title]
+    lea rcx, [rip + .Le_ev_arity_cause]
+    lea r8, [rip + .Le_ev_arity_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lse_ev_slot
+.Lse_ev_types:
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    xor r14d, r14d
+.Lse_ev_tloop:
+    cmp r13, -1
+    je .Lse_ev_slot
+    movzx esi, byte ptr [rbx + EVAR_OFF_FTYPES + r14]
+    mov rdi, r13
+    call sema_coerce
+    cmp eax, -1
+    jne .Lse_ev_tnext
+    mov rax, r13
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov edi, dword ptr [rax + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]
+    lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+.Lse_ev_tnext:
+    mov rax, r13
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
+    inc r14d
+    jmp .Lse_ev_tloop
+.Lse_ev_slot:
+    mov eax, dword ptr [r12 + NODE_OFF_TYPE]
+    mov edi, eax
+    call ty_agg_size
+    test eax, eax
+    jz .Lse_ev_done
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    call sema_alloc_temp_var
+    mov dword ptr [r12 + NODE_OFF_SYM], eax
+.Lse_ev_done:
+    mov eax, dword ptr [r12 + NODE_OFF_TYPE]
 
 .Lse_ret:
     pop r15
@@ -3281,3 +3739,23 @@ SEC_RODATA
 .Le_ver_title:       .asciz "source file requires a newer Luma compiler version"
 .Le_ver_cause:       .asciz "the '@luma(\"...\")' minimum version requirement is newer than this compiler (check 'luma --version')"
 .Le_ver_help:        .asciz "upgrade the Luma compiler or lower the '@luma(\"...\")' version requirement if compatible"
+.Le_exh_code:        .asciz "E0404"
+.Le_exh_title:       .asciz "non-exhaustive switch on enum"
+.Le_exh_cause:       .asciz "not all variants of this enum are handled and there is no 'default:' arm"
+.Le_exh_help:        .asciz "add a 'case' for every missing variant, or add a 'default:' arm"
+.Le_sw_scrut_title:  .asciz "switch expression must be an integer, bool, or enum"
+.Le_sw_scrut_cause:  .asciz "switch supports integer types, bool, and enums"
+.Le_sw_scrut_help:   .asciz "switch on an integer, bool, or enum value"
+.Le_sw_pat_title:    .asciz "switch case pattern does not match the switched type"
+.Le_sw_pat_cause:    .asciz "case patterns must match the type of the expression in switch(...)"
+.Le_sw_pat_help:     .asciz "use integer/bool literals for scalar switches or Enum.Variant patterns for enum switches"
+.Le_sw_enum_title:   .asciz "case pattern names a different enum than the switched value"
+.Le_sw_enum_cause:   .asciz "the qualified enum type in this case does not match the enum being switched on"
+.Le_sw_var_title:    .asciz "unknown variant in enum switch case"
+.Le_sw_var_cause:    .asciz "no variant with this name exists in the switched enum"
+.Le_sw_arity_title:  .asciz "wrong number of payload bindings in enum switch case"
+.Le_sw_arity_cause:  .asciz "the destructuring pattern binds a different number of fields than the variant declares"
+.Le_sw_arity_help:   .asciz "match the exact number of payload fields in the variant definition (use '_' to ignore a field)"
+.Le_ev_arity_title:  .asciz "wrong number of payload values for enum variant"
+.Le_ev_arity_cause:  .asciz "this variant expects a different number of payload arguments"
+.Le_ev_arity_help:   .asciz "pass one argument per field declared on this enum variant"

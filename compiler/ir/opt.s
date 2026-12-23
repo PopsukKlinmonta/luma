@@ -116,8 +116,8 @@ opt_run:
     mov r13, r12
     shl r13, FN_SHIFT
     add r13, qword ptr [rip + g_fns]
-    # Skip exported/extern functions and functions with slice parameters
-    test dword ptr [r13 + FN_OFF_FLAGS], FLAG_EXPORT | FLAG_EXTERN | FLAG_FN_SLICE_PARAMS
+    # Skip exported/extern functions and functions with slice parameters or aggregate sret
+    test dword ptr [r13 + FN_OFF_FLAGS], FLAG_EXPORT | FLAG_EXTERN | FLAG_FN_SLICE_PARAMS | FLAG_FN_SRET
     jnz .Lo2_fn_next
 
     # Seed opt_vconst_flag from constant params (var_id == param_idx)
@@ -269,6 +269,9 @@ opt_fold_prop:
     cmp eax, NODE_INDEX_ASSIGN; je .Lofp_while
     cmp eax, NODE_ARRAY_LIT; je .Lofp_list_a
     cmp eax, NODE_FOR_EACH;  je .Lofp_for_each
+    cmp eax, NODE_SWITCH;    je .Lofp_switch
+    cmp eax, NODE_CASE;      je .Lofp_case
+    cmp eax, NODE_ENUM_VAL;  je .Lofp_list_a
     cmp eax, NODE_IDENT;     je .Lofp_ident
     cmp eax, NODE_UNARY;     je .Lofp_unary
     cmp eax, NODE_CAST;      je .Lofp_child_a
@@ -354,6 +357,21 @@ opt_fold_prop:
     jmp .Lofp_ret
 
 .Lofp_for_each:
+    mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_fold_prop
+    jmp .Lofp_ret
+
+.Lofp_switch:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call opt_fold_prop
+    mov rbx, qword ptr [r12 + NODE_OFF_B]
+1:  cmp rbx, -1; je 2f
+    mov rdi, rbx; call opt_fold_prop
+    mov rax, rbx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
+    jmp 1b
+2:  mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_fold_prop
+    jmp .Lofp_ret
+
+.Lofp_case:
     mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_fold_prop
     jmp .Lofp_ret
 
@@ -494,6 +512,9 @@ opt_collect_call_args:
     cmp eax, NODE_ARRAY_LIT; je .Loca_list_a
     cmp eax, NODE_FOR_EACH;  je .Loca_abc
     cmp eax, NODE_FOR;       je .Loca_abcd
+    cmp eax, NODE_SWITCH;    je .Loca_switch
+    cmp eax, NODE_CASE;      je .Loca_case
+    cmp eax, NODE_ENUM_VAL;  je .Loca_list_a
     cmp eax, NODE_CALL;      je .Loca_call
     jmp .Loca_ret
 
@@ -520,6 +541,19 @@ opt_collect_call_args:
     mov rdi, qword ptr [r12 + NODE_OFF_B]; call opt_collect_call_args
     mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_collect_call_args
     mov rdi, qword ptr [r12 + NODE_OFF_D]; call opt_collect_call_args; jmp .Loca_ret
+
+.Loca_switch:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call opt_collect_call_args
+    mov rbx, qword ptr [r12 + NODE_OFF_B]
+1:  cmp rbx, -1; je 2f
+    mov rdi, rbx; call opt_collect_call_args
+    mov rax, rbx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
+    jmp 1b
+2:  mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_collect_call_args; jmp .Loca_ret
+
+.Loca_case:
+    mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_collect_call_args; jmp .Loca_ret
 
 .Loca_call:
     # First recurse into arguments
@@ -612,6 +646,9 @@ opt_analyze_fn:
     cmp eax, NODE_ARRAY_LIT; je .Loaf_list_a
     cmp eax, NODE_FOR_EACH;  je .Loaf_abc
     cmp eax, NODE_FOR;       je .Loaf_abcd
+    cmp eax, NODE_SWITCH;    je .Loaf_switch
+    cmp eax, NODE_CASE;      je .Loaf_case
+    cmp eax, NODE_ENUM_VAL;  je .Loaf_list_a
     jmp .Loaf_ret
 
 .Loaf_call:
@@ -700,6 +737,21 @@ opt_analyze_fn:
     mov rdi, qword ptr [r12 + NODE_OFF_B]; call opt_analyze_fn
     mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_analyze_fn
     mov rdi, qword ptr [r12 + NODE_OFF_D]; call opt_analyze_fn
+    jmp .Loaf_ret
+
+.Loaf_switch:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call opt_analyze_fn
+    mov rbx, qword ptr [r12 + NODE_OFF_B]
+1:  cmp rbx, -1; je 2f
+    mov rdi, rbx; call opt_analyze_fn
+    mov rax, rbx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
+    jmp 1b
+2:  mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_analyze_fn
+    jmp .Loaf_ret
+
+.Loaf_case:
+    mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_analyze_fn
 
 .Loaf_ret:
     pop r14
@@ -980,6 +1032,9 @@ opt_check_fn_pure:
     cmp eax, NODE_ARRAY_LIT; je .Lcfp_list_a
     cmp eax, NODE_FOR_EACH;  je .Lcfp_abc
     cmp eax, NODE_FOR;       je .Lcfp_abcd
+    cmp eax, NODE_SWITCH;    je .Lcfp_switch
+    cmp eax, NODE_CASE;      je .Lcfp_case
+    cmp eax, NODE_ENUM_VAL;  je .Lcfp_list_a
     jmp .Lcfp_ret
 
 .Lcfp_block:
@@ -1023,6 +1078,21 @@ opt_check_fn_pure:
     mov rdi, qword ptr [r12 + NODE_OFF_B]; call opt_check_fn_pure
     mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_check_fn_pure
     mov rdi, qword ptr [r12 + NODE_OFF_D]; call opt_check_fn_pure
+    jmp .Lcfp_ret
+
+.Lcfp_switch:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call opt_check_fn_pure
+    mov rbx, qword ptr [r12 + NODE_OFF_B]
+1:  cmp rbx, -1; je 2f
+    mov rdi, rbx; call opt_check_fn_pure
+    mov rax, rbx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
+    jmp 1b
+2:  mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_check_fn_pure
+    jmp .Lcfp_ret
+
+.Lcfp_case:
+    mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_check_fn_pure
 
 .Lcfp_ret:
     pop r12
@@ -1112,6 +1182,9 @@ opt_ctx_walk:
     cmp eax, NODE_INDEX_ASSIGN; je .Lcw_ab
     cmp eax, NODE_ARRAY_LIT; je .Lcw_list
     cmp eax, NODE_FOR_EACH;  je .Lcw_range
+    cmp eax, NODE_SWITCH;    je .Lcw_switch
+    cmp eax, NODE_CASE;      je .Lcw_case
+    cmp eax, NODE_ENUM_VAL;  je .Lcw_list
     cmp eax, NODE_CALL;      je .Lcw_call
     jmp .Lcw_ret
 
@@ -1153,6 +1226,21 @@ opt_ctx_walk:
     mov rdi, qword ptr [r12 + NODE_OFF_A]; mov rsi, r13; call opt_ctx_walk
     mov rdi, qword ptr [r12 + NODE_OFF_B]; mov rsi, r13; call opt_ctx_walk
     mov rdi, qword ptr [r12 + NODE_OFF_C]; mov rsi, r14; call opt_ctx_walk
+    jmp .Lcw_ret
+
+.Lcw_switch:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; mov rsi, r13; call opt_ctx_walk
+    mov rbx, qword ptr [r12 + NODE_OFF_B]
+1:  cmp rbx, -1; je 2f
+    mov rdi, rbx; mov rsi, r13; call opt_ctx_walk
+    mov rax, rbx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
+    jmp 1b
+2:  mov rdi, qword ptr [r12 + NODE_OFF_C]; mov rsi, r13; call opt_ctx_walk
+    jmp .Lcw_ret
+
+.Lcw_case:
+    mov rdi, qword ptr [r12 + NODE_OFF_C]; mov rsi, r13; call opt_ctx_walk
     jmp .Lcw_ret
 
 .Lcw_call:
@@ -1282,6 +1370,7 @@ opt_check_par_body:
     cmp eax, NODE_FOR_RANGE; je .Lcpb_for_range
     cmp eax, NODE_INDEX_ASSIGN; je .Lcpb_bad
     cmp eax, NODE_FOR_EACH;  je .Lcpb_bad
+    cmp eax, NODE_SWITCH;    je .Lcpb_bad
     cmp eax, NODE_EXPR_STMT; je .Lcpb_expr_stmt
     cmp eax, NODE_RETURN;    je .Lcpb_bad
     cmp eax, NODE_BREAK;     je .Lcpb_chk_inner
@@ -1452,6 +1541,7 @@ opt_check_par_expr:
     cmp eax, NODE_CALL;   je .Lcpe_call
     cmp eax, NODE_INDEX;  je .Lcpe_bad
     cmp eax, NODE_LEN;    je .Lcpe_bad
+    cmp eax, NODE_ENUM_VAL; je .Lcpe_bad
     jmp .Lcpe_ret
 
 .Lcpe_ident:
