@@ -168,6 +168,77 @@ static int         g_nmods = 0;
 static ImportEntry g_imps[MAX_IMPS];
 static int         g_nimps = 0;
 
+/* ---------- Built-in TypeScript-Style Network Module ("net" / "std/net") ---------- */
+
+#define MOD_BUILTIN_NET (-10)
+
+typedef enum {
+    NET_NONE = 0,
+    NET_TCP_LISTEN,
+    NET_TCP_ACCEPT,
+    NET_TCP_CONNECT,
+    NET_SEND,
+    NET_RECV,
+    NET_CLOSE,
+    NET_UDP_BIND,
+    NET_UDP_SENDTO,
+    NET_UDP_RECV
+} NetOp;
+
+static NetOp net_op_by_name(const char *p, uint32_t len) {
+    if ((len == 9  && memcmp(p, "tcpListen", 9) == 0)  || (len == 12 && memcmp(p, "netTcpListen", 12) == 0))  return NET_TCP_LISTEN;
+    if ((len == 9  && memcmp(p, "tcpAccept", 9) == 0)  || (len == 12 && memcmp(p, "netTcpAccept", 12) == 0))  return NET_TCP_ACCEPT;
+    if ((len == 10 && memcmp(p, "tcpConnect", 10) == 0) || (len == 13 && memcmp(p, "netTcpConnect", 13) == 0)) return NET_TCP_CONNECT;
+    if ((len == 4  && memcmp(p, "send", 4) == 0)       || (len == 7  && memcmp(p, "netSend", 7) == 0))        return NET_SEND;
+    if ((len == 4  && memcmp(p, "recv", 4) == 0)       || (len == 7  && memcmp(p, "netRecv", 7) == 0))        return NET_RECV;
+    if ((len == 5  && memcmp(p, "close", 5) == 0)      || (len == 8  && memcmp(p, "netClose", 8) == 0))       return NET_CLOSE;
+    if ((len == 7  && memcmp(p, "udpBind", 7) == 0)    || (len == 10 && memcmp(p, "netUdpBind", 10) == 0))    return NET_UDP_BIND;
+    if ((len == 9  && memcmp(p, "udpSendTo", 9) == 0)  || (len == 12 && memcmp(p, "netUdpSendTo", 12) == 0))  return NET_UDP_SENDTO;
+    if ((len == 7  && memcmp(p, "udpRecv", 7) == 0)    || (len == 10 && memcmp(p, "netUdpRecv", 10) == 0))    return NET_UDP_RECV;
+    return NET_NONE;
+}
+
+static NetOp resolve_net_call(int mod_id, const char *name, uint32_t len) {
+    for (int i = 0; i < g_nimps; i++) {
+        if (g_imps[i].mod_id == mod_id && g_imps[i].target_mod == MOD_BUILTIN_NET &&
+            !(g_imps[i].remote_len == 1 && g_imps[i].remote_name[0] == '*') &&
+            g_imps[i].local_len == len && memcmp(g_imps[i].local_name, name, len) == 0) {
+            return net_op_by_name(g_imps[i].remote_name, g_imps[i].remote_len);
+        }
+    }
+    return NET_NONE;
+}
+
+static int find_mod_namespace(int mod_id, const char *ns, uint32_t ns_len) {
+    for (int i = 0; i < g_nimps; i++) {
+        if (g_imps[i].mod_id == mod_id && g_imps[i].remote_len == 1 && g_imps[i].remote_name[0] == '*' &&
+            g_imps[i].local_len == ns_len && memcmp(g_imps[i].local_name, ns, ns_len) == 0) {
+            return g_imps[i].target_mod;
+        }
+    }
+    return -1;
+}
+
+static NetOp resolve_net_ns_call(int mod_id, const char *ns, uint32_t ns_len, const char *fn, uint32_t fn_len) {
+    if (find_mod_namespace(mod_id, ns, ns_len) == MOD_BUILTIN_NET)
+        return net_op_by_name(fn, fn_len);
+    return NET_NONE;
+}
+
+static void pack_const_sockaddr(uint8_t out[16], const char *ip, uint32_t ip_len, uint64_t port, bool is_macos) {
+    memset(out, 0, 16);
+    if (is_macos) { out[0] = 16; out[1] = 2; } /* sin_len=16, AF_INET=2 */
+    else          { out[0] = 2;  out[1] = 0; } /* AF_INET=2 */
+    out[2] = (uint8_t)((port >> 8) & 0xFFu);
+    out[3] = (uint8_t)(port & 0xFFu);
+    uint32_t oct = 0, idx = 0;
+    for (uint32_t i = 0; i < ip_len && idx < 4; i++) {
+        if (ip[i] == '.') { out[4 + idx++] = (uint8_t)(oct & 0xFFu); oct = 0; }
+        else if (ip[i] >= '0' && ip[i] <= '9') { oct = oct * 10u + (uint32_t)(ip[i] - '0'); }
+    }
+    if (idx < 4) out[4 + idx] = (uint8_t)(oct & 0xFFu);
+}
+
 static void append_source_snippet(char *buf, size_t cap, const char *path, uint32_t line, uint32_t col) {
     for (int m = 0; m < g_nmods; m++) {
         if (!g_mods[m].src_base) continue;
@@ -988,25 +1059,50 @@ static bool parse_module(int mod_id) {
         }
         if (cur_tok()->kind == TK_IMPORT) {
             uint32_t imp_t = g_pos++;
-            eat(TK_LBRACE);
             int imp_start = g_nimps;
-            while (!g_err_msg[0] && cur_tok()->kind != TK_RBRACE && cur_tok()->kind != TK_EOF) {
-                uint32_t rt = eat(TK_IDENT);
-                uint32_t lt = rt;
-                if (match_tok(TK_AS)) lt = eat(TK_IDENT);
+            if (match_tok(TK_STAR)) {
+                /* TypeScript namespace import: `import * as net from "net";` */
+                eat(TK_AS);
+                uint32_t lt = eat(TK_IDENT);
                 if (g_nimps >= MAX_IMPS) { set_err("error: too many imports"); return false; }
-                g_imps[g_nimps++] = (ImportEntry){ mod_id, g_toks[lt].ptr, g_toks[lt].len, g_toks[rt].ptr, g_toks[rt].len, -1, imp_t };
-                if (!match_tok(TK_COMMA)) break;
+                g_imps[g_nimps++] = (ImportEntry){ mod_id, g_toks[lt].ptr, g_toks[lt].len, "*", 1, -1, imp_t };
+            } else if (match_tok(TK_LBRACE)) {
+                /* TypeScript named import: `import { tcpListen, send as writeSock } from "net";` */
+                while (!g_err_msg[0] && cur_tok()->kind != TK_RBRACE && cur_tok()->kind != TK_EOF) {
+                    uint32_t rt = eat(TK_IDENT);
+                    uint32_t lt = rt;
+                    if (match_tok(TK_AS)) lt = eat(TK_IDENT);
+                    if (g_nimps >= MAX_IMPS) { set_err("error: too many imports"); return false; }
+                    g_imps[g_nimps++] = (ImportEntry){ mod_id, g_toks[lt].ptr, g_toks[lt].len, g_toks[rt].ptr, g_toks[rt].len, -1, imp_t };
+                    if (!match_tok(TK_COMMA)) break;
+                }
+                eat(TK_RBRACE);
+            } else if (cur_tok()->kind == TK_IDENT) {
+                /* TypeScript default import: `import net from "net";` */
+                uint32_t lt = eat(TK_IDENT);
+                if (g_nimps >= MAX_IMPS) { set_err("error: too many imports"); return false; }
+                g_imps[g_nimps++] = (ImportEntry){ mod_id, g_toks[lt].ptr, g_toks[lt].len, "*", 1, -1, imp_t };
+            } else {
+                set_err("%s:%u:%u: error: expected '{', '*', or identifier after 'import'",
+                        g_mods[mod_id].disp_path, cur_tok()->line, cur_tok()->col);
+                return false;
             }
-            eat(TK_RBRACE);
             Tok *ft = cur_tok(); eat(TK_IDENT);
             if (!tok_eq(ft, "from")) { set_err("%s:%u:%u: error: expected 'from'", g_mods[mod_id].disp_path, ft->line, ft->col); return false; }
             uint32_t pt = eat(TK_STR);
-            eat(TK_SEMI);
+            match_tok(TK_SEMI);
             if (g_err_msg[0]) return false;
 
+            int imp_end = g_nimps;
             char rel[PATH_MAX]; size_t rl = g_toks[pt].str_len < PATH_MAX - 8 ? g_toks[pt].str_len : PATH_MAX - 8;
             memcpy(rel, g_str_pool + g_toks[pt].str_off, rl); rel[rl] = '\0';
+
+            /* Built-in native module specifiers: "net", "std/net", "luma/net" */
+            if (strcmp(rel, "net") == 0 || strcmp(rel, "std/net") == 0 || strcmp(rel, "luma/net") == 0) {
+                for (int k = imp_start; k < imp_end; k++) g_imps[k].target_mod = MOD_BUILTIN_NET;
+                continue;
+            }
+
             if (rl < 3 || strcmp(rel + rl - 3, ".lm") != 0) strcat(rel, ".lm");
 
             char base_dir[PATH_MAX]; snprintf(base_dir, sizeof(base_dir), "%s", g_mods[mod_id].real_path);
@@ -1020,7 +1116,6 @@ static bool parse_module(int mod_id) {
             if (dsl) { *dsl = '\0'; snprintf(target_disp, sizeof(target_disp), "%s/%s", disp_dir, clean_rel); }
             else snprintf(target_disp, sizeof(target_disp), "%s", clean_rel);
 
-            int imp_end = g_nimps;
             uint32_t saved_pos = g_pos;
             int target_id = load_module(target_disp, target_abs);
             g_parse_mod = mod_id; g_pos = saved_pos;
@@ -1186,6 +1281,7 @@ static int resolve_fn_in_mod(int mod_id, const char *name, uint32_t len) {
             return i;
     for (int i = 0; i < g_nimps; i++) {
         if (g_imps[i].mod_id == mod_id && g_imps[i].local_len == len && memcmp(g_imps[i].local_name, name, len) == 0) {
+            if (g_imps[i].target_mod < 0 || (g_imps[i].remote_len == 1 && g_imps[i].remote_name[0] == '*')) continue;
             for (int f = 0; f < g_nfns; f++) {
                 if (g_fns[f].mod_id == g_imps[i].target_mod && g_fns[f].name_len == g_imps[i].remote_len &&
                     memcmp(g_fns[f].name, g_imps[i].remote_name, g_imps[i].remote_len) == 0) {
@@ -1208,7 +1304,7 @@ static int resolve_fn_in_mod(int mod_id, const char *name, uint32_t len) {
 static bool expr_has_call_or_mem(int32_t nid) {
     if (!nid) return false;
     Node *n = &g_nodes[nid];
-    if (n->kind == ND_CALL || n->kind == ND_ARRAY_LIT) return true;
+    if (n->kind == ND_CALL || n->kind == ND_METHOD_CALL || n->kind == ND_ARRAY_LIT) return true;
     if (n->kind == ND_BLOCK) { for (int32_t s = n->a; s; s = g_nodes[s].next) if (expr_has_call_or_mem(s)) return true; return false; }
     if (n->kind == ND_LET || n->kind == ND_RETURN || n->kind == ND_EXPR_STMT || n->kind == ND_UNARY || n->kind == ND_CAST || n->kind == ND_INDEX)
         return expr_has_call_or_mem(n->a);
@@ -1263,12 +1359,25 @@ static void analyze_functions(void) {
                 Node *n = &g_nodes[id];
                 if (n->kind == ND_CALL) {
                     Tok *t = &g_toks[n->tok];
-                    if (tok_eq(t, "print") || tok_eq(t, "println") || tok_eq(t, "memRead") || tok_eq(t, "memWrite")) {
+                    if (tok_eq(t, "print") || tok_eq(t, "println") || tok_eq(t, "memRead") || tok_eq(t, "memWrite")
+                        || resolve_net_call(g_fns[i].mod_id, t->ptr, t->len) != NET_NONE
+                        || tok_eq(t, "readFile") || tok_eq(t, "writeFile") || tok_eq(t, "writeBytes")) {
                         g_fns[i].is_pure = false; changed = true; break;
                     }
                     int fi = resolve_fn_in_mod(g_fns[i].mod_id, t->ptr, t->len);
                     if (fi >= 0 && !g_fns[fi].is_pure) { g_fns[i].is_pure = false; changed = true; break; }
                     for (int32_t a = n->a; a && sp < 250; a = g_nodes[a].next) stk[sp++] = a;
+                } else if (n->kind == ND_METHOD_CALL) {
+                    Tok *t = &g_toks[n->tok], *mt = &g_toks[n->a];
+                    if (resolve_net_ns_call(g_fns[i].mod_id, t->ptr, t->len, mt->ptr, mt->len) != NET_NONE) {
+                        g_fns[i].is_pure = false; changed = true; break;
+                    }
+                    int ns_mod = find_mod_namespace(g_fns[i].mod_id, t->ptr, t->len);
+                    if (ns_mod >= 0) {
+                        int fi = resolve_fn_in_mod(ns_mod, mt->ptr, mt->len);
+                        if (fi >= 0 && !g_fns[fi].is_pure) { g_fns[i].is_pure = false; changed = true; break; }
+                    }
+                    for (int32_t a = n->b; a && sp < 250; a = g_nodes[a].next) stk[sp++] = a;
                 } else if (n->kind == ND_BLOCK) {
                     for (int32_t s = n->a; s && sp < 250; s = g_nodes[s].next) stk[sp++] = s;
                 } else {
@@ -1512,31 +1621,179 @@ static void emit_truncate(int reg, TyKind k) {
 static uint32_t g_rt_flush, g_rt_write_buf, g_rt_print_i64, g_rt_print_u64, g_rt_print_f64, g_rt_aot_par_for;
 static uint32_t g_rt_alloc, g_rt_free, g_rt_vec_new, g_rt_vec_push, g_rt_vec_get, g_rt_vec_set, g_rt_vec_free;
 static uint32_t g_rt_str_eq, g_rt_str_concat, g_rt_read_file, g_rt_write_file, g_rt_write_bytes, g_rt_now_ns;
+static uint32_t g_rt_parse_ipv4, g_rt_net_tcp_listen, g_rt_net_tcp_accept, g_rt_net_tcp_connect;
+static uint32_t g_rt_net_recv, g_rt_net_udp_bind, g_rt_net_udp_sendto, g_rt_net_udp_recv;
 static uint32_t g_rt_trap_ovf, g_rt_trap_div0, g_rt_trap_shf, g_rt_trap_oob;
 static uint32_t g_ro_true, g_ro_false, g_ro_nl, g_ro_dot, g_ro_minus, g_ro_ovf, g_ro_div0, g_ro_shf, g_ro_oob1, g_ro_oob2, g_ro_oob3;
 static bool g_uses_par = false;
+
+/* Dead-Stub Elimination (Tree-Shaking) Bitmask: emit ONLY runtime stubs actually used! */
+#define RT_PRINT_IO          (1u << 0)
+#define RT_PRINT_BOOL        (1u << 1)
+#define RT_PRINT_I64         (1u << 2)
+#define RT_PRINT_U64         (1u << 3)
+#define RT_PRINT_F64         (1u << 4)
+#define RT_ALLOC             (1u << 5)
+#define RT_VEC               (1u << 6)
+#define RT_STR_EQ            (1u << 7)
+#define RT_STR_CONCAT        (1u << 8)
+#define RT_FILE              (1u << 9)
+#define RT_TIME              (1u << 10)
+#define RT_PAR               (1u << 11)
+#define RT_NET_IPV4          (1u << 12)
+#define RT_NET_TCP_LISTEN    (1u << 13)
+#define RT_NET_TCP_ACCEPT    (1u << 14)
+#define RT_NET_TCP_CONNECT   (1u << 15)
+#define RT_NET_UDP_BIND      (1u << 16)
+#define RT_NET_UDP_DYN       (1u << 17)
+#define RT_NET_RECV          (1u << 18)
+#define RT_TRAP_OVF          (1u << 19)
+#define RT_TRAP_DIV0         (1u << 20)
+#define RT_TRAP_SHF          (1u << 21)
+#define RT_TRAP_OOB          (1u << 22)
+static uint32_t g_rt_mask = 0;
+
+static void scan_used_runtime(void) {
+    uint32_t m = 0;
+    bool has_net_imp = false;
+    for (int i = 0; i < g_nimps; i++)
+        if (g_imps[i].target_mod == MOD_BUILTIN_NET) has_net_imp = true;
+    bool has_float = false, has_unsigned = false, has_bool = false;
+    for (int i = 0; i < g_nfns; i++) {
+        TyKind rk = g_fns[i].ret_ty.kind;
+        if (ty_is_float(rk)) has_float = true;
+        if (ty_is_int(rk) && !ty_is_signed(rk)) has_unsigned = true;
+        if (rk == TY_BOOL) has_bool = true;
+        for (int p = 0; p < g_fns[i].nparams; p++) {
+            TyKind pk = g_fns[i].ptypes[p].kind;
+            if (ty_is_float(pk)) has_float = true;
+            if (ty_is_int(pk) && !ty_is_signed(pk)) has_unsigned = true;
+            if (pk == TY_BOOL) has_bool = true;
+        }
+    }
+    for (int32_t i = 1; i < g_nnodes; i++) {
+        Node *n = &g_nodes[i];
+        if (n->kind == ND_FLOAT || ty_is_float(n->ty.kind)) has_float = true;
+        if ((ty_is_int(n->ty.kind) && !ty_is_signed(n->ty.kind)) || (n->kind == ND_INT && n->ival > 0x7FFFFFFFFFFFFFFFULL)) has_unsigned = true;
+        if (n->kind == ND_BOOL || n->ty.kind == TY_BOOL || (n->kind == ND_UNARY && n->op == TK_BANG) ||
+            (n->kind == ND_BINARY && (n->op == TK_AND || n->op == TK_OR || (n->op >= TK_EQ && n->op <= TK_GE)))) has_bool = true;
+        if (n->kind == ND_BINARY) {
+            if (n->op == TK_PLUS || n->op == TK_MINUS || n->op == TK_STAR) m |= RT_TRAP_OVF;
+            else if (n->op == TK_SLASH || n->op == TK_PERCENT) m |= RT_TRAP_DIV0 | RT_TRAP_OVF;
+            else if (n->op == TK_SHL || n->op == TK_SHR) m |= RT_TRAP_SHF;
+        } else if (n->kind == ND_UNARY) {
+            if (n->op == TK_MINUS) m |= RT_TRAP_OVF;
+        } else if (n->kind == ND_INDEX || n->kind == ND_INDEX_ASSIGN || n->kind == ND_FOR_EACH) {
+            m |= RT_TRAP_OOB;
+        } else if (n->kind == ND_FOR_RANGE) {
+            if (!g_single_core) m |= RT_PAR;
+        } else if (n->kind == ND_CALL) {
+            Tok *t = &g_toks[n->tok];
+            if (tok_eq(t, "print") || tok_eq(t, "println")) {
+                m |= RT_PRINT_IO;
+                NodeKind ak = n->a ? g_nodes[n->a].kind : ND_NONE;
+                if (ak == ND_BOOL) m |= RT_PRINT_BOOL;
+                else if (ak != ND_STR) m |= RT_PRINT_I64;
+            } else if (tok_eq(t, "alloc") || tok_eq(t, "free")) {
+                m |= RT_ALLOC;
+            } else if (tok_eq(t, "vecNew") || tok_eq(t, "vecPush") || tok_eq(t, "vecGet") || tok_eq(t, "vecSet") || tok_eq(t, "vecFree")) {
+                m |= RT_VEC | RT_ALLOC | RT_TRAP_OOB;
+            } else if (tok_eq(t, "strEq")) {
+                m |= RT_STR_EQ; has_bool = true;
+            } else if (tok_eq(t, "strConcat")) {
+                m |= RT_STR_CONCAT | RT_ALLOC;
+            } else if (tok_eq(t, "strByteAt")) {
+                m |= RT_TRAP_OOB;
+            } else if (tok_eq(t, "readFile") || tok_eq(t, "writeFile") || tok_eq(t, "writeBytes")) {
+                m |= RT_FILE | RT_ALLOC;
+            } else if (tok_eq(t, "nowNs")) {
+                m |= RT_TIME;
+            } else {
+                if (has_net_imp) {
+                    NetOp nop = resolve_net_call(t->mod_id, t->ptr, t->len);
+                    int32_t a1 = n->a, a2 = a1 ? g_nodes[a1].next : 0, a3 = a2 ? g_nodes[a2].next : 0;
+                    if (nop == NET_TCP_LISTEN) { m |= RT_NET_TCP_LISTEN; if (a2 && g_nodes[a1].kind != ND_STR) m |= RT_NET_IPV4; }
+                    else if (nop == NET_TCP_ACCEPT) { m |= RT_NET_TCP_ACCEPT; }
+                    else if (nop == NET_TCP_CONNECT) { m |= RT_NET_TCP_CONNECT | RT_NET_IPV4; }
+                    else if (nop == NET_UDP_BIND) { m |= RT_NET_UDP_BIND; if (a2 && g_nodes[a1].kind != ND_STR) m |= RT_NET_IPV4; }
+                    else if (nop == NET_UDP_SENDTO) {
+                        if (!(a2 && g_nodes[a2].kind == ND_STR && a3 && g_nodes[a3].kind == ND_INT))
+                            m |= RT_NET_UDP_DYN | RT_NET_IPV4;
+                    } else if (nop == NET_RECV || nop == NET_UDP_RECV) {
+                        m |= RT_NET_RECV | RT_ALLOC;
+                    }
+                }
+                if (!g_single_core && resolve_fn_in_mod(t->mod_id, t->ptr, t->len) >= 0) m |= RT_PAR;
+            }
+        } else if (n->kind == ND_METHOD_CALL && has_net_imp) {
+            Tok *t = &g_toks[n->tok], *mt = &g_toks[n->a];
+            NetOp nop = resolve_net_ns_call(t->mod_id, t->ptr, t->len, mt->ptr, mt->len);
+            int32_t a1 = n->b, a2 = a1 ? g_nodes[a1].next : 0, a3 = a2 ? g_nodes[a2].next : 0;
+            if (nop == NET_TCP_LISTEN) { m |= RT_NET_TCP_LISTEN; if (a2 && g_nodes[a1].kind != ND_STR) m |= RT_NET_IPV4; }
+            else if (nop == NET_TCP_ACCEPT) { m |= RT_NET_TCP_ACCEPT; }
+            else if (nop == NET_TCP_CONNECT) { m |= RT_NET_TCP_CONNECT | RT_NET_IPV4; }
+            else if (nop == NET_UDP_BIND) { m |= RT_NET_UDP_BIND; if (a2 && g_nodes[a1].kind != ND_STR) m |= RT_NET_IPV4; }
+            else if (nop == NET_UDP_SENDTO) {
+                if (!(a2 && g_nodes[a2].kind == ND_STR && a3 && g_nodes[a3].kind == ND_INT))
+                    m |= RT_NET_UDP_DYN | RT_NET_IPV4;
+            } else if (nop == NET_RECV || nop == NET_UDP_RECV) {
+                m |= RT_NET_RECV | RT_ALLOC;
+            }
+        }
+    }
+    if ((m & RT_PRINT_IO) && has_bool) m |= RT_PRINT_BOOL;
+    if ((m & RT_PRINT_I64) && has_unsigned) m |= RT_PRINT_U64;
+    if ((m & RT_PRINT_IO) && has_float) m |= RT_PRINT_F64 | RT_PRINT_U64;
+    if (m & (RT_PRINT_I64 | RT_PRINT_U64)) m |= RT_PRINT_IO;
+    g_rt_mask = m;
+}
 
 static void e_sys_num(uint64_t mac_num, uint64_t lin_num) {
     if (g_target_os == OS_LINUX) e_mov_imm64(8, lin_num);
     else                         e_mov_imm64(16, mac_num);
 }
 
+static void e_svc_checked(void) {
+    e_svc();
+    if (g_target_os == OS_MACOS) {
+        uint32_t ok = e_bcond_ph(3); /* B.CC (Carry Clear = success) */
+        e_sub(0, 31, 0);             /* x0 = -errno */
+        patch_b19(ok, g_ncode);
+    }
+}
+
+static void e_pack_sockaddr_arm64(uint32_t sp_qword_off, int port_r, int ip_r) {
+    e_mov_imm64(11, 0xFF);
+    e_and(9, port_r, 11); e_lsli(9, 9, 8);
+    e_lsri(10, port_r, 8); e_and(10, 10, 11); e_orr(9, 9, 10);
+    e_lsli(9, 9, 16);
+    e_mov_imm64(10, g_target_os == OS_LINUX ? 0x0002ULL : 0x0210ULL);
+    e_orr(9, 9, 10);
+    e_lsli(10, ip_r, 32);
+    e_orr(9, 9, 10);
+    e_str(9, 31, sp_qword_off);
+    e_mov_imm64(10, 0);
+    e_str(10, 31, sp_qword_off + 1);
+}
+
 static void emit_elem_load(TyKind elem, int base_r, int idx_r);
 static void emit_elem_store(TyKind elem, int base_r, int idx_r, int val_r, int val2_r);
 
 static void emit_runtime_stubs(void) {
-    g_ro_true  = rodata_add("true", 4);
-    g_ro_false = rodata_add("false", 5);
-    g_ro_nl    = rodata_add("\n", 1);
-    g_ro_dot   = rodata_add(".", 1);
-    g_ro_minus = rodata_add("-", 1);
-    g_ro_ovf   = rodata_add("error: integer overflow", 23);
-    g_ro_div0  = rodata_add("error: division by zero", 23);
-    g_ro_shf   = rodata_add("error: shift amount out of range", 32);
-    g_ro_oob1  = rodata_add("error: index out of bounds (index ", 34);
-    g_ro_oob2  = rodata_add(", length ", 9);
-    g_ro_oob3  = rodata_add(")", 1);
+    uint32_t m = g_rt_mask;
+    if (m & RT_PRINT_BOOL) { g_ro_true = rodata_add("true", 4); g_ro_false = rodata_add("false", 5); }
+    if (m & (RT_PRINT_IO | RT_TRAP_OVF | RT_TRAP_DIV0 | RT_TRAP_SHF | RT_TRAP_OOB)) g_ro_nl = rodata_add("\n", 1);
+    if (m & RT_PRINT_F64) { g_ro_dot = rodata_add(".", 1); g_ro_minus = rodata_add("-", 1); }
+    if (m & RT_TRAP_OVF)  g_ro_ovf  = rodata_add("error: integer overflow", 23);
+    if (m & RT_TRAP_DIV0) g_ro_div0 = rodata_add("error: division by zero", 23);
+    if (m & RT_TRAP_SHF)  g_ro_shf  = rodata_add("error: shift amount out of range", 32);
+    if (m & RT_TRAP_OOB) {
+        g_ro_oob1 = rodata_add("error: index out of bounds (index ", 34);
+        g_ro_oob2 = rodata_add(", length ", 9);
+        g_ro_oob3 = rodata_add(")", 1);
+    }
 
+    if (m & RT_PRINT_IO) {
     /* rt_flush(): flushes [x28+8 .. +out_len) to fd 1 and resets out_len = 0 */
     g_rt_flush = g_ncode;
     e_ldr(2, 28, 0);        /* x2 = out_len */
@@ -1609,7 +1866,9 @@ static void emit_runtime_stubs(void) {
     e_str(11, 28, 0);
     e_ldp_post(29, 30, 4);
     e_ret();
+    } /* end RT_PRINT_IO */
 
+    if (m & RT_PRINT_U64) {
     /* rt_print_u64(x0=val, x1=add_nl) -> magic-multiply /10 (3x faster than udiv!) */
     g_rt_print_u64 = g_ncode;
     e_stp_pre(29, 30, -8);
@@ -1632,7 +1891,9 @@ static void emit_runtime_stubs(void) {
     e_mov(0, 10); e_sub(1, 9, 10);
     e_bl_to(g_rt_write_buf);
     e_ldp_post(29, 30, 8); e_ret();
+    } /* end RT_PRINT_U64 */
 
+    if (m & RT_PRINT_I64) {
     /* rt_print_i64(x0=val, x1=add_nl) -> magic-multiply /10 */
     g_rt_print_i64 = g_ncode;
     e_stp_pre(29, 30, -8);
@@ -1662,7 +1923,9 @@ static void emit_runtime_stubs(void) {
     e_mov(0, 10); e_sub(1, 9, 10);
     e_bl_to(g_rt_write_buf);
     e_ldp_post(29, 30, 8); e_ret();
+    } /* end RT_PRINT_I64 */
 
+    if (m & RT_PRINT_F64) {
     /* rt_print_f64(x0=double_bits, x1=add_nl): prints decimal float with up to 6 fractional digits */
     g_rt_print_f64 = g_ncode;
     e_stp_pre(29, 30, -8);
@@ -1713,7 +1976,9 @@ static void emit_runtime_stubs(void) {
     emit_load_rodata(0, g_ro_nl); e_mov_imm64(1, 1); e_bl_to(g_rt_write_buf);
     patch_b19(f_nonl, g_ncode);
     e_ldp_off(21, 22, 31, 4); e_ldp_off(19, 20, 31, 2); e_ldp_post(29, 30, 8); e_ret();
+    } /* end RT_PRINT_F64 */
 
+    if (m & RT_ALLOC) {
     /* rt_alloc(x0=bytes) -> mmap(0, align4k(bytes), PROT_RW, MAP_PRIVATE|MAP_ANON, -1, 0) */
     g_rt_alloc = g_ncode;
     e_addi(1, 0, 4095); e_lsri(1, 1, 12); e_lsli(1, 1, 12);
@@ -1733,7 +1998,9 @@ static void emit_runtime_stubs(void) {
     e_sys_num(73, 215); /* SYS_munmap */
     e_svc();
     e_ret();
+    } /* end RT_ALLOC */
 
+    if (m & RT_VEC) {
     /* rt_vec_new() -> returns ptr to { data_ptr, len=0, cap=16 } */
     g_rt_vec_new = g_ncode;
     e_stp_pre(29, 30, -4); e_str(19, 31, 2);
@@ -1793,7 +2060,9 @@ static void emit_runtime_stubs(void) {
     e_ldr(0, 19, 0); e_ldr(1, 19, 2); e_lsli(1, 1, 3); e_bl_to(g_rt_free);
     e_mov(0, 19); e_mov_imm64(1, 4096); e_bl_to(g_rt_free);
     e_ldr(19, 31, 2); e_ldp_post(29, 30, 4); e_ret();
+    } /* end RT_VEC */
 
+    if (m & RT_STR_EQ) {
     /* rt_str_eq(x0=p1, x1=l1, x2=p2, x3=l2) -> bool in x0 */
     g_rt_str_eq = g_ncode;
     e_cmp(1, 3); uint32_t se_no1 = e_bcond_ph(1);
@@ -1805,7 +2074,9 @@ static void emit_runtime_stubs(void) {
     e_addi(9, 9, 1); e_b_to(se_lp);
     patch_b19(se_yes, g_ncode); e_mov_imm64(0, 1); e_ret();
     patch_b19(se_no1, g_ncode); patch_b19(se_no2, g_ncode); e_mov_imm64(0, 0); e_ret();
+    } /* end RT_STR_EQ */
 
+    if (m & RT_STR_CONCAT) {
     /* rt_str_concat(x0=p1, x1=l1, x2=p2, x3=l2) -> (x0=ptr, x1=l1+l2) */
     g_rt_str_concat = g_ncode;
     e_stp_pre(29, 30, -8); e_stp_off(19, 20, 31, 2); e_stp_off(21, 22, 31, 4); e_str(23, 31, 6);
@@ -1822,7 +2093,9 @@ static void emit_runtime_stubs(void) {
     e_mov_imm64(10, 0); e_strb_reg(10, 11, 22);
     e_mov(0, 23); e_add(1, 20, 22);
     e_ldr(23, 31, 6); e_ldp_off(21, 22, 31, 4); e_ldp_off(19, 20, 31, 2); e_ldp_post(29, 30, 8); e_ret();
+    } /* end RT_STR_CONCAT */
 
+    if (m & RT_FILE) {
     /* rt_read_file(x0=path_ptr, x1=path_len) -> (x0=buf, x1=bytes_read) */
     g_rt_read_file = g_ncode;
     e_stp_pre(29, 30, -6); e_stp_off(19, 20, 31, 2); e_str(21, 31, 4);
@@ -1898,7 +2171,9 @@ static void emit_runtime_stubs(void) {
     e_mov(0, 23); e_addi(1, 22, 16); e_bl_to(g_rt_free);
     e_mov(0, 19);
     e_ldr(23, 31, 6); e_ldp_off(21, 22, 31, 4); e_ldp_off(19, 20, 31, 2); e_ldp_post(29, 30, 8); e_ret();
+    } /* end RT_FILE */
 
+    if (m & RT_TIME) {
     /* rt_now_ns() -> nanoseconds since epoch in x0 */
     g_rt_now_ns = g_ncode;
     e_subi(31, 31, 32);
@@ -1913,7 +2188,9 @@ static void emit_runtime_stubs(void) {
     e_madd(0, 10, 12, 9);
     e_addi(31, 31, 32);
     e_ret();
+    } /* end RT_TIME */
 
+    if (m & RT_PAR) {
     /* rt_aot_par_for(x0=count, x1=ctx, x2=worker_fn, x3=bss): native AOT 16-core GCD! */
     g_rt_aot_par_for = g_ncode;
     e_stp_pre(29, 30, -8);
@@ -1940,40 +2217,263 @@ static void emit_runtime_stubs(void) {
     e_ldr(2, 0, 2);           /* bss */
     e_ldr(0, 0, 1);           /* ctx */
     e_br(9);
+    } /* end RT_PAR */
+
+    /* ---------- Native Zero-Libc POSIX Network Runtime Stubs (macOS ARM64 & Linux ARM64) ---------- */
+
+    if (m & RT_NET_IPV4) {
+    /* rt_parse_ipv4(x0=ptr, x1=len) -> x0 = uint32 IPv4 in network byte order
+     * Uses 1-entry BSS cache at [x28+4144]=ptr, [x28+4152]=len, [x28+4160]=ip_net (5-insn hit!). */
+    g_rt_parse_ipv4 = g_ncode;
+    e_ldr(9, 28, 518); e_cmp(9, 0); uint32_t ipc_miss1 = e_bcond_ph(1); /* B.NE */
+    e_ldr(9, 28, 519); e_cmp(9, 1); uint32_t ipc_miss2 = e_bcond_ph(1); /* B.NE */
+    e_ldr(0, 28, 520); e_ret();
+    patch_b19(ipc_miss1, g_ncode); patch_b19(ipc_miss2, g_ncode);
+    e_mov_imm64(9, 0);  /* res */
+    e_mov_imm64(10, 0); /* cur */
+    e_mov_imm64(11, 0); /* shift */
+    e_mov_imm64(12, 0); /* i */
+    e_mov_imm64(14, 10);
+    uint32_t ip_lp = g_ncode;
+    e_cmp(12, 1); uint32_t ip_dn = e_bcond_ph(2); /* B.HS */
+    e_ldrb_reg(13, 0, 12);
+    e_cmpi(13, '.'); uint32_t ip_ndot = e_bcond_ph(1); /* B.NE */
+    e_mov_imm64(15, 0xFF); e_and(10, 10, 15);
+    e_lslv(10, 10, 11); e_orr(9, 9, 10);
+    e_addi(11, 11, 8); e_mov_imm64(10, 0);
+    uint32_t ip_nx = e_b_ph();
+    patch_b19(ip_ndot, g_ncode);
+    e_subi(13, 13, '0');
+    e_cmpi(13, 9); uint32_t ip_skip = e_bcond_ph(8); /* B.HI (>9 unsigned) */
+    e_madd(10, 10, 14, 13);
+    patch_b19(ip_skip, g_ncode);
+    patch_b(ip_nx, g_ncode);
+    e_addi(12, 12, 1); e_b_to(ip_lp);
+    patch_b19(ip_dn, g_ncode);
+    e_mov_imm64(15, 0xFF); e_and(10, 10, 15);
+    e_lslv(10, 10, 11); e_orr(9, 9, 10);
+    /* Store to 1-entry cache unless ptr is inside BSS or the 64 KiB recv ring buffer */
+    e_sub(11, 0, 28);
+    e_mov_imm64(12, 16384);
+    e_cmp(11, 12); uint32_t ipc_nocache0 = e_bcond_ph(3); /* B.LO (< 16384 in BSS) */
+    e_ldr(10, 28, 516);
+    e_sub(11, 0, 10);
+    e_mov_imm64(12, 65536);
+    e_cmp(11, 12); uint32_t ipc_nocache = e_bcond_ph(3); /* B.LO (< 65536) */
+    e_str(0, 28, 518); e_str(1, 28, 519); e_str(9, 28, 520);
+    patch_b19(ipc_nocache0, g_ncode); patch_b19(ipc_nocache, g_ncode);
+    e_mov(0, 9);
+    e_ret();
+    } /* end RT_NET_IPV4 */
+
+    if (m & RT_NET_TCP_LISTEN) {
+    /* rt_net_tcp_listen(x0=port, x1=ip_net) -> x0 = server_fd (or < 0 on error) */
+    g_rt_net_tcp_listen = g_ncode;
+    e_stp_pre(29, 30, -8); e_stp_off(19, 20, 31, 2); e_str(21, 31, 4); /* [sp+40..55]=sockaddr, [sp+56]=optval */
+    e_mov(19, 0); e_mov(21, 1); /* port, ip_net */
+    e_mov_imm64(0, 2); e_mov_imm64(1, 1); e_mov_imm64(2, 0); /* AF_INET, SOCK_STREAM, 0 */
+    e_sys_num(97, 198); e_svc_checked(); /* SYS_socket */
+    e_cmpi(0, 0); uint32_t tl_err1 = e_bcond_ph(11);
+    e_mov(20, 0); /* fd */
+    /* setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, 4) */
+    e_mov_imm64(9, 1); e_str(9, 31, 7);
+    e_mov(0, 20);
+    e_mov_imm64(1, g_target_os == OS_LINUX ? 1 : 0xFFFF);
+    e_mov_imm64(2, g_target_os == OS_LINUX ? 2 : 0x0004);
+    e_addi(3, 31, 56); e_mov_imm64(4, 4);
+    e_sys_num(105, 208); e_svc_checked();
+    /* bind(fd, &sockaddr(ip_net:port), 16) */
+    e_pack_sockaddr_arm64(5, 19, 21);
+    e_mov(0, 20); e_addi(1, 31, 40); e_mov_imm64(2, 16);
+    e_sys_num(104, 200); e_svc_checked();
+    e_cmpi(0, 0); uint32_t tl_err2 = e_bcond_ph(11);
+    /* listen(fd, 128) */
+    e_mov(0, 20); e_mov_imm64(1, 128);
+    e_sys_num(106, 201); e_svc_checked();
+    e_cmpi(0, 0); uint32_t tl_err3 = e_bcond_ph(11);
+    e_mov(0, 20); uint32_t tl_ok = e_b_ph();
+    patch_b19(tl_err2, g_ncode); patch_b19(tl_err3, g_ncode);
+    e_mov(19, 0); e_mov(0, 20); e_sys_num(399, 57); e_svc(); e_mov(0, 19);
+    patch_b19(tl_err1, g_ncode); patch_b(tl_ok, g_ncode);
+    e_ldr(21, 31, 4); e_ldp_off(19, 20, 31, 2); e_ldp_post(29, 30, 8); e_ret();
+    } /* end RT_NET_TCP_LISTEN */
+
+    if (m & RT_NET_TCP_ACCEPT) {
+    /* rt_net_tcp_accept(x0=server_fd) -> x0 = client_fd (with automatic TCP_NODELAY=1!) */
+    g_rt_net_tcp_accept = g_ncode;
+    e_subi(31, 31, 16);
+    e_mov_imm64(1, 0); e_mov_imm64(2, 0);
+    e_sys_num(30, 202); e_svc_checked(); /* SYS_accept */
+    e_cmpi(0, 0); uint32_t ta_err = e_bcond_ph(11); /* B.LT */
+    e_str(0, 31, 1); /* [sp+8] = client_fd */
+    e_mov_imm64(9, 1); e_str(9, 31, 0); /* [sp+0] = 1 */
+    e_mov_imm64(1, 6); e_mov_imm64(2, 1); e_mov(3, 31); e_mov_imm64(4, 4); /* IPPROTO_TCP=6, TCP_NODELAY=1 */
+    e_sys_num(105, 208); e_svc();
+    e_ldr(0, 31, 1);
+    patch_b19(ta_err, g_ncode);
+    e_addi(31, 31, 16);
+    e_ret();
+    } /* end RT_NET_TCP_ACCEPT */
+
+    if (m & RT_NET_TCP_CONNECT) {
+    /* rt_net_tcp_connect(x0=ip_ptr, x1=ip_len, x2=port) -> x0 = fd (with automatic TCP_NODELAY=1!) */
+    g_rt_net_tcp_connect = g_ncode;
+    e_stp_pre(29, 30, -8); e_stp_off(19, 20, 31, 2); e_str(21, 31, 4); /* [sp+40..55]=sockaddr */
+    e_mov(19, 2); /* port */
+    e_bl_to(g_rt_parse_ipv4); e_mov(21, 0); /* ip_net */
+    e_mov_imm64(0, 2); e_mov_imm64(1, 1); e_mov_imm64(2, 0);
+    e_sys_num(97, 198); e_svc_checked();
+    e_cmpi(0, 0); uint32_t tc_err1 = e_bcond_ph(11);
+    e_mov(20, 0); /* fd */
+    e_pack_sockaddr_arm64(5, 19, 21);
+    e_mov(0, 20); e_addi(1, 31, 40); e_mov_imm64(2, 16);
+    e_sys_num(98, 203); e_svc_checked(); /* SYS_connect */
+    e_cmpi(0, 0); uint32_t tc_err2 = e_bcond_ph(11);
+    /* Enable TCP_NODELAY=1 on connected socket */
+    e_mov_imm64(9, 1); e_str(9, 31, 5);
+    e_mov(0, 20); e_mov_imm64(1, 6); e_mov_imm64(2, 1); e_addi(3, 31, 40); e_mov_imm64(4, 4);
+    e_sys_num(105, 208); e_svc();
+    e_mov(0, 20); uint32_t tc_ok = e_b_ph();
+    patch_b19(tc_err2, g_ncode);
+    e_mov(19, 0); e_mov(0, 20); e_sys_num(6, 57); e_svc(); e_mov(0, 19);
+    patch_b19(tc_err1, g_ncode); patch_b(tc_ok, g_ncode);
+    e_ldr(21, 31, 4); e_ldp_off(19, 20, 31, 2); e_ldp_post(29, 30, 8); e_ret();
+    } /* end RT_NET_TCP_CONNECT */
+
+    if (m & RT_NET_RECV) {
+    /* rt_net_recv(x0=fd, x1=max_bytes) -> (x0=buf, x1=bytes_read)
+     * Ultra-fast 2-tier zero-frame leaf path:
+     *   1) max <= 256: L1-hot 4 KiB BSS ring at [x28+4224] (16 slots x 256B, ZERO mmap ever, 1 OS page!)
+     *   2) 257..4096:  64 KiB heap ring at [x28+4128] (16 slots x 4 KiB)
+     * Uses 3-arg SYS_read_nocancel (396 mac / 63 linux)! */
+    g_rt_net_recv = g_ncode;
+    e_cmpi(1, 256); uint32_t nr_med = e_bcond_ph(8); /* B.HI (> 256) */
+    /* Tier 1: L1-hot single-page BSS ring (ZERO mmap, ZERO frame!) */
+    e_ldr(11, 28, 517); /* slot */
+    e_mov_imm64(13, 15); e_and(12, 11, 13);
+    e_addi(11, 11, 1); e_str(11, 28, 517);
+    e_mov_imm64(10, 4224); e_add(10, 28, 10);
+    e_lsli(12, 12, 8); e_add(10, 10, 12); /* x10 = bss + 4224 + (slot&15)*256 */
+    uint32_t nr_doread = e_b_ph();
+    patch_b19(nr_med, g_ncode);
+    e_mov_imm64(9, 4096);
+    e_cmp(1, 9); uint32_t nr_slow1 = e_bcond_ph(8); /* B.HI (> 4096) */
+    e_ldr(10, 28, 516); /* net_rx_base */
+    uint32_t nr_slow2 = e_cbz_ph(10);
+    /* Tier 2: 64 KiB ring buffer leaf path */
+    e_ldr(11, 28, 517); /* slot */
+    e_mov_imm64(13, 15); e_and(12, 11, 13);
+    e_addi(11, 11, 1); e_str(11, 28, 517);
+    e_lsli(12, 12, 12); e_add(10, 10, 12); /* x10 = buf */
+    patch_b(nr_doread, g_ncode);
+    e_stp_pre(10, 11, -2); /* save buf across syscall */
+    e_mov(2, 1); e_mov(1, 10); /* x0=fd already, x1=buf, x2=max */
+    e_sys_num(396, 63); e_svc_checked(); /* SYS_read_nocancel / SYS_read */
+    e_cmpi(0, 0); uint32_t nr_fok = e_bcond_ph(10); /* B.GE */
+    e_mov_imm64(0, 0);
+    patch_b19(nr_fok, g_ncode);
+    e_mov(1, 0); e_ldp_post(0, 11, 2); e_ret();
+    /* Slow path: first-time 64 KiB ring buffer alloc or max > 4096 */
+    patch_b19(nr_slow1, g_ncode); patch_b19(nr_slow2, g_ncode);
+    e_stp_pre(29, 30, -6); e_stp_off(19, 20, 31, 2); e_str(21, 31, 4);
+    e_mov(19, 0); e_mov(20, 1);
+    e_mov_imm64(9, 4096);
+    e_cmp(20, 9); uint32_t nr_big = e_bcond_ph(8);
+    e_mov_imm64(0, 65536); e_bl_to(g_rt_alloc); e_mov(21, 0);
+    e_str(21, 28, 516);
+    e_mov_imm64(9, 1); e_str(9, 28, 517);
+    uint32_t nr_gotbuf = e_b_ph();
+    patch_b19(nr_big, g_ncode);
+    e_addi(0, 20, 16); e_bl_to(g_rt_alloc); e_mov(21, 0);
+    patch_b(nr_gotbuf, g_ncode);
+    e_mov(0, 19); e_mov(1, 21); e_mov(2, 20);
+    e_sys_num(396, 63); e_svc_checked();
+    e_cmpi(0, 0); uint32_t nr_ok = e_bcond_ph(10);
+    e_mov_imm64(0, 0);
+    patch_b19(nr_ok, g_ncode);
+    e_mov(1, 0); e_mov(0, 21);
+    e_ldr(21, 31, 4); e_ldp_off(19, 20, 31, 2); e_ldp_post(29, 30, 6); e_ret();
+    g_rt_net_udp_recv = g_rt_net_recv;
+    } /* end RT_NET_RECV */
+
+    if (m & RT_NET_UDP_BIND) {
+    /* rt_net_udp_bind(x0=port, x1=ip_net) -> x0 = fd */
+    g_rt_net_udp_bind = g_ncode;
+    e_stp_pre(29, 30, -8); e_stp_off(19, 20, 31, 2); e_str(21, 31, 4);
+    e_mov(19, 0); e_mov(21, 1); /* port, ip_net */
+    e_mov_imm64(0, 2); e_mov_imm64(1, 2); e_mov_imm64(2, 0); /* AF_INET, SOCK_DGRAM, 0 */
+    e_sys_num(97, 198); e_svc_checked();
+    e_cmpi(0, 0); uint32_t ub_err1 = e_bcond_ph(11);
+    e_mov(20, 0);
+    e_mov_imm64(9, 1); e_str(9, 31, 7);
+    e_mov(0, 20);
+    e_mov_imm64(1, g_target_os == OS_LINUX ? 1 : 0xFFFF);
+    e_mov_imm64(2, g_target_os == OS_LINUX ? 2 : 0x0004);
+    e_addi(3, 31, 56); e_mov_imm64(4, 4);
+    e_sys_num(105, 208); e_svc_checked();
+    e_pack_sockaddr_arm64(5, 19, 21);
+    e_mov(0, 20); e_addi(1, 31, 40); e_mov_imm64(2, 16);
+    e_sys_num(104, 200); e_svc_checked();
+    e_cmpi(0, 0); uint32_t ub_err2 = e_bcond_ph(11);
+    e_mov(0, 20); uint32_t ub_ok = e_b_ph();
+    patch_b19(ub_err2, g_ncode);
+    e_mov(19, 0); e_mov(0, 20); e_sys_num(399, 57); e_svc(); e_mov(0, 19);
+    patch_b19(ub_err1, g_ncode); patch_b(ub_ok, g_ncode);
+    e_ldr(21, 31, 4); e_ldp_off(19, 20, 31, 2); e_ldp_post(29, 30, 8); e_ret();
+    } /* end RT_NET_UDP_BIND */
+
+    if (m & RT_NET_UDP_DYN) {
+    /* rt_net_udp_sendto(x0=fd, x1=ip_ptr, x2=ip_len, x3=port, x4=data_ptr, x5=data_len) -> x0 = bytes */
+    g_rt_net_udp_sendto = g_ncode;
+    e_stp_pre(29, 30, -10); e_stp_off(19, 20, 31, 2); e_stp_off(21, 22, 31, 4); /* [sp+48..63]=sockaddr */
+    e_mov(19, 0); e_mov(20, 3); e_mov(21, 4); e_mov(22, 5); /* fd, port, data_ptr, data_len */
+    e_mov(0, 1); e_mov(1, 2); e_bl_to(g_rt_parse_ipv4); /* x0 = ip_net */
+    e_pack_sockaddr_arm64(6, 20, 0);
+    e_mov(0, 19); e_mov(1, 21); e_mov(2, 22); e_mov_imm64(3, 0); e_addi(4, 31, 48); e_mov_imm64(5, 16);
+    e_sys_num(413, 206); e_svc_checked(); /* SYS_sendto_nocancel / SYS_sendto */
+    e_ldp_off(21, 22, 31, 4); e_ldp_off(19, 20, 31, 2); e_ldp_post(29, 30, 10); e_ret();
+    } /* end RT_NET_UDP_DYN */
 
     /* Traps: x14=loc_ptr, x15=loc_len (or x15=0 for plain '\n'); flush stdout, print stderr, exit(101) */
+    if (m & RT_TRAP_OVF) {
     g_rt_trap_ovf = g_ncode;
     e_stp_pre(14, 15, -2);
-    e_bl_to(g_rt_flush);
+    if (m & RT_PRINT_IO) e_bl_to(g_rt_flush);
     e_mov_imm64(0, 2); emit_load_rodata(1, g_ro_ovf); e_mov_imm64(2, 23); e_sys_num(4, 64); e_svc();
     e_ldp_post(14, 15, 2);
     uint32_t to_nl = e_cbz_ph(15); e_mov_imm64(0, 2); e_mov(1, 14); e_mov(2, 15); e_sys_num(4, 64); e_svc(); uint32_t to_dn = e_b_ph();
     patch_b19(to_nl, g_ncode); e_mov_imm64(0, 2); emit_load_rodata(1, g_ro_nl); e_mov_imm64(2, 1); e_sys_num(4, 64); e_svc();
     patch_b(to_dn, g_ncode); e_mov_imm64(0, 101); e_sys_num(1, 93); e_svc();
+    }
 
+    if (m & RT_TRAP_DIV0) {
     g_rt_trap_div0 = g_ncode;
     e_stp_pre(14, 15, -2);
-    e_bl_to(g_rt_flush);
+    if (m & RT_PRINT_IO) e_bl_to(g_rt_flush);
     e_mov_imm64(0, 2); emit_load_rodata(1, g_ro_div0); e_mov_imm64(2, 23); e_sys_num(4, 64); e_svc();
     e_ldp_post(14, 15, 2);
     uint32_t td_nl = e_cbz_ph(15); e_mov_imm64(0, 2); e_mov(1, 14); e_mov(2, 15); e_sys_num(4, 64); e_svc(); uint32_t td_dn = e_b_ph();
     patch_b19(td_nl, g_ncode); e_mov_imm64(0, 2); emit_load_rodata(1, g_ro_nl); e_mov_imm64(2, 1); e_sys_num(4, 64); e_svc();
     patch_b(td_dn, g_ncode); e_mov_imm64(0, 101); e_sys_num(1, 93); e_svc();
+    }
 
+    if (m & RT_TRAP_SHF) {
     g_rt_trap_shf = g_ncode;
     e_stp_pre(14, 15, -2);
-    e_bl_to(g_rt_flush);
+    if (m & RT_PRINT_IO) e_bl_to(g_rt_flush);
     e_mov_imm64(0, 2); emit_load_rodata(1, g_ro_shf); e_mov_imm64(2, 32); e_sys_num(4, 64); e_svc();
     e_ldp_post(14, 15, 2);
     uint32_t ts_nl = e_cbz_ph(15); e_mov_imm64(0, 2); e_mov(1, 14); e_mov(2, 15); e_sys_num(4, 64); e_svc(); uint32_t ts_dn = e_b_ph();
     patch_b19(ts_nl, g_ncode); e_mov_imm64(0, 2); emit_load_rodata(1, g_ro_nl); e_mov_imm64(2, 1); e_sys_num(4, 64); e_svc();
     patch_b(ts_dn, g_ncode); e_mov_imm64(0, 101); e_sys_num(1, 93); e_svc();
+    }
 
+    if (m & RT_TRAP_OOB) {
     /* rt_trap_oob(x0=idx, x1=len, x14=loc_ptr, x15=loc_len): writes exact OOB message + location to fd 2 and exits 101 */
     g_rt_trap_oob = g_ncode;
     e_stp_pre(14, 15, -2);
     e_stp_pre(0, 1, -2);
-    e_bl_to(g_rt_flush);
+    if (m & RT_PRINT_IO) e_bl_to(g_rt_flush);
     e_mov_imm64(0, 2); emit_load_rodata(1, g_ro_oob1); e_mov_imm64(2, 34); e_sys_num(4, 64); e_svc();
     e_ldp_off(0, 1, 31, 0);
     /* Format idx (x0) to stderr via stack */
@@ -2005,6 +2505,7 @@ static void emit_runtime_stubs(void) {
     patch_b19(tb_nl, g_ncode); e_mov_imm64(0, 2); emit_load_rodata(1, g_ro_nl); e_mov_imm64(2, 1); e_sys_num(4, 64); e_svc();
     patch_b(tb_dn, g_ncode);
     e_mov_imm64(0, 101); e_sys_num(1, 93); e_svc();
+    } /* end RT_TRAP_OOB */
 }
 
 static _Thread_local int g_in_unsafe = 0, g_cur_mod = 0, g_cur_fn_idx = -1;
@@ -2463,10 +2964,21 @@ static TyKind infer_expr_kind(int32_t nid, TyKind hint) {
         return TY_I64;
     }
     if (n->kind == ND_METHOD_CALL) {
-        Var *v = find_var(g_toks[n->tok].ptr, g_toks[n->tok].len);
+        Tok *t = &g_toks[n->tok], *mt = &g_toks[n->a];
+        int ns_mod = find_mod_namespace(g_cur_mod, t->ptr, t->len);
+        if (ns_mod == MOD_BUILTIN_NET) {
+            NetOp nop = net_op_by_name(mt->ptr, mt->len);
+            if (nop == NET_CLOSE) return TY_VOID;
+            if (nop == NET_RECV || nop == NET_UDP_RECV) return TY_STR;
+            return TY_I64;
+        }
+        if (ns_mod >= 0) {
+            int fi = resolve_fn_in_mod(ns_mod, mt->ptr, mt->len);
+            if (fi >= 0) return g_fns[fi].ret_ty.kind;
+        }
+        Var *v = find_var(t->ptr, t->len);
         if (v && v->ty.kind == TY_STRUCT) {
             StructDef *sd = &g_structs[v->ty.len];
-            Tok *mt = &g_toks[n->a];
             char mname[128];
             int mn = snprintf(mname, sizeof(mname), "%.*s__%.*s", (int)sd->name_len, sd->name, (int)mt->len, mt->ptr);
             int fi = resolve_fn_in_mod(g_cur_mod, mname, (uint32_t)mn);
@@ -2500,6 +3012,12 @@ static TyKind infer_expr_kind(int32_t nid, TyKind hint) {
         if (tok_eq(t, "strEq")) return TY_BOOL;
         if (tok_eq(t, "strConcat") || tok_eq(t, "strSlice") || tok_eq(t, "readFile")) return TY_STR;
         if (tok_eq(t, "memRead") || tok_eq(t, "alloc") || tok_eq(t, "vecNew") || tok_eq(t, "vecGet") || tok_eq(t, "vecLen") || tok_eq(t, "strLen") || tok_eq(t, "strByteAt") || tok_eq(t, "writeFile") || tok_eq(t, "writeBytes") || tok_eq(t, "nowNs")) return TY_I64;
+        NetOp nop = resolve_net_call(g_cur_mod, t->ptr, t->len);
+        if (nop != NET_NONE) {
+            if (nop == NET_CLOSE) return TY_VOID;
+            if (nop == NET_RECV || nop == NET_UDP_RECV) return TY_STR;
+            return TY_I64;
+        }
         Var *fv = find_var(t->ptr, t->len);
         if (fv && fv->ty.kind == TY_FN) return fv->ty.elem;
         int fi = resolve_fn_in_mod(g_cur_mod, t->ptr, t->len);
@@ -2513,6 +3031,110 @@ static TyKind infer_expr_kind(int32_t nid, TyKind hint) {
         return TY_I64;
     }
     return TY_I64;
+}
+
+static Ty gen_expr(int32_t nid, TyKind hint);
+
+/* Hyper-optimized ARM64 POSIX Network Codegen (direct inline syscalls + compile-time sockaddr_in!) */
+static Ty emit_net_op_arm64(NetOp op, int32_t args_head) {
+    int32_t a1 = args_head;
+    int32_t a2 = a1 ? g_nodes[a1].next : 0;
+    int32_t a3 = a2 ? g_nodes[a2].next : 0;
+    int32_t a4 = a3 ? g_nodes[a3].next : 0;
+    switch (op) {
+        case NET_TCP_LISTEN:
+        case NET_UDP_BIND: {
+            uint32_t stub = (op == NET_TCP_LISTEN) ? g_rt_net_tcp_listen : g_rt_net_udp_bind;
+            if (a2) {
+                /* 2-arg form: tcpListen("127.0.0.1", port) or udpBind("127.0.0.1", port) */
+                if (g_nodes[a1].kind == ND_STR) {
+                    Tok *ipt = &g_toks[g_nodes[a1].tok];
+                    uint8_t sa[16];
+                    pack_const_sockaddr(sa, g_str_pool + ipt->str_off, ipt->str_len, 0, true);
+                    uint32_t ip_net = 0; memcpy(&ip_net, sa + 4, 4);
+                    gen_expr(a2, TY_I64); e_mov_imm64(1, ip_net);
+                } else {
+                    gen_expr(a1, TY_STR); e_bl_stub(g_rt_parse_ipv4); e_stp_pre(0, 9, -2);
+                    gen_expr(a2, TY_I64); e_ldp_post(1, 9, 2);
+                }
+            } else {
+                /* 1-arg form: tcpListen(port) / udpBind(port) -> binds 0.0.0.0 */
+                gen_expr(a1, TY_I64); e_mov_imm64(1, 0);
+            }
+            e_bl_stub(stub); return mk_ty(TY_I64);
+        }
+        case NET_TCP_ACCEPT:
+            gen_expr(a1, TY_I64); e_bl_stub(g_rt_net_tcp_accept); return mk_ty(TY_I64);
+        case NET_TCP_CONNECT:
+            gen_expr(a1, TY_STR); e_stp_pre(0, 1, -2);
+            gen_expr(a2, TY_I64); e_mov(2, 0); e_ldp_post(0, 1, 2);
+            e_bl_stub(g_rt_net_tcp_connect); return mk_ty(TY_I64);
+        case NET_SEND: {
+            /* Direct inline 3-arg SYS_write_nocancel(fd, buf, len) */
+            Var *vfd = (a1 && g_nodes[a1].kind == ND_IDENT) ? find_var(g_toks[g_nodes[a1].tok].ptr, g_toks[g_nodes[a1].tok].len) : NULL;
+            if (vfd && vfd->reg >= 0 && (!vfd->is_unsafe || g_in_unsafe > 0)) {
+                if (a2 && g_nodes[a2].kind == ND_STR) {
+                    Tok *st = &g_toks[g_nodes[a2].tok];
+                    uint32_t ro = rodata_add(g_str_pool + st->str_off, st->str_len);
+                    e_mov(0, vfd->reg); emit_load_rodata(1, ro); e_mov_imm64(2, st->str_len);
+                } else {
+                    gen_expr(a2, TY_STR); e_mov(2, 1); e_mov(1, 0); e_mov(0, vfd->reg);
+                }
+            } else {
+                gen_expr(a1, TY_I64); e_stp_pre(0, 9, -2);
+                gen_expr(a2, TY_STR); e_mov(2, 1); e_mov(1, 0); e_ldp_post(0, 9, 2);
+            }
+            e_sys_num(397, 64); e_svc_checked(); /* SYS_write_nocancel / SYS_write */
+            return mk_ty(TY_I64);
+        }
+        case NET_RECV:
+        case NET_UDP_RECV: {
+            /* Zero-spill call site when fd is a variable and max_bytes is an int literal! */
+            Var *vfd = (a1 && g_nodes[a1].kind == ND_IDENT) ? find_var(g_toks[g_nodes[a1].tok].ptr, g_toks[g_nodes[a1].tok].len) : NULL;
+            if (vfd && (!vfd->is_unsafe || g_in_unsafe > 0) && a2 && g_nodes[a2].kind == ND_INT) {
+                load_var(vfd, 0, -1); e_mov_imm64(1, g_nodes[a2].ival);
+            } else {
+                gen_expr(a1, TY_I64); e_stp_pre(0, 9, -2);
+                gen_expr(a2, TY_I64); e_mov(1, 0); e_ldp_post(0, 9, 2);
+            }
+            e_bl_stub(g_rt_net_recv); return mk_ty(TY_STR);
+        }
+        case NET_CLOSE:
+            /* Direct inline SYS_close_nocancel(fd) */
+            gen_expr(a1, TY_I64); e_sys_num(399, 57); e_svc_checked(); return mk_ty(TY_VOID);
+        case NET_UDP_SENDTO: {
+            /* Compile-time constant sockaddr_in in .rodata + direct inline SYS_sendto_nocancel! */
+            if (a2 && g_nodes[a2].kind == ND_STR && a3 && g_nodes[a3].kind == ND_INT) {
+                Tok *ipt = &g_toks[g_nodes[a2].tok];
+                uint8_t sa[16];
+                pack_const_sockaddr(sa, g_str_pool + ipt->str_off, ipt->str_len, g_nodes[a3].ival, g_target_os == OS_MACOS);
+                uint32_t ro_sa = rodata_add(sa, 16);
+                Var *vfd = (a1 && g_nodes[a1].kind == ND_IDENT) ? find_var(g_toks[g_nodes[a1].tok].ptr, g_toks[g_nodes[a1].tok].len) : NULL;
+                if (vfd && vfd->reg >= 0 && (!vfd->is_unsafe || g_in_unsafe > 0)) {
+                    if (a4 && g_nodes[a4].kind == ND_STR) {
+                        Tok *dt = &g_toks[g_nodes[a4].tok];
+                        uint32_t ro_d = rodata_add(g_str_pool + dt->str_off, dt->str_len);
+                        e_mov(0, vfd->reg); emit_load_rodata(1, ro_d); e_mov_imm64(2, dt->str_len);
+                    } else {
+                        gen_expr(a4, TY_STR); e_mov(2, 1); e_mov(1, 0); e_mov(0, vfd->reg);
+                    }
+                } else {
+                    gen_expr(a1, TY_I64); e_stp_pre(0, 9, -2);
+                    gen_expr(a4, TY_STR); e_mov(2, 1); e_mov(1, 0); e_ldp_post(0, 9, 2);
+                }
+                e_mov_imm64(3, 0); emit_load_rodata(4, ro_sa); e_mov_imm64(5, 16);
+                e_sys_num(413, 206); e_svc_checked(); /* SYS_sendto_nocancel / SYS_sendto */
+                return mk_ty(TY_I64);
+            }
+            gen_expr(a1, TY_I64); e_stp_pre(0, 9, -2);
+            gen_expr(a2, TY_STR); e_stp_pre(0, 1, -2);
+            gen_expr(a3, TY_I64); e_stp_pre(0, 9, -2);
+            gen_expr(a4, TY_STR); e_mov(4, 0); e_mov(5, 1);
+            e_ldp_post(3, 9, 2); e_ldp_post(1, 2, 2); e_ldp_post(0, 9, 2);
+            e_bl_stub(g_rt_net_udp_sendto); return mk_ty(TY_I64);
+        }
+        default: return mk_ty(TY_I64);
+    }
 }
 
 static Ty gen_expr(int32_t nid, TyKind hint) {
@@ -2578,8 +3200,52 @@ static Ty gen_expr(int32_t nid, TyKind hint) {
         }
         case ND_METHOD_CALL: {
             Tok *t = &g_toks[n->tok], *mt = &g_toks[n->a];
+            /* TypeScript module namespace call: `import * as net from "net"; net.tcpListen(8080);` */
+            int ns_mod = find_mod_namespace(g_cur_mod, t->ptr, t->len);
+            if (ns_mod == MOD_BUILTIN_NET) {
+                NetOp nop = net_op_by_name(mt->ptr, mt->len);
+                if (nop == NET_NONE) {
+                    set_err("%s:%u:%u: error[E0302]: unknown function '%.*s' in module 'net'",
+                            g_mods[g_cur_mod].disp_path, mt->line, mt->col, (int)mt->len, mt->ptr);
+                    return mk_ty(TY_VOID);
+                }
+                return emit_net_op_arm64(nop, n->b);
+            }
+            if (ns_mod >= 0) {
+                int fi = resolve_fn_in_mod(ns_mod, mt->ptr, mt->len);
+                if (fi < 0 || !g_fns[fi].is_export) {
+                    set_err("%s:%u:%u: error[E0306]: function '%.*s' is not exported by module '%.*s'",
+                            g_mods[g_cur_mod].disp_path, mt->line, mt->col, (int)mt->len, mt->ptr, (int)t->len, t->ptr);
+                    return mk_ty(TY_VOID);
+                }
+                FnDef *fn = &g_fns[fi];
+                int reg_slots = 0, k = 0;
+                for (int32_t a = n->b; a; a = g_nodes[a].next, k++) {
+                    Ty pty = (k < fn->nparams) ? fn->ptypes[k] : mk_ty(TY_I64);
+                    bool is2 = (pty.kind == TY_SLICE || pty.kind == TY_MSLICE || pty.kind == TY_STR);
+                    gen_expr(a, pty.kind);
+                    if (is2) { e_stp_pre(0, 1, -2); reg_slots += 2; }
+                    else     { e_stp_pre(0, 9, -2); reg_slots += 1; }
+                }
+                int rcur = reg_slots;
+                for (int j = fn->nparams - 1; j >= 0; j--) {
+                    Ty pty = fn->ptypes[j];
+                    bool is2 = (pty.kind == TY_SLICE || pty.kind == TY_MSLICE || pty.kind == TY_STR);
+                    if (is2) { rcur -= 2; e_ldp_post(rcur, rcur + 1, 2); }
+                    else     { rcur -= 1; e_ldp_post(rcur, 9, 2); }
+                }
+                if (g_ncall_relocs >= g_call_relocs_cap) { set_err("error: too many calls"); return mk_ty(TY_VOID); }
+                g_call_relocs[g_ncall_relocs++] = (CallReloc){ g_ncode, fi };
+                emit(0x94000000u);
+                return fn->ret_ty;
+            }
             Var *v = find_var(t->ptr, t->len);
             if (!v || v->ty.kind != TY_STRUCT) {
+                if (!v && net_op_by_name(mt->ptr, mt->len) != NET_NONE) {
+                    set_err("%s:%u:%u: error[E0301]: undeclared module '%.*s' (hint: add `import * as %.*s from \"net\";`)",
+                            g_mods[g_cur_mod].disp_path, t->line, t->col, (int)t->len, t->ptr, (int)t->len, t->ptr);
+                    return mk_ty(TY_I64);
+                }
                 set_err("%s:%u:%u: error: method call on non-struct '%.*s'", g_mods[g_cur_mod].disp_path, t->line, t->col, (int)t->len, t->ptr);
                 return mk_ty(TY_I64);
             }
@@ -2832,6 +3498,9 @@ static Ty gen_expr(int32_t nid, TyKind hint) {
                 e_bl_stub(g_rt_write_bytes); return mk_ty(TY_I64);
             }
             if (tok_eq(t, "nowNs")) { e_bl_stub(g_rt_now_ns); return mk_ty(TY_I64); }
+            /* Imported Built-in Network Module Functions: `import { tcpListen, send, ... } from "net";` */
+            NetOp nop = resolve_net_call(g_cur_mod, t->ptr, t->len);
+            if (nop != NET_NONE) return emit_net_op_arm64(nop, n->a);
             /* Indirect call through first-class function pointer variable: `f(a, b)` */
             Var *fnv = find_var(t->ptr, t->len);
             if (fnv && fnv->ty.kind == TY_FN) {
@@ -2850,7 +3519,15 @@ static Ty gen_expr(int32_t nid, TyKind hint) {
             }
             int fi = resolve_fn_in_mod(g_cur_mod, t->ptr, t->len);
             if (fi == -2) return mk_ty(TY_VOID);
-            if (fi < 0) { set_err("%s:%u:%u: error[E0302]: undeclared function '%.*s'", g_mods[g_cur_mod].disp_path, t->line, t->col, (int)t->len, t->ptr); return mk_ty(TY_VOID); }
+            if (fi < 0) {
+                if (net_op_by_name(t->ptr, t->len) != NET_NONE) {
+                    set_err("%s:%u:%u: error[E0302]: undeclared function '%.*s' (hint: add `import { %.*s } from \"net\";`)",
+                            g_mods[g_cur_mod].disp_path, t->line, t->col, (int)t->len, t->ptr, (int)t->len, t->ptr);
+                } else {
+                    set_err("%s:%u:%u: error[E0302]: undeclared function '%.*s'", g_mods[g_cur_mod].disp_path, t->line, t->col, (int)t->len, t->ptr);
+                }
+                return mk_ty(TY_VOID);
+            }
             /* Generic function monomorphization: `fn max<T>(a: T, b: T): T` -> instantiate concrete specialization! */
             if (g_fns[fi].is_generic) {
                 Ty conc = (n->flags & 32u) ? n->ty : mk_ty(n->a ? infer_expr_kind(n->a, TY_VOID) : TY_I64);
@@ -3082,7 +3759,7 @@ static void par_scan_node(ParRedInfo *pi, int32_t nid, bool allow_acc_read) {
             pi->nlocals = saved_nl;
             return;
         }
-        case ND_INDEX: case ND_LEN: case ND_FOR_EACH:
+        case ND_INDEX: case ND_LEN: case ND_FOR_EACH: case ND_METHOD_CALL:
             pi->ok = false; return;
         default:
             if (n->a) par_scan_node(pi, n->a, false);
@@ -4498,7 +5175,7 @@ static void patch_rodata_relocs(uint64_t base_va, uint32_t code_off, uint32_t ro
 
 static size_t emit_macho(const char *out_path, uint32_t entry_insn, uint32_t bss_adrp_idx) {
     bool use_aot_gcd = (g_uses_par && !g_single_core);
-    uint32_t code_off = 0x1000, code_bytes = g_ncode * 4;
+    uint32_t code_off = 0x310, code_bytes = g_ncode * 4;
     uint32_t ro_off = (code_off + code_bytes + 15u) & ~15u;
     uint32_t text_size = (ro_off + g_nrodata + 0x3FFFu) & ~0x3FFFu;
 
@@ -4536,8 +5213,8 @@ static size_t emit_macho(const char *out_path, uint32_t entry_insn, uint32_t bss
     uint32_t data_file_sz = use_aot_gcd ? 0x4000u : 0u;
     uint32_t le_off  = text_size + data_file_sz;
     uint32_t sym_off = le_off + bind_len;
-    uint32_t sig_off = (sym_off + 16u + 15u) & ~15u;
-    size_t sig_len = calc_sig_len(sig_off, "luma_app");
+    uint32_t sig_off = (sym_off + 4u + 15u) & ~15u;
+    size_t sig_len = calc_sig_len(sig_off, "a");
     size_t total = sig_off + sig_len;
     uint8_t *img = (total <= sizeof(g_img_buf)) ? g_img_buf : (uint8_t *)calloc(1, total);
     if (!img) return 0;
@@ -4588,7 +5265,7 @@ static size_t emit_macho(const char *out_path, uint32_t entry_insn, uint32_t bss
     mh.filetype=MH_EXECUTE; mh.ncmds=ncmds; mh.sizeofcmds=(uint32_t)(p-(img+sizeof(mh)));
     mh.flags=MH_NOUNDEFS|MH_DYLDLINK|MH_TWOLEVEL|MH_PIE;
     memcpy(img,&mh,sizeof(mh));
-    build_adhoc_sig(img, sig_off, img + sig_off, "luma_app");
+    build_adhoc_sig(img, sig_off, img + sig_off, "a");
 
     unlink(out_path);
     int fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0755);
@@ -4627,6 +5304,11 @@ static int run_jit(uint32_t entry_insn, uint32_t bss_adrp_idx) {
 
     uint64_t zero = 0;
     memcpy(g_jit_bss, &zero, 8);
+    memcpy(g_jit_bss + 4128, &zero, 8);
+    memcpy(g_jit_bss + 4136, &zero, 8);
+    memcpy(g_jit_bss + 4144, &zero, 8);
+    memcpy(g_jit_bss + 4152, &zero, 8);
+    memcpy(g_jit_bss + 4160, &zero, 8);
     if (!g_single_core) {
         void (*pfn)(size_t, void *, jit_worker_fn, void *) = luma_gcd_par_for;
         memcpy(g_jit_bss + 4104, &pfn, 8);
@@ -4774,6 +5456,15 @@ static bool validate_imports(void) {
                 return false;
             }
         }
+        if (ie->target_mod == MOD_BUILTIN_NET) {
+            if (ie->remote_len == 1 && ie->remote_name[0] == '*') continue;
+            if (net_op_by_name(ie->remote_name, ie->remote_len) == NET_NONE) {
+                set_err("error[E0306]: imported function '%.*s' does not exist in module 'net'", (int)ie->remote_len, ie->remote_name);
+                return false;
+            }
+            continue;
+        }
+        if (ie->remote_len == 1 && ie->remote_name[0] == '*') continue;
         int found = -1;
         for (int f = 0; f < g_nfns; f++) {
             if (g_fns[f].mod_id == ie->target_mod && g_fns[f].name_len == ie->remote_len &&
@@ -4843,6 +5534,7 @@ static bool compile_all(const char *in_file, uint32_t *entry_out, uint32_t *bss_
     if (load_module(in_file, in_file) < 0) return false;
     if (!validate_imports()) return false;
     analyze_functions();
+    scan_used_runtime();
     emit_runtime_stubs();
 
     if (g_nfns >= 256 && !g_single_core) {
@@ -4926,7 +5618,7 @@ static bool compile_all(const char *in_file, uint32_t *entry_out, uint32_t *bss_
         g_ncode = sv;
         e_add_sp(fsz);
     }
-    e_bl_to(g_rt_flush);
+    if (g_rt_mask & RT_PRINT_IO) e_bl_to(g_rt_flush);
     e_mov_imm64(0, 0);
     e_sys_num(1, 93); /* SYS_exit(0) */
     e_svc();
@@ -4964,7 +5656,7 @@ static bool compile_all(const char *in_file, uint32_t *entry_out, uint32_t *bss_
 
 static size_t emit_arm64_elf64(const char *out_path, uint32_t entry_insn, uint32_t bss_adrp_idx) {
     uint64_t base_va = 0x400000ULL;
-    uint32_t code_off = 0x1000, code_bytes = g_ncode * 4;
+    uint32_t code_off = 0xB0, code_bytes = g_ncode * 4;
     uint32_t ro_off = (code_off + code_bytes + 15u) & ~15u;
     uint32_t file_sz = ro_off + g_nrodata;
     uint64_t bss_va = base_va + ((file_sz + 0x1FFFFULL) & ~0xFFFFULL);

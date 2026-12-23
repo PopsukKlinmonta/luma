@@ -67,8 +67,8 @@ all: $(TARGET)
 
 $(TARGET): compiler/host/luma_fast_arm64.c compiler/host/luma_x86_64.h compiler/host/luma_tooling.h VERSION
 	@mkdir -p $(dir $@)
-	$(HOST_CC) -O3 -mcpu=native -flto -fno-stack-protector -Wall -Wextra -o $@ compiler/host/luma_fast_arm64.c
-	@strip $@ 2>/dev/null || true
+	$(HOST_CC) -Oz -mcpu=native -flto -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -fmerge-all-constants -Wall -Wextra -Wl,-dead_strip -Wl,-x -o $@ compiler/host/luma_fast_arm64.c
+	@strip -x $@ 2>/dev/null || true
 	@printf "Built 100%% native ARM64+x86_64 compiler %s (%s bytes, luma %s, LTO + multi-core)\n" "$@" "$$(stat -f%z $@)" "$(LUMA_VERSION)"
 
 test: $(TARGET)

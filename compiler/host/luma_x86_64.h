@@ -170,6 +170,12 @@ static void x_imul_rr(int d, int s) {
   x8(0xAF);
   x8(0xC0 | ((d & 7) << 3) | (s & 7));
 }
+static void x_imul_rri32(int d, int s, int32_t imm) {
+  x_rex(true, d, 0, s);
+  x8(0x69);
+  x8(0xC0 | ((d & 7) << 3) | (s & 7));
+  x32((uint32_t)imm);
+}
 static void x_add_ri32(int d, int32_t imm) {
   x_rex(true, 0, 0, d);
   x8(0x81);
@@ -490,6 +496,40 @@ static uint32_t g_x64_rt_alloc, g_x64_rt_free, g_x64_rt_vec_new,
     g_x64_rt_vec_push, g_x64_rt_vec_get, g_x64_rt_vec_set, g_x64_rt_vec_free;
 static uint32_t g_x64_rt_str_eq, g_x64_rt_str_concat, g_x64_rt_read_file,
     g_x64_rt_write_file, g_x64_rt_write_bytes, g_x64_rt_now_ns;
+static uint32_t g_x64_rt_parse_ipv4, g_x64_rt_net_tcp_listen,
+    g_x64_rt_net_tcp_accept, g_x64_rt_net_tcp_connect;
+static uint32_t g_x64_rt_net_recv, g_x64_rt_net_udp_bind,
+    g_x64_rt_net_udp_sendto;
+
+static void x_syscall_checked(uint64_t mac_num, uint64_t lin_num) {
+  x_mov_ri64(0, g_x64_os == X64_OS_MACOS ? (0x2000000ULL | mac_num) : lin_num);
+  x_syscall();
+  if (g_x64_os == X64_OS_MACOS) {
+    uint32_t ok = x_jcc_ph(3); /* jnc (CF=0 => success) */
+    x_neg(0);                  /* rax = -errno */
+    x_patch_rel32(ok, g_x64_ncode);
+  }
+}
+
+static void x_pack_sockaddr_x64(int32_t sp_disp, int port_r, int ip_r) {
+  x_mov_rr(8, port_r);
+  x_mov_ri64(10, 0xFF);
+  x_and_rr(8, 10);
+  x_shl_i(8, 8);
+  x_mov_rr(9, port_r);
+  x_shr_i(9, 8);
+  x_and_rr(9, 10);
+  x_or_rr(8, 9);
+  x_shl_i(8, 16);
+  x_mov_ri64(9, g_x64_os == X64_OS_MACOS ? 0x0210ULL : 0x0002ULL);
+  x_or_rr(8, 9);
+  x_mov_rr(9, ip_r);
+  x_shl_i(9, 32);
+  x_or_rr(8, 9);
+  x_st64(4, sp_disp, 8);
+  x_mov_ri64(9, 0);
+  x_st64(4, sp_disp + 8, 9);
+}
 static uint32_t g_x64_rt_trap_ovf, g_x64_rt_trap_div0, g_x64_rt_trap_shf,
     g_x64_rt_trap_oob;
 
@@ -540,18 +580,26 @@ static void x_emit_exit(int code) {
 }
 
 static void x64_emit_runtime_stubs(void) {
-  g_ro_true = rodata_add("true", 4);
-  g_ro_false = rodata_add("false", 5);
-  g_ro_nl = rodata_add("\n", 1);
-  g_ro_dot = rodata_add(".", 1);
-  g_ro_minus = rodata_add("-", 1);
-  g_ro_ovf = rodata_add("error: integer overflow\n", 24);
-  g_ro_div0 = rodata_add("error: division by zero\n", 24);
-  g_ro_shf = rodata_add("error: shift amount out of range\n", 33);
-  g_ro_oob1 = rodata_add("error: index out of bounds (index ", 34);
-  g_ro_oob2 = rodata_add(", length ", 9);
-  g_ro_oob3 = rodata_add(")\n", 2);
+  uint32_t m = g_rt_mask;
+  if (m & RT_PRINT_BOOL) {
+    g_ro_true = rodata_add("true", 4);
+    g_ro_false = rodata_add("false", 5);
+  }
+  if (m & RT_PRINT_IO) g_ro_nl = rodata_add("\n", 1);
+  if (m & RT_PRINT_F64) {
+    g_ro_dot = rodata_add(".", 1);
+    g_ro_minus = rodata_add("-", 1);
+  }
+  if (m & RT_TRAP_OVF) g_ro_ovf = rodata_add("error: integer overflow\n", 24);
+  if (m & RT_TRAP_DIV0) g_ro_div0 = rodata_add("error: division by zero\n", 24);
+  if (m & RT_TRAP_SHF) g_ro_shf = rodata_add("error: shift amount out of range\n", 33);
+  if (m & RT_TRAP_OOB) {
+    g_ro_oob1 = rodata_add("error: index out of bounds (index ", 34);
+    g_ro_oob2 = rodata_add(", length ", 9);
+    g_ro_oob3 = rodata_add(")\n", 2);
+  }
 
+  if (m & RT_PRINT_IO) {
   /* rt_flush() */
   g_x64_rt_flush = g_x64_ncode;
   x_push(5);
@@ -608,7 +656,9 @@ static void x64_emit_runtime_stubs(void) {
   x_pop(3);
   x_pop(5);
   x_ret();
+  } /* end RT_PRINT_IO */
 
+  if (m & RT_PRINT_U64) {
   /* rt_print_u64(rdi=val, rsi=add_nl) */
   g_x64_rt_print_u64 = g_x64_ncode;
   x_push(5);
@@ -650,7 +700,9 @@ static void x64_emit_runtime_stubs(void) {
   x_add_ri32(4, 64);
   x_pop(5);
   x_ret();
+  } /* end RT_PRINT_U64 */
 
+  if (m & RT_PRINT_I64) {
   /* rt_print_i64(rdi=val, rsi=add_nl) */
   g_x64_rt_print_i64 = g_x64_ncode;
   x_push(5);
@@ -707,7 +759,9 @@ static void x64_emit_runtime_stubs(void) {
   x_pop(3);
   x_pop(5);
   x_ret();
+  } /* end RT_PRINT_I64 */
 
+  if (m & RT_PRINT_F64) {
   /* rt_print_f64(rdi=double_bits, rsi=add_nl) */
   g_x64_rt_print_f64 = g_x64_ncode;
   x_push(5);
@@ -792,7 +846,9 @@ static void x64_emit_runtime_stubs(void) {
   x_pop(3);
   x_pop(5);
   x_ret();
+  } /* end RT_PRINT_F64 */
 
+  if (m & RT_ALLOC) {
   /* rt_alloc(rdi=bytes) -> rax */
   g_x64_rt_alloc = g_x64_ncode;
   x_add_ri32(7, 4095);
@@ -849,7 +905,9 @@ static void x64_emit_runtime_stubs(void) {
     x_syscall();
     x_ret();
   }
+  } /* end RT_ALLOC */
 
+  if (m & RT_VEC) {
   /* rt_vec_new() -> rax */
   g_x64_rt_vec_new = g_x64_ncode;
   x_push(3);
@@ -965,7 +1023,9 @@ static void x64_emit_runtime_stubs(void) {
   x_call_to(g_x64_rt_free);
   x_pop(3);
   x_ret();
+  } /* end RT_VEC */
 
+  if (m & RT_STR_EQ) {
   /* rt_str_eq(rdi=p1, rsi=l1, rdx=p2, rcx=l2) -> rax */
   g_x64_rt_str_eq = g_x64_ncode;
   x_cmp_rr(6, 1);
@@ -987,7 +1047,9 @@ static void x64_emit_runtime_stubs(void) {
   x_patch_rel32(seq_n2, g_x64_ncode);
   x_mov_ri64(0, 0);
   x_ret();
+  } /* end RT_STR_EQ */
 
+  if (m & RT_STR_CONCAT) {
   /* rt_str_concat(rdi=p1, rsi=l1, rdx=p2, rcx=l2) -> rax=ptr, rdx=l1+l2 */
   g_x64_rt_str_concat = g_x64_ncode;
   x_push(3);
@@ -1038,7 +1100,9 @@ static void x64_emit_runtime_stubs(void) {
   x_pop(12);
   x_pop(3);
   x_ret();
+  } /* end RT_STR_CONCAT */
 
+  if (m & RT_FILE) {
   /* rt_read_file(rdi=path_ptr, rsi=path_len) -> rax=buf, rdx=len (Linux/macOS)
    */
   g_x64_rt_read_file = g_x64_ncode;
@@ -1214,7 +1278,9 @@ static void x64_emit_runtime_stubs(void) {
   x_pop(3);
   x_pop(5);
   x_ret();
+  } /* end RT_FILE */
 
+  if (m & RT_TIME) {
   /* rt_now_ns() -> rax */
   g_x64_rt_now_ns = g_x64_ncode;
   if (g_x64_os == X64_OS_WINDOWS) {
@@ -1247,31 +1313,39 @@ static void x64_emit_runtime_stubs(void) {
     x_pop(5);
     x_ret();
   }
+  } /* end RT_TIME */
 
   /* Traps */
+  if (m & RT_TRAP_OVF) {
   g_x64_rt_trap_ovf = g_x64_ncode;
-  x_call_to(g_x64_rt_flush);
+  if (m & RT_PRINT_IO) x_call_to(g_x64_rt_flush);
   x_emit_load_rodata(8, g_ro_ovf);
   x_mov_ri64(9, 24);
   x_emit_raw_write(2, 8, 9);
   x_emit_exit(101);
+  }
 
+  if (m & RT_TRAP_DIV0) {
   g_x64_rt_trap_div0 = g_x64_ncode;
-  x_call_to(g_x64_rt_flush);
+  if (m & RT_PRINT_IO) x_call_to(g_x64_rt_flush);
   x_emit_load_rodata(8, g_ro_div0);
   x_mov_ri64(9, 24);
   x_emit_raw_write(2, 8, 9);
   x_emit_exit(101);
+  }
 
+  if (m & RT_TRAP_SHF) {
   g_x64_rt_trap_shf = g_x64_ncode;
-  x_call_to(g_x64_rt_flush);
+  if (m & RT_PRINT_IO) x_call_to(g_x64_rt_flush);
   x_emit_load_rodata(8, g_ro_shf);
   x_mov_ri64(9, 33);
   x_emit_raw_write(2, 8, 9);
   x_emit_exit(101);
+  }
 
+  if (m & RT_TRAP_OOB) {
   g_x64_rt_trap_oob = g_x64_ncode;
-  x_call_to(g_x64_rt_flush);
+  if (m & RT_PRINT_IO) x_call_to(g_x64_rt_flush);
   x_emit_load_rodata(8, g_ro_oob1);
   x_mov_ri64(9, 34);
   x_emit_raw_write(2, 8, 9);
@@ -1279,7 +1353,9 @@ static void x64_emit_runtime_stubs(void) {
   x_mov_ri64(9, 2);
   x_emit_raw_write(2, 8, 9);
   x_emit_exit(101);
+  }
 
+  if (m & RT_PAR) {
   /* AOT 16-Core GCD parallel-for bridge for macOS x86_64:
    * x64_rt_aot_par_for(rdi=count, rsi=ctx, rdx=worker, rcx=bss)
    * Uses dyld-bound _dispatch_get_global_queue at [r15+4112] and
@@ -1317,6 +1393,270 @@ static void x64_emit_runtime_stubs(void) {
   x_ld64(2, 7, 16); /* rdx = bss */
   x_ld64(7, 7, 8);  /* rdi = ctx (rsi = idx already!) */
   x_jmp_r(0);
+  } /* end RT_PAR */
+
+  /* ---------- Native Zero-Libc POSIX Network Runtime Stubs (Linux x86_64 & macOS x86_64) ---------- */
+
+  if (m & RT_NET_IPV4) {
+  /* rt_parse_ipv4(rdi=ptr, rsi=len) -> rax = uint32 IPv4 in network byte order
+   * 1-entry BSS cache at [r15+4144]=ptr, [r15+4152]=len, [r15+4160]=ip_net */
+  g_x64_rt_parse_ipv4 = g_x64_ncode;
+  x_ld64(8, 15, 4144);
+  x_cmp_rr(8, 7);
+  uint32_t xipc_m1 = x_jcc_ph(5); /* jne */
+  x_ld64(8, 15, 4152);
+  x_cmp_rr(8, 6);
+  uint32_t xipc_m2 = x_jcc_ph(5); /* jne */
+  x_ld64(0, 15, 4160);
+  x_ret();
+  x_patch_rel32(xipc_m1, g_x64_ncode);
+  x_patch_rel32(xipc_m2, g_x64_ncode);
+  x_mov_ri64(8, 0);  /* r8 = res */
+  x_mov_ri64(9, 0);  /* r9 = cur */
+  x_mov_ri64(1, 0);  /* rcx = shift */
+  x_mov_ri64(10, 0); /* r10 = i */
+  uint32_t xip_lp = g_x64_ncode;
+  x_cmp_rr(10, 6);
+  uint32_t xip_dn = x_jcc_ph(3); /* jae */
+  x_ld8u_base_idx(11, 7, 10);
+  x_cmp_ri32(11, '.');
+  uint32_t xip_nd = x_jcc_ph(5); /* jne */
+  x_mov_rr(0, 9);
+  x_mov_ri64(2, 0xFF);
+  x_and_rr(0, 2);
+  x_shl_cl(0);
+  x_or_rr(8, 0);
+  x_add_ri32(1, 8);
+  x_mov_ri64(9, 0);
+  uint32_t xip_nx = x_jmp_ph();
+  x_patch_rel32(xip_nd, g_x64_ncode);
+  x_sub_ri32(11, '0');
+  x_cmp_ri32(11, 9);
+  uint32_t xip_sk = x_jcc_ph(7); /* ja (> 9 unsigned) */
+  x_imul_rri32(9, 9, 10);
+  x_add_rr(9, 11);
+  x_patch_rel32(xip_sk, g_x64_ncode);
+  x_patch_rel32(xip_nx, g_x64_ncode);
+  x_add_ri32(10, 1);
+  x_jmp_to(xip_lp);
+  x_patch_rel32(xip_dn, g_x64_ncode);
+  x_mov_rr(0, 9);
+  x_mov_ri64(2, 0xFF);
+  x_and_rr(0, 2);
+  x_shl_cl(0);
+  x_or_rr(0, 8);
+  /* Cache parsed IP unless ptr is inside BSS or the 64 KiB recv ring buffer */
+  x_mov_rr(11, 7);
+  x_sub_rr(11, 15);
+  x_cmp_ri32(11, 16384);
+  uint32_t xipc_nc0 = x_jcc_ph(2); /* jb (< 16384 in BSS) */
+  x_ld64(10, 15, 4128);
+  x_mov_rr(11, 7);
+  x_sub_rr(11, 10);
+  x_cmp_ri32(11, 65536);
+  uint32_t xipc_nc = x_jcc_ph(2); /* jb (< 65536) */
+  x_st64(15, 4144, 7);
+  x_st64(15, 4152, 6);
+  x_st64(15, 4160, 0);
+  x_patch_rel32(xipc_nc0, g_x64_ncode);
+  x_patch_rel32(xipc_nc, g_x64_ncode);
+  x_ret();
+  } /* end RT_NET_IPV4 */
+
+  if (m & RT_NET_TCP_LISTEN) {
+  /* rt_net_tcp_listen(rdi=port, rsi=ip_net) -> rax = server_fd (or < 0 on err) */
+  g_x64_rt_net_tcp_listen = g_x64_ncode;
+  if (g_x64_os == X64_OS_WINDOWS) {
+    x_mov_ri64(0, (uint64_t)-1LL);
+    x_ret();
+  } else {
+    x_push(5); x_mov_rr(5, 4); x_push(3); x_push(12); x_push(13); x_sub_ri32(4, 40);
+    x_mov_rr(3, 7); x_mov_rr(13, 6); /* rbx = port, r13 = ip_net */
+    x_mov_ri64(7, 2); x_mov_ri64(6, 1); x_mov_ri64(2, 0); /* AF_INET, SOCK_STREAM, 0 */
+    x_syscall_checked(97, 41); /* socket */
+    x_test_rr(0, 0); uint32_t xtl_e1 = x_jcc_ph(0xC);
+    x_mov_rr(12, 0); /* r12 = fd */
+    /* setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, 4) */
+    x_mov_ri64(0, 1); x_st64(4, 16, 0);
+    x_mov_rr(7, 12);
+    x_mov_ri64(6, g_x64_os == X64_OS_MACOS ? 0xFFFF : 1);
+    x_mov_ri64(2, g_x64_os == X64_OS_MACOS ? 0x0004 : 2);
+    x_lea(10, 4, 16); x_mov_ri64(8, 4);
+    x_syscall_checked(105, 54);
+    /* bind(fd, &sa(ip_net:port), 16) */
+    x_pack_sockaddr_x64(0, 3, 13);
+    x_mov_rr(7, 12); x_mov_rr(6, 4); x_mov_ri64(2, 16);
+    x_syscall_checked(104, 49);
+    x_test_rr(0, 0); uint32_t xtl_e2 = x_jcc_ph(0xC);
+    /* listen(fd, 128) */
+    x_mov_rr(7, 12); x_mov_ri64(6, 128);
+    x_syscall_checked(106, 50);
+    x_test_rr(0, 0); uint32_t xtl_e3 = x_jcc_ph(0xC);
+    x_mov_rr(0, 12); uint32_t xtl_ok = x_jmp_ph();
+    x_patch_rel32(xtl_e2, g_x64_ncode); x_patch_rel32(xtl_e3, g_x64_ncode);
+    x_mov_rr(3, 0); x_mov_rr(7, 12); x_syscall_checked(399, 3); x_mov_rr(0, 3);
+    x_patch_rel32(xtl_e1, g_x64_ncode); x_patch_rel32(xtl_ok, g_x64_ncode);
+    x_add_ri32(4, 40); x_pop(13); x_pop(12); x_pop(3); x_pop(5); x_ret();
+  }
+  } /* end RT_NET_TCP_LISTEN */
+
+  if (m & RT_NET_TCP_ACCEPT) {
+  /* rt_net_tcp_accept(rdi=server_fd) -> rax = client_fd (with automatic TCP_NODELAY=1!) */
+  g_x64_rt_net_tcp_accept = g_x64_ncode;
+  if (g_x64_os == X64_OS_WINDOWS) {
+    x_mov_ri64(0, (uint64_t)-1LL); x_ret();
+  } else {
+    x_sub_ri32(4, 16);
+    x_mov_ri64(6, 0); x_mov_ri64(2, 0);
+    x_syscall_checked(30, 43); /* accept */
+    x_test_rr(0, 0); uint32_t xta_e = x_jcc_ph(0xC); /* jl */
+    x_st64(4, 8, 0); /* [rsp+8] = client_fd */
+    x_mov_ri64(9, 1); x_st64(4, 0, 9); /* [rsp+0] = 1 */
+    x_mov_rr(7, 0); x_mov_ri64(6, 6); x_mov_ri64(2, 1); /* IPPROTO_TCP=6, TCP_NODELAY=1 */
+    x_mov_rr(10, 4); x_mov_ri64(8, 4);
+    x_syscall_checked(105, 54); /* setsockopt */
+    x_ld64(0, 4, 8);
+    x_patch_rel32(xta_e, g_x64_ncode);
+    x_add_ri32(4, 16);
+    x_ret();
+  }
+  } /* end RT_NET_TCP_ACCEPT */
+
+  if (m & RT_NET_TCP_CONNECT) {
+  /* rt_net_tcp_connect(rdi=ip_ptr, rsi=ip_len, rdx=port) -> rax = fd (with automatic TCP_NODELAY=1!) */
+  g_x64_rt_net_tcp_connect = g_x64_ncode;
+  if (g_x64_os == X64_OS_WINDOWS) {
+    x_mov_ri64(0, (uint64_t)-1LL); x_ret();
+  } else {
+    x_push(5); x_mov_rr(5, 4); x_push(3); x_push(12); x_push(13); x_sub_ri32(4, 24);
+    x_mov_rr(3, 2); /* rbx = port */
+    x_call_to(g_x64_rt_parse_ipv4); x_mov_rr(13, 0); /* r13 = ip_net */
+    x_mov_ri64(7, 2); x_mov_ri64(6, 1); x_mov_ri64(2, 0);
+    x_syscall_checked(97, 41);
+    x_test_rr(0, 0); uint32_t xtc_e1 = x_jcc_ph(0xC);
+    x_mov_rr(12, 0); /* r12 = fd */
+    x_pack_sockaddr_x64(0, 3, 13);
+    x_mov_rr(7, 12); x_mov_rr(6, 4); x_mov_ri64(2, 16);
+    x_syscall_checked(98, 42); /* connect */
+    x_test_rr(0, 0); uint32_t xtc_e2 = x_jcc_ph(0xC);
+    /* Enable TCP_NODELAY=1 */
+    x_mov_ri64(9, 1); x_st64(4, 0, 9);
+    x_mov_rr(7, 12); x_mov_ri64(6, 6); x_mov_ri64(2, 1); x_mov_rr(10, 4); x_mov_ri64(8, 4);
+    x_syscall_checked(105, 54);
+    x_mov_rr(0, 12); uint32_t xtc_ok = x_jmp_ph();
+    x_patch_rel32(xtc_e2, g_x64_ncode);
+    x_mov_rr(3, 0); x_mov_rr(7, 12); x_syscall_checked(6, 3); x_mov_rr(0, 3);
+    x_patch_rel32(xtc_e1, g_x64_ncode); x_patch_rel32(xtc_ok, g_x64_ncode);
+    x_add_ri32(4, 24); x_pop(13); x_pop(12); x_pop(3); x_pop(5); x_ret();
+  }
+  } /* end RT_NET_TCP_CONNECT */
+
+  if (m & RT_NET_RECV) {
+  /* rt_net_recv(rdi=fd, rsi=max_bytes) -> (rax=buf, rdx=bytes_read)
+   * 2-tier zero-frame leaf path:
+   *   1) max <= 256: L1-hot 4 KiB BSS ring at [r15+4224] (16 slots x 256B, ZERO mmap ever, 1 OS page!)
+   *   2) 257..4096:  64 KiB ring at [r15+4128] (16 slots x 4 KiB) */
+  g_x64_rt_net_recv = g_x64_ncode;
+  if (g_x64_os == X64_OS_WINDOWS) {
+    x_mov_ri64(0, 0); x_mov_ri64(2, 0); x_ret();
+  } else {
+    x_cmp_ri32(6, 256); uint32_t xnr_med = x_jcc_ph(7); /* ja (> 256) */
+    /* Tier 1: L1-hot single-page BSS ring (ZERO mmap, ZERO frame!) */
+    x_ld64(9, 15, 4136);
+    x_mov_rr(10, 9); x_mov_ri64(11, 15); x_and_rr(10, 11);
+    x_add_ri32(9, 1); x_st64(15, 4136, 9);
+    x_lea(8, 15, 4224);
+    x_shl_i(10, 8); x_add_rr(8, 10); /* r8 = bss + 4224 + (slot&15)*256 */
+    uint32_t xnr_dr = x_jmp_ph();
+    x_patch_rel32(xnr_med, g_x64_ncode);
+    x_cmp_ri32(6, 4096); uint32_t xnr_s1 = x_jcc_ph(7); /* ja (> 4096) */
+    x_ld64(8, 15, 4128);
+    x_test_rr(8, 8); uint32_t xnr_s2 = x_jcc_ph(4); /* je (not yet alloc'd) */
+    /* Tier 2: 64 KiB ring buffer leaf path */
+    x_ld64(9, 15, 4136);
+    x_mov_rr(10, 9); x_mov_ri64(11, 15); x_and_rr(10, 11);
+    x_add_ri32(9, 1); x_st64(15, 4136, 9);
+    x_shl_i(10, 12); x_add_rr(8, 10); /* r8 = buf */
+    x_patch_rel32(xnr_dr, g_x64_ncode);
+    x_push(8); /* save buf across syscall */
+    x_mov_rr(2, 6); x_mov_rr(6, 8); /* rdi=fd already, rsi=buf, rdx=max */
+    x_syscall_checked(396, 0); /* SYS_read_nocancel / SYS_read */
+    x_test_rr(0, 0); uint32_t xnr_fok = x_jcc_ph(0xD); /* jge */
+    x_mov_ri64(0, 0);
+    x_patch_rel32(xnr_fok, g_x64_ncode);
+    x_mov_rr(2, 0); x_pop(0); x_ret();
+    /* Slow path: first-time 64 KiB ring alloc or max > 4096 */
+    x_patch_rel32(xnr_s1, g_x64_ncode); x_patch_rel32(xnr_s2, g_x64_ncode);
+    x_push(5); x_mov_rr(5, 4); x_push(3); x_push(12); x_push(13); x_sub_ri32(4, 8);
+    x_mov_rr(3, 7); x_mov_rr(12, 6);
+    x_cmp_ri32(12, 4096); uint32_t xnr_big = x_jcc_ph(7);
+    x_mov_ri64(7, 65536); x_call_to(g_x64_rt_alloc); x_mov_rr(13, 0);
+    x_st64(15, 4128, 13);
+    x_mov_ri64(8, 1); x_st64(15, 4136, 8);
+    uint32_t xnr_gb = x_jmp_ph();
+    x_patch_rel32(xnr_big, g_x64_ncode);
+    x_mov_rr(7, 12); x_add_ri32(7, 16); x_call_to(g_x64_rt_alloc); x_mov_rr(13, 0);
+    x_patch_rel32(xnr_gb, g_x64_ncode);
+    x_mov_rr(7, 3); x_mov_rr(6, 13); x_mov_rr(2, 12);
+    x_syscall_checked(396, 0);
+    x_test_rr(0, 0); uint32_t xnr_ok = x_jcc_ph(0xD);
+    x_mov_ri64(0, 0);
+    x_patch_rel32(xnr_ok, g_x64_ncode);
+    x_mov_rr(2, 0); x_mov_rr(0, 13);
+    x_add_ri32(4, 8); x_pop(13); x_pop(12); x_pop(3); x_pop(5); x_ret();
+  }
+  } /* end RT_NET_RECV */
+
+  if (m & RT_NET_UDP_BIND) {
+  /* rt_net_udp_bind(rdi=port, rsi=ip_net) -> rax = fd */
+  g_x64_rt_net_udp_bind = g_x64_ncode;
+  if (g_x64_os == X64_OS_WINDOWS) {
+    x_mov_ri64(0, (uint64_t)-1LL); x_ret();
+  } else {
+    x_push(5); x_mov_rr(5, 4); x_push(3); x_push(12); x_push(13); x_sub_ri32(4, 40);
+    x_mov_rr(3, 7); x_mov_rr(13, 6); /* rbx = port, r13 = ip_net */
+    x_mov_ri64(7, 2); x_mov_ri64(6, 2); x_mov_ri64(2, 0); /* AF_INET, SOCK_DGRAM, 0 */
+    x_syscall_checked(97, 41);
+    x_test_rr(0, 0); uint32_t xub_e1 = x_jcc_ph(0xC);
+    x_mov_rr(12, 0);
+    x_mov_ri64(0, 1); x_st64(4, 16, 0);
+    x_mov_rr(7, 12);
+    x_mov_ri64(6, g_x64_os == X64_OS_MACOS ? 0xFFFF : 1);
+    x_mov_ri64(2, g_x64_os == X64_OS_MACOS ? 0x0004 : 2);
+    x_lea(10, 4, 16); x_mov_ri64(8, 4);
+    x_syscall_checked(105, 54);
+    x_pack_sockaddr_x64(0, 3, 13);
+    x_mov_rr(7, 12); x_mov_rr(6, 4); x_mov_ri64(2, 16);
+    x_syscall_checked(104, 49);
+    x_test_rr(0, 0); uint32_t xub_e2 = x_jcc_ph(0xC);
+    x_mov_rr(0, 12); uint32_t xub_ok = x_jmp_ph();
+    x_patch_rel32(xub_e2, g_x64_ncode);
+    x_mov_rr(3, 0); x_mov_rr(7, 12); x_syscall_checked(399, 3); x_mov_rr(0, 3);
+    x_patch_rel32(xub_e1, g_x64_ncode); x_patch_rel32(xub_ok, g_x64_ncode);
+    x_add_ri32(4, 40); x_pop(13); x_pop(12); x_pop(3); x_pop(5); x_ret();
+  }
+  } /* end RT_NET_UDP_BIND */
+
+  if (m & RT_NET_UDP_DYN) {
+  /* rt_net_udp_sendto(rdi=fd, rsi=ip_ptr, rdx=ip_len, rcx=port, r8=data_ptr, r9=data_len) -> rax */
+  g_x64_rt_net_udp_sendto = g_x64_ncode;
+  if (g_x64_os == X64_OS_WINDOWS) {
+    x_mov_ri64(0, (uint64_t)-1LL); x_ret();
+  } else {
+    x_push(5); x_mov_rr(5, 4); x_push(3); x_push(12); x_push(13); x_sub_ri32(4, 40);
+    x_mov_rr(3, 7);   /* rbx = fd */
+    x_mov_rr(12, 1);  /* r12 = port */
+    x_mov_rr(13, 8);  /* r13 = data_ptr */
+    x_st64(4, 24, 9); /* [rsp+24] = data_len */
+    x_mov_rr(7, 6); x_mov_rr(6, 2);
+    x_call_to(g_x64_rt_parse_ipv4); /* rax = ip_net */
+    x_pack_sockaddr_x64(0, 12, 0);
+    x_mov_rr(7, 3); x_mov_rr(6, 13); x_ld64(2, 4, 24);
+    x_mov_ri64(10, 0); x_mov_rr(8, 4); x_mov_ri64(9, 16);
+    x_syscall_checked(413, 44); /* SYS_sendto_nocancel / SYS_sendto */
+    x_add_ri32(4, 40); x_pop(13); x_pop(12); x_pop(3); x_pop(5); x_ret();
+  }
+  } /* end RT_NET_UDP_DYN */
 }
 
 /* ---------- x86_64 Codegen (Register Allocator + Branch Fusion + 16-Core GCD +
@@ -1765,6 +2105,164 @@ static Ty x64_gen_binop(TokKind op, TyKind ty) {
 static Ty x64_gen_expr(int32_t nid, TyKind hint);
 static void x64_gen_stmt(int32_t nid);
 
+/* Hyper-optimized x86_64 POSIX Network Codegen (inline syscalls + compile-time sockaddr_in!) */
+static Ty x64_emit_net_op(NetOp op, int32_t args_head) {
+  int32_t a1 = args_head;
+  int32_t a2 = a1 ? g_nodes[a1].next : 0;
+  int32_t a3 = a2 ? g_nodes[a2].next : 0;
+  int32_t a4 = a3 ? g_nodes[a3].next : 0;
+  switch (op) {
+  case NET_TCP_LISTEN:
+  case NET_UDP_BIND: {
+    uint32_t stub = (op == NET_TCP_LISTEN) ? g_x64_rt_net_tcp_listen : g_x64_rt_net_udp_bind;
+    if (a2) {
+      /* 2-arg form: tcpListen("127.0.0.1", port) / udpBind("127.0.0.1", port) */
+      if (g_nodes[a1].kind == ND_STR) {
+        Tok *ipt = &g_toks[g_nodes[a1].tok];
+        uint8_t sa[16];
+        pack_const_sockaddr(sa, g_str_pool + ipt->str_off, ipt->str_len, 0, true);
+        uint32_t ip_net = 0;
+        memcpy(&ip_net, sa + 4, 4);
+        x64_gen_expr(a2, TY_I64);
+        x_mov_rr(7, 0);
+        x_mov_ri64(6, ip_net);
+      } else {
+        x64_gen_expr(a1, TY_STR);
+        x_mov_rr(7, 0);
+        x_mov_rr(6, 2);
+        x_call_to(g_x64_rt_parse_ipv4);
+        x_push(0);
+        x64_gen_expr(a2, TY_I64);
+        x_mov_rr(7, 0);
+        x_pop(6);
+      }
+    } else {
+      x64_gen_expr(a1, TY_I64);
+      x_mov_rr(7, 0);
+      x_mov_ri64(6, 0);
+    }
+    x_call_to(stub);
+    return mk_ty(TY_I64);
+  }
+  case NET_TCP_ACCEPT:
+    x64_gen_expr(a1, TY_I64);
+    x_mov_rr(7, 0);
+    x_call_to(g_x64_rt_net_tcp_accept);
+    return mk_ty(TY_I64);
+  case NET_TCP_CONNECT:
+    x64_gen_expr(a1, TY_STR);
+    x_push(0);
+    x_push(2);
+    x64_gen_expr(a2, TY_I64);
+    x_mov_rr(2, 0);
+    x_pop(6);
+    x_pop(7);
+    x_call_to(g_x64_rt_net_tcp_connect);
+    return mk_ty(TY_I64);
+  case NET_SEND: {
+    if (g_x64_os == X64_OS_WINDOWS) {
+      x_mov_ri64(0, (uint64_t)-1LL);
+      return mk_ty(TY_I64);
+    }
+    /* Direct inline 3-arg SYS_write_nocancel(fd, buf, len) */
+    Var *vfd = (a1 && g_nodes[a1].kind == ND_IDENT)
+                   ? find_var(g_toks[g_nodes[a1].tok].ptr, g_toks[g_nodes[a1].tok].len)
+                   : NULL;
+    if (vfd && vfd->reg >= 0 && (!vfd->is_unsafe || g_in_unsafe > 0)) {
+      if (a2 && g_nodes[a2].kind == ND_STR) {
+        Tok *st = &g_toks[g_nodes[a2].tok];
+        uint32_t ro = rodata_add(g_str_pool + st->str_off, st->str_len);
+        x_mov_rr(7, vfd->reg);
+        x_emit_load_rodata(6, ro);
+        x_mov_ri64(2, st->str_len);
+      } else {
+        x64_gen_expr(a2, TY_STR);
+        x_mov_rr(6, 0); /* buf -> rsi, len already in rdx */
+        x_mov_rr(7, vfd->reg);
+      }
+    } else {
+      x64_gen_expr(a1, TY_I64);
+      x_push(0);
+      x64_gen_expr(a2, TY_STR);
+      x_mov_rr(6, 0);
+      x_pop(7);
+    }
+    x_syscall_checked(397, 1); /* SYS_write_nocancel / SYS_write */
+    return mk_ty(TY_I64);
+  }
+  case NET_RECV:
+  case NET_UDP_RECV: {
+    Var *vfd = (a1 && g_nodes[a1].kind == ND_IDENT)
+                   ? find_var(g_toks[g_nodes[a1].tok].ptr, g_toks[g_nodes[a1].tok].len)
+                   : NULL;
+    if (vfd && (!vfd->is_unsafe || g_in_unsafe > 0) && a2 && g_nodes[a2].kind == ND_INT) {
+      x64_load_var(vfd, 7, -1);
+      x_mov_ri64(6, g_nodes[a2].ival);
+    } else {
+      x64_gen_expr(a1, TY_I64);
+      x_push(0);
+      x64_gen_expr(a2, TY_I64);
+      x_mov_rr(6, 0);
+      x_pop(7);
+    }
+    x_call_to(g_x64_rt_net_recv);
+    return mk_ty(TY_STR);
+  }
+  case NET_CLOSE:
+    x64_gen_expr(a1, TY_I64);
+    if (g_x64_os != X64_OS_WINDOWS) {
+      x_mov_rr(7, 0);
+      x_syscall_checked(399, 3); /* inline SYS_close_nocancel / SYS_close */
+    }
+    return mk_ty(TY_VOID);
+  case NET_UDP_SENDTO: {
+    if (g_x64_os != X64_OS_WINDOWS && a2 && g_nodes[a2].kind == ND_STR && a3 && g_nodes[a3].kind == ND_INT) {
+      /* Compile-time constant sockaddr_in in .rodata + direct inline SYS_sendto_nocancel! */
+      Tok *ipt = &g_toks[g_nodes[a2].tok];
+      uint8_t sa[16];
+      pack_const_sockaddr(sa, g_str_pool + ipt->str_off, ipt->str_len, g_nodes[a3].ival, g_x64_os == X64_OS_MACOS);
+      uint32_t ro_sa = rodata_add(sa, 16);
+      Var *vfd = (a1 && g_nodes[a1].kind == ND_IDENT)
+                     ? find_var(g_toks[g_nodes[a1].tok].ptr, g_toks[g_nodes[a1].tok].len)
+                     : NULL;
+      if (vfd && vfd->reg >= 0 && (!vfd->is_unsafe || g_in_unsafe > 0)) {
+        if (a4 && g_nodes[a4].kind == ND_STR) {
+          Tok *dt = &g_toks[g_nodes[a4].tok];
+          uint32_t ro_d = rodata_add(g_str_pool + dt->str_off, dt->str_len);
+          x_mov_rr(7, vfd->reg);
+          x_emit_load_rodata(6, ro_d);
+          x_mov_ri64(2, dt->str_len);
+        } else {
+          x64_gen_expr(a4, TY_STR);
+          x_mov_rr(6, 0);
+          x_mov_rr(7, vfd->reg);
+        }
+      } else {
+        x64_gen_expr(a1, TY_I64);
+        x_push(0);
+        x64_gen_expr(a4, TY_STR);
+        x_mov_rr(6, 0);
+        x_pop(7);
+      }
+      x_mov_ri64(10, 0);
+      x_emit_load_rodata(8, ro_sa);
+      x_mov_ri64(9, 16);
+      x_syscall_checked(413, 44); /* inline SYS_sendto_nocancel / SYS_sendto */
+      return mk_ty(TY_I64);
+    }
+    x64_gen_expr(a1, TY_I64); x_push(0);
+    x64_gen_expr(a2, TY_STR); x_push(0); x_push(2);
+    x64_gen_expr(a3, TY_I64); x_push(0);
+    x64_gen_expr(a4, TY_STR); x_mov_rr(8, 0); x_mov_rr(9, 2);
+    x_pop(1); x_pop(2); x_pop(6); x_pop(7);
+    x_call_to(g_x64_rt_net_udp_sendto);
+    return mk_ty(TY_I64);
+  }
+  default:
+    return mk_ty(TY_I64);
+  }
+}
+
 static Ty x64_gen_expr(int32_t nid, TyKind hint) {
   if (g_err_msg[0] || !nid)
     return mk_ty(TY_I64);
@@ -2010,7 +2508,49 @@ static Ty x64_gen_expr(int32_t nid, TyKind hint) {
   }
   case ND_METHOD_CALL: {
     Tok *t = &g_toks[n->tok], *mt = &g_toks[n->a];
+    int ns_mod = find_mod_namespace(g_cur_mod, t->ptr, t->len);
+    if (ns_mod == MOD_BUILTIN_NET) {
+      NetOp nop = net_op_by_name(mt->ptr, mt->len);
+      if (nop == NET_NONE) {
+        set_err("%s:%u:%u: error[E0302]: unknown function '%.*s' in module 'net'",
+                g_mods[g_cur_mod].disp_path, mt->line, mt->col, (int)mt->len, mt->ptr);
+        return mk_ty(TY_VOID);
+      }
+      return x64_emit_net_op(nop, n->b);
+    }
+    if (ns_mod >= 0) {
+      int fi = resolve_fn_in_mod(ns_mod, mt->ptr, mt->len);
+      if (fi < 0 || !g_fns[fi].is_export) {
+        set_err("%s:%u:%u: error[E0306]: function '%.*s' is not exported by module '%.*s'",
+                g_mods[g_cur_mod].disp_path, mt->line, mt->col, (int)mt->len, mt->ptr, (int)t->len, t->ptr);
+        return mk_ty(TY_VOID);
+      }
+      FnDef *fn = &g_fns[fi];
+      static const int aregs[6] = {7, 6, 2, 1, 8, 9};
+      int slots = 0, k = 0;
+      for (int32_t a = n->b; a; a = g_nodes[a].next, k++) {
+        Ty pty = (k < fn->nparams) ? fn->ptypes[k] : mk_ty(TY_I64);
+        bool is2 = (pty.kind == TY_SLICE || pty.kind == TY_MSLICE || pty.kind == TY_STR);
+        x64_gen_expr(a, pty.kind);
+        if (is2) { x_push(0); x_push(2); slots += 2; }
+        else { x_push(0); slots++; }
+      }
+      for (int s = slots - 1; s >= 0; s--) x_pop(aregs[s]);
+      uint32_t cp = x_call_ph();
+      if (g_x64_ncall_relocs < X64_MAX_RELOCS)
+        g_x64_call_relocs[g_x64_ncall_relocs++] = (X64CallReloc){cp, fi};
+      return fn->ret_ty;
+    }
     Var *v = find_var(t->ptr, t->len);
+    if (!v || v->ty.kind != TY_STRUCT) {
+      if (!v && net_op_by_name(mt->ptr, mt->len) != NET_NONE) {
+        set_err("%s:%u:%u: error[E0301]: undeclared module '%.*s' (hint: add `import * as %.*s from \"net\";`)",
+                g_mods[g_cur_mod].disp_path, t->line, t->col, (int)t->len, t->ptr, (int)t->len, t->ptr);
+        return mk_ty(TY_I64);
+      }
+      set_err("error: method call on non-struct");
+      return mk_ty(TY_I64);
+    }
     StructDef *sd = &g_structs[v->ty.len];
     char mname[128];
     int mn = snprintf(mname, sizeof(mname), "%.*s__%.*s", (int)sd->name_len,
@@ -2240,6 +2780,10 @@ static Ty x64_gen_expr(int32_t nid, TyKind hint) {
       x_call_to(g_x64_rt_now_ns);
       return mk_ty(TY_I64);
     }
+    /* Imported Built-in Network Module Functions: `import { tcpListen, send, ... } from "net";` */
+    NetOp nop = resolve_net_call(g_cur_mod, t->ptr, t->len);
+    if (nop != NET_NONE)
+      return x64_emit_net_op(nop, n->a);
     if (tok_eq(t, "memRead")) {
       x64_gen_expr(n->a, TY_I64);
       x_ld64(0, 0, 0);
@@ -2270,7 +2814,12 @@ static Ty x64_gen_expr(int32_t nid, TyKind hint) {
     }
     int fi = resolve_fn_in_mod(g_cur_mod, t->ptr, t->len);
     if (fi < 0) {
-      set_err("error[E0302]: undeclared function '%.*s'", (int)t->len, t->ptr);
+      if (net_op_by_name(t->ptr, t->len) != NET_NONE) {
+        set_err("%s:%u:%u: error[E0302]: undeclared function '%.*s' (hint: add `import { %.*s } from \"net\";`)",
+                g_mods[g_cur_mod].disp_path, t->line, t->col, (int)t->len, t->ptr, (int)t->len, t->ptr);
+      } else {
+        set_err("error[E0302]: undeclared function '%.*s'", (int)t->len, t->ptr);
+      }
       return mk_ty(TY_VOID);
     }
     if (g_fns[fi].is_generic) {
@@ -3378,6 +3927,7 @@ static bool x64_compile_all(const char *in_file, X64OS os_kind,
   if (!validate_imports())
     return false;
   analyze_functions();
+  scan_used_runtime();
   x64_emit_runtime_stubs();
 
   for (int i = 0; i < g_nfns; i++) {
@@ -3429,7 +3979,8 @@ static bool x64_compile_all(const char *in_file, X64OS os_kind,
       x_patch_rel32(g_ep_patches[k], ep);
     x_patch32(sub_imm, (g_frame_used + 64u + 15u) & ~15u);
   }
-  x_call_to(g_x64_rt_flush);
+  if (g_rt_mask & RT_PRINT_IO)
+    x_call_to(g_x64_rt_flush);
   x_emit_exit(0);
 
   /* Compile any monomorphized generic functions created during top-level /
@@ -3454,7 +4005,7 @@ static size_t emit_elf64(const char *out_path, uint16_t e_machine,
                          uint32_t entry_off, uint64_t *out_code_va,
                          uint64_t *out_ro_va, uint64_t *out_bss_va) {
   uint64_t base_va = 0x400000ULL;
-  uint32_t code_foff = 0x1000;
+  uint32_t code_foff = 0xB0;
   uint32_t ro_foff = (code_foff + code_bytes + 15u) & ~15u;
   uint32_t file_sz = ro_foff + g_nrodata;
   uint64_t bss_va = base_va + ((file_sz + 0x1FFFFULL) & ~0xFFFFULL);
@@ -3534,8 +4085,8 @@ static size_t emit_elf64(const char *out_path, uint16_t e_machine,
 }
 
 static size_t emit_x64_elf64(const char *out_path, uint32_t entry_off) {
-  uint64_t base_va = 0x400000ULL, code_va = base_va + 0x1000;
-  uint32_t ro_foff = (0x1000 + g_x64_ncode + 15u) & ~15u;
+  uint64_t base_va = 0x400000ULL, code_va = base_va + 0xB0;
+  uint32_t ro_foff = (0xB0 + g_x64_ncode + 15u) & ~15u;
   uint64_t ro_va = base_va + ro_foff;
   uint64_t bss_va = base_va + ((ro_foff + g_nrodata + 0x1FFFFULL) & ~0xFFFFULL);
   x_patch64(g_x64_bss_mov_off, bss_va);
@@ -3552,7 +4103,7 @@ static size_t emit_x64_elf64(const char *out_path, uint32_t entry_off) {
  * Mac & Rosetta 2!) ---------- */
 
 static size_t emit_x64_macho(const char *out_path, uint32_t entry_off) {
-  uint32_t code_off = 0x1000, code_bytes = g_x64_ncode;
+  uint32_t code_off = 0x310, code_bytes = g_x64_ncode;
   uint32_t ro_off = (code_off + code_bytes + 15u) & ~15u;
   uint32_t text_size = (ro_off + g_nrodata + 0xFFFu) & ~0xFFFu;
   uint64_t code_va = 0x100000000ULL + code_off, ro_va = 0x100000000ULL + ro_off,
@@ -3592,8 +4143,8 @@ static size_t emit_x64_macho(const char *out_path, uint32_t entry_off) {
   uint32_t data_file_sz = use_aot_gcd ? 0x4000u : 0u;
   uint32_t le_off = text_size + data_file_sz;
   uint32_t sym_off = le_off + bind_len;
-  uint32_t sig_off = (sym_off + 16u + 15u) & ~15u;
-  size_t sig_len = calc_sig_len(sig_off, "luma_x64");
+  uint32_t sig_off = (sym_off + 4u + 15u) & ~15u;
+  size_t sig_len = calc_sig_len(sig_off, "a");
   size_t total = sig_off + sig_len;
   uint8_t *img =
       (total <= sizeof(g_img_buf)) ? g_img_buf : (uint8_t *)calloc(1, total);
@@ -3755,7 +4306,7 @@ static size_t emit_x64_macho(const char *out_path, uint32_t entry_off) {
   mh.sizeofcmds = (uint32_t)(p - (img + sizeof(mh)));
   mh.flags = MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL; /* non-PIE for fixed VA */
   memcpy(img, &mh, sizeof(mh));
-  build_adhoc_sig(img, sig_off, img + sig_off, "luma_x64");
+  build_adhoc_sig(img, sig_off, img + sig_off, "a");
 
   unlink(out_path);
   int fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0755);
@@ -3787,7 +4338,7 @@ static size_t emit_x64_pe32plus(const char *out_path, uint32_t entry_off) {
   uint32_t text_vsz = (text_raw_sz + 0xFFFu) & ~0xFFFu;
   uint32_t ro_off_in_text = (g_x64_ncode + 15u) & ~15u;
   uint32_t idata_rva = text_rva + text_vsz,
-           idata_raw_off = text_raw_off + text_raw_sz, idata_raw_sz = 0x400;
+           idata_raw_off = text_raw_off + text_raw_sz, idata_raw_sz = 0x200;
   uint32_t bss_rva = idata_rva + 0x1000;
   uint32_t img_sz = bss_rva + 0x4000;
 
