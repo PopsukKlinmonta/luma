@@ -4406,6 +4406,11 @@ sema_expr:
     cmp rax, TARGET_UEFI;       je .Lsbf_freestand
     cmp rax, TARGET_UEFI_ARM64; je .Lsbf_freestand
     ret
+.Lsbf_check_alloc:
+    mov rax, qword ptr [rip + g_target]
+    cmp rax, TARGET_KERNEL;     je .Lsbf_freestand
+    cmp rax, TARGET_MBR;        je .Lsbf_freestand
+    ret
 .Lsbf_freestand:
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
     lea rsi, [rip + .Le_fsos_code]
@@ -4545,7 +4550,7 @@ sema_expr:
 
 # Vec<T>.new() / Vec.new()
 .Lse_bi_vec_new:
-    call .Lsbf_check_hosted
+    call .Lsbf_check_alloc
     mov r15d, dword ptr [r12 + NODE_OFF_AUX]
     mov dword ptr [r12 + NODE_OFF_TYPE], r15d
     cmp r15d, TY_UNKNOWN
@@ -4557,7 +4562,7 @@ sema_expr:
 
 # StringBuilder.new()
 .Lse_bi_sb_new:
-    call .Lsbf_check_hosted
+    call .Lsbf_check_alloc
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_SB
     mov edi, TY_SB; call sema_alloc_temp_var
     mov qword ptr [r12 + NODE_OFF_D], rax
@@ -4599,7 +4604,7 @@ sema_expr:
 
 # str.split(delim: str): Vec<str>
 .Lse_m_str_split:
-    call .Lsbf_check_hosted
+    call .Lsbf_check_alloc
     mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_SPLIT
     mov r15d, TY_VEC_BASE + TY_STR
     mov dword ptr [r12 + NODE_OFF_TYPE], r15d

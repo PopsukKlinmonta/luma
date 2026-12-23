@@ -567,8 +567,27 @@ function main() {
     println("");
     println(i64.MIN);
     println(u64.MAX);
+    println(3.14159);
     println(true);
     println(false);
+    const n: i64 = 42;
+    println("uefi_str=" + n.toString());
+    let v = Vec<i64>.new();
+    for (const i of 0..20) { v.push(i * 3); }
+    println(v.len());
+    println(v[19]);
+    let sb = StringBuilder.new();
+    sb.append("sb:");
+    sb.appendInt(77);
+    println(sb.toString());
+    let m = Map<str, i64>.new();
+    m.set("k", 99);
+    println(m.get("k") ?? -1);
+    let s = Set<i64>.new();
+    s.add(123);
+    println(s.has(123));
+    const parts = "x,y,z".split(",");
+    println(parts.len());
     // >128 bytes to exercise UTF-16LE chunk flushing in __rt_uefi_write
     println("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_CHUNK_OK");
     println("UEFI_APP_DONE");
@@ -582,11 +601,16 @@ EOF
        && echo "$UEFI_OUT" | grep -aqF "1,2,3,5,8,9," \
        && echo "$UEFI_OUT" | grep -aqF -- "-9223372036854775808" \
        && echo "$UEFI_OUT" | grep -aqF "18446744073709551615" \
+       && echo "$UEFI_OUT" | grep -aqF "3.14159" \
        && echo "$UEFI_OUT" | grep -aqF "true" \
        && echo "$UEFI_OUT" | grep -aqF "false" \
+       && echo "$UEFI_OUT" | grep -aqF "uefi_str=42" \
+       && echo "$UEFI_OUT" | grep -aqF "57" \
+       && echo "$UEFI_OUT" | grep -aqF "sb:77" \
+       && echo "$UEFI_OUT" | grep -aqF "99" \
        && echo "$UEFI_OUT" | grep -aqF "_CHUNK_OK" \
        && echo "$UEFI_OUT" | grep -aqF "UEFI_APP_DONE"; then
-        ok "QEMU + OVMF ran full Luma app (recursion, loops, slices, i64/u64/bool, long strings)"
+        ok "QEMU + OVMF ran full Luma app (slices, f64, str, Vec, Map, Set, StringBuilder, split)"
     else
         fail "QEMU + OVMF full Luma app output mismatch"
     fi
@@ -755,6 +779,22 @@ function main() {
     println(false);
     const n: i64 = 42;
     println("uefi_str=" + n.toString());
+    let v = Vec<i64>.new();
+    for (const i of 0..20) { v.push(i * 3); }
+    println(v.len());
+    println(v[19]);
+    let sb = StringBuilder.new();
+    sb.append("sb:");
+    sb.appendInt(77);
+    println(sb.toString());
+    let m = Map<str, i64>.new();
+    m.set("k", 99);
+    println(m.get("k") ?? -1);
+    let s = Set<i64>.new();
+    s.add(123);
+    println(s.has(123));
+    const parts = "x,y,z".split(",");
+    println(parts.len());
     unsafe { asm("nop; dsb sy; isb"); }
     // >128 bytes to exercise UTF-16LE chunk flushing in __rt_uefi_write
     println("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_CHUNK_OK");
@@ -773,9 +813,12 @@ EOF
        && echo "$UEFI64_OUT" | grep -aqF "true" \
        && echo "$UEFI64_OUT" | grep -aqF "false" \
        && echo "$UEFI64_OUT" | grep -aqF "uefi_str=42" \
+       && echo "$UEFI64_OUT" | grep -aqF "57" \
+       && echo "$UEFI64_OUT" | grep -aqF "sb:77" \
+       && echo "$UEFI64_OUT" | grep -aqF "99" \
        && echo "$UEFI64_OUT" | grep -aqF "_CHUNK_OK" \
        && echo "$UEFI64_OUT" | grep -aqF "UEFI_ARM64_APP_DONE"; then
-        ok "QEMU AArch64 + EDK2 ran full Luma app (recursion, slices, f64, str concat, asm, long strings)"
+        ok "QEMU AArch64 + EDK2 ran full Luma app (slices, f64, str, Vec, Map, Set, StringBuilder, split, asm)"
     else
         fail "QEMU AArch64 + EDK2 full Luma app output mismatch"
     fi

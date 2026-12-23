@@ -6917,6 +6917,8 @@ a64_emit_str_helpers:
     mov edi, 0x8B0A0129; call a64_emit32    # add x9, x9, x10
     mov edi, 10; mov esi, 4095; call a64_mov_imm64
     mov edi, 0x8A2A0136; call a64_emit32    # bic x22, x9, x10 (mapped_bytes)
+    cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
+    je .Lavh_grow_uefi
     # mmap(NULL, x22, 3, MAP_ANON, -1, 0)
     mov edi, 0xD2800000; call a64_emit32    # x0 = 0
     mov edi, 0xAA1603E1; call a64_emit32    # x1 = mapped_bytes
@@ -6929,10 +6931,34 @@ a64_emit_str_helpers:
     mov edi, 0x92800004; call a64_emit32    # x4 = -1
     mov edi, 0xD2800005; call a64_emit32    # x5 = 0
     mov edi, 222; mov esi, 197; call a64_emit_syscall
+    jmp .Lavh_grow_have_buf
+.Lavh_grow_uefi:
+    # UEFI AArch64: BootServices->AllocatePool(EfiLoaderData=2, mapped_bytes, &buf) + zero-fill
+    mov r13, qword ptr [rip + g_code_len]
+    mov edi, 0x90000008; call a64_emit32    # adrp x8, data_page
+    mov edi, r13d; mov esi, PATCH_DATA; xor edx, edx; xor ecx, ecx; call patch_add
+    mov edi, 0xF9400509; call a64_emit32    # ldr x9, [x8, #8] (SystemTable)
+    mov edi, 0xF9403138; call a64_emit32    # ldr x24, [x9, #0x60] (BootServices)
+    mov edi, 0xD10043FF; call a64_emit32    # sub sp, sp, #16
+    mov edi, 0xD2800040; call a64_emit32    # mov x0, #2 (EfiLoaderData)
+    mov edi, 0xAA1603E1; call a64_emit32    # mov x1, x22 (mapped_bytes)
+    mov edi, 0x910003E2; call a64_emit32    # mov x2, sp (&new_raw)
+    mov edi, 0xF9402308; call a64_emit32    # ldr x8, [x24, #0x40] (AllocatePool)
+    mov edi, 0xD63F0100; call a64_emit32    # blr x8
+    mov edi, 0xF94003E0; call a64_emit32    # ldr x0, [sp] (new_raw)
+    mov edi, 0x910043FF; call a64_emit32    # add sp, sp, #16
+    mov edi, 0xAA0003E9; call a64_emit32    # mov x9, x0
+    mov edi, 0x8B16000A; call a64_emit32    # add x10, x0, x22
+    mov r13, qword ptr [rip + g_code_len]
+    mov edi, 0xF800853F; call a64_emit32    # str xzr, [x9], #8
+    mov edi, 0xEB0A013F; call a64_emit32    # cmp x9, x10
+    mov edi, 3; call a64_emit_bcond_ph      # b.lo zero_loop
+    mov edi, eax; mov esi, r13d; call a64_patch_b19
+.Lavh_grow_have_buf:
     mov edi, 0xF9000016; call a64_emit32    # str x22, [x0, #0]
     mov edi, 0xF900041F; call a64_emit32    # str xzr, [x0, #8]
     mov edi, 0x91004017; call a64_emit32    # add x23, x0, #16 (new_ptr)
-    # Copy old buffer & munmap if old_ptr != 0
+    # Copy old buffer & munmap/FreePool if old_ptr != 0
     mov edi, 0xF9400275; call a64_emit32    # ldr x21, [x19, #0] (old_ptr)
     mov edi, 21; call a64_emit_cbz_ph; mov r13, rax
     mov edi, 0xF9400662; call a64_emit32    # ldr x2, [x19, #8] (old_len)
@@ -6941,8 +6967,15 @@ a64_emit_str_helpers:
     mov edi, 0xAA1503E1; call a64_emit32    # mov x1, x21 (src)
     call a64_emit_memcpy_x0_x1_x2
     mov edi, 0xD10042A0; call a64_emit32    # sub x0, x21, #16 (old_raw)
+    cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
+    je .Lavh_grow_free_uefi
     mov edi, 0xF9400001; call a64_emit32    # ldr x1, [x0, #0] (old_mapped)
     mov edi, 215; mov esi, 73; call a64_emit_syscall
+    jmp .Lavh_grow_free_done
+.Lavh_grow_free_uefi:
+    mov edi, 0xF9402708; call a64_emit32    # ldr x8, [x24, #0x48] (FreePool)
+    mov edi, 0xD63F0100; call a64_emit32    # blr x8
+.Lavh_grow_free_done:
     mov edi, r13d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
     # actual_cap = (mapped_bytes - 16) / elem_size
     mov edi, 0xD10042C9; call a64_emit32    # sub x9, x22, #16
@@ -6968,8 +7001,22 @@ a64_emit_str_helpers:
     mov edi, 0xF900041F; call a64_emit32    # str xzr, [x0, #8]
     mov edi, 0xF900081F; call a64_emit32    # str xzr, [x0, #16]
     mov edi, 0xD1004120; call a64_emit32    # sub x0, x9, #16
+    cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
+    je .Lavh_free_uefi
     mov edi, 0xF9400001; call a64_emit32    # ldr x1, [x0, #0]
     mov edi, 215; mov esi, 73; call a64_emit_syscall
+    jmp .Lavh_free_done
+.Lavh_free_uefi:
+    mov edi, 0xA9BF7BFD; call a64_emit32    # stp x29, x30, [sp, #-16]!
+    mov r14, qword ptr [rip + g_code_len]
+    mov edi, 0x90000008; call a64_emit32    # adrp x8, data_page
+    mov edi, r14d; mov esi, PATCH_DATA; xor edx, edx; xor ecx, ecx; call patch_add
+    mov edi, 0xF9400509; call a64_emit32    # ldr x9, [x8, #8] (SystemTable)
+    mov edi, 0xF940312A; call a64_emit32    # ldr x10, [x9, #0x60] (BootServices)
+    mov edi, 0xF9402548; call a64_emit32    # ldr x8, [x10, #0x48] (FreePool)
+    mov edi, 0xD63F0100; call a64_emit32    # blr x8
+    mov edi, 0xA8C17BFD; call a64_emit32    # ldp x29, x30, [sp], #16
+.Lavh_free_done:
     mov edi, r13d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
     mov edi, 0xD65F03C0; call a64_emit32    # ret
 

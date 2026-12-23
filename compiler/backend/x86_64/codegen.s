@@ -6896,9 +6896,14 @@ x86_64_codegen:
     jmp .Lcg_emit_common_helpers
 
 .Lcg_emit_helpers_uefi:
-    test rbx, HBIT_PRINT_STR | HBIT_PRINT_NL | HBIT_PRINT_I64 | HBIT_PRINT_BOOL | HBIT_PRINT_U64 | HBIT_TRAP | HBIT_PANIC
-    jz .Lcg_uh0
+    test rbx, HBIT_PRINT_F64
+    jz 1f
+    or rbx, HBIT_PRINT_STR
+    bts rbx, HELPER_F64_TO_STR
+1:  test rbx, HBIT_PRINT_STR | HBIT_PRINT_NL | HBIT_PRINT_I64 | HBIT_PRINT_BOOL | HBIT_PRINT_U64 | HBIT_TRAP | HBIT_PANIC
+    jz 2f
     or rbx, HBIT_UEFI_WRITE
+2:  mov qword ptr [rip + g_used_helpers], rbx
 .Lcg_uh0:
     test rbx, HBIT_PRINT_STR
     jz .Lcg_uh1
@@ -6957,7 +6962,7 @@ x86_64_codegen:
     mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; xor ecx, ecx; call patch_add
 .Lcg_uh6:
     test rbx, HBIT_PRINT_U64
-    jz .Lcg_uh7
+    jz .Lcg_uh6f
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_PRINT_U64 * 8], r13
     lea rdi, [rip + .Lrt_uefi_print_u64_start]
@@ -6965,6 +6970,18 @@ x86_64_codegen:
     call emit_bytes
     lea edi, [r13 + (.Lupu_p_write - .Lrt_uefi_print_u64_start - 4)]
     mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; xor ecx, ecx; call patch_add
+.Lcg_uh6f:
+    test rbx, HBIT_PRINT_F64
+    jz .Lcg_uh7
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_F64 * 8], r13
+    lea rdi, [rip + .Lrt_win_print_f64_start]
+    mov esi, .Lrt_win_print_f64_end - .Lrt_win_print_f64_start
+    call emit_bytes
+    lea edi, [r13 + .Lwpf_p_f2s - .Lrt_win_print_f64_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_F64_TO_STR; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwpf_p_pstr - .Lrt_win_print_f64_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_PRINT_STR; xor ecx, ecx; call patch_add
 .Lcg_uh7:
     test rbx, HBIT_TRAP
     jz .Lcg_uh8
@@ -7324,7 +7341,12 @@ x86_64_codegen:
     bt rbx, HELPER_STR_ALLOC
     jnc .Lcg_ch_slen
     mov rax, qword ptr [rip + g_bss_size]
-    add rax, 63
+    cmp qword ptr [rip + g_target], TARGET_UEFI
+    jne 5f
+    cmp rax, UEFI_DATA_SIZE
+    jae 5f
+    mov eax, UEFI_DATA_SIZE
+5:  add rax, 63
     and rax, -64
     push rax
     add rax, 0x50000
@@ -7624,10 +7646,16 @@ x86_64_codegen:
     je .Lcg_cv_grow_win
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
     je .Lcg_cv_grow_mac
+    cmp qword ptr [rip + g_target], TARGET_UEFI
+    je .Lcg_cv_grow_uefi
     lea rdi, [rip + .Llin_vec_grow_start]; mov esi, .Llin_vec_grow_end - .Llin_vec_grow_start; call emit_bytes
     jmp .Lcg_cv_free
 .Lcg_cv_grow_mac:
     lea rdi, [rip + .Lmac_vec_grow_start]; mov esi, .Lmac_vec_grow_end - .Lmac_vec_grow_start; call emit_bytes
+    jmp .Lcg_cv_free
+.Lcg_cv_grow_uefi:
+    lea rdi, [rip + .Luefi_vec_grow_start]; mov esi, .Luefi_vec_grow_end - .Luefi_vec_grow_start; call emit_bytes
+    lea edi, [r13 + .Luvg_p_systab - .Luefi_vec_grow_start - 4]; mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
     jmp .Lcg_cv_free
 .Lcg_cv_grow_win:
     lea rdi, [rip + .Lwin_vec_grow_start]; mov esi, .Lwin_vec_grow_end - .Lwin_vec_grow_start; call emit_bytes
@@ -7643,10 +7671,16 @@ x86_64_codegen:
     je .Lcg_cv_free_win
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
     je .Lcg_cv_free_mac
+    cmp qword ptr [rip + g_target], TARGET_UEFI
+    je .Lcg_cv_free_uefi
     lea rdi, [rip + .Llin_vec_free_start]; mov esi, .Llin_vec_free_end - .Llin_vec_free_start; call emit_bytes
     jmp .Lcg_cv_push
 .Lcg_cv_free_mac:
     lea rdi, [rip + .Lmac_vec_free_start]; mov esi, .Lmac_vec_free_end - .Lmac_vec_free_start; call emit_bytes
+    jmp .Lcg_cv_push
+.Lcg_cv_free_uefi:
+    lea rdi, [rip + .Luefi_vec_free_start]; mov esi, .Luefi_vec_free_end - .Luefi_vec_free_start; call emit_bytes
+    lea edi, [r13 + .Luvf_p_systab - .Luefi_vec_free_start - 4]; mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
     jmp .Lcg_cv_push
 .Lcg_cv_free_win:
     lea rdi, [rip + .Lwin_vec_free_start]; mov esi, .Lwin_vec_free_end - .Lwin_vec_free_start; call emit_bytes
@@ -8093,6 +8127,8 @@ x86_64_codegen:
     cmp qword ptr [rip + g_target], TARGET_KERNEL
     je .Lcg_p_next
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_p_data
+    cmp qword ptr [rip + g_target], TARGET_UEFI
     je .Lcg_p_data
     # bss_off = align_up_4k(code_hdr_off + code_len + rodata_len) - code_hdr_off + r8
     mov edx, 176                            # ELF64 with 2 phdrs: 64 + 2*56 = 176
@@ -17832,6 +17868,102 @@ X64_FS_HELPERS .Lmac, 1
     pop rax
 1:  ret
 .Lwin_vec_free_end:
+
+# __rt_vec_grow(rdi=&vec, rsi=min_cap, rdx=elem_size) on UEFI x86_64 (BootServices->AllocatePool/FreePool)
+.Luefi_vec_grow_start:
+    cmp qword ptr [rdi + 16], rsi
+    jae 9f
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    and rsp, -16
+    sub rsp, 48                             # [rsp+0..31] MS x64 shadow, [rsp+32] new_raw out
+    mov r12, rdi
+    mov r13, rdx
+    mov rax, qword ptr [rip + .Luvg_p_systab]
+.Luvg_p_systab:
+    mov rbx, qword ptr [rax + 0x60]         # SystemTable->BootServices
+    mov rax, qword ptr [r12 + 16]
+    shl rax, 1
+    cmp rax, rsi
+    cmovb rax, rsi
+    test rax, rax
+    jnz 1f
+    mov eax, 1
+1:  imul rax, r13
+    add rax, 4111
+    and rax, -4096
+    mov r14, rax
+    mov qword ptr [rsp + 32], 0
+    mov ecx, 2                              # EfiLoaderData
+    mov rdx, r14
+    lea r8,  [rsp + 32]
+    call qword ptr [rbx + 0x40]             # BootServices->AllocatePool
+    mov rax, qword ptr [rsp + 32]
+    # Zero-fill newly allocated pool buffer (matches mmap/VirtualAlloc zero-init for Map/Set)
+    mov rdi, rax
+    mov rcx, r14
+    shr rcx, 3
+    push rax
+    xor eax, eax
+    cld
+    rep stosq
+    pop rax
+    mov qword ptr [rax], r14
+    mov qword ptr [rax + 8], 0
+    lea r15, [rax + 16]
+    mov rsi, qword ptr [r12]
+    test rsi, rsi
+    jz 2f
+    mov rcx, qword ptr [r12 + 8]
+    imul rcx, r13
+    mov rdi, r15
+    rep movsb
+    mov rcx, qword ptr [r12]
+    sub rcx, 16
+    call qword ptr [rbx + 0x48]             # BootServices->FreePool
+2:  lea rax, [r14 - 16]
+    xor edx, edx
+    div r13
+    mov qword ptr [r12], r15
+    mov qword ptr [r12 + 16], rax
+    lea rsp, [rbp - 40]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+9:  ret
+.Luefi_vec_grow_end:
+
+# __rt_vec_free(rdi=&vec) on UEFI x86_64 — preserves rax!
+.Luefi_vec_free_start:
+    mov rsi, qword ptr [rdi]
+    test rsi, rsi
+    jz 1f
+    mov qword ptr [rdi], 0
+    mov qword ptr [rdi + 8], 0
+    mov qword ptr [rdi + 16], 0
+    push rbp
+    mov rbp, rsp
+    push rax
+    and rsp, -16
+    sub rsp, 32
+    mov rax, qword ptr [rip + .Luvf_p_systab]
+.Luvf_p_systab:
+    mov rax, qword ptr [rax + 0x60]         # SystemTable->BootServices
+    lea rcx, [rsi - 16]
+    call qword ptr [rax + 0x48]             # BootServices->FreePool
+    lea rsp, [rbp - 8]
+    pop rax
+    pop rbp
+1:  ret
+.Luefi_vec_free_end:
 
 # __rt_vec_push(rdi=&vec, rsi=val, rdx=elem_size)
 .Lrt_vec_push_start:
