@@ -226,7 +226,7 @@ pt_check_elem:
     je .Lpce_bad
     cmp ebx, TY_PTR
     je .Lpce_bad
-    cmp ebx, TY_U64
+    cmp ebx, TY_F64
     ja .Lpce_bad
     ret
 .Lpce_bad:
@@ -1848,7 +1848,13 @@ parse_unary:
     mov rcx, rax
     shl rcx, NODE_SHIFT
     add rcx, qword ptr [rip + g_nodes]
-    cmp dword ptr [rcx + NODE_OFF_KIND], NODE_INT
+    cmp dword ptr [rcx + NODE_OFF_KIND], NODE_FLOAT
+    jne 1f
+    test dword ptr [rcx + NODE_OFF_FLAGS], FLAG_LIT
+    jz .Lpu_make
+    btc qword ptr [rcx + NODE_OFF_A], 63
+    jmp .Lpu_ret
+1:  cmp dword ptr [rcx + NODE_OFF_KIND], NODE_INT
     jne .Lpu_make
     test dword ptr [rcx + NODE_OFF_FLAGS], FLAG_LIT
     jz .Lpu_make
@@ -1891,6 +1897,8 @@ parse_primary:
     call peek_kind
     cmp eax, TOK_INT
     je .Lpp_int
+    cmp eax, TOK_FLOAT
+    je .Lpp_float
     cmp eax, TOK_STRING
     je .Lpp_str
     cmp eax, TOK_TRUE
@@ -1935,6 +1943,21 @@ parse_primary:
     or ecx, FLAG_LIT_BIG        # >= 2^63: only fits u64
 .Lpp_int_flags:
     mov dword ptr [rdx + NODE_OFF_FLAGS], ecx
+    jmp .Lpp_ret
+
+.Lpp_float:
+    call advance
+    mov rbx, rax
+    mov r12, rax
+    shl r12, TOK_SHIFT
+    add r12, qword ptr [rip + g_toks]
+    mov r13, qword ptr [r12 + TOK_OFF_IVAL]
+    mov edi, NODE_FLOAT
+    mov esi, ebx
+    call node_alloc
+    mov dword ptr [rdx + NODE_OFF_TYPE], TY_F64
+    mov qword ptr [rdx + NODE_OFF_A], r13
+    mov dword ptr [rdx + NODE_OFF_FLAGS], FLAG_LIT
     jmp .Lpp_ret
 
 .Lpp_str:
@@ -1991,7 +2014,7 @@ parse_primary:
     je .Lpp_limit
     cmp eax, TY_I8
     jb .Lpp_dot_prop
-    cmp eax, TY_U64
+    cmp eax, TY_F64
     ja .Lpp_dot_prop
 .Lpp_limit:
     mov r14d, eax           # type
@@ -2034,7 +2057,10 @@ parse_primary:
 .Lpp_limit_make:
     mov r13, qword ptr [r13 + r14 * 8]
     mov edi, NODE_INT
-    mov esi, ebx
+    cmp r14d, TY_F32
+    jb 1f
+    mov edi, NODE_FLOAT
+1:  mov esi, ebx
     call node_alloc
     mov dword ptr [rdx + NODE_OFF_TYPE], r14d
     mov qword ptr [rdx + NODE_OFF_A], r13
@@ -2275,6 +2301,8 @@ SEC_RELRO
     .quad .Lty_u32,   TY_U32
     .quad .Lty_u16,   TY_U16
     .quad .Lty_u8,    TY_U8
+    .quad .Lty_f32,   TY_F32
+    .quad .Lty_f64,   TY_F64
     .quad .Lty_isize, TY_I64
     .quad .Lty_usize, TY_U64
     .quad .Lty_ptr,   TY_I64
@@ -2310,6 +2338,8 @@ SEC_RODATA
 .Lty_u32:       .asciz "u32"
 .Lty_u16:       .asciz "u16"
 .Lty_u8:        .asciz "u8"
+.Lty_f32:       .asciz "f32"
+.Lty_f64:       .asciz "f64"
 .Lty_bool:      .asciz "bool"
 .Lty_str:       .asciz "str"
 .Lty_void:      .asciz "void"

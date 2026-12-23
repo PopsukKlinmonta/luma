@@ -1407,8 +1407,18 @@ sema_stmt:
     mov edi, r13d
     call ty_is_int
     test eax, eax
+    jnz 1f
+    mov edi, r13d
+    call ty_is_float
+    test eax, eax
     jz .Lss_ia_type_err
     mov ecx, dword ptr [r12 + NODE_OFF_EXTRA]
+    cmp ecx, TOK_PLUS;  je .Lss_ia_coerce
+    cmp ecx, TOK_MINUS; je .Lss_ia_coerce
+    cmp ecx, TOK_STAR;  je .Lss_ia_coerce
+    cmp ecx, TOK_SLASH; je .Lss_ia_coerce
+    jmp .Lss_ia_type_err
+1:  mov ecx, dword ptr [r12 + NODE_OFF_EXTRA]
     cmp ecx, TOK_SHL
     je .Lss_ia_shift
     cmp ecx, TOK_SHR
@@ -1532,6 +1542,17 @@ ty_is_int:
     xor eax, eax
     ret
 
+# ty_is_float(edi=type) -> eax (1 for f32, f64)
+.global ty_is_float
+ty_is_float:
+    xor eax, eax
+    cmp edi, TY_F32
+    je 1f
+    cmp edi, TY_F64
+    jne 2f
+1:  mov eax, 1
+2:  ret
+
 # ty_can_widen(edi=from, esi=to) -> eax (1 if every `from` value fits in `to`)
 .global ty_can_widen
 ty_can_widen:
@@ -1602,16 +1623,19 @@ ty_fits:
     xor eax, eax
     ret
 
-# is_lit_node(rdi=node_idx) -> eax (1 if an integer literal)
+# is_lit_node(rdi=node_idx) -> eax (1 if an integer or float literal)
 is_lit_node:
     xor eax, eax
     cmp rdi, -1
     je .Lisl_ret
     shl rdi, NODE_SHIFT
     add rdi, qword ptr [rip + g_nodes]
-    cmp dword ptr [rdi + NODE_OFF_KIND], NODE_INT
+    mov ecx, dword ptr [rdi + NODE_OFF_KIND]
+    cmp ecx, NODE_INT
+    je 1f
+    cmp ecx, NODE_FLOAT
     jne .Lisl_ret
-    test dword ptr [rdi + NODE_OFF_FLAGS], FLAG_LIT
+1:  test dword ptr [rdi + NODE_OFF_FLAGS], FLAG_LIT
     setnz al
 .Lisl_ret:
     ret
@@ -1630,7 +1654,21 @@ sema_coerce:
     mov r12d, esi
     cmp dword ptr [rbx + NODE_OFF_TYPE], r12d
     je .Lco_ok
-    cmp dword ptr [rbx + NODE_OFF_KIND], NODE_INT
+    cmp dword ptr [rbx + NODE_OFF_KIND], NODE_FLOAT
+    jne 1f
+    test dword ptr [rbx + NODE_OFF_FLAGS], FLAG_LIT
+    jz .Lco_bad
+    cmp r12d, TY_F64
+    je .Lco_ok
+    cmp r12d, TY_F32
+    jne .Lco_bad
+    movq xmm0, qword ptr [rbx + NODE_OFF_A]
+    cvtsd2ss xmm0, xmm0
+    movd eax, xmm0
+    mov qword ptr [rbx + NODE_OFF_A], rax
+    mov dword ptr [rbx + NODE_OFF_TYPE], TY_F32
+    jmp .Lco_ok
+1:  cmp dword ptr [rbx + NODE_OFF_KIND], NODE_INT
     jne .Lco_widen
     test dword ptr [rbx + NODE_OFF_FLAGS], FLAG_LIT
     jz .Lco_widen
@@ -1713,6 +1751,14 @@ sema_unify:
     mov eax, r14d
     jmp .Lsu_ret
 .Lsu_both_lit:
+    cmp r14d, TY_F64
+    je .Lsu_bl_flt
+    cmp r15d, TY_F64
+    je .Lsu_fail
+    cmp r14d, TY_F32
+    je .Lsu_bl_flt
+    cmp r15d, TY_F32
+    je .Lsu_fail
     mov eax, TY_I64
     cmp r14d, TY_U64
     je .Lsu_bl_u64
@@ -1726,6 +1772,13 @@ sema_unify:
     mov esi, TY_U64
     call sema_coerce
     mov eax, TY_U64
+    jmp .Lsu_ret
+.Lsu_bl_flt:
+    cmp r15d, TY_F64
+    je 1f
+    cmp r15d, TY_F32
+    jne .Lsu_fail
+1:  mov eax, TY_F64
     jmp .Lsu_ret
 .Lsu_no_lit:
     mov eax, r14d
@@ -1939,12 +1992,17 @@ sema_array_lit:
     cmp r15d, TY_UNKNOWN
     jne .Lsal_have_elem
     mov r15d, TY_I64
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    cmp rax, -1; je .Lsal_have_elem
+    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_FLOAT; jne .Lsal_have_elem
+    mov r15d, TY_F64
 .Lsal_have_elem:
     cmp r15d, TY_VOID
     je .Lsal_elem_err
     cmp r15d, TY_PTR
     je .Lsal_elem_err
-    cmp r15d, TY_U64
+    cmp r15d, TY_F64
     ja .Lsal_elem_err
     mov rbx, qword ptr [r12 + NODE_OFF_A]
 .Lsal_e2:
@@ -2107,6 +2165,8 @@ sema_expr:
 
     cmp eax, NODE_INT
     je .Lse_int
+    cmp eax, NODE_FLOAT
+    je .Lse_float
     cmp eax, NODE_CAST
     je .Lse_cast
     cmp eax, NODE_INDEX
@@ -2156,6 +2216,10 @@ sema_expr:
     mov dword ptr [r12 + NODE_OFF_TYPE], eax
     jmp .Lse_ret
 .Lse_int_typed:
+    mov eax, dword ptr [r12 + NODE_OFF_TYPE]
+    jmp .Lse_ret
+
+.Lse_float:
     mov eax, dword ptr [r12 + NODE_OFF_TYPE]
     jmp .Lse_ret
 
@@ -2229,15 +2293,24 @@ sema_expr:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call sema_expr
     mov r13d, eax
+    mov dword ptr [r12 + NODE_OFF_AUX], r13d    # record source type for float/int codegen
     mov r14d, dword ptr [r12 + NODE_OFF_EXTRA]
     mov edi, r14d
     call ty_is_int
     test eax, eax
+    jnz 1f
+    mov edi, r14d
+    call ty_is_float
+    test eax, eax
     jz .Lse_cast_err
-    cmp r13d, TY_BOOL
+1:  cmp r13d, TY_BOOL
     je .Lse_cast_ok
     mov edi, r13d
     call ty_is_int
+    test eax, eax
+    jnz .Lse_cast_ok
+    mov edi, r13d
+    call ty_is_float
     test eax, eax
     jnz .Lse_cast_ok
 .Lse_cast_err:
@@ -2317,7 +2390,13 @@ sema_expr:
     mov ecx, dword ptr [r12 + NODE_OFF_EXTRA]
     cmp ecx, TOK_BANG
     je .Lse_un_bool
+    cmp ecx, TOK_MINUS
+    jne 1f
     mov edi, r13d
+    call ty_is_float
+    test eax, eax
+    jnz .Lse_un_typed
+1:  mov edi, r13d
     call ty_is_int
     test eax, eax
     jz .Lse_bin_tyerr
@@ -2404,13 +2483,27 @@ sema_expr:
     call ty_is_int
     test eax, eax
     jnz .Lse_bin_bool
+    mov edi, r15d
+    call ty_is_float
+    test eax, eax
+    jnz .Lse_bin_bool
     jmp .Lse_bin_tyerr
 .Lse_bin_arith:
     mov edi, r15d
     call ty_is_int
     test eax, eax
+    jnz 1f
+    mov edi, r15d
+    call ty_is_float
+    test eax, eax
     jz .Lse_bin_tyerr
-    mov dword ptr [r12 + NODE_OFF_TYPE], r15d
+    mov ecx, dword ptr [r12 + NODE_OFF_EXTRA]
+    cmp ecx, TOK_PLUS;  je 1f
+    cmp ecx, TOK_MINUS; je 1f
+    cmp ecx, TOK_STAR;  je 1f
+    cmp ecx, TOK_SLASH; je 1f
+    jmp .Lse_bin_tyerr
+1:  mov dword ptr [r12 + NODE_OFF_TYPE], r15d
     mov eax, r15d
     jmp .Lse_ret
 
@@ -2633,6 +2726,13 @@ sema_expr:
     cmp edi, TY_STR
     je .Lse_ret_void
     call ty_is_int
+    test eax, eax
+    jnz .Lse_ret_void
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov edi, dword ptr [rax + NODE_OFF_TYPE]
+    call ty_is_float
     test eax, eax
     jnz .Lse_ret_void
     mov rax, qword ptr [r12 + NODE_OFF_A]
@@ -2981,15 +3081,15 @@ SEC_RODATA
 .p2align 3
 # Per-type limits and properties, indexed by type id (TY_*)
 .global g_ty_min
-g_ty_min:   .quad 0, 0x8000000000000000, 0, 0, 0, -128, -32768, -2147483648, 0, 0, 0, 0
+g_ty_min:   .quad 0, 0x8000000000000000, 0, 0, 0, -128, -32768, -2147483648, 0, 0, 0, 0, 0xFF7FFFFF, 0xFFEFFFFFFFFFFFFF
 .global g_ty_max
-g_ty_max:   .quad 0, 0x7FFFFFFFFFFFFFFF, 0, 0, 0, 127, 32767, 2147483647, 255, 65535, 4294967295, 0xFFFFFFFFFFFFFFFF
+g_ty_max:   .quad 0, 0x7FFFFFFFFFFFFFFF, 0, 0, 0, 127, 32767, 2147483647, 255, 65535, 4294967295, 0xFFFFFFFFFFFFFFFF, 0x7F7FFFFF, 0x7FEFFFFFFFFFFFFF
 .global g_ty_width
-g_ty_width: .byte 0, 64, 0, 0, 64, 8, 16, 32, 8, 16, 32, 64
+g_ty_width: .byte 0, 64, 0, 0, 64, 8, 16, 32, 8, 16, 32, 64, 32, 64
 .global g_ty_unsigned
-g_ty_unsigned: .byte 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1
+g_ty_unsigned: .byte 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0
 .global g_ty_size
-g_ty_size:  .byte 0, 8, 1, 8, 8, 1, 2, 4, 1, 2, 4, 8     # bytes per array element
+g_ty_size:  .byte 0, 8, 1, 8, 8, 1, 2, 4, 1, 2, 4, 8, 4, 8     # bytes per array element
 
 .Ldir_single_core:  .asciz "singleCore"
 .Ldir_single_core_old: .asciz "single_core"

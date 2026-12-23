@@ -4027,6 +4027,8 @@ cg_emit_binop_rc:
     push r15
     mov ebx, edi
     mov r15d, esi
+    cmp r15d, TY_F32;        je .Lg_float
+    cmp r15d, TY_F64;        je .Lg_float
     cmp ebx, TOK_PLUS;       je .Lg_add
     cmp ebx, TOK_MINUS;      je .Lg_sub
     cmp ebx, TOK_STAR;       je .Lg_mul
@@ -4296,6 +4298,39 @@ cg_emit_binop_rc:
     pop r15
     pop rbx
     ret
+
+.Lg_float:
+    cmp r15d, TY_F32
+    je .Lg_f32
+    lea rdi, [rip + .Lmb_f64_in]; mov esi, 10; call emit_bytes
+    mov edi, 0xF2; call emit_u8
+    mov edi, 0x0F; call emit_u8
+    mov edi, 0x58                           # addsd
+    cmp ebx, TOK_PLUS;  je 1f
+    mov edi, 0x5C                           # subsd
+    cmp ebx, TOK_MINUS; je 1f
+    mov edi, 0x59                           # mulsd
+    cmp ebx, TOK_STAR;  je 1f
+    mov edi, 0x5E                           # divsd
+1:  call emit_u8
+    mov edi, 0xC1; call emit_u8
+    lea rdi, [rip + .Lmb_f64_out]; mov esi, 5; call emit_bytes
+    jmp .Lbo_ret
+.Lg_f32:
+    lea rdi, [rip + .Lmb_f32_in]; mov esi, 8; call emit_bytes
+    mov edi, 0xF3; call emit_u8
+    mov edi, 0x0F; call emit_u8
+    mov edi, 0x58                           # addss
+    cmp ebx, TOK_PLUS;  je 2f
+    mov edi, 0x5C                           # subss
+    cmp ebx, TOK_MINUS; je 2f
+    mov edi, 0x59                           # mulss
+    cmp ebx, TOK_STAR;  je 2f
+    mov edi, 0x5E                           # divss
+2:  call emit_u8
+    mov edi, 0xC1; call emit_u8
+    lea rdi, [rip + .Lmb_f32_out]; mov esi, 4; call emit_bytes
+    jmp .Lbo_ret
 
 # cg_var_type(edi=var_id) -> eax (type recorded by sema)
 cg_var_type:
@@ -5926,6 +5961,17 @@ x86_64_codegen:
     mov esi, 0x02000004
     call cg_patch_darwin_sys
 .Lcg_h9:
+    test rbx, HBIT_PRINT_F64
+    jz .Lcg_h9b
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_F64 * 8], r13
+    lea rdi, [rip + .Lrt_print_f64_start]
+    mov esi, .Lrt_print_f64_end - .Lrt_print_f64_start
+    call emit_bytes
+    lea rdi, [r13 + (.Lrt_print_f64_sys - .Lrt_print_f64_start)]
+    mov esi, 0x02000004
+    call cg_patch_darwin_sys
+.Lcg_h9b:
     test rbx, HBIT_TRAP
     jz .Lcg_emit_common_helpers
     mov rax, qword ptr [rip + g_code_len]
@@ -7210,6 +7256,8 @@ cg_emit_branch_if_false:
     mov ebx, dword ptr [r12 + NODE_OFF_EXTRA]
     cmp ebx, TOK_EQ;  jb .Lbif_fallback
     cmp ebx, TOK_GE;  ja .Lbif_fallback
+    cmp dword ptr [r12 + NODE_OFF_AUX], TY_F32; je .Lbif_fallback
+    cmp dword ptr [r12 + NODE_OFF_AUX], TY_F64; je .Lbif_fallback
 
     # Special 1-cycle fast path: `(expr % 2) == 0` or `(expr % 2) != 0`, and `== 1` / `!= 1`
     # when expr >= 0
@@ -9785,6 +9833,7 @@ cg_emit_expr:
     mov eax, dword ptr [r12 + NODE_OFF_KIND]
 
     cmp eax, NODE_INT;    je .Lce_int
+    cmp eax, NODE_FLOAT;  je .Lce_int
     cmp eax, NODE_BOOL;   je .Lce_int
     cmp eax, NODE_STR;    je .Lce_str
     cmp eax, NODE_IDENT;  je .Lce_ident
@@ -9913,8 +9962,49 @@ cg_emit_expr:
 .Lce_cast:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call cg_emit_expr
-    mov edi, dword ptr [r12 + NODE_OFF_EXTRA]
+    mov r13d, dword ptr [r12 + NODE_OFF_AUX]   # src type
+    mov r14d, dword ptr [r12 + NODE_OFF_EXTRA] # dst type
+    cmp r13d, r14d
+    je .Lce_ret
+    cmp r14d, TY_F32; je .Lce_cast_to_flt
+    cmp r14d, TY_F64; je .Lce_cast_to_flt
+    cmp r13d, TY_F32; je .Lce_cast_from_flt
+    cmp r13d, TY_F64; je .Lce_cast_from_flt
+    mov edi, r14d
     call cg_emit_wrap
+    jmp .Lce_ret
+.Lce_cast_to_flt:
+    cmp r13d, TY_F64; je .Lce_f64_to_f32
+    cmp r13d, TY_F32; je .Lce_f32_to_f64
+    cmp r13d, TY_U64; je .Lce_u64_to_flt
+    cmp r14d, TY_F32; je 1f
+    lea rdi, [rip + .Lmb_si_f64]; mov esi, 10; call emit_bytes
+    jmp .Lce_ret
+1:  lea rdi, [rip + .Lmb_si_f32]; mov esi, 9; call emit_bytes
+    jmp .Lce_ret
+.Lce_u64_to_flt:
+    cmp r14d, TY_F32; je 2f
+    lea rdi, [rip + .Lmb_u64_f64]; mov esi, .Lmb_u64_f64_end - .Lmb_u64_f64; call emit_bytes
+    jmp .Lce_ret
+2:  lea rdi, [rip + .Lmb_u64_f32]; mov esi, .Lmb_u64_f32_end - .Lmb_u64_f32; call emit_bytes
+    jmp .Lce_ret
+.Lce_f64_to_f32:
+    lea rdi, [rip + .Lmb_f64_f32]; mov esi, 13; call emit_bytes
+    jmp .Lce_ret
+.Lce_f32_to_f64:
+    lea rdi, [rip + .Lmb_f32_f64]; mov esi, 13; call emit_bytes
+    jmp .Lce_ret
+.Lce_cast_from_flt:
+    cmp r13d, TY_F32; je 3f
+    lea rdi, [rip + .Lmb_f64_in]; mov esi, 5; call emit_bytes
+    jmp 4f
+3:  lea rdi, [rip + .Lmb_f32_to_x0]; mov esi, 8; call emit_bytes
+4:  cmp r14d, TY_U64; je 5f
+    lea rdi, [rip + .Lmb_f64_si]; mov esi, 5; call emit_bytes
+    mov edi, r14d
+    call cg_emit_wrap
+    jmp .Lce_ret
+5:  lea rdi, [rip + .Lmb_f64_u64]; mov esi, .Lmb_f64_u64_end - .Lmb_f64_u64; call emit_bytes
     jmp .Lce_ret
 
 .Lce_int:
@@ -9946,6 +10036,9 @@ cg_emit_expr:
     je .Lce_un_bang
     cmp dword ptr [r12 + NODE_OFF_EXTRA], TOK_TILDE
     je .Lce_un_not
+    mov ecx, dword ptr [r12 + NODE_OFF_TYPE]
+    cmp ecx, TY_F64; je .Lce_un_neg_f64
+    cmp ecx, TY_F32; je .Lce_un_neg_f32
     # neg rax, then overflow check (-i64.MIN, -i8(-128), ...)
     mov edi, 0x48; call emit_u8
     mov edi, 0xF7; call emit_u8
@@ -9955,6 +10048,15 @@ cg_emit_expr:
     mov edi, dword ptr [r12 + NODE_OFF_TYPE]
     xor esi, esi
     call cg_emit_arith_check
+    jmp .Lce_ret
+.Lce_un_neg_f64:
+    # btc rax, 63 (48 0F BA F8 3F) - flips IEEE-754 sign bit
+    mov edi, 0x48; call emit_u8; mov edi, 0x0F; call emit_u8
+    mov edi, 0xBA; call emit_u8; mov edi, 0xF8; call emit_u8; mov edi, 0x3F; call emit_u8
+    jmp .Lce_ret
+.Lce_un_neg_f32:
+    # xor eax, 0x80000000 (35 00 00 00 80)
+    mov edi, 0x35; call emit_u8; mov edi, 0x80000000; call emit_u32
     jmp .Lce_ret
 .Lce_un_not:
     mov edi, 0x48; call emit_u8
@@ -9982,6 +10084,8 @@ cg_emit_expr:
     je .Lsc_and
     cmp ebx, TOK_OR
     je .Lsc_or
+    cmp r15d, TY_F32; je .Lb_general
+    cmp r15d, TY_F64; je .Lb_general
     # Zero-push fast paths for bitwise, shift, and wrapping ops on 64-bit i64/u64
     cmp ebx, TOK_AMP
     jb .Lb_not_bw
@@ -10540,6 +10644,39 @@ cg_emit_expr:
     call cg_emit_binop_rc
     jmp .Lce_ret
 .Lb_gen_cmp:
+    cmp r15d, TY_F32; je .Lb_fcmp
+    cmp r15d, TY_F64; je .Lb_fcmp
+    jmp .Lb_gen_icmp
+.Lb_fcmp:
+    cmp r15d, TY_F32; je 1f
+    lea rdi, [rip + .Lmb_f64_in]; mov esi, 10; call emit_bytes
+    jmp 2f
+1:  lea rdi, [rip + .Lmb_f32_in]; mov esi, 8; call emit_bytes
+2:  cmp r15d, TY_F32; je 3f
+    mov edi, 0x66; call emit_u8
+3:  mov edi, 0x0F; call emit_u8; mov edi, 0x2E; call emit_u8
+    mov edi, 0xC1
+    cmp ebx, TOK_LT; je 4f
+    cmp ebx, TOK_LE; jne 5f
+4:  mov edi, 0xC8
+5:  call emit_u8
+    cmp ebx, TOK_EQ;  je .Lb_fcmp_eq
+    cmp ebx, TOK_NEQ; je .Lb_fcmp_neq
+    mov edi, 0x0F; call emit_u8
+    mov edi, 0x97
+    cmp ebx, TOK_GT; je 6f
+    cmp ebx, TOK_LT; je 6f
+    mov edi, 0x93
+6:  call emit_u8; mov edi, 0xC0; call emit_u8
+    mov edi, 0x0F; call emit_u8; mov edi, 0xB6; call emit_u8; mov edi, 0xC0; call emit_u8
+    jmp .Lce_ret
+.Lb_fcmp_eq:
+    lea rdi, [rip + .Lmb_fcmp_eq]; mov esi, 11; call emit_bytes
+    jmp .Lce_ret
+.Lb_fcmp_neq:
+    lea rdi, [rip + .Lmb_fcmp_neq]; mov esi, 11; call emit_bytes
+    jmp .Lce_ret
+.Lb_gen_icmp:
 
     mov edi, 0x48; call emit_u8; mov edi, 0x39; call emit_u8; mov edi, 0xC8; call emit_u8
 .Lb_cmp_select:
@@ -11170,7 +11307,16 @@ cg_emit_expr:
     je .Lcc_p_bool
     cmp eax, TY_U64
     je .Lcc_p_u64
+    cmp eax, TY_F64
+    je .Lcc_p_f64
+    cmp eax, TY_F32
+    je .Lcc_p_f32
     mov edi, HELPER_PRINT_I64; mov esi, HBIT_PRINT_I64; call emit_call_helper
+    jmp .Lcc_p_nl
+.Lcc_p_f32:
+    lea rdi, [rip + .Lmb_edi_f32_f64]; mov esi, 13; call emit_bytes
+.Lcc_p_f64:
+    mov edi, HELPER_PRINT_F64; mov esi, HBIT_PRINT_F64; call emit_call_helper
     jmp .Lcc_p_nl
 .Lcc_p_bool:
     mov edi, HELPER_PRINT_BOOL; mov esi, HBIT_PRINT_BOOL; call emit_call_helper
@@ -11502,6 +11648,207 @@ cg_patch_darwin_sys:
     leave
     ret
 .Lrt_print_u64_end:
+
+# __rt_print_f64(rdi = IEEE-754 f64 bits): formats decimal/scientific float to stdout
+.Lrt_print_f64_start:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 80
+    push rbx
+    push r12
+    push r13
+    push r14
+    lea r12, [rbp - 64]
+    mov rax, rdi
+    mov rcx, rax
+    shr rcx, 52
+    and ecx, 0x7FF
+    cmp ecx, 0x7FF
+    jne .Lpf_finite
+    mov rdx, rax
+    shl rdx, 12
+    test rdx, rdx
+    jz .Lpf_inf
+    mov dword ptr [r12], 0x004E614E
+    add r12, 3
+    jmp .Lpf_write
+.Lpf_inf:
+    test rax, rax
+    jns 1f
+    mov byte ptr [r12], '-'
+    inc r12
+1:  mov dword ptr [r12], 0x69666E49
+    mov dword ptr [r12 + 4], 0x7974696E
+    add r12, 8
+    jmp .Lpf_write
+.Lpf_finite:
+    mov rcx, rax
+    shl rcx, 1
+    jz .Lpf_zero
+    test rax, rax
+    jns 2f
+    mov byte ptr [r12], '-'
+    inc r12
+    btr rax, 63
+2:  movq xmm0, rax
+    xor r13d, r13d
+    xor r14d, r14d
+    mov rax, 0x430C6BF526340000
+    movq xmm1, rax
+    ucomisd xmm0, xmm1
+    jae .Lpf_sci
+    mov rax, 0x3F1A36E2EB1C432D
+    movq xmm1, rax
+    ucomisd xmm0, xmm1
+    jae .Lpf_fixed
+.Lpf_sci:
+    mov r14d, 1
+    mov rax, 0x4024000000000000
+    movq xmm1, rax
+    mov rax, 0x3FF0000000000000
+    movq xmm2, rax
+    mov rax, 0x4202A05F20000000
+    movq xmm3, rax
+    mov rax, 0x3DDB7CDFD9D7BDBB
+    movq xmm4, rax
+.Lpf_sd10:
+    ucomisd xmm0, xmm3
+    jb .Lpf_sd1
+    divsd xmm0, xmm3
+    add r13d, 10
+    jmp .Lpf_sd10
+.Lpf_sd1:
+    ucomisd xmm0, xmm1
+    jb .Lpf_su10
+    divsd xmm0, xmm1
+    inc r13d
+    jmp .Lpf_sd1
+.Lpf_su10:
+    ucomisd xmm0, xmm4
+    jae .Lpf_su1
+    mulsd xmm0, xmm3
+    sub r13d, 10
+    jmp .Lpf_su10
+.Lpf_su1:
+    ucomisd xmm0, xmm2
+    jae .Lpf_fixed
+    mulsd xmm0, xmm1
+    dec r13d
+    jmp .Lpf_su1
+.Lpf_fixed:
+    cvttsd2si rbx, xmm0
+    cvtsi2sd xmm1, rbx
+    subsd xmm0, xmm1
+    mov rax, 0x412E848000000000
+    movq xmm1, rax
+    mulsd xmm0, xmm1
+    mov rax, 0x3FE0000000000000
+    movq xmm1, rax
+    addsd xmm0, xmm1
+    cvttsd2si rax, xmm0
+    cmp rax, 1000000
+    jb 3f
+    sub rax, 1000000
+    inc rbx
+    test r14d, r14d
+    jz 3f
+    cmp rbx, 10
+    jb 3f
+    mov ebx, 1
+    xor eax, eax
+    inc r13d
+3:  push rax
+    mov rax, rbx
+    lea rcx, [rbp - 65]
+    mov r9d, 10
+4:  xor edx, edx
+    div r9
+    add dl, '0'
+    mov byte ptr [rcx], dl
+    dec rcx
+    test rax, rax
+    jnz 4b
+    inc rcx
+5:  lea rdx, [rbp - 64]
+    cmp rcx, rdx
+    jae 6f
+    mov al, byte ptr [rcx]
+    mov byte ptr [r12], al
+    inc rcx
+    inc r12
+    jmp 5b
+6:  pop rax
+    test rax, rax
+    jz .Lpf_after_frac
+    mov byte ptr [r12], '.'
+    inc r12
+    lea rcx, [r12 + 5]
+    mov r8d, 6
+    mov r9d, 10
+7:  xor edx, edx
+    div r9
+    add dl, '0'
+    mov byte ptr [rcx], dl
+    dec rcx
+    dec r8d
+    jnz 7b
+    add r12, 6
+8:  cmp byte ptr [r12 - 1], '0'
+    jne .Lpf_after_frac
+    dec r12
+    jmp 8b
+.Lpf_after_frac:
+    test r14d, r14d
+    jz .Lpf_write
+    mov byte ptr [r12], 'e'
+    inc r12
+    mov byte ptr [r12], '+'
+    test r13d, r13d
+    jns 9f
+    mov byte ptr [r12], '-'
+    neg r13d
+9:  inc r12
+    mov eax, r13d
+    cmp eax, 10
+    jae 10f
+    mov byte ptr [r12], '0'
+    inc r12
+10: lea rcx, [rbp - 65]
+    mov r9d, 10
+11: xor edx, edx
+    div r9
+    add dl, '0'
+    mov byte ptr [rcx], dl
+    dec rcx
+    test rax, rax
+    jnz 11b
+    inc rcx
+12: lea rdx, [rbp - 64]
+    cmp rcx, rdx
+    jae .Lpf_write
+    mov al, byte ptr [rcx]
+    mov byte ptr [r12], al
+    inc rcx
+    inc r12
+    jmp 12b
+.Lpf_zero:
+    mov byte ptr [r12], '0'
+    inc r12
+.Lpf_write:
+    lea rsi, [rbp - 64]
+    mov rdx, r12
+    sub rdx, rsi
+.Lrt_print_f64_sys:
+    mov eax, 1
+    mov edi, 1
+    syscall
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+.Lrt_print_f64_end:
 
 # __rt_trap(edi = packed trap code, rdx = index, rcx = length, r8 = function name)
 # Prints "error: <what> at <file>:<line>:<col>" to stderr and exits all threads with code 101.
@@ -13812,18 +14159,53 @@ SEC_RODATA
 .Lnorm_rcx: .byte 0x48,0x0F,0xBE,0xC8, 0x48,0x0F,0xBF,0xC8, 0x48,0x63,0xC8,0, 0x0F,0xB6,0xC8,0, 0x0F,0xB7,0xC8,0, 0x89,0xC1,0,0
 .Lnorm_rax: .byte 0x48,0x0F,0xBE,0xC0, 0x48,0x0F,0xBF,0xC0, 0x48,0x63,0xC0,0, 0x0F,0xB6,0xC0,0, 0x0F,0xB7,0xC0,0, 0x89,0xC0,0,0
 .Lnorm_len: .byte 4, 4, 3, 3, 3, 2
-# Element load `rax <- [rsi]` / store `[rsi] <- rax` per type id (void, i64, bool, str, ptr, i8, i16, i32, u8, u16, u32, u64)
+# Element load `rax <- [rsi]` / store `[rsi] <- rax` per type id (void..u64, f32, f64)
 .Lld_rsi:
     .byte 0x48,0x8B,0x06,0, 0x48,0x8B,0x06,0, 0x0F,0xB6,0x06,0, 0x48,0x8B,0x06,0
     .byte 0x48,0x8B,0x06,0, 0x48,0x0F,0xBE,0x06, 0x48,0x0F,0xBF,0x06, 0x48,0x63,0x06,0
     .byte 0x0F,0xB6,0x06,0, 0x0F,0xB7,0x06,0, 0x8B,0x06,0,0, 0x48,0x8B,0x06,0
-.Lld_rsi_len: .byte 3, 3, 3, 3, 3, 4, 4, 3, 3, 3, 2, 3
+    .byte 0x8B,0x06,0,0, 0x48,0x8B,0x06,0
+.Lld_rsi_len: .byte 3, 3, 3, 3, 3, 4, 4, 3, 3, 3, 2, 3, 2, 3
 .Lst_rsi:
     .byte 0x48,0x89,0x06,0, 0x48,0x89,0x06,0, 0x88,0x06,0,0, 0x48,0x89,0x06,0
     .byte 0x48,0x89,0x06,0, 0x88,0x06,0,0, 0x66,0x89,0x06,0, 0x89,0x06,0,0
     .byte 0x88,0x06,0,0, 0x66,0x89,0x06,0, 0x89,0x06,0,0, 0x48,0x89,0x06,0
-.Lst_rsi_len: .byte 3, 3, 2, 3, 3, 2, 3, 2, 2, 3, 2, 3
-.Lsize_log:   .byte 0, 3, 0, 3, 3, 0, 1, 2, 0, 1, 2, 3
+    .byte 0x89,0x06,0,0, 0x48,0x89,0x06,0
+.Lst_rsi_len: .byte 3, 3, 2, 3, 3, 2, 3, 2, 2, 3, 2, 3, 2, 3
+.Lsize_log:   .byte 0, 3, 0, 3, 3, 0, 1, 2, 0, 1, 2, 3, 2, 3
+
+# SSE2 float machine-code snippets
+.Lmb_f64_in:     .byte 0x66,0x48,0x0F,0x6E,0xC0, 0x66,0x48,0x0F,0x6E,0xC9
+.Lmb_f64_out:    .byte 0x66,0x48,0x0F,0x7E,0xC0
+.Lmb_f32_in:     .byte 0x66,0x0F,0x6E,0xC0, 0x66,0x0F,0x6E,0xC9
+.Lmb_f32_out:    .byte 0x66,0x0F,0x7E,0xC0
+.Lmb_fcmp_eq:    .byte 0x0F,0x94,0xC0, 0x0F,0x9B,0xC2, 0x20,0xD0, 0x0F,0xB6,0xC0
+.Lmb_fcmp_neq:   .byte 0x0F,0x95,0xC0, 0x0F,0x9A,0xC2, 0x08,0xD0, 0x0F,0xB6,0xC0
+.Lmb_si_f64:     .byte 0xF2,0x48,0x0F,0x2A,0xC0, 0x66,0x48,0x0F,0x7E,0xC0
+.Lmb_si_f32:     .byte 0xF3,0x48,0x0F,0x2A,0xC0, 0x66,0x0F,0x7E,0xC0
+.Lmb_f64_f32:    .byte 0x66,0x48,0x0F,0x6E,0xC0, 0xF2,0x0F,0x5A,0xC0, 0x66,0x0F,0x7E,0xC0
+.Lmb_f32_f64:    .byte 0x66,0x0F,0x6E,0xC0, 0xF3,0x0F,0x5A,0xC0, 0x66,0x48,0x0F,0x7E,0xC0
+.Lmb_edi_f32_f64:.byte 0x66,0x0F,0x6E,0xC7, 0xF3,0x0F,0x5A,0xC0, 0x66,0x48,0x0F,0x7E,0xC7
+.Lmb_f32_to_x0:  .byte 0x66,0x0F,0x6E,0xC0, 0xF3,0x0F,0x5A,0xC0
+.Lmb_f64_si:     .byte 0xF2,0x48,0x0F,0x2C,0xC0
+.Lmb_u64_f64:
+    .byte 0x48,0x85,0xC0, 0x79,0x17
+    .byte 0x48,0x89,0xC2, 0x48,0xD1,0xE8, 0x83,0xE2,0x01, 0x48,0x09,0xD0
+    .byte 0xF2,0x48,0x0F,0x2A,0xC0, 0xF2,0x0F,0x58,0xC0, 0xEB,0x05
+    .byte 0xF2,0x48,0x0F,0x2A,0xC0, 0x66,0x48,0x0F,0x7E,0xC0
+.Lmb_u64_f64_end:
+.Lmb_u64_f32:
+    .byte 0x48,0x85,0xC0, 0x79,0x17
+    .byte 0x48,0x89,0xC2, 0x48,0xD1,0xE8, 0x83,0xE2,0x01, 0x48,0x09,0xD0
+    .byte 0xF3,0x48,0x0F,0x2A,0xC0, 0xF3,0x0F,0x58,0xC0, 0xEB,0x05
+    .byte 0xF3,0x48,0x0F,0x2A,0xC0, 0x66,0x0F,0x7E,0xC0
+.Lmb_u64_f32_end:
+.Lmb_f64_u64:
+    .byte 0x48,0xB9,0x00,0x00,0x00,0x00,0x00,0x00,0xE0,0x43
+    .byte 0x66,0x48,0x0F,0x6E,0xC9, 0x66,0x0F,0x2E,0xC1, 0x72,0x10
+    .byte 0xF2,0x0F,0x5C,0xC1, 0xF2,0x48,0x0F,0x2C,0xC0, 0x48,0x0F,0xBA,0xF8,0x3F, 0xEB,0x05
+    .byte 0xF2,0x48,0x0F,0x2C,0xC0
+.Lmb_f64_u64_end:
 .Lparam_modrm:  .byte 0xBD, 0xB5, 0x95, 0x8D, 0x85, 0x8D
 
 # Canonical reg_id table: 0=r10, 1=r11, 2=r8, 3=r9, 4=rbx, 5=r12, 6=r13, 7=r14, 8=r15

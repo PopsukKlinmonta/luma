@@ -483,14 +483,14 @@ lexer_run:
 .Lnum_dec:
 .Lnum_dec_loop:
     cmp r14, r13
-    jae .Lnum_done
+    jae .Lnum_dec_after
     movzx eax, byte ptr [r12 + r14]
     cmp al, '_'
     je .Lnum_dec_skip
     cmp al, '0'
-    jb .Lnum_done
+    jb .Lnum_dec_after
     cmp al, '9'
-    ja .Lnum_done
+    ja .Lnum_dec_after
     sub eax, '0'
     mov r11, rax            # digit
     mov rax, r10
@@ -507,6 +507,207 @@ lexer_run:
     inc r14
     inc ebx
     jmp .Lnum_dec_loop
+
+.Lnum_dec_after:
+    cmp r14, r13
+    jae .Lnum_done
+    movzx eax, byte ptr [r12 + r14]
+    cmp al, '.'
+    jne .Lnum_chk_exp
+    lea rcx, [r14 + 1]
+    cmp rcx, r13
+    jae .Lnum_done
+    movzx eax, byte ptr [r12 + rcx]
+    cmp al, '0'
+    jb .Lnum_done
+    cmp al, '9'
+    jbe .Lnum_float
+    jmp .Lnum_done
+.Lnum_chk_exp:
+    cmp al, 'e'
+    je .Lnum_float
+    cmp al, 'E'
+    je .Lnum_float
+    jmp .Lnum_done
+
+# --- Float Literals (decimal + optional exponent -> IEEE-754 f64 bits in r10) ---
+.Lnum_float:
+    mov r14, r8             # rewind to start pos
+    mov ebx, r9d            # rewind start col
+    push r8                 # [rsp + 8] = start pos
+    push r9                 # [rsp + 0] = start col
+    xor r10d, r10d          # mantissa (up to 18 decimal digits)
+    xor r11d, r11d          # sig_digits count
+    xor ecx, ecx            # exp_adj (signed)
+    xor edx, edx            # in_frac (0/1)
+.Lnf_loop:
+    cmp r14, r13
+    jae .Lnf_exp_done
+    movzx eax, byte ptr [r12 + r14]
+    cmp al, '_'
+    je .Lnf_skip
+    cmp al, '.'
+    jne .Lnf_not_dot
+    test edx, edx
+    jnz .Lnf_exp_done
+    lea r8, [r14 + 1]
+    cmp r8, r13
+    jae .Lnf_exp_done
+    movzx r9d, byte ptr [r12 + r8]
+    cmp r9b, '0'
+    jb .Lnf_exp_done
+    cmp r9b, '9'
+    ja .Lnf_exp_done
+    mov edx, 1
+    jmp .Lnf_skip
+.Lnf_not_dot:
+    cmp al, 'e'
+    je .Lnf_exp
+    cmp al, 'E'
+    je .Lnf_exp
+    cmp al, '0'
+    jb .Lnf_exp_done
+    cmp al, '9'
+    ja .Lnf_exp_done
+    sub eax, '0'
+    test r11d, r11d
+    jnz .Lnf_nonzero
+    test eax, eax
+    jnz .Lnf_nonzero
+    # Leading zero
+    test edx, edx
+    jz .Lnf_skip
+    dec rcx
+    jmp .Lnf_skip
+.Lnf_nonzero:
+    cmp r11d, 18
+    jae .Lnf_extra_dig
+    imul r10, r10, 10
+    add r10, rax
+    inc r11d
+    test edx, edx
+    jz .Lnf_skip
+    dec rcx
+    jmp .Lnf_skip
+.Lnf_extra_dig:
+    test edx, edx
+    jnz .Lnf_skip
+    inc rcx
+.Lnf_skip:
+    inc r14
+    inc ebx
+    jmp .Lnf_loop
+
+.Lnf_exp:
+    inc r14
+    inc ebx
+    xor r8d, r8d            # exp_neg
+    xor r9d, r9d            # exp_val
+    cmp r14, r13
+    jae .Lnf_exp_done
+    movzx eax, byte ptr [r12 + r14]
+    cmp al, '+'
+    je .Lnf_exp_sign
+    cmp al, '-'
+    jne .Lnf_exp_loop
+    mov r8d, 1
+.Lnf_exp_sign:
+    inc r14
+    inc ebx
+.Lnf_exp_loop:
+    cmp r14, r13
+    jae .Lnf_exp_apply
+    movzx eax, byte ptr [r12 + r14]
+    cmp al, '_'
+    je .Lnf_exp_next
+    cmp al, '0'
+    jb .Lnf_exp_apply
+    cmp al, '9'
+    ja .Lnf_exp_apply
+    sub eax, '0'
+    cmp r9d, 500
+    jae .Lnf_exp_next
+    imul r9d, r9d, 10
+    add r9d, eax
+.Lnf_exp_next:
+    inc r14
+    inc ebx
+    jmp .Lnf_exp_loop
+.Lnf_exp_apply:
+    test r8d, r8d
+    jz 1f
+    sub rcx, r9
+    jmp .Lnf_exp_done
+1:  add rcx, r9
+
+.Lnf_exp_done:
+    cvtsi2sd xmm0, r10
+    test r10, r10
+    jz .Lnf_pack
+    test rcx, rcx
+    jz .Lnf_pack
+    js .Lnf_neg_exp
+    # Positive exponent: multiply by 10^rcx
+    cmp rcx, 308
+    jle 2f
+    mov rax, 0x7FF0000000000000
+    movq xmm0, rax
+    jmp .Lnf_pack
+2:  mov rax, rcx
+    and eax, 15
+    lea r8, [rip + .Lpow10_lo]
+    mulsd xmm0, qword ptr [r8 + rax * 8]
+    shr rcx, 4
+    lea r8, [rip + .Lpow10_hi]
+    xor eax, eax
+3:  test rcx, rcx
+    jz .Lnf_pack
+    test ecx, 1
+    jz 4f
+    mulsd xmm0, qword ptr [r8 + rax * 8]
+4:  shr rcx, 1
+    inc eax
+    jmp 3b
+.Lnf_neg_exp:
+    neg rcx
+    cmp rcx, 325
+    jle 5f
+    xorpd xmm0, xmm0
+    jmp .Lnf_pack
+5:  cmp rcx, 300
+    jle 6f
+    lea r8, [rip + .Lpow10_300]
+    divsd xmm0, qword ptr [r8]
+    sub rcx, 300
+6:  mov rax, rcx
+    and eax, 15
+    lea r8, [rip + .Lpow10_lo]
+    divsd xmm0, qword ptr [r8 + rax * 8]
+    shr rcx, 4
+    lea r8, [rip + .Lpow10_hi]
+    xor eax, eax
+7:  test rcx, rcx
+    jz .Lnf_pack
+    test ecx, 1
+    jz 8f
+    divsd xmm0, qword ptr [r8 + rax * 8]
+8:  shr rcx, 1
+    inc eax
+    jmp 7b
+.Lnf_pack:
+    movq r10, xmm0
+    pop r9                  # start col
+    pop r8                  # start pos
+    mov edi, TOK_FLOAT
+    mov esi, r15d
+    mov edx, r9d
+    lea rcx, [r12 + r8]
+    mov rax, r14
+    sub rax, r8
+    mov r8d, eax
+    mov r9, r10
+    call emit_tok
+    jmp .Llex_loop
 
 .Lnum_done:
     cmp byte ptr [rip + lx_num_ovf], 0
@@ -874,6 +1075,14 @@ lexer_run:
     ret
 
 SEC_RODATA
+.p2align 3
+.Lpow10_lo:
+    .double 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7
+    .double 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15
+.Lpow10_hi:
+    .double 1e16, 1e32, 1e64, 1e128, 1e256
+.Lpow10_300:
+    .double 1e300
 .Lkw_let:      .asciz "let"
 .Lkw_const:    .asciz "const"
 .Lkw_function: .asciz "function"

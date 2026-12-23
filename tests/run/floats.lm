@@ -1,0 +1,85 @@
+function dot(a: readonly f64[], b: readonly f64[]): f64 {
+    let sum = 0.0;
+    for (const i of 0..a.len()) {
+        sum += a[i] * b[i];
+    }
+    return sum;
+}
+
+function scale32(xs: f32[], factor: f32): f32 {
+    let total: f32 = 0.0;
+    for (const i of 0..xs.len()) {
+        xs[i] *= factor;
+        total += xs[i];
+    }
+    return total;
+}
+
+function main() {
+    const a = 3.5;
+    const b = 1.25;
+    println(a + b);
+    println(a - b);
+    println(a * b);
+    println(a / b);
+    println(-a);
+    println(0.0);
+    println(-0.0);
+    println(1_000.25);
+    println(2.5e-5);
+    println(1.5e16);
+
+    // f32 literal adaptation and arithmetic
+    let f: f32 = 1.5;
+    f += 2.25;
+    println(f);
+    println(-f);
+    println(f as f64);
+    println((a as f32) * 2.0);
+
+    // IEEE-754 NaN and Infinity comparisons
+    const inf = 1.0 / 0.0;
+    const ninf = -1.0 / 0.0;
+    const nan = 0.0 / 0.0;
+    println(inf);
+    println(ninf);
+    println(nan);
+    println(nan == nan);
+    println(nan != nan);
+    println(nan < 1.0);
+    println(nan <= 1.0);
+    println(nan > 1.0);
+    println(nan >= 1.0);
+    println(a > b);
+    println(a < b);
+    println(a == 3.5);
+    println(a != 3.5);
+
+    // Integer <-> float casts (including high-bit u64)
+    const bigU: u64 = 10000000000000000000;
+    const bigF = bigU as f64;
+    println(bigF > 9e18);
+    const backU = bigF as u64;
+    println(backU > 9000000000000000000);
+    println((-42 as f64) / 4.0);
+    println(3.9 as i64);
+    println(-3.9 as i64);
+
+    // Arrays and slices of f64 and f32
+    const u = [1.5, 2.0, -0.5, 4.0];
+    const v = [2.0, 3.0, 4.0, 0.25];
+    println(dot(u, v));
+    let w: f32[3] = [1.0, 2.5, 4.0];
+    println(scale32(w, 2.0));
+    let sumForEach = 0.0;
+    for (const x of u) {
+        sumForEach += x;
+    }
+    println(sumForEach);
+
+    // Limits
+    println(f64.MAX > 1e300);
+    println(f64.MIN < -1e300);
+    println((f32.MAX as f64) > 1e38);
+    println((f32.MIN as f64) < -1e38);
+}

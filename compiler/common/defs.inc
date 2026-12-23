@@ -123,6 +123,7 @@
 .equ TOK_IDENT,             1
 .equ TOK_INT,               2
 .equ TOK_STRING,            3
+.equ TOK_FLOAT,             4
 
 .equ TOK_LET,               10
 .equ TOK_CONST,             12
@@ -219,6 +220,8 @@
 .equ TY_U16,                9
 .equ TY_U32,                10
 .equ TY_U64,                11
+.equ TY_F32,                12
+.equ TY_F64,                13
 .equ TY_UNKNOWN,            255
 # Composite types: low byte = base + element type id, bits 16..31 = array length
 .equ TY_SLICE_BASE,         32   # readonly T[] read-only slice (pointer + length)
@@ -273,6 +276,7 @@
 .equ NODE_INDEX_ASSIGN,     29   # TOK = array ident, A = index expr, B = rhs, EXTRA = TOK_ASSIGN or binary op
 .equ NODE_LEN,              30   # TOK = array ident: `xs.len()`
 .equ NODE_ARRAY_LIT,        31   # A = first element (linked by NEXT) or repeated value, EXTRA = count
+.equ NODE_FLOAT,            32   # A = IEEE-754 f64 (or f32 low 32 bits) raw bits
 
 # --- Node Struct (64 bytes = 1 << 6) ---
 .equ NODE_OFF_KIND,         0
@@ -374,6 +378,7 @@
 .equ HELPER_NET_UDP_SENDTO, 20
 .equ HELPER_PAR_SLICE_DC,   21
 .equ HELPER_PAR_ACCEPT,     22
+.equ HELPER_PRINT_F64,      23
 
 .equ HBIT_PRINT_STR,        1
 .equ HBIT_PRINT_NL,         2
@@ -398,6 +403,7 @@
 .equ HBIT_NET_UDP_SENDTO,   1048576
 .equ HBIT_PAR_SLICE_DC,     2097152
 .equ HBIT_PAR_ACCEPT,       4194304
+.equ HBIT_PRINT_F64,        8388608
 
 # --- Runtime trap kinds (passed to the trap helper in esi) ---
 .equ TRAP_OVERFLOW,         1

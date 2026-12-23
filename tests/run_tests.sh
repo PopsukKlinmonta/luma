@@ -837,6 +837,30 @@ if command -v qemu-aarch64 >/dev/null 2>&1; then
     else
         fail "--no-overflow-checks arm64 mismatch: out=[$NO_OVF_A64_OUT] dw_rc=$DW_A64_RC"
     fi
+
+    "$LUMA" build --target linux-arm64 "$ROOT/tests/run/floats.lm" -o "$TMP/floats_a64" >/dev/null
+    if [ "$(qemu-aarch64 "$TMP/floats_a64")" = "$(cat "$ROOT/tests/run/floats.out")" ]; then
+        ok "f64/f32 floating-point suite matches expected output on qemu-aarch64"
+    else
+        fail "f64/f32 floating-point suite mismatch on qemu-aarch64"
+    fi
+fi
+
+# Float diagnostics: reject int+float mix, float modulo, and bitwise not on float
+FLT_ERR_OK=1
+for snippet in \
+    'function main() { const x = 1 + 2.5; println(x); }' \
+    'function main() { const x = 1.5 % 2.0; println(x); }' \
+    'function main() { const x = ~1.5; println(x); }'; do
+    printf '%s\n' "$snippet" > "$TMP/flt_bad.lm"
+    if "$LUMA" check "$TMP/flt_bad.lm" >/dev/null 2>&1; then
+        FLT_ERR_OK=0
+    fi
+done
+if [ "$FLT_ERR_OK" -eq 1 ]; then
+    ok "Float diagnostics reject int+float mix, float modulo, and bitwise not (E0401)"
+else
+    fail "Float diagnostics missed invalid float expression"
 fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="
