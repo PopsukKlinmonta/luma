@@ -21,6 +21,9 @@ target_parse_slice:
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_mac_arm];  call slice_eq_cstr; test eax, eax; jnz .Lret_mac_arm
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_lin_arm];  call slice_eq_cstr; test eax, eax; jnz .Lret_lin_arm
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_aarch64];  call slice_eq_cstr; test eax, eax; jnz .Lret_lin_arm
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_lin_a32];  call slice_eq_cstr; test eax, eax; jnz .Lret_lin_a32
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_arm32];    call slice_eq_cstr; test eax, eax; jnz .Lret_lin_a32
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_armv7];    call slice_eq_cstr; test eax, eax; jnz .Lret_lin_a32
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_win_x64];  call slice_eq_cstr; test eax, eax; jnz .Lret_win_x64
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_win64];    call slice_eq_cstr; test eax, eax; jnz .Lret_win_x64
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_lin_x86];  call slice_eq_cstr; test eax, eax; jnz .Lret_lin_x86
@@ -52,7 +55,8 @@ target_parse_slice:
 .Lret_lin_arm:mov eax, TARGET_LINUX_ARM64;jmp .Ltp_done
 .Lret_win_x64:mov eax, TARGET_WINDOWS_X64;jmp .Ltp_done
 .Lret_lin_x86:mov eax, TARGET_LINUX_X86;  jmp .Ltp_done
-.Lret_win_x86:mov eax, TARGET_WINDOWS_X86
+.Lret_win_x86:mov eax, TARGET_WINDOWS_X86;jmp .Ltp_done
+.Lret_lin_a32:mov eax, TARGET_LINUX_ARM32
 .Ltp_done:
     pop r12
     pop rbx
@@ -96,6 +100,8 @@ backend_emit_for_target:
     je .Lbe_lin_x86
     cmp eax, TARGET_WINDOWS_X86
     je .Lbe_win_x86
+    cmp eax, TARGET_LINUX_ARM32
+    je .Lbe_lin_a32
     cmp eax, TARGET_ARM_CM
     je .Lbe_arm
     cmp eax, TARGET_RISCV32
@@ -184,6 +190,13 @@ backend_emit_for_target:
     call pe32_win32_emit
     ret
 
+.Lbe_lin_a32:
+    call arm32_codegen
+    test rax, rax
+    jnz .Lbe_err
+    call elf32_emit
+    ret
+
 .Lbe_rv64:
     call riscv64_codegen
     test rax, rax
@@ -224,6 +237,9 @@ SEC_RODATA
 .Lt_mac_arm:.asciz "macos-arm64"
 .Lt_lin_arm:.asciz "linux-arm64"
 .Lt_aarch64:.asciz "aarch64"
+.Lt_lin_a32:.asciz "linux-arm32"
+.Lt_arm32:  .asciz "arm32"
+.Lt_armv7:  .asciz "armv7"
 .Lt_win_x64:.asciz "windows-x86_64"
 .Lt_win64:  .asciz "win64"
 .Lt_lin_x86:.asciz "linux-x86"

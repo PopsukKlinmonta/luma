@@ -47,6 +47,7 @@ ASM_COMMON_SRCS := \
 	compiler/backend/x86_64/codegen.s \
 	compiler/backend/x86_32/codegen.s \
 	compiler/backend/arm64/codegen.s \
+	compiler/backend/arm32/codegen.s \
 	compiler/backend/formats/elf64.s \
 	compiler/backend/formats/elf64_obj.s \
 	compiler/backend/formats/elf32.s \
