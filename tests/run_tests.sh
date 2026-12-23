@@ -1061,5 +1061,151 @@ else
     fail "String & mut struct diagnostics missed an invalid program"
 fi
 
+# Built-in "fs" and "os" modules on x86_64, qemu-aarch64, macOS, and Windows x86_64 PE32+ (.exe)
+cat > "$TMP/fs_os_suite.lm" <<'EOF'
+import * as fs from "fs";
+import * as os from "os";
+import { exists } from "fs";
+
+function roundtrip(path: str, text: str): Result<str, i64> {
+    const n = fs.writeFile(path, text)?;
+    println("wrote:" + n.toString());
+    const content = fs.readFile(path)?;
+    return ok(content);
+}
+
+function main() {
+    const p = "/tmp/luma_test_fs_os_rt.txt";
+    println(exists(p));
+    try {
+        const got = roundtrip(p, "Luma FS+OS\nline2")?;
+        println(got);
+        println(fs.exists(p));
+        const _ = fs.remove(p)?;
+        println(fs.exists(p));
+    } catch (e) {
+        println("err:" + e.toString());
+    }
+    switch (fs.readFile("/tmp/luma_missing_file_987654.txt")) {
+        case ok(_): { println("bad"); }
+        case err(e): { println("enoent:" + (e > 0).toString()); }
+    }
+    println("argc:" + os.argc().toString());
+    println("arg1:" + (os.arg(1) ?? "none"));
+    println("arg2:" + (os.arg(2) ?? "none"));
+    println("arg9:" + (os.arg(9) ?? "none"));
+    println("env:" + (os.env("LUMA_FSOS_ENV") ?? "none"));
+    println("env0:" + (os.env("LUMA_NO_SUCH_VAR_ZZ") ?? "none"));
+    const t1 = os.nowMs();
+    const t2 = os.nowMs();
+    println("ms:" + (t1 > 1700000000000 && t2 >= t1).toString());
+    if ((os.arg(1) ?? "") == "quit") {
+        os.exit(42);
+    }
+}
+EOF
+FS_EXP="$(printf 'false\nwrote:16\nLuma FS+OS\nline2\ntrue\nfalse\nenoent:true\nargc:3\narg1:one\narg2:two\narg9:none\nenv:okval\nenv0:none\nms:true')"
+rm -f /tmp/luma_test_fs_os_rt.txt
+"$LUMA" build "$TMP/fs_os_suite.lm" -o "$TMP/fs_os_x64" >/dev/null
+FS_X64_OUT="$(LUMA_FSOS_ENV=okval "$TMP/fs_os_x64" one two)"
+FS_X64_EX=0
+"$TMP/fs_os_x64" quit >/dev/null || FS_X64_EX=$?
+if [ "$FS_X64_OUT" = "$FS_EXP" ] && [ "$FS_X64_EX" -eq 42 ]; then
+    ok "fs & os modules (readFile/writeFile/exists/remove/argc/arg/env/nowMs/exit) pass on x86_64"
+else
+    fail "fs & os x86_64 mismatch: rc=$FS_X64_EX out=[$FS_X64_OUT]"
+fi
+
+if command -v qemu-aarch64 >/dev/null 2>&1; then
+    rm -f /tmp/luma_test_fs_os_rt.txt
+    "$LUMA" build --target linux-arm64 "$TMP/fs_os_suite.lm" -o "$TMP/fs_os_a64" >/dev/null
+    FS_A64_OUT="$(LUMA_FSOS_ENV=okval qemu-aarch64 "$TMP/fs_os_a64" one two)"
+    FS_A64_EX=0
+    qemu-aarch64 "$TMP/fs_os_a64" quit >/dev/null || FS_A64_EX=$?
+    if [ "$FS_A64_OUT" = "$FS_EXP" ] && [ "$FS_A64_EX" -eq 42 ]; then
+        ok "fs & os modules pass identically on qemu-aarch64"
+    else
+        fail "fs & os arm64 mismatch: rc=$FS_A64_EX out=[$FS_A64_OUT]"
+    fi
+fi
+
+# Freestanding target rejects fs/os with E0501
+cat > "$TMP/fs_kern_fail.lm" <<'EOF'
+@target("linux-kernel")
+import * as fs from "fs";
+export function kmain(): i64 { if (fs.exists("/x")) { return 1; } return 0; }
+EOF
+ERR_FK="$("$LUMA" check "$TMP/fs_kern_fail.lm" 2>&1 || true)"
+if echo "$ERR_FK" | grep -q "error\[E0501\]"; then
+    ok "fs & os modules rejected on freestanding linux-kernel target (E0501)"
+else
+    fail "fs freestanding diagnostic missing: $ERR_FK"
+fi
+
+# Windows x86_64 PE32+ (.exe) build + full PE32+ / kernel32.dll IAT / RIP-relative call verification
+"$LUMA" build --target windows-x86_64 "$ROOT/examples/scripts/hello.lm" -o "$TMP/hello.exe" >/dev/null
+"$LUMA" build --target windows-x86_64 "$TMP/fs_os_suite.lm" -o "$TMP/fs_os.exe" >/dev/null
+"$LUMA" build --target macos-arm64 "$TMP/fs_os_suite.lm" -o "$TMP/fs_os_mac_a64" >/dev/null
+"$LUMA" build --target macos-x86_64 "$TMP/fs_os_suite.lm" -o "$TMP/fs_os_mac_x64" >/dev/null
+if python3 - "$TMP/hello.exe" "$TMP/fs_os.exe" <<'PY'
+import struct, sys
+expected = [
+    "ExitProcess", "GetStdHandle", "WriteFile", "CreateFileA", "ReadFile",
+    "CloseHandle", "GetFileSize", "GetFileAttributesA", "DeleteFileA",
+    "GetCommandLineA", "GetEnvironmentVariableA", "GetTickCount64", "GetLastError"
+]
+for idx, path in enumerate(sys.argv[1:]):
+    data = open(path, "rb").read()
+    assert data[:2] == b"MZ"
+    pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+    assert data[pe_off:pe_off+4] == b"PE\0\0"
+    mach, nsec, _, _, _, opt_sz, _ = struct.unpack_from("<HHIIIHH", data, pe_off + 4)
+    assert mach == 0x8664 and nsec == 4 and opt_sz == 240
+    opt = pe_off + 24
+    magic = struct.unpack_from("<H", data, opt)[0]
+    entry = struct.unpack_from("<I", data, opt + 16)[0]
+    subsys = struct.unpack_from("<H", data, opt + 68)[0]
+    assert magic == 0x020B and entry == 0x1000 and subsys == 3
+    imp_rva, imp_sz = struct.unpack_from("<II", data, opt + 112 + 8)
+    iat_rva, iat_sz = struct.unpack_from("<II", data, opt + 112 + 96)
+    secs = []
+    soff = opt + opt_sz
+    for i in range(nsec):
+        name = data[soff:soff+8].rstrip(b"\0").decode()
+        vsz, va, rsz, ra = struct.unpack_from("<IIII", data, soff + 8)
+        secs.append((name, vsz, va, rsz, ra))
+        soff += 40
+    assert [s[0] for s in secs] == [".text", ".data", ".idata", ".reloc"]
+    def r2o(rva):
+        for _, vsz, va, rsz, ra in secs:
+            if va <= rva < va + max(vsz, rsz): return ra + (rva - va)
+        raise AssertionError(hex(rva))
+    idt = r2o(imp_rva)
+    orig_ft, _, _, name_rva, ft = struct.unpack_from("<IIIII", data, idt)
+    assert ft == iat_rva and data[r2o(name_rva):].startswith(b"kernel32.dll\0")
+    slots = {}
+    for i, fn in enumerate(expected):
+        iv = struct.unpack_from("<Q", data, r2o(orig_ft) + i * 8)[0]
+        assert iv == struct.unpack_from("<Q", data, r2o(ft) + i * 8)[0]
+        assert data[r2o(iv) + 2:].startswith(fn.encode() + b"\0")
+        slots[iat_rva + i * 8] = fn
+    _, tva, _, tra = secs[0][1:5]
+    code = data[tra:tra + secs[0][1]]
+    called = set()
+    for i in range(len(code) - 5):
+        if code[i] == 0xFF and code[i+1] == 0x15:
+            tgt = tva + i + 6 + struct.unpack_from("<i", code, i + 2)[0]
+            if tgt in slots: called.add(slots[tgt])
+    assert "ExitProcess" in called and "WriteFile" in called
+    if idx == 1:
+        assert len(called) == 13, f"expected all 13 kernel32 IAT calls, got {sorted(called)}"
+PY
+then
+    WIN_SZ="$(stat -c%s "$TMP/hello.exe")"
+    ok "windows-x86_64 PE32+ (.exe) verified (hello.exe=${WIN_SZ}B, all 13 kernel32.dll IAT calls + macOS builds)"
+else
+    fail "windows-x86_64 PE32+ verification failed"
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

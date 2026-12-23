@@ -85,6 +85,8 @@ g_release:      .quad 0
 g_no_ovf_checks: .quad 0
 .global g_used_helpers
 g_used_helpers: .quad 0
+.global g_os_used
+g_os_used:      .quad 0     # 1 when os.argc/arg/env is referenced (saves argv/envp at _start)
 .global g_helper_offs
 g_helper_offs:  .space 512  # 64 x qword code offsets for emitted helpers
 .global g_cur_fn_tok
@@ -206,6 +208,7 @@ arena_reset:
     mov qword ptr [rip + g_patch_count], rax
     mov qword ptr [rip + g_err_count], rax
     mov qword ptr [rip + g_used_helpers], rax
+    mov qword ptr [rip + g_os_used], rax
     mov qword ptr [rip + g_cur_fn_tok], rax
     mov qword ptr [rip + g_enum_count], rax
     mov qword ptr [rip + g_evar_count], rax

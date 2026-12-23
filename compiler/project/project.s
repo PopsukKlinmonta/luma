@@ -372,6 +372,8 @@ project_prepare_outpath:
     je .Lppo_bin
     cmp qword ptr [rip + g_target], TARGET_UEFI
     je .Lppo_efi
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lppo_exe
     cmp qword ptr [rip + g_target], TARGET_KERNEL
     je .Lppo_obj
     cmp qword ptr [rip + g_target], TARGET_OBJ
@@ -382,6 +384,9 @@ project_prepare_outpath:
     jmp .Lppo_append_ext
 .Lppo_efi:
     lea rsi, [rip + .Lext_efi]
+    jmp .Lppo_append_ext
+.Lppo_exe:
+    lea rsi, [rip + .Lext_exe]
     jmp .Lppo_append_ext
 .Lppo_obj:
     lea rsi, [rip + .Lext_obj]
@@ -456,6 +461,7 @@ SEC_RODATA
 .Lpref_rel:     .asciz "build/release/"
 .Lext_bin:      .asciz ".bin"
 .Lext_efi:      .asciz ".efi"
+.Lext_exe:      .asciz ".exe"
 .Lext_obj:      .asciz ".o"
 .Lempty_t:      .asciz ""
 

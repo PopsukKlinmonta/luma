@@ -102,6 +102,8 @@
 # --- Source files (modules): the main file is module 0, imported files follow ---
 .equ MOD_MAX,               255
 .equ MOD_BUILTIN_NET,       0x7FFF0001
+.equ MOD_BUILTIN_FS,        0x7FFF0002
+.equ MOD_BUILTIN_OS,        0x7FFF0003
 .equ MOD_SHIFT,             6
 .equ MOD_OFF_DISP,          0    # path as shown in messages
 .equ MOD_OFF_KEY,           8    # normalized path, imports inside the file resolve against it
@@ -437,6 +439,23 @@
 .equ PATCH_EXTERN,          5    # ELF64 .o R_X86_64_PLT32 relocation to extern fn_idx
 .equ PATCH_DATA,            6    # UEFI .data section RIP-relative reference
 .equ PATCH_BSS,             7    # Writable RW .bss base address (e.g. 64 KiB net recv ring)
+.equ PATCH_IAT,             8    # Windows PE32+ .idata IAT slot (target = WIN_IAT_*)
+
+# --- Windows PE32+ kernel32.dll IAT Slot Indices ---
+.equ WIN_IAT_EXIT_PROCESS,  0
+.equ WIN_IAT_GET_STD_HANDLE,1
+.equ WIN_IAT_WRITE_FILE,    2
+.equ WIN_IAT_CREATE_FILE_A, 3
+.equ WIN_IAT_READ_FILE,     4
+.equ WIN_IAT_CLOSE_HANDLE,  5
+.equ WIN_IAT_GET_FILE_SIZE, 6
+.equ WIN_IAT_GET_FILE_ATTR, 7
+.equ WIN_IAT_DELETE_FILE_A, 8
+.equ WIN_IAT_GET_CMD_LINE_A,9
+.equ WIN_IAT_GET_ENV_VAR_A, 10
+.equ WIN_IAT_GET_TICK_CNT64,11
+.equ WIN_IAT_GET_LAST_ERROR,12
+.equ WIN_IAT_K32_COUNT,     13
 
 # --- UEFI .data Section Offsets (relative to .data start) ---
 .equ UEFI_DATA_IMGH,        0       # EFI_HANDLE ImageHandle
@@ -482,6 +501,16 @@
 .equ HELPER_U64_TO_STR,     33
 .equ HELPER_F64_TO_STR,     34
 .equ HELPER_STR_PARSE_INT,  35
+.equ HELPER_FS_READ_FILE,   36
+.equ HELPER_FS_WRITE_FILE,  37
+.equ HELPER_FS_EXISTS,      38
+.equ HELPER_FS_REMOVE,      39
+.equ HELPER_OS_ARGC,        40
+.equ HELPER_OS_ARG,         41
+.equ HELPER_OS_ENV,         42
+.equ HELPER_OS_NOW_MS,      43
+.equ HELPER_OS_EXIT,        44
+.equ HELPER_WIN_WRITE,      45
 
 .equ HBIT_PRINT_STR,        1
 .equ HBIT_PRINT_NL,         2
@@ -545,6 +574,7 @@
 .equ TARGET_MACOS_X64,      9    # macOS x86_64 Mach-O 64-bit (ad-hoc signed)
 .equ TARGET_MACOS_ARM64,    10   # macOS ARM64 (Apple Silicon) Mach-O 64-bit (ad-hoc signed)
 .equ TARGET_LINUX_ARM64,    11   # Linux ARM64 (AArch64) static ELF64
+.equ TARGET_WINDOWS_X64,    12   # Windows x86_64 Console PE32+ (.exe) with kernel32.dll IAT
 
 # --- Builtin Function IDs (stored as negative or >= 0x10000 in NODE_OFF_SYM) ---
 .equ BUILTIN_PRINT,         0x10001
@@ -576,3 +606,12 @@
 .equ BUILTIN_STR_INDEX_OF,  0x1001B
 .equ BUILTIN_TO_STRING,     0x1001C
 .equ BUILTIN_INT_PARSE,     0x1001D
+.equ BUILTIN_FS_READ_FILE,  0x1001E
+.equ BUILTIN_FS_WRITE_FILE, 0x1001F
+.equ BUILTIN_FS_EXISTS,     0x10020
+.equ BUILTIN_FS_REMOVE,     0x10021
+.equ BUILTIN_OS_ARGC,       0x10022
+.equ BUILTIN_OS_ARG,        0x10023
+.equ BUILTIN_OS_ENV,        0x10024
+.equ BUILTIN_OS_NOW_MS,     0x10025
+.equ BUILTIN_OS_EXIT,       0x10026

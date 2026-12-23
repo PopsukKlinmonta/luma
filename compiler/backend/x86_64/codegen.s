@@ -6362,6 +6362,32 @@ x86_64_codegen:
 
     cmp qword ptr [rip + g_target], TARGET_UEFI
     je .Lcg_uefi_entry
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_win64_entry
+
+    # If os.argc/arg/env is used, reserve [bss+0..64) and capture argc/argv/envp at entry
+    cmp qword ptr [rip + g_os_used], 0
+    je .Lcg_skip_os_save
+    mov qword ptr [rip + g_bss_size], 64
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je .Lcg_os_save_mac
+    # Linux x86_64 _start stack: [rsp]=argc, rsp+8=argv, argv+argc*8+8=envp
+    mov r13, qword ptr [rip + g_code_len]
+    lea rdi, [rip + .Lrt_os_save_lin_start]
+    mov esi, .Lrt_os_save_lin_end - .Lrt_os_save_lin_start
+    call emit_bytes
+    lea edi, [r13 + .Losl_bss - .Lrt_os_save_lin_start + 3]
+    mov esi, PATCH_BSS; xor edx, edx; xor ecx, ecx; call patch_add
+    jmp .Lcg_skip_os_save
+.Lcg_os_save_mac:
+    # macOS LC_MAIN passes rdi=argc, rsi=argv, rdx=envp
+    mov r13, qword ptr [rip + g_code_len]
+    lea rdi, [rip + .Lrt_os_save_mac_start]
+    mov esi, .Lrt_os_save_mac_end - .Lrt_os_save_mac_start
+    call emit_bytes
+    lea edi, [r13 + .Losm_bss - .Lrt_os_save_mac_start + 3]
+    mov esi, PATCH_BSS; xor edx, edx; xor ecx, ecx; call patch_add
+.Lcg_skip_os_save:
 
     # macOS LC_MAIN enters via dyld call (rsp % 16 == 8); align stack before calling main
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
@@ -6444,6 +6470,26 @@ x86_64_codegen:
     lea rdi, [rip + .Lrt_uefi_exit_start]
     mov esi, .Lrt_uefi_exit_end - .Lrt_uefi_exit_start
     call emit_bytes
+    jmp .Lcg_emit_fns
+
+.Lcg_win64_entry:
+    # Windows x64 entry: sub rsp, 40 (16B align + 32B shadow) -> call main -> ExitProcess(rc)
+    mov edi, 0x48; call emit_u8; mov edi, 0x83; call emit_u8
+    mov edi, 0xEC; call emit_u8; mov edi, 40; call emit_u8
+    mov edi, 0xE8; call emit_u8
+    mov rbx, qword ptr [rip + g_code_len]
+    xor edi, edi; call emit_u32
+    mov edi, ebx; mov esi, PATCH_CALL_FN; mov edx, r12d; xor ecx, ecx; call patch_add
+    mov rax, r12; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
+    cmp dword ptr [rax + FN_OFF_RET_TYPE], TY_VOID
+    jne 1f
+    mov edi, 0x31; call emit_u8; mov edi, 0xC9; call emit_u8   # xor ecx, ecx
+    jmp 2f
+1:  mov edi, 0x89; call emit_u8; mov edi, 0xC1; call emit_u8   # mov ecx, eax
+2:  mov edi, 0xFF; call emit_u8; mov edi, 0x15; call emit_u8   # call qword ptr [rip + IAT_EXIT_PROCESS]
+    mov rbx, qword ptr [rip + g_code_len]
+    xor edi, edi; call emit_u32
+    mov edi, ebx; mov esi, PATCH_IAT; mov edx, WIN_IAT_EXIT_PROCESS; xor ecx, ecx; call patch_add
 
 .Lcg_emit_fns:
     xor r12d, r12d
@@ -6469,6 +6515,8 @@ x86_64_codegen:
     je .Lcg_emit_helpers_kernel
     cmp qword ptr [rip + g_target], TARGET_UEFI
     je .Lcg_emit_helpers_uefi
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_emit_helpers_win64
 
     test rbx, HBIT_PRINT_STR
     jz .Lcg_h1
@@ -6915,6 +6963,175 @@ x86_64_codegen:
     call emit_bytes
     lea edi, [r13 + .Luw_p_conout - .Lrt_uefi_write_start - 4]
     mov esi, PATCH_DATA; mov edx, UEFI_DATA_CONOUT; xor ecx, ecx; call patch_add
+    jmp .Lcg_emit_common_helpers
+
+# --- Windows x86_64 PE32+ Console Runtime Helpers (kernel32.dll IAT, zero libc) ---
+.Lcg_emit_helpers_win64:
+    test rbx, HBIT_PRINT_F64
+    jz 1f
+    or rbx, HBIT_PRINT_STR
+    bts rbx, HELPER_F64_TO_STR
+1:  test rbx, HBIT_PRINT_STR | HBIT_PRINT_NL | HBIT_PRINT_I64 | HBIT_PRINT_BOOL | HBIT_PRINT_U64
+    jz 2f
+    bts rbx, HELPER_WIN_WRITE
+2:  mov qword ptr [rip + g_used_helpers], rbx
+
+    test rbx, HBIT_PRINT_STR
+    jz .Lcg_wh1
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_STR * 8], r13
+    lea rdi, [rip + .Lrt_uefi_print_cstr_start]
+    mov esi, .Lrt_uefi_print_cstr_end - .Lrt_uefi_print_cstr_start
+    call emit_bytes
+    lea edi, [r13 + .Lupc_p_write - .Lrt_uefi_print_cstr_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; xor ecx, ecx; call patch_add
+.Lcg_wh1:
+    test rbx, HBIT_PRINT_NL
+    jz .Lcg_wh2
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_NL * 8], r13
+    lea rdi, [rip + .Lrt_uefi_print_nl_start]
+    mov esi, .Lrt_uefi_print_nl_end - .Lrt_uefi_print_nl_start
+    call emit_bytes
+    lea edi, [r13 + .Lupnl_p_write - .Lrt_uefi_print_nl_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; xor ecx, ecx; call patch_add
+.Lcg_wh2:
+    test rbx, HBIT_PRINT_I64
+    jz .Lcg_wh3
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_I64 * 8], r13
+    lea rdi, [rip + .Lrt_uefi_print_i64_start]
+    mov esi, .Lrt_uefi_print_i64_end - .Lrt_uefi_print_i64_start
+    call emit_bytes
+    lea edi, [r13 + .Lupi_p_write - .Lrt_uefi_print_i64_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; xor ecx, ecx; call patch_add
+.Lcg_wh3:
+    test rbx, HBIT_MEM_READ
+    jz .Lcg_wh4
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_MEM_READ * 8], rax
+    lea rdi, [rip + .Lrt_mem_read_start]
+    mov esi, .Lrt_mem_read_end - .Lrt_mem_read_start
+    call emit_bytes
+.Lcg_wh4:
+    test rbx, HBIT_MEM_WRITE
+    jz .Lcg_wh5
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_MEM_WRITE * 8], rax
+    lea rdi, [rip + .Lrt_mem_write_start]
+    mov esi, .Lrt_mem_write_end - .Lrt_mem_write_start
+    call emit_bytes
+.Lcg_wh5:
+    test rbx, HBIT_PRINT_BOOL
+    jz .Lcg_wh6
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_BOOL * 8], r13
+    lea rdi, [rip + .Lrt_uefi_print_bool_start]
+    mov esi, .Lrt_uefi_print_bool_end - .Lrt_uefi_print_bool_start
+    call emit_bytes
+    lea edi, [r13 + .Lupb_p_write - .Lrt_uefi_print_bool_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; xor ecx, ecx; call patch_add
+.Lcg_wh6:
+    test rbx, HBIT_PRINT_U64
+    jz .Lcg_wh6f
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_U64 * 8], r13
+    lea rdi, [rip + .Lrt_uefi_print_u64_start]
+    mov esi, .Lrt_uefi_print_u64_end - .Lrt_uefi_print_u64_start
+    call emit_bytes
+    lea edi, [r13 + .Lupu_p_write - .Lrt_uefi_print_u64_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; xor ecx, ecx; call patch_add
+.Lcg_wh6f:
+    test rbx, HBIT_PRINT_F64
+    jz .Lcg_wh7
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PRINT_F64 * 8], r13
+    lea rdi, [rip + .Lrt_win_print_f64_start]
+    mov esi, .Lrt_win_print_f64_end - .Lrt_win_print_f64_start
+    call emit_bytes
+    lea edi, [r13 + .Lwpf_p_f2s - .Lrt_win_print_f64_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_F64_TO_STR; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwpf_p_pstr - .Lrt_win_print_f64_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_PRINT_STR; xor ecx, ecx; call patch_add
+.Lcg_wh7:
+    test rbx, HBIT_TRAP
+    jz .Lcg_wh8
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_TRAP * 8], r13
+    lea rdi, [rip + .Lrt_win_trap_start]
+    mov esi, .Lrt_win_trap_end - .Lrt_win_trap_start
+    call emit_bytes
+    lea edi, [r13 + .Lwtr_p_gsh - .Lrt_win_trap_start - 4]
+    mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_STD_HANDLE; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwtr_p_wf - .Lrt_win_trap_start - 4]
+    mov esi, PATCH_IAT; mov edx, WIN_IAT_WRITE_FILE; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwtr_p_exit - .Lrt_win_trap_start - 4]
+    mov esi, PATCH_IAT; mov edx, WIN_IAT_EXIT_PROCESS; xor ecx, ecx; call patch_add
+    cmp qword ptr [rip + g_mod_count], 1
+    jbe .Lcg_wtrap_one
+    mov rax, qword ptr [rip + g_code_buf]
+    lea rax, [rax + r13 + .Lwtr_path_end - .Lrt_win_trap_start - 7]
+    mov dword ptr [rax], 0x00CE894C         # mov rsi, r9
+    mov dword ptr [rax + 3], 0x00401F0F     # nop dword ptr [rax]
+    push rbx
+    xor ebx, ebx
+.Lcg_wtrap_mods:
+    cmp rbx, qword ptr [rip + g_mod_count]
+    jae .Lcg_wtrap_mods_done
+    lea rax, [rip + cg_mod_trap]
+    cmp dword ptr [rax + rbx * 4], 0
+    je .Lcg_wtrap_mnext
+    mov rcx, qword ptr [rip + g_code_len]
+    lea ecx, [ecx + 1]
+    mov dword ptr [rax + rbx * 4], ecx
+    mov edi, 0x4C; call emit_u8; mov edi, 0x8D; call emit_u8; mov edi, 0x0D; call emit_u8
+    push qword ptr [rip + g_code_len]
+    xor edi, edi; call emit_u32
+    mov rax, rbx; shl rax, MOD_SHIFT; lea rcx, [rip + g_mod_tab]
+    mov rdi, qword ptr [rcx + rax + MOD_OFF_DISP]
+    push rdi; call cstr_len; mov rsi, rax; pop rdi; call add_rodata_cstr
+    pop rdi; mov esi, PATCH_RODATA; mov edx, eax; xor ecx, ecx; call patch_add
+    mov rax, r13; sub rax, qword ptr [rip + g_code_len]; sub rax, 5
+    push rax; mov edi, 0xE9; call emit_u8; pop rdi; call emit_u32
+.Lcg_wtrap_mnext:
+    inc rbx
+    jmp .Lcg_wtrap_mods
+.Lcg_wtrap_mods_done:
+    pop rbx
+    jmp .Lcg_wh8
+.Lcg_wtrap_one:
+    mov rdi, qword ptr [rip + g_src_path]
+    call cstr_len; mov rsi, rax
+    mov rdi, qword ptr [rip + g_src_path]
+    call add_rodata_cstr
+    lea edi, [r13 + .Lwtr_path_end - .Lrt_win_trap_start - 4]
+    mov esi, PATCH_RODATA; mov edx, eax; xor ecx, ecx; call patch_add
+.Lcg_wh8:
+    test rbx, HBIT_PANIC
+    jz .Lcg_wh9
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_PANIC * 8], r13
+    lea rdi, [rip + .Lrt_win_panic_start]
+    mov esi, .Lrt_win_panic_end - .Lrt_win_panic_start
+    call emit_bytes
+    lea edi, [r13 + .Lwpn_p_gsh - .Lrt_win_panic_start - 4]
+    mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_STD_HANDLE; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwpn_p_wf - .Lrt_win_panic_start - 4]
+    mov esi, PATCH_IAT; mov edx, WIN_IAT_WRITE_FILE; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwpn_p_exit - .Lrt_win_panic_start - 4]
+    mov esi, PATCH_IAT; mov edx, WIN_IAT_EXIT_PROCESS; xor ecx, ecx; call patch_add
+.Lcg_wh9:
+    bt rbx, HELPER_WIN_WRITE
+    jnc .Lcg_emit_common_helpers
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_WIN_WRITE * 8], r13
+    lea rdi, [rip + .Lrt_win_write_start]
+    mov esi, .Lrt_win_write_end - .Lrt_win_write_start
+    call emit_bytes
+    lea edi, [r13 + .Lww_p_gsh - .Lrt_win_write_start - 4]
+    mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_STD_HANDLE; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lww_p_wf - .Lrt_win_write_start - 4]
+    mov esi, PATCH_IAT; mov edx, WIN_IAT_WRITE_FILE; xor ecx, ecx; call patch_add
 
 .Lcg_emit_common_helpers:
     mov rbx, qword ptr [rip + g_used_helpers]
@@ -6930,15 +7147,21 @@ x86_64_codegen:
     call emit_bytes
 
 .Lcg_ch_str:
-    # Transitive dependencies: concat/slice/toStr need STR_ALLOC; slice/ends need STR_LEN
-    bt rbx, HELPER_STR_CONCAT; jc 1f
-    bt rbx, HELPER_STR_SLICE;  jc 1f
-    bt rbx, HELPER_I64_TO_STR; jc 1f
-    bt rbx, HELPER_U64_TO_STR; jc 1f
-    bt rbx, HELPER_F64_TO_STR; jnc 2f
+    # Transitive dependencies: concat/slice/toStr/fs.readFile/win os.arg+env need STR_ALLOC; slice/ends/fs.writeFile need STR_LEN
+    bt rbx, HELPER_STR_CONCAT;   jc 1f
+    bt rbx, HELPER_STR_SLICE;    jc 1f
+    bt rbx, HELPER_I64_TO_STR;   jc 1f
+    bt rbx, HELPER_U64_TO_STR;   jc 1f
+    bt rbx, HELPER_F64_TO_STR;   jc 1f
+    bt rbx, HELPER_FS_READ_FILE; jc 1f
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    jne 2f
+    bt rbx, HELPER_OS_ARG;       jc 1f
+    bt rbx, HELPER_OS_ENV;       jnc 2f
 1:  bts rbx, HELPER_STR_ALLOC
-2:  bt rbx, HELPER_STR_SLICE;  jc 3f
-    bt rbx, HELPER_STR_ENDS;   jnc 4f
+2:  bt rbx, HELPER_STR_SLICE;    jc 3f
+    bt rbx, HELPER_STR_ENDS;     jc 3f
+    bt rbx, HELPER_FS_WRITE_FILE;jnc 4f
 3:  bts rbx, HELPER_STR_LEN
 4:  mov qword ptr [rip + g_used_helpers], rbx
 
@@ -7057,12 +7280,184 @@ x86_64_codegen:
 
 .Lcg_ch_pi:
     bt rbx, HELPER_STR_PARSE_INT
-    jnc .Lcg_ch_net
+    jnc .Lcg_ch_fs_os
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_STR_PARSE_INT * 8], rax
     lea rdi, [rip + .Lrt_str_parse_int_start]
     mov esi, .Lrt_str_parse_int_end - .Lrt_str_parse_int_start
     call emit_bytes
+
+.Lcg_ch_fs_os:
+    bt rbx, HELPER_FS_READ_FILE
+    jnc .Lcg_fo_wf
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_FS_READ_FILE * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_fo_rf_win
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je .Lcg_fo_rf_mac
+    lea rdi, [rip + .Llin_fs_rf_start]; mov esi, .Llin_fs_rf_end - .Llin_fs_rf_start; call emit_bytes
+    lea edi, [r13 + .Llin_fs_rf_pa - .Llin_fs_rf_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_STR_ALLOC; xor ecx, ecx; call patch_add
+    jmp .Lcg_fo_wf
+.Lcg_fo_rf_mac:
+    lea rdi, [rip + .Lmac_fs_rf_start]; mov esi, .Lmac_fs_rf_end - .Lmac_fs_rf_start; call emit_bytes
+    lea edi, [r13 + .Lmac_fs_rf_pa - .Lmac_fs_rf_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_STR_ALLOC; xor ecx, ecx; call patch_add
+    jmp .Lcg_fo_wf
+.Lcg_fo_rf_win:
+    lea rdi, [rip + .Lwin_fs_rf_start]; mov esi, .Lwin_fs_rf_end - .Lwin_fs_rf_start; call emit_bytes
+    lea edi, [r13 + .Lwfrf_p_cf - .Lwin_fs_rf_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_CREATE_FILE_A; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwfrf_p_gle - .Lwin_fs_rf_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_LAST_ERROR; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwfrf_p_gfs - .Lwin_fs_rf_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_FILE_SIZE; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwfrf_p_al - .Lwin_fs_rf_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_STR_ALLOC; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwfrf_p_rf - .Lwin_fs_rf_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_READ_FILE; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwfrf_p_ch1 - .Lwin_fs_rf_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_CLOSE_HANDLE; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwfrf_p_ch2 - .Lwin_fs_rf_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_CLOSE_HANDLE; xor ecx, ecx; call patch_add
+
+.Lcg_fo_wf:
+    bt rbx, HELPER_FS_WRITE_FILE
+    jnc .Lcg_fo_ex
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_FS_WRITE_FILE * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_fo_wf_win
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je .Lcg_fo_wf_mac
+    lea rdi, [rip + .Llin_fs_wf_start]; mov esi, .Llin_fs_wf_end - .Llin_fs_wf_start; call emit_bytes
+    lea edi, [r13 + .Llin_fs_wf_pl - .Llin_fs_wf_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_STR_LEN; xor ecx, ecx; call patch_add
+    jmp .Lcg_fo_ex
+.Lcg_fo_wf_mac:
+    lea rdi, [rip + .Lmac_fs_wf_start]; mov esi, .Lmac_fs_wf_end - .Lmac_fs_wf_start; call emit_bytes
+    lea edi, [r13 + .Lmac_fs_wf_pl - .Lmac_fs_wf_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_STR_LEN; xor ecx, ecx; call patch_add
+    jmp .Lcg_fo_ex
+.Lcg_fo_wf_win:
+    lea rdi, [rip + .Lwin_fs_wf_start]; mov esi, .Lwin_fs_wf_end - .Lwin_fs_wf_start; call emit_bytes
+    lea edi, [r13 + .Lwfwf_p_pl - .Lwin_fs_wf_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_STR_LEN; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwfwf_p_cf - .Lwin_fs_wf_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_CREATE_FILE_A; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwfwf_p_gle - .Lwin_fs_wf_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_LAST_ERROR; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwfwf_p_wf - .Lwin_fs_wf_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_WRITE_FILE; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwfwf_p_ch - .Lwin_fs_wf_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_CLOSE_HANDLE; xor ecx, ecx; call patch_add
+
+.Lcg_fo_ex:
+    bt rbx, HELPER_FS_EXISTS
+    jnc .Lcg_fo_rm
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_FS_EXISTS * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_fo_ex_win
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je .Lcg_fo_ex_mac
+    lea rdi, [rip + .Llin_fs_ex_start]; mov esi, .Llin_fs_ex_end - .Llin_fs_ex_start; call emit_bytes
+    jmp .Lcg_fo_rm
+.Lcg_fo_ex_mac:
+    lea rdi, [rip + .Lmac_fs_ex_start]; mov esi, .Lmac_fs_ex_end - .Lmac_fs_ex_start; call emit_bytes
+    jmp .Lcg_fo_rm
+.Lcg_fo_ex_win:
+    lea rdi, [rip + .Lwin_fs_ex_start]; mov esi, .Lwin_fs_ex_end - .Lwin_fs_ex_start; call emit_bytes
+    lea edi, [r13 + .Lwfex_p_gfa - .Lwin_fs_ex_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_FILE_ATTR; xor ecx, ecx; call patch_add
+
+.Lcg_fo_rm:
+    bt rbx, HELPER_FS_REMOVE
+    jnc .Lcg_fo_ac
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_FS_REMOVE * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_fo_rm_win
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je .Lcg_fo_rm_mac
+    lea rdi, [rip + .Llin_fs_rm_start]; mov esi, .Llin_fs_rm_end - .Llin_fs_rm_start; call emit_bytes
+    jmp .Lcg_fo_ac
+.Lcg_fo_rm_mac:
+    lea rdi, [rip + .Lmac_fs_rm_start]; mov esi, .Lmac_fs_rm_end - .Lmac_fs_rm_start; call emit_bytes
+    jmp .Lcg_fo_ac
+.Lcg_fo_rm_win:
+    lea rdi, [rip + .Lwin_fs_rm_start]; mov esi, .Lwin_fs_rm_end - .Lwin_fs_rm_start; call emit_bytes
+    lea edi, [r13 + .Lwfrm_p_df - .Lwin_fs_rm_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_DELETE_FILE_A; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwfrm_p_gle - .Lwin_fs_rm_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_LAST_ERROR; xor ecx, ecx; call patch_add
+
+.Lcg_fo_ac:
+    bt rbx, HELPER_OS_ARGC
+    jnc .Lcg_fo_ag
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_OS_ARGC * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_fo_ac_win
+    lea rdi, [rip + .Lpos_os_ac_start]; mov esi, .Lpos_os_ac_end - .Lpos_os_ac_start; call emit_bytes
+    lea edi, [r13 + .Lpoac_bss - .Lpos_os_ac_start + 3]; mov esi, PATCH_BSS; xor edx, edx; xor ecx, ecx; call patch_add
+    jmp .Lcg_fo_ag
+.Lcg_fo_ac_win:
+    lea rdi, [rip + .Lwin_os_ac_start]; mov esi, .Lwin_os_ac_end - .Lwin_os_ac_start; call emit_bytes
+    lea edi, [r13 + .Lwoac_p_gcl - .Lwin_os_ac_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_CMD_LINE_A; xor ecx, ecx; call patch_add
+
+.Lcg_fo_ag:
+    bt rbx, HELPER_OS_ARG
+    jnc .Lcg_fo_ev
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_OS_ARG * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_fo_ag_win
+    lea rdi, [rip + .Lpos_os_ag_start]; mov esi, .Lpos_os_ag_end - .Lpos_os_ag_start; call emit_bytes
+    lea edi, [r13 + .Lpoag_bss - .Lpos_os_ag_start + 3]; mov esi, PATCH_BSS; xor edx, edx; xor ecx, ecx; call patch_add
+    jmp .Lcg_fo_ev
+.Lcg_fo_ag_win:
+    lea rdi, [rip + .Lwin_os_ag_start]; mov esi, .Lwin_os_ag_end - .Lwin_os_ag_start; call emit_bytes
+    lea edi, [r13 + .Lwoag_p_gcl - .Lwin_os_ag_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_CMD_LINE_A; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwoag_p_al - .Lwin_os_ag_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_STR_ALLOC; xor ecx, ecx; call patch_add
+
+.Lcg_fo_ev:
+    bt rbx, HELPER_OS_ENV
+    jnc .Lcg_fo_nm
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_OS_ENV * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_fo_ev_win
+    lea rdi, [rip + .Lpos_os_ev_start]; mov esi, .Lpos_os_ev_end - .Lpos_os_ev_start; call emit_bytes
+    lea edi, [r13 + .Lpoev_bss - .Lpos_os_ev_start + 3]; mov esi, PATCH_BSS; xor edx, edx; xor ecx, ecx; call patch_add
+    jmp .Lcg_fo_nm
+.Lcg_fo_ev_win:
+    lea rdi, [rip + .Lwin_os_ev_start]; mov esi, .Lwin_os_ev_end - .Lwin_os_ev_start; call emit_bytes
+    lea edi, [r13 + .Lwoev_p_ge1 - .Lwin_os_ev_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_ENV_VAR_A; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwoev_p_al - .Lwin_os_ev_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_STR_ALLOC; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwoev_p_ge2 - .Lwin_os_ev_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_ENV_VAR_A; xor ecx, ecx; call patch_add
+
+.Lcg_fo_nm:
+    bt rbx, HELPER_OS_NOW_MS
+    jnc .Lcg_fo_ex2
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_OS_NOW_MS * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_fo_nm_win
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je .Lcg_fo_nm_mac
+    lea rdi, [rip + .Llin_os_nm_start]; mov esi, .Llin_os_nm_end - .Llin_os_nm_start; call emit_bytes
+    jmp .Lcg_fo_ex2
+.Lcg_fo_nm_mac:
+    lea rdi, [rip + .Lmac_os_nm_start]; mov esi, .Lmac_os_nm_end - .Lmac_os_nm_start; call emit_bytes
+    jmp .Lcg_fo_ex2
+.Lcg_fo_nm_win:
+    lea rdi, [rip + .Lwin_os_nm_start]; mov esi, .Lwin_os_nm_end - .Lwin_os_nm_start; call emit_bytes
+    lea edi, [r13 + .Lwonm_p_gtc - .Lwin_os_nm_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_TICK_CNT64; xor ecx, ecx; call patch_add
+
+.Lcg_fo_ex2:
+    bt rbx, HELPER_OS_EXIT
+    jnc .Lcg_ch_net
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_OS_EXIT * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_fo_ex2_win
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je .Lcg_fo_ex2_mac
+    lea rdi, [rip + .Llin_os_ex_start]; mov esi, .Llin_os_ex_end - .Llin_os_ex_start; call emit_bytes
+    jmp .Lcg_ch_net
+.Lcg_fo_ex2_mac:
+    lea rdi, [rip + .Lmac_os_ex_start]; mov esi, .Lmac_os_ex_end - .Lmac_os_ex_start; call emit_bytes
+    jmp .Lcg_ch_net
+.Lcg_fo_ex2_win:
+    lea rdi, [rip + .Lwin_os_ex_start]; mov esi, .Lwin_os_ex_end - .Lwin_os_ex_start; call emit_bytes
+    lea edi, [r13 + .Lwoex_p_ep - .Lwin_os_ex_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_EXIT_PROCESS; xor ecx, ecx; call patch_add
 
 .Lcg_ch_net:
     test rbx, HBIT_NET_PARSE_IPV4 | HBIT_NET_TCP_LISTEN | HBIT_NET_TCP_ACCEPT | HBIT_NET_TCP_CONNECT | HBIT_NET_SEND | HBIT_NET_RECV | HBIT_NET_CLOSE | HBIT_NET_UDP_BIND | HBIT_NET_UDP_SENDTO
@@ -7214,6 +7609,7 @@ x86_64_codegen:
     cmp edx, PATCH_EXTERN;  je .Lcg_p_extern
     cmp edx, PATCH_DATA;    je .Lcg_p_data
     cmp edx, PATCH_BSS;     je .Lcg_p_bss
+    cmp edx, PATCH_IAT;     je .Lcg_p_iat
     jmp .Lcg_p_next
 .Lcg_p_trap:
     lea r9, [rip + cg_mod_trap]
@@ -7254,6 +7650,8 @@ x86_64_codegen:
     add rax, r8
     jmp .Lcg_p_apply
 .Lcg_p_bss:
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcg_p_data
     # bss_off = align_up_4k(code_hdr_off + code_len + rodata_len) - code_hdr_off + r8
     mov edx, 176                            # ELF64 with 2 phdrs: 64 + 2*56 = 176
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
@@ -7265,6 +7663,25 @@ x86_64_codegen:
     add rax, 0xFFF
     and rax, -0x1000
     sub rax, rdx
+    add rax, r8
+    jmp .Lcg_p_apply
+.Lcg_p_iat:
+    # idata_rva - PE_TEXT_RVA = align_up(max(1, code_len+rodata_len), 0x1000) + data_vsize + slot*8
+    mov rax, r15
+    add rax, qword ptr [rip + g_rodata_len]
+    test rax, rax
+    jnz 1f
+    mov eax, 1
+1:  add rax, 0xFFF
+    and rax, -0x1000
+    mov r9, qword ptr [rip + g_bss_size]
+    add r9, 64 + 0xFFF
+    and r9, -0x1000
+    cmp r9, 0x1000
+    jae 2f
+    mov r9d, 0x1000
+2:  add rax, r9
+    shl r8, 3
     add rax, r8
 .Lcg_p_apply:
     lea r9, [rcx + 4]
@@ -12227,6 +12644,15 @@ cg_emit_expr:
     cmp ebx, BUILTIN_NET_UDP_BIND;    je .Lcc_net_udp_bind
     cmp ebx, BUILTIN_NET_UDP_SENDTO;  je .Lcc_net_udp_sendto
     cmp ebx, BUILTIN_NET_UDP_RECV;    je .Lcc_net_recv
+    cmp ebx, BUILTIN_FS_READ_FILE;    je .Lcc_fs_read_file
+    cmp ebx, BUILTIN_FS_WRITE_FILE;   je .Lcc_fs_write_file
+    cmp ebx, BUILTIN_FS_EXISTS;       je .Lcc_fs_exists
+    cmp ebx, BUILTIN_FS_REMOVE;       je .Lcc_fs_remove
+    cmp ebx, BUILTIN_OS_ARGC;         je .Lcc_os_argc
+    cmp ebx, BUILTIN_OS_ARG;          je .Lcc_os_arg
+    cmp ebx, BUILTIN_OS_ENV;          je .Lcc_os_env
+    cmp ebx, BUILTIN_OS_NOW_MS;       je .Lcc_os_now_ms
+    cmp ebx, BUILTIN_OS_EXIT;         je .Lcc_os_exit
 
     mov rax, rbx
     shl rax, FN_SHIFT
@@ -13032,6 +13458,59 @@ cg_emit_expr:
     mov edi, 0x5E; call emit_u8                     # pop rsi (ip)
     mov edi, 0x5F; call emit_u8                     # pop rdi (fd)
     mov edi, HELPER_NET_UDP_SENDTO; mov esi, HBIT_NET_UDP_SENDTO; call emit_call_helper
+    jmp .Lce_ret
+
+# --- Built-in "fs" and "os" call emitters ---
+.Lcc_fs_read_file:
+    mov r14d, HELPER_FS_READ_FILE
+    jmp .Lcc_fo_1arg_sret
+.Lcc_fs_remove:
+    mov r14d, HELPER_FS_REMOVE
+    jmp .Lcc_fo_1arg_sret
+.Lcc_os_arg:
+    mov r14d, HELPER_OS_ARG
+    jmp .Lcc_fo_1arg_sret
+.Lcc_os_env:
+    mov r14d, HELPER_OS_ENV
+.Lcc_fo_1arg_sret:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call cg_emit_expr
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC7; call emit_u8 # mov rdi, rax
+    mov edi, dword ptr [r12 + NODE_OFF_D]; call cg_get_var_loc
+    mov esi, eax; mov edi, 6; call cg_emit_lea_rbp  # rsi = &out_slot
+    mov edi, r14d; xor esi, esi; call emit_call_helper
+    jmp .Lce_ret
+
+.Lcc_fs_write_file:
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    mov rdi, r13; call cg_emit_expr
+    mov edi, 0x50; call emit_u8                     # push path
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    call cg_emit_expr
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC6; call emit_u8 # mov rsi, rax (data)
+    mov edi, 0x5F; call emit_u8                     # pop rdi (path)
+    mov edi, dword ptr [r12 + NODE_OFF_D]; call cg_get_var_loc
+    mov esi, eax; mov edi, 2; call cg_emit_lea_rbp  # rdx = &out_slot
+    mov edi, HELPER_FS_WRITE_FILE; xor esi, esi; call emit_call_helper
+    jmp .Lce_ret
+
+.Lcc_fs_exists:
+    mov r14d, HELPER_FS_EXISTS
+    jmp .Lcc_fo_1arg_plain
+.Lcc_os_exit:
+    mov r14d, HELPER_OS_EXIT
+.Lcc_fo_1arg_plain:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call cg_emit_expr
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC7; call emit_u8 # mov rdi, rax
+    mov edi, r14d; xor esi, esi; call emit_call_helper
+    jmp .Lce_ret
+
+.Lcc_os_argc:
+    mov edi, HELPER_OS_ARGC; xor esi, esi; call emit_call_helper
+    jmp .Lce_ret
+
+.Lcc_os_now_ms:
+    mov edi, HELPER_OS_NOW_MS; xor esi, esi; call emit_call_helper
 
 .Lce_ret:
     pop r15
@@ -13944,6 +14423,986 @@ cg_patch_darwin_sys:
 .Lutr_s_fn:    .asciz " in function '"
 .Lutr_s_def:   .asciz "' (defined at "
 .Lrt_uefi_trap_end:
+
+# --- Startup argc/argv/envp capture (Linux & macOS x86_64) ---
+.Lrt_os_save_lin_start:
+.Losl_bss:
+    lea rax, [rip + 0]
+    mov rcx, qword ptr [rsp]
+    mov qword ptr [rax], rcx
+    lea rdx, [rsp + 8]
+    mov qword ptr [rax + 8], rdx
+    lea rdx, [rdx + rcx * 8 + 8]
+    mov qword ptr [rax + 16], rdx
+.Lrt_os_save_lin_end:
+
+.Lrt_os_save_mac_start:
+.Losm_bss:
+    lea rax, [rip + 0]
+    mov qword ptr [rax], rdi
+    mov qword ptr [rax + 8], rsi
+    mov qword ptr [rax + 16], rdx
+.Lrt_os_save_mac_end:
+
+# --- Windows x86_64 Console Runtime Helpers (Win64 ABI via kernel32.dll IAT) ---
+# __rt_win_write(rsi=buf, rdx=len) -> writes to STD_OUTPUT_HANDLE (-11)
+.Lrt_win_write_start:
+    push rbp
+    mov rbp, rsp
+    push rsi
+    push rdx
+    and rsp, -16
+    sub rsp, 48
+    mov ecx, -11
+    .byte 0xFF, 0x15
+    .long 0
+.Lww_p_gsh:
+    mov rcx, rax
+    mov rdx, qword ptr [rbp - 8]
+    mov r8,  qword ptr [rbp - 16]
+    lea r9, [rsp + 40]
+    mov qword ptr [rsp + 32], 0
+    .byte 0xFF, 0x15
+    .long 0
+.Lww_p_wf:
+    mov rsp, rbp
+    pop rbp
+    ret
+.Lrt_win_write_end:
+
+.Lrt_win_print_f64_start:
+    .byte 0xE8
+    .long 0
+.Lwpf_p_f2s:
+    mov rdi, rax
+    .byte 0xE9
+    .long 0
+.Lwpf_p_pstr:
+.Lrt_win_print_f64_end:
+
+# __rt_win_panic(rdi=msg_cstr): prints "error: panic: <msg>\n" to stderr (-12) and ExitProcess(101)
+.Lrt_win_panic_start:
+    cld
+    and rsp, -16
+    sub rsp, 0x1100
+    mov r12, rdi
+    mov rdi, rsp
+    lea rsi, [rip + .Lwpn_pref]
+1:  lodsb
+    test al, al
+    jz 2f
+    stosb
+    jmp 1b
+2:  mov rsi, r12
+    mov ecx, 0xF80
+3:  lodsb
+    test al, al
+    jz 4f
+    stosb
+    dec ecx
+    jnz 3b
+4:  mov al, 10
+    stosb
+    mov r13, rdi
+    sub r13, rsp                        # len
+    mov r14, rsp                        # buf
+    sub rsp, 48
+    mov ecx, -12                        # STD_ERROR_HANDLE
+    .byte 0xFF, 0x15
+    .long 0
+.Lwpn_p_gsh:
+    mov rcx, rax
+    mov rdx, r14
+    mov r8, r13
+    lea r9, [rsp + 40]
+    mov qword ptr [rsp + 32], 0
+    .byte 0xFF, 0x15
+    .long 0
+.Lwpn_p_wf:
+    mov ecx, 101
+    .byte 0xFF, 0x15
+    .long 0
+.Lwpn_p_exit:
+.Lwpn_pref: .asciz "error: panic: "
+.Lrt_win_panic_end:
+
+# __rt_win_trap(edi=packed, rdx=idx, rcx=len, r8=fn_name, r9=path): prints located trap to stderr and ExitProcess(101)
+.Lrt_win_trap_start:
+    cld
+    and rsp, -16
+    sub rsp, 0x1100
+    mov r12d, edi
+    mov r14, rdx
+    mov r15, rcx
+    mov rbx, r8
+    mov rdi, rsp
+    lea rsi, [rip + .Lwtr_s_err]
+    call .Lwtr_cat
+    mov ecx, r12d
+    shr ecx, TRAP_KIND_SHIFT
+    jz 2f
+1:  lodsb
+    test al, al
+    jnz 1b
+    loop 1b
+2:  call .Lwtr_cat
+    mov eax, r12d
+    shr eax, TRAP_KIND_SHIFT
+    cmp eax, TRAP_INDEX - 1
+    jne 3f
+    lea rsi, [rip + .Lwtr_s_ix1]
+    call .Lwtr_cat
+    mov rax, r14
+    call .Lwtr_num
+    call .Lwtr_cat
+    mov rax, r15
+    call .Lwtr_num
+    call .Lwtr_cat
+3:  lea rsi, [rip + .Lwtr_s_at]
+    test r12d, TRAP_REL_FLAG
+    jz 4f
+    lea rsi, [rip + .Lwtr_s_fn]
+    call .Lwtr_cat
+    mov rsi, rbx
+    call .Lwtr_cat
+    lea rsi, [rip + .Lwtr_s_def]
+4:  call .Lwtr_cat
+    lea rsi, [rip + .Lwtr_path_end]
+.Lwtr_path_end:
+    call .Lwtr_cat
+    mov al, ':'
+    stosb
+    mov eax, r12d
+    shr eax, 12
+    and eax, TRAP_LINE_MAX
+    call .Lwtr_num
+    mov al, ')'
+    test r12d, TRAP_REL_FLAG
+    jnz 5f
+    mov al, ':'
+    stosb
+    mov eax, r12d
+    and eax, 4095
+    call .Lwtr_num
+    jmp 6f
+5:  stosb
+6:  mov al, 10
+    stosb
+    mov r13, rdi
+    sub r13, rsp
+    mov r14, rsp
+    sub rsp, 48
+    mov ecx, -12
+    .byte 0xFF, 0x15
+    .long 0
+.Lwtr_p_gsh:
+    mov rcx, rax
+    mov rdx, r14
+    mov r8, r13
+    lea r9, [rsp + 40]
+    mov qword ptr [rsp + 32], 0
+    .byte 0xFF, 0x15
+    .long 0
+.Lwtr_p_wf:
+    mov ecx, 101
+    .byte 0xFF, 0x15
+    .long 0
+.Lwtr_p_exit:
+.Lwtr_cat:
+    lodsb
+    test al, al
+    jz 9f
+    stosb
+    jmp .Lwtr_cat
+.Lwtr_num:
+    test rax, rax
+    jns 7f
+    mov byte ptr [rdi], '-'
+    inc rdi
+    neg rax
+7:  xor ecx, ecx
+    mov r8d, 10
+8:  xor edx, edx
+    div r8
+    push rdx
+    inc ecx
+    test rax, rax
+    jnz 8b
+1:  pop rax
+    add al, '0'
+    stosb
+    loop 1b
+9:  ret
+.Lwtr_s_err:   .asciz "error: "
+               .asciz "integer overflow"
+               .asciz "index out of bounds"
+               .asciz "division by zero"
+               .asciz "shift amount out of range"
+.Lwtr_s_ix1:   .asciz " (index "
+               .asciz ", length "
+               .asciz ")"
+.Lwtr_s_at:    .asciz " at "
+.Lwtr_s_fn:    .asciz " in function '"
+.Lwtr_s_def:   .asciz "' (defined at "
+.Lrt_win_trap_end:
+
+# --- Pure-ASM "fs" & "os" Runtime Helpers (Linux x86_64, macOS x86_64, Windows x86_64) ---
+.macro X64_FS_HELPERS pfx, is_mac
+# fs.readFile(rdi=path, rsi=out_res) -> rax=out_res (Result<str, i64>)
+\pfx\()_fs_rf_start:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rsi                            # out_res
+    .if \is_mac
+        xor esi, esi                        # O_RDONLY
+        xor edx, edx
+        mov eax, 0x02000005                 # open(path, 0, 0)
+        syscall
+        jnc 1f
+        neg rax
+    1:
+    .else
+        mov rsi, rdi                        # path
+        mov edi, -100                       # AT_FDCWD
+        xor edx, edx                        # O_RDONLY
+        xor r10d, r10d
+        mov eax, 257                        # openat
+        syscall
+    .endif
+    test rax, rax
+    js 8f                                   # open error
+    mov rbx, rax                            # fd
+    # Determine size via lseek(fd, 0, SEEK_END)
+    mov rdi, rbx
+    xor esi, esi
+    mov edx, 2                              # SEEK_END
+    .if \is_mac
+        mov eax, 0x020000C7                 # lseek
+        syscall
+        jnc 2f
+        mov rax, -1
+    2:
+    .else
+        mov eax, 8                          # lseek
+        syscall
+    .endif
+    test rax, rax
+    jns 3f
+    mov r13d, 4096                          # pipe/proc fallback cap
+    jmp 4f
+3:  mov r13, rax                            # file size
+    mov rdi, rbx
+    xor esi, esi
+    xor edx, edx                            # SEEK_SET
+    .if \is_mac
+        mov eax, 0x020000C7
+    .else
+        mov eax, 8
+    .endif
+    syscall
+    cmp r13, 0xFF00
+    jbe 4f
+    mov rdi, rbx
+    .if \is_mac
+        mov eax, 0x02000006
+    .else
+        mov eax, 3
+    .endif
+    syscall
+    mov rax, -27                            # EFBIG
+    jmp 8f
+4:  lea rdi, [r13 + 1]
+    .byte 0xE8
+    .long 0                                 # call HELPER_STR_ALLOC
+\pfx\()_fs_rf_pa:
+    mov r14, rax                            # buf
+    xor r15d, r15d                          # total read
+5:  cmp r15, r13
+    jae 6f
+    mov rdi, rbx
+    lea rsi, [r14 + r15]
+    mov rdx, r13
+    sub rdx, r15
+    .if \is_mac
+        mov eax, 0x02000003                 # read
+        syscall
+        jnc 51f
+        neg rax
+    51:
+    .else
+        xor eax, eax                        # read
+        syscall
+    .endif
+    test rax, rax
+    jle 6f
+    add r15, rax
+    jmp 5b
+6:  mov byte ptr [r14 + r15], 0
+    mov rdi, rbx
+    .if \is_mac
+        mov eax, 0x02000006                 # close
+    .else
+        mov eax, 3                          # close
+    .endif
+    syscall
+    mov qword ptr [r12], 0                  # ok
+    mov qword ptr [r12 + 8], r14
+    jmp 9f
+8:  neg rax
+    mov qword ptr [r12], 1                  # err(errno)
+    mov qword ptr [r12 + 8], rax
+9:  mov rax, r12
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+\pfx\()_fs_rf_end:
+
+# fs.writeFile(rdi=path, rsi=data, rdx=out_res) -> rax=out_res (Result<i64, i64>)
+\pfx\()_fs_wf_start:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdx                            # out_res
+    mov r13, rdi                            # path
+    mov r14, rsi                            # data
+    mov rdi, rsi
+    .byte 0xE8
+    .long 0                                 # call HELPER_STR_LEN
+\pfx\()_fs_wf_pl:
+    mov r15, rax                            # len
+    .if \is_mac
+        mov rdi, r13
+        mov esi, 0x601                      # O_WRONLY | O_CREAT | O_TRUNC
+        mov edx, 0644
+        mov eax, 0x02000005                 # open
+        syscall
+        jnc 1f
+        neg rax
+    1:
+    .else
+        mov edi, -100                       # AT_FDCWD
+        mov rsi, r13
+        mov edx, 0x241                      # O_WRONLY | O_CREAT | O_TRUNC
+        mov r10d, 0644
+        mov eax, 257                        # openat
+        syscall
+    .endif
+    test rax, rax
+    js 8f
+    mov rbx, rax                            # fd
+    xor r8d, r8d                            # written
+2:  cmp r8, r15
+    jae 4f
+    push r8
+    mov rdi, rbx
+    lea rsi, [r14 + r8]
+    mov rdx, r15
+    sub rdx, r8
+    .if \is_mac
+        mov eax, 0x02000004                 # write
+        syscall
+        jnc 3f
+        neg rax
+    3:
+    .else
+        mov eax, 1                          # write
+        syscall
+    .endif
+    pop r8
+    test rax, rax
+    js 7f
+    add r8, rax
+    jmp 2b
+4:  mov rdi, rbx
+    .if \is_mac
+        mov eax, 0x02000006
+    .else
+        mov eax, 3
+    .endif
+    syscall
+    mov qword ptr [r12], 0
+    mov qword ptr [r12 + 8], r15
+    jmp 9f
+7:  push rax
+    mov rdi, rbx
+    .if \is_mac
+        mov eax, 0x02000006
+    .else
+        mov eax, 3
+    .endif
+    syscall
+    pop rax
+8:  neg rax
+    mov qword ptr [r12], 1
+    mov qword ptr [r12 + 8], rax
+9:  mov rax, r12
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+\pfx\()_fs_wf_end:
+
+# fs.exists(rdi=path) -> rax=0/1
+\pfx\()_fs_ex_start:
+    .if \is_mac
+        xor esi, esi
+        mov eax, 0x02000021                 # access(path, F_OK)
+        syscall
+        jc 1f
+        test rax, rax
+        jnz 1f
+        mov eax, 1
+        ret
+    1:  xor eax, eax
+        ret
+    .else
+        mov rsi, rdi
+        mov edi, -100                       # AT_FDCWD
+        xor edx, edx                        # F_OK
+        xor r10d, r10d
+        mov eax, 269                        # faccessat
+        syscall
+        test rax, rax
+        sete al
+        movzx eax, al
+        ret
+    .endif
+\pfx\()_fs_ex_end:
+
+# fs.remove(rdi=path, rsi=out_res) -> rax=out_res (Result<i64, i64>)
+\pfx\()_fs_rm_start:
+    push r12
+    mov r12, rsi
+    .if \is_mac
+        mov eax, 0x0200000A                 # unlink(path)
+        syscall
+        jnc 1f
+        neg rax
+    1:
+    .else
+        mov rsi, rdi
+        mov edi, -100                       # AT_FDCWD
+        xor edx, edx
+        mov eax, 263                        # unlinkat
+        syscall
+    .endif
+    test rax, rax
+    js 2f
+    mov qword ptr [r12], 0
+    mov qword ptr [r12 + 8], 0
+    jmp 3f
+2:  neg rax
+    mov qword ptr [r12], 1
+    mov qword ptr [r12 + 8], rax
+3:  mov rax, r12
+    pop r12
+    ret
+\pfx\()_fs_rm_end:
+
+# os.nowMs() -> rax=ms
+\pfx\()_os_nm_start:
+    .if \is_mac
+        xor edi, edi
+        xor esi, esi
+        xor edx, edx
+        mov eax, 0x02000074                 # XNU gettimeofday(0,0,0) -> rax=tv_sec, edx=tv_usec
+        syscall
+        imul rax, rax, 1000
+        mov rcx, rax
+        mov eax, edx
+        xor edx, edx
+        mov r8d, 1000
+        div r8
+        add rax, rcx
+        ret
+    .else
+        sub rsp, 24
+        xor edi, edi                        # CLOCK_REALTIME
+        mov rsi, rsp
+        mov eax, 228                        # clock_gettime
+        syscall
+        mov rcx, qword ptr [rsp]
+        imul rcx, rcx, 1000
+        mov rax, qword ptr [rsp + 8]
+        xor edx, edx
+        mov r8d, 1000000
+        div r8
+        add rax, rcx
+        add rsp, 24
+        ret
+    .endif
+\pfx\()_os_nm_end:
+
+# os.exit(rdi=code)
+\pfx\()_os_ex_start:
+    .if \is_mac
+        mov eax, 0x02000001
+    .else
+        mov eax, 231
+    .endif
+    syscall
+\pfx\()_os_ex_end:
+.endm
+
+X64_FS_HELPERS .Llin, 0
+X64_FS_HELPERS .Lmac, 1
+
+# POSIX os.argc / os.arg / os.env (shared between Linux x86_64 and macOS x86_64)
+.Lpos_os_ac_start:
+.Lpoac_bss:
+    lea rax, [rip + 0]
+    mov rax, qword ptr [rax]
+    ret
+.Lpos_os_ac_end:
+
+.Lpos_os_ag_start:
+.Lpoag_bss:
+    lea rax, [rip + 0]
+    test rdi, rdi
+    js 1f
+    cmp rdi, qword ptr [rax]
+    jge 1f
+    mov rcx, qword ptr [rax + 8]
+    mov rcx, qword ptr [rcx + rdi * 8]
+    mov qword ptr [rsi], 1
+    mov qword ptr [rsi + 8], rcx
+    mov rax, rsi
+    ret
+1:  mov qword ptr [rsi], 0
+    mov qword ptr [rsi + 8], 0
+    mov rax, rsi
+    ret
+.Lpos_os_ag_end:
+
+.Lpos_os_ev_start:
+.Lpoev_bss:
+    lea rax, [rip + 0]
+    mov r8, qword ptr [rax + 16]            # envp
+    test r8, r8
+    jz 4f
+1:  mov r9, qword ptr [r8]                  # envp[i]
+    test r9, r9
+    jz 4f
+    xor ecx, ecx
+2:  mov al, byte ptr [rdi + rcx]
+    test al, al
+    jz 3f
+    cmp byte ptr [r9 + rcx], al
+    jne 5f
+    inc rcx
+    jmp 2b
+3:  cmp byte ptr [r9 + rcx], '='
+    jne 5f
+    lea rax, [r9 + rcx + 1]
+    mov qword ptr [rsi], 1
+    mov qword ptr [rsi + 8], rax
+    mov rax, rsi
+    ret
+5:  add r8, 8
+    jmp 1b
+4:  mov qword ptr [rsi], 0
+    mov qword ptr [rsi + 8], 0
+    mov rax, rsi
+    ret
+.Lpos_os_ev_end:
+
+# --- Windows x86_64 "fs" & "os" Helpers (kernel32.dll IAT) ---
+# fs.readFile(rdi=path, rsi=out_res) -> rax=out_res
+.Lwin_fs_rf_start:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rsi                            # out_res
+    and rsp, -16
+    sub rsp, 64
+    mov rcx, rdi                            # lpFileName
+    mov edx, 0x80000000                     # GENERIC_READ
+    mov r8d, 1                              # FILE_SHARE_READ
+    xor r9d, r9d                            # lpSecurityAttributes = NULL
+    mov qword ptr [rsp + 32], 3             # OPEN_EXISTING
+    mov qword ptr [rsp + 40], 0x80          # FILE_ATTRIBUTE_NORMAL
+    mov qword ptr [rsp + 48], 0             # hTemplateFile = NULL
+    .byte 0xFF, 0x15
+    .long 0
+.Lwfrf_p_cf:
+    cmp rax, -1
+    jne 1f
+    .byte 0xFF, 0x15
+    .long 0
+.Lwfrf_p_gle:
+    mov qword ptr [r12], 1
+    mov qword ptr [r12 + 8], rax
+    jmp 9f
+1:  mov rbx, rax                            # hFile
+    mov rcx, rbx
+    xor edx, edx
+    .byte 0xFF, 0x15
+    .long 0
+.Lwfrf_p_gfs:
+    mov r13d, eax                           # file size
+    cmp r13, 0xFF00
+    jbe 2f
+    mov rcx, rbx
+    .byte 0xFF, 0x15
+    .long 0
+.Lwfrf_p_ch1:
+    mov qword ptr [r12], 1
+    mov qword ptr [r12 + 8], 27
+    jmp 9f
+2:  lea rdi, [r13 + 1]
+    .byte 0xE8
+    .long 0
+.Lwfrf_p_al:
+    mov r14, rax                            # buf
+    mov dword ptr [rsp + 56], 0
+    mov rcx, rbx
+    mov rdx, r14
+    mov r8d, r13d
+    lea r9, [rsp + 56]
+    mov qword ptr [rsp + 32], 0
+    .byte 0xFF, 0x15
+    .long 0
+.Lwfrf_p_rf:
+    mov eax, dword ptr [rsp + 56]
+    mov byte ptr [r14 + rax], 0
+    mov rcx, rbx
+    .byte 0xFF, 0x15
+    .long 0
+.Lwfrf_p_ch2:
+    mov qword ptr [r12], 0
+    mov qword ptr [r12 + 8], r14
+9:  mov rax, r12
+    lea rsp, [rbp - 32]
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+.Lwin_fs_rf_end:
+
+# fs.writeFile(rdi=path, rsi=data, rdx=out_res) -> rax=out_res
+.Lwin_fs_wf_start:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdx                            # out_res
+    mov r13, rdi                            # path
+    mov r14, rsi                            # data
+    mov rdi, rsi
+    .byte 0xE8
+    .long 0
+.Lwfwf_p_pl:
+    mov r15, rax                            # len
+    and rsp, -16
+    sub rsp, 64
+    mov rcx, r13
+    mov edx, 0x40000000                     # GENERIC_WRITE
+    xor r8d, r8d
+    xor r9d, r9d
+    mov qword ptr [rsp + 32], 2             # CREATE_ALWAYS
+    mov qword ptr [rsp + 40], 0x80          # FILE_ATTRIBUTE_NORMAL
+    mov qword ptr [rsp + 48], 0
+    .byte 0xFF, 0x15
+    .long 0
+.Lwfwf_p_cf:
+    cmp rax, -1
+    jne 1f
+    .byte 0xFF, 0x15
+    .long 0
+.Lwfwf_p_gle:
+    mov qword ptr [r12], 1
+    mov qword ptr [r12 + 8], rax
+    jmp 9f
+1:  mov rbx, rax
+    mov dword ptr [rsp + 56], 0
+    mov rcx, rbx
+    mov rdx, r14
+    mov r8d, r15d
+    lea r9, [rsp + 56]
+    mov qword ptr [rsp + 32], 0
+    .byte 0xFF, 0x15
+    .long 0
+.Lwfwf_p_wf:
+    mov rcx, rbx
+    .byte 0xFF, 0x15
+    .long 0
+.Lwfwf_p_ch:
+    mov eax, dword ptr [rsp + 56]
+    mov qword ptr [r12], 0
+    mov qword ptr [r12 + 8], rax
+9:  mov rax, r12
+    lea rsp, [rbp - 40]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+.Lwin_fs_wf_end:
+
+# fs.exists(rdi=path) -> rax=0/1
+.Lwin_fs_ex_start:
+    push rbp
+    mov rbp, rsp
+    and rsp, -16
+    sub rsp, 32
+    mov rcx, rdi
+    .byte 0xFF, 0x15
+    .long 0
+.Lwfex_p_gfa:
+    cmp eax, -1
+    setne al
+    movzx eax, al
+    mov rsp, rbp
+    pop rbp
+    ret
+.Lwin_fs_ex_end:
+
+# fs.remove(rdi=path, rsi=out_res) -> rax=out_res
+.Lwin_fs_rm_start:
+    push rbp
+    mov rbp, rsp
+    push r12
+    mov r12, rsi
+    and rsp, -16
+    sub rsp, 32
+    mov rcx, rdi
+    .byte 0xFF, 0x15
+    .long 0
+.Lwfrm_p_df:
+    test eax, eax
+    jz 1f
+    mov qword ptr [r12], 0
+    mov qword ptr [r12 + 8], 0
+    jmp 9f
+1:  .byte 0xFF, 0x15
+    .long 0
+.Lwfrm_p_gle:
+    mov qword ptr [r12], 1
+    mov qword ptr [r12 + 8], rax
+9:  mov rax, r12
+    lea rsp, [rbp - 8]
+    pop r12
+    pop rbp
+    ret
+.Lwin_fs_rm_end:
+
+# os.argc() on Windows: count whitespace/quoted tokens in GetCommandLineA()
+.Lwin_os_ac_start:
+    push rbp
+    mov rbp, rsp
+    and rsp, -16
+    sub rsp, 32
+    .byte 0xFF, 0x15
+    .long 0
+.Lwoac_p_gcl:
+    mov rsi, rax
+    xor eax, eax
+1:  mov dl, byte ptr [rsi]
+    test dl, dl
+    jz 5f
+    cmp dl, 32
+    je 2f
+    cmp dl, 9
+    je 2f
+    inc rax
+    cmp dl, 34                              # '"'
+    jne 3f
+    inc rsi
+21: mov dl, byte ptr [rsi]
+    test dl, dl
+    jz 5f
+    inc rsi
+    cmp dl, 34
+    jne 21b
+    jmp 1b
+3:  mov dl, byte ptr [rsi]
+    test dl, dl
+    jz 5f
+    cmp dl, 32
+    je 1b
+    cmp dl, 9
+    je 1b
+    inc rsi
+    jmp 3b
+2:  inc rsi
+    jmp 1b
+5:  mov rsp, rbp
+    pop rbp
+    ret
+.Lwin_os_ac_end:
+
+# os.arg(rdi=index, rsi=out_opt) on Windows: extract token index from GetCommandLineA()
+.Lwin_os_ag_start:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi                            # target index
+    mov r13, rsi                            # out_opt
+    and rsp, -16
+    sub rsp, 32
+    test r12, r12
+    js 8f
+    .byte 0xFF, 0x15
+    .long 0
+.Lwoag_p_gcl:
+    mov rbx, rax
+    xor ecx, ecx                            # cur index
+1:  mov dl, byte ptr [rbx]
+    test dl, dl
+    jz 8f
+    cmp dl, 32
+    je 2f
+    cmp dl, 9
+    je 2f
+    xor r8d, r8d                            # quoted flag
+    cmp dl, 34
+    jne 3f
+    mov r8d, 1
+    inc rbx
+3:  mov r14, rbx                            # token start
+4:  mov dl, byte ptr [rbx]
+    test dl, dl
+    jz 5f
+    test r8d, r8d
+    jz 41f
+    cmp dl, 34
+    je 5f
+    inc rbx
+    jmp 4b
+41: cmp dl, 32
+    je 5f
+    cmp dl, 9
+    je 5f
+    inc rbx
+    jmp 4b
+5:  cmp rcx, r12
+    je 6f
+    test r8d, r8d
+    jz 51f
+    cmp byte ptr [rbx], 34
+    jne 51f
+    inc rbx
+51: inc rcx
+    jmp 1b
+2:  inc rbx
+    jmp 1b
+6:  mov rcx, rbx
+    sub rcx, r14                            # token len
+    lea rdi, [rcx + 1]
+    push rcx
+    .byte 0xE8
+    .long 0
+.Lwoag_p_al:
+    pop rcx
+    mov rdi, rax
+    mov rsi, r14
+    push rax
+    rep movsb
+    mov byte ptr [rdi], 0
+    pop rax
+    mov qword ptr [r13], 1
+    mov qword ptr [r13 + 8], rax
+    jmp 9f
+8:  mov qword ptr [r13], 0
+    mov qword ptr [r13 + 8], 0
+9:  mov rax, r13
+    lea rsp, [rbp - 32]
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+.Lwin_os_ag_end:
+
+# os.env(rdi=name, rsi=out_opt) on Windows: GetEnvironmentVariableA
+.Lwin_os_ev_start:
+    push rbp
+    mov rbp, rsp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdi                            # name
+    mov r13, rsi                            # out_opt
+    and rsp, -16
+    sub rsp, 32
+    mov rcx, r12
+    xor edx, edx
+    xor r8d, r8d
+    .byte 0xFF, 0x15
+    .long 0
+.Lwoev_p_ge1:
+    test eax, eax
+    jz 8f
+    mov r14d, eax                           # needed size incl NUL
+    mov edi, eax
+    .byte 0xE8
+    .long 0
+.Lwoev_p_al:
+    mov r15, rax                            # save buf across GetEnvironmentVariableA
+    mov rcx, r12
+    mov rdx, r15
+    mov r8d, r14d
+    .byte 0xFF, 0x15
+    .long 0
+.Lwoev_p_ge2:
+    mov qword ptr [r13], 1
+    mov qword ptr [r13 + 8], r15
+    jmp 9f
+8:  mov qword ptr [r13], 0
+    mov qword ptr [r13 + 8], 0
+9:  mov rax, r13
+    lea rsp, [rbp - 32]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    ret
+.Lwin_os_ev_end:
+
+# os.nowMs() on Windows: GetTickCount64()
+.Lwin_os_nm_start:
+    sub rsp, 40
+    .byte 0xFF, 0x15
+    .long 0
+.Lwonm_p_gtc:
+    add rsp, 40
+    ret
+.Lwin_os_nm_end:
+
+# os.exit(rdi=code) on Windows: ExitProcess(ecx)
+.Lwin_os_ex_start:
+    sub rsp, 40
+    mov ecx, edi
+    .byte 0xFF, 0x15
+    .long 0
+.Lwoex_p_ep:
+.Lwin_os_ex_end:
 
 # --- Pure-ASM String Equality & POSIX Network Runtime Helpers (Linux x86_64 & macOS x86_64) ---
 .Lrt_str_eq_start:

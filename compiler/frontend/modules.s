@@ -181,28 +181,29 @@ mod_add:
 mod_import:
     push rbx
     push r12
-    # Built-in virtual modules: "net", "std/net", "luma/net"
+    # Built-in virtual modules: "net", "fs", "os" (+ "std/*" / "luma/*" aliases)
     push rdi
     push rsi
     push rdx
     mov rdi, rsi
     mov rsi, rdx
-    lea rdx, [rip + .Lmd_net1]
-    call slice_eq_cstr
-    test eax, eax
-    jnz .Lmi_is_net
-    mov rdi, qword ptr [rsp + 8]
-    mov rsi, qword ptr [rsp]
-    lea rdx, [rip + .Lmd_net2]
-    call slice_eq_cstr
-    test eax, eax
-    jnz .Lmi_is_net
-    mov rdi, qword ptr [rsp + 8]
-    mov rsi, qword ptr [rsp]
-    lea rdx, [rip + .Lmd_net3]
-    call slice_eq_cstr
-    test eax, eax
-    jnz .Lmi_is_net
+    lea rdx, [rip + .Lmd_net1]; call slice_eq_cstr; test eax, eax; jnz .Lmi_is_net
+    mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
+    lea rdx, [rip + .Lmd_net2]; call slice_eq_cstr; test eax, eax; jnz .Lmi_is_net
+    mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
+    lea rdx, [rip + .Lmd_net3]; call slice_eq_cstr; test eax, eax; jnz .Lmi_is_net
+    mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
+    lea rdx, [rip + .Lmd_fs1];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_fs
+    mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
+    lea rdx, [rip + .Lmd_fs2];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_fs
+    mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
+    lea rdx, [rip + .Lmd_fs3];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_fs
+    mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
+    lea rdx, [rip + .Lmd_os1];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_os
+    mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
+    lea rdx, [rip + .Lmd_os2];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_os
+    mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
+    lea rdx, [rip + .Lmd_os3];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_os
     pop rdx
     pop rsi
     pop rdi
@@ -227,6 +228,14 @@ mod_import:
 .Lmi_is_net:
     add rsp, 24
     mov eax, MOD_BUILTIN_NET
+    jmp .Lmi_ret
+.Lmi_is_fs:
+    add rsp, 24
+    mov eax, MOD_BUILTIN_FS
+    jmp .Lmi_ret
+.Lmi_is_os:
+    add rsp, 24
+    mov eax, MOD_BUILTIN_OS
     jmp .Lmi_ret
 .Lmi_fail:
     lea rax, [rip + .Lmd_empty]
@@ -434,3 +443,9 @@ SEC_RODATA
 .Lmd_net1:      .asciz "net"
 .Lmd_net2:      .asciz "std/net"
 .Lmd_net3:      .asciz "luma/net"
+.Lmd_fs1:       .asciz "fs"
+.Lmd_fs2:       .asciz "std/fs"
+.Lmd_fs3:       .asciz "luma/fs"
+.Lmd_os1:       .asciz "os"
+.Lmd_os2:       .asciz "std/os"
+.Lmd_os3:       .asciz "luma/os"

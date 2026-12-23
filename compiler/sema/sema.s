@@ -167,14 +167,14 @@ sema_find_ns_import:
     pop rbx
     ret
 
-# sema_net_builtin_by_name(rdi=ptr, rsi=len) -> eax (BUILTIN_NET_* or 0)
-sema_net_builtin_by_name:
+# sema_tab_builtin_by_name(rdi=ptr, rsi=len, rdx=table) -> eax (BUILTIN_* or 0)
+sema_tab_builtin_by_name:
     push rbx
     push r12
     push r13
     mov r12, rdi
     mov r13, rsi
-    lea rbx, [rip + .Lbi_net_tab]
+    mov rbx, rdx
 .Lsnb_loop:
     mov rdx, qword ptr [rbx]
     test rdx, rdx
@@ -197,6 +197,21 @@ sema_net_builtin_by_name:
     pop rbx
     ret
 
+# sema_net_builtin_by_name(rdi=ptr, rsi=len) -> eax (BUILTIN_NET_* or 0)
+sema_net_builtin_by_name:
+    lea rdx, [rip + .Lbi_net_tab]
+    jmp sema_tab_builtin_by_name
+
+# sema_fs_builtin_by_name(rdi=ptr, rsi=len) -> eax (BUILTIN_FS_* or 0)
+sema_fs_builtin_by_name:
+    lea rdx, [rip + .Lbi_fs_tab]
+    jmp sema_tab_builtin_by_name
+
+# sema_os_builtin_by_name(rdi=ptr, rsi=len) -> eax (BUILTIN_OS_* or 0)
+sema_os_builtin_by_name:
+    lea rdx, [rip + .Lbi_os_tab]
+    jmp sema_tab_builtin_by_name
+
 # resolve_imports(): bind every imported name to the exported function or builtin it names
 resolve_imports:
     push rbx
@@ -217,9 +232,13 @@ resolve_imports:
     cmp dword ptr [r12 + IMP_OFF_REMOTE], -1
     je .Lri_ns
 
-    # Named import from built-in "net" module
+    # Named import from built-in "net", "fs", or "os" module
     cmp dword ptr [r12 + IMP_OFF_TARGET], MOD_BUILTIN_NET
     je .Lri_net_named
+    cmp dword ptr [r12 + IMP_OFF_TARGET], MOD_BUILTIN_FS
+    je .Lri_fs_named
+    cmp dword ptr [r12 + IMP_OFF_TARGET], MOD_BUILTIN_OS
+    je .Lri_os_named
 
     mov eax, dword ptr [r12 + IMP_OFF_TARGET]
     mov qword ptr [rip + g_cur_mod], rax
@@ -281,6 +300,15 @@ resolve_imports:
     jmp .Lri_report
 
 .Lri_net_named:
+    lea rdx, [rip + .Lbi_net_tab]
+    jmp .Lri_bi_named
+.Lri_fs_named:
+    lea rdx, [rip + .Lbi_fs_tab]
+    jmp .Lri_bi_named
+.Lri_os_named:
+    lea rdx, [rip + .Lbi_os_tab]
+.Lri_bi_named:
+    push rdx
     mov eax, dword ptr [r12 + IMP_OFF_MOD]
     mov qword ptr [rip + g_cur_mod], rax
     mov eax, dword ptr [r12 + IMP_OFF_REMOTE]
@@ -288,10 +316,11 @@ resolve_imports:
     add rax, qword ptr [rip + g_toks]
     mov rdi, qword ptr [rax + TOK_OFF_PTR]
     mov esi, dword ptr [rax + TOK_OFF_LEN]
-    call sema_net_builtin_by_name
+    pop rdx
+    call sema_tab_builtin_by_name
     test eax, eax
     jz .Lri_missing
-    mov r13d, eax                           # BUILTIN_NET_*
+    mov r13d, eax                           # BUILTIN_*
     mov eax, dword ptr [r12 + IMP_OFF_LOCAL]
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
@@ -3603,6 +3632,10 @@ sema_expr:
     mov eax, dword ptr [rcx + rax + IMP_OFF_TARGET]
     cmp eax, MOD_BUILTIN_NET
     je .Lse_c_ns_net
+    cmp eax, MOD_BUILTIN_FS
+    je .Lse_c_ns_fs
+    cmp eax, MOD_BUILTIN_OS
+    je .Lse_c_ns_os
     # User file module namespace: look up exported function in target module
     push qword ptr [rip + g_cur_mod]
     mov qword ptr [rip + g_cur_mod], rax
@@ -3628,6 +3661,20 @@ sema_expr:
     mov rdi, r14
     mov rsi, r15
     call sema_net_builtin_by_name
+    test eax, eax
+    jnz .Lse_bi_net
+    jmp .Lse_c_undef
+.Lse_c_ns_fs:
+    mov rdi, r14
+    mov rsi, r15
+    call sema_fs_builtin_by_name
+    test eax, eax
+    jnz .Lse_bi_net
+    jmp .Lse_c_undef
+.Lse_c_ns_os:
+    mov rdi, r14
+    mov rsi, r15
+    call sema_os_builtin_by_name
     test eax, eax
     jnz .Lse_bi_net
     jmp .Lse_c_undef
@@ -3996,6 +4043,15 @@ sema_expr:
     cmp ebx, BUILTIN_NET_RECV;       je .Lsbn_recv
     cmp ebx, BUILTIN_NET_UDP_RECV;   je .Lsbn_recv
     cmp ebx, BUILTIN_NET_UDP_SENDTO; je .Lsbn_udp_sendto
+    cmp ebx, BUILTIN_FS_READ_FILE;   je .Lsbf_read_file
+    cmp ebx, BUILTIN_FS_WRITE_FILE;  je .Lsbf_write_file
+    cmp ebx, BUILTIN_FS_EXISTS;      je .Lsbf_exists
+    cmp ebx, BUILTIN_FS_REMOVE;      je .Lsbf_remove
+    cmp ebx, BUILTIN_OS_ARGC;        je .Lsbo_argc
+    cmp ebx, BUILTIN_OS_ARG;         je .Lsbo_arg
+    cmp ebx, BUILTIN_OS_ENV;         je .Lsbo_env
+    cmp ebx, BUILTIN_OS_NOW_MS;      je .Lsbo_now_ms
+    cmp ebx, BUILTIN_OS_EXIT;        je .Lsbo_exit
     jmp .Lse_arity_err_bi
 
 # (port: i64) OR (ip: str, port: i64) -> i64
@@ -4074,6 +4130,149 @@ sema_expr:
     mov rdi, r14; mov esi, TY_STR; call sema_coerce
     cmp eax, -1; je .Lsbn_tyerr
     mov eax, TY_I64
+    jmp .Lse_ret
+
+# --- Built-in "fs" and "os" module type checking ---
+.Lsbf_check_hosted:
+    mov rax, qword ptr [rip + g_target]
+    cmp rax, TARGET_KERNEL; je .Lsbf_freestand
+    cmp rax, TARGET_MBR;    je .Lsbf_freestand
+    cmp rax, TARGET_UEFI;   je .Lsbf_freestand
+    ret
+.Lsbf_freestand:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_fsos_code]
+    lea rdx, [rip + .Le_fsos_title]
+    lea rcx, [rip + .Le_fsos_cause]
+    lea r8, [rip + .Le_fsos_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    ret
+
+# fs.readFile(path: str): Result<str, i64>
+.Lsbf_read_file:
+    call .Lsbf_check_hosted
+    mov edi, TY_STR; mov esi, TY_I64; call result_intern
+    mov r15d, eax
+    mov dword ptr [r12 + NODE_OFF_TYPE], r15d
+    mov edi, r15d; call sema_alloc_temp_var
+    mov qword ptr [r12 + NODE_OFF_D], rax
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbf_tyerr_r15
+    mov eax, r15d
+    jmp .Lse_ret
+
+# fs.writeFile(path: str, data: str): Result<i64, i64>
+.Lsbf_write_file:
+    call .Lsbf_check_hosted
+    mov edi, TY_I64; mov esi, TY_I64; call result_intern
+    mov r15d, eax
+    mov dword ptr [r12 + NODE_OFF_TYPE], r15d
+    mov edi, r15d; call sema_alloc_temp_var
+    mov qword ptr [r12 + NODE_OFF_D], rax
+    cmp r13d, 2; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbf_tyerr_r15
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbf_tyerr_r15
+    mov eax, r15d
+    jmp .Lse_ret
+
+# fs.exists(path: str): bool
+.Lsbf_exists:
+    call .Lsbf_check_hosted
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_BOOL
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov eax, TY_BOOL
+    jmp .Lse_ret
+
+# fs.remove(path: str): Result<i64, i64>
+.Lsbf_remove:
+    call .Lsbf_check_hosted
+    mov edi, TY_I64; mov esi, TY_I64; call result_intern
+    mov r15d, eax
+    mov dword ptr [r12 + NODE_OFF_TYPE], r15d
+    mov edi, r15d; call sema_alloc_temp_var
+    mov qword ptr [r12 + NODE_OFF_D], rax
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbf_tyerr_r15
+    mov eax, r15d
+    jmp .Lse_ret
+
+# os.argc(): i64
+.Lsbo_argc:
+    call .Lsbf_check_hosted
+    mov qword ptr [rip + g_os_used], 1
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp r13d, 0; jne .Lse_arity_err_bi
+    mov eax, TY_I64
+    jmp .Lse_ret
+
+# os.arg(index: i64): str?
+.Lsbo_arg:
+    call .Lsbf_check_hosted
+    mov qword ptr [rip + g_os_used], 1
+    mov r15d, TY_OPT_BASE + TY_STR
+    mov dword ptr [r12 + NODE_OFF_TYPE], r15d
+    mov edi, r15d; call sema_alloc_temp_var
+    mov qword ptr [r12 + NODE_OFF_D], rax
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbf_tyerr_r15
+    mov eax, r15d
+    jmp .Lse_ret
+
+# os.env(name: str): str?
+.Lsbo_env:
+    call .Lsbf_check_hosted
+    mov qword ptr [rip + g_os_used], 1
+    mov r15d, TY_OPT_BASE + TY_STR
+    mov dword ptr [r12 + NODE_OFF_TYPE], r15d
+    mov edi, r15d; call sema_alloc_temp_var
+    mov qword ptr [r12 + NODE_OFF_D], rax
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbf_tyerr_r15
+    mov eax, r15d
+    jmp .Lse_ret
+
+# os.nowMs(): i64
+.Lsbo_now_ms:
+    call .Lsbf_check_hosted
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp r13d, 0; jne .Lse_arity_err_bi
+    mov eax, TY_I64
+    jmp .Lse_ret
+
+# os.exit(code: i64): void
+.Lsbo_exit:
+    call .Lsbf_check_hosted
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov eax, TY_VOID
+    jmp .Lse_ret
+
+.Lsbf_tyerr_r15:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]
+    lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov eax, r15d
     jmp .Lse_ret
 
 .Lsbn_tyerr_str:
@@ -4932,6 +5131,19 @@ SEC_RELRO
     .quad .Lbi_net_us;       .long BUILTIN_NET_UDP_SENDTO, 0
     .quad .Lbi_net_ur;       .long BUILTIN_NET_UDP_RECV,   0
     .quad 0, 0
+.Lbi_fs_tab:
+    .quad .Lbi_fs_rf;        .long BUILTIN_FS_READ_FILE,   0
+    .quad .Lbi_fs_wf;        .long BUILTIN_FS_WRITE_FILE,  0
+    .quad .Lbi_fs_ex;        .long BUILTIN_FS_EXISTS,      0
+    .quad .Lbi_fs_rm;        .long BUILTIN_FS_REMOVE,      0
+    .quad 0, 0
+.Lbi_os_tab:
+    .quad .Lbi_os_ac;        .long BUILTIN_OS_ARGC,        0
+    .quad .Lbi_os_ag;        .long BUILTIN_OS_ARG,         0
+    .quad .Lbi_os_ev;        .long BUILTIN_OS_ENV,         0
+    .quad .Lbi_os_nm;        .long BUILTIN_OS_NOW_MS,      0
+    .quad .Lbi_os_ex;        .long BUILTIN_OS_EXIT,        0
+    .quad 0, 0
 
 SEC_RODATA
 
@@ -5138,3 +5350,16 @@ SEC_RODATA
 .Le_try_noq_help:    .asciz "use '?' on a Result<T, E> inside 'try { ... }', or remove the unused try/catch"
 .Le_try_mix_title:   .asciz "mismatched error types inside 'try' block"
 .Le_try_mix_cause:   .asciz "all '?' expressions inside a single 'try' block must have the same error type E"
+.Lbi_fs_rf:          .asciz "readFile"
+.Lbi_fs_wf:          .asciz "writeFile"
+.Lbi_fs_ex:          .asciz "exists"
+.Lbi_fs_rm:          .asciz "remove"
+.Lbi_os_ac:          .asciz "argc"
+.Lbi_os_ag:          .asciz "arg"
+.Lbi_os_ev:          .asciz "env"
+.Lbi_os_nm:          .asciz "nowMs"
+.Lbi_os_ex:          .asciz "exit"
+.Le_fsos_code:       .asciz "E0501"
+.Le_fsos_title:      .asciz "'fs' and 'os' modules require a hosted OS target"
+.Le_fsos_cause:      .asciz "freestanding targets (linux-kernel, mbr, uefi) have no hosted filesystem or process environment"
+.Le_fsos_help:       .asciz "compile for a hosted target (x86_64, linux-arm64, macos-arm64, macos-x86_64, or windows-x86_64)"

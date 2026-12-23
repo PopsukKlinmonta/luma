@@ -21,6 +21,8 @@ target_parse_slice:
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_mac_arm];  call slice_eq_cstr; test eax, eax; jnz .Lret_mac_arm
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_lin_arm];  call slice_eq_cstr; test eax, eax; jnz .Lret_lin_arm
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_aarch64];  call slice_eq_cstr; test eax, eax; jnz .Lret_lin_arm
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_win_x64];  call slice_eq_cstr; test eax, eax; jnz .Lret_win_x64
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_win64];    call slice_eq_cstr; test eax, eax; jnz .Lret_win_x64
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_arm];      call slice_eq_cstr; test eax, eax; jnz .Lret_arm
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_pico];     call slice_eq_cstr; test eax, eax; jnz .Lret_arm
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_rv32];     call slice_eq_cstr; test eax, eax; jnz .Lret_rv32
@@ -41,7 +43,8 @@ target_parse_slice:
 .Lret_obj:    mov eax, TARGET_OBJ;        jmp .Ltp_done
 .Lret_mac_x64:mov eax, TARGET_MACOS_X64;  jmp .Ltp_done
 .Lret_mac_arm:mov eax, TARGET_MACOS_ARM64;jmp .Ltp_done
-.Lret_lin_arm:mov eax, TARGET_LINUX_ARM64
+.Lret_lin_arm:mov eax, TARGET_LINUX_ARM64;jmp .Ltp_done
+.Lret_win_x64:mov eax, TARGET_WINDOWS_X64
 .Ltp_done:
     pop r12
     pop rbx
@@ -79,6 +82,8 @@ backend_emit_for_target:
     je .Lbe_mac_arm
     cmp eax, TARGET_LINUX_ARM64
     je .Lbe_lin_arm
+    cmp eax, TARGET_WINDOWS_X64
+    je .Lbe_win_x64
     cmp eax, TARGET_ARM_CM
     je .Lbe_arm
     cmp eax, TARGET_RISCV32
@@ -146,6 +151,13 @@ backend_emit_for_target:
     call elf64_emit
     ret
 
+.Lbe_win_x64:
+    call x86_64_codegen
+    test rax, rax
+    jnz .Lbe_err
+    call pe32plus_win64_emit
+    ret
+
 .Lbe_arm:
     call arm_target_report_status
     mov rax, -1
@@ -175,6 +187,8 @@ SEC_RODATA
 .Lt_mac_arm:.asciz "macos-arm64"
 .Lt_lin_arm:.asciz "linux-arm64"
 .Lt_aarch64:.asciz "aarch64"
+.Lt_win_x64:.asciz "windows-x86_64"
+.Lt_win64:  .asciz "win64"
 .Lt_arm:    .asciz "arm-cortex-m"
 .Lt_pico:   .asciz "pico"
 .Lt_rv32:   .asciz "riscv32"
