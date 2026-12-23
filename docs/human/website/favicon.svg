@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <style>
+    .ring { fill: none; stroke: #23232d; }
+    .half { fill: #4b3fb3; }
+    @media (prefers-color-scheme: dark) {
+      .ring { stroke: #ecebe6; }
+      .half { fill: #a9a3f0; }
+    }
+  </style>
+  <circle class="ring" cx="12" cy="12" r="10" stroke-width="2.4"/>
+  <path class="half" d="M12 3.2a8.8 8.8 0 0 0 0 17.6z"/>
+</svg>

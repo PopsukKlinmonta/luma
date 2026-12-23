@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reference · Luma</title>
+  <meta name="description" content="Luma command line, project file, types, operators, builtins and error codes on one page.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="alternate" href="/llms.txt" type="text/plain" title="Luma reference for AI models">
+  <link rel="preload" href="/assets/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="/" aria-label="Luma home">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="ring" cx="12" cy="12" r="10" stroke-width="2.4"/><path class="half" d="M12 3.2a8.8 8.8 0 0 0 0 17.6z"/></svg>
+        luma
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <ul>
+          <li><a href="/learn/" aria-current="page">Learn</a></li>
+          <li><a href="/learn/get-started/">Install</a></li>
+          <li><a href="/roadmap/">Roadmap</a></li>
+          <li><a href="https://github.com/PopsukKlinmonta/luma">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <div class="page-head">
+      <p class="crumbs"><a href="/learn/">Learn</a> /</p>
+      <h1>Reference</h1>
+      <p class="lede">Everything you might need to look up, on one page. Written for version 0.2.3. For explanations, read the <a href="/learn/tour/">tour</a> first.</p>
+    </div>
+
+    <div class="with-toc">
+      <nav class="toc" aria-label="On this page">
+        <p>On this page</p>
+        <ol>
+          <li><a href="#cli">Command line</a></li>
+          <li><a href="#project-file">Project file</a></li>
+          <li><a href="#types">Types</a></li>
+          <li><a href="#operators">Operators</a></li>
+          <li><a href="#modules">Modules</a></li>
+          <li><a href="#builtins">Builtins</a></li>
+          <li><a href="#directives">Directives</a></li>
+          <li><a href="#errors">Compile errors</a></li>
+          <li><a href="#runtime">Runtime errors</a></li>
+          <li><a href="#crashes">Crashes</a></li>
+        </ol>
+      </nav>
+
+      <div class="prose">
+        <h2 id="cli"><a class="anchor" href="#cli">Command line</a></h2>
+        <h3>Running a single file</h3>
+<pre><code class="lang-sh">luma file.lm                   # compile in memory and run
+luma file.lm --single-core     # same, without automatic parallelism</code></pre>
+
+        <h3>Projects</h3>
+<pre><code class="lang-sh">luma new NAME [--template T]   # create a project
+luma build [--release] [--target T] [--single-core] [-o OUT] [FILE]
+luma run [--release] [--single-core] [FILE]
+luma check [FILE]              # type and safety checks only
+luma --version | -V | -vV      # version (add -v / --verbose for host and CPUs)
+luma version                   # Go-style version line
+luma help [COMMAND]            # short help, or help for one command</code></pre>
+        <p>Without <code>FILE</code>, <code>build</code>, <code>run</code> and <code>check</code> use the project in the current directory. <code>--release</code> keeps every overflow, bounds and division check, but shrinks the binary by reporting the function name on runtime errors instead of the exact line and column.</p>
+
+        <h3>Templates</h3>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th scope="col">Template</th><th scope="col">For</th><th scope="col">Builds today</th></tr></thead>
+            <tbody>
+              <tr><td><code>app</code></td><td>A Linux program (the default)</td><td class="status-yes">Yes</td></tr>
+              <tr><td><code>lib</code></td><td>A library</td><td class="status-yes">Yes</td></tr>
+              <tr><td><code>mbr</code></td><td>A 512-byte BIOS boot sector</td><td class="status-yes">Yes</td></tr>
+              <tr><td><code>uefi</code></td><td>A UEFI application</td><td class="status-no">Not yet</td></tr>
+              <tr><td><code>kernel</code></td><td>A freestanding kernel</td><td class="status-no">Not yet</td></tr>
+              <tr><td><code>embedded</code></td><td>Raspberry Pi Pico, ESP32</td><td class="status-no">Not yet</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The last three create the project files, but building them reports <code>E0501</code> until their targets exist.</p>
+
+        <h3>Targets</h3>
+        <p><code>--target x86_64</code> (default) produces a Linux ELF64 executable. <code>--target mbr</code> produces a 512-byte boot sector. Other target names are recognised but not implemented; see the <a href="/roadmap/">roadmap</a>.</p>
+
+        <h2 id="project-file"><a class="anchor" href="#project-file">Project file</a></h2>
+        <p>Every project has a <code>luma.toml</code> at its root:</p>
+<pre><code class="lang-toml">[package]
+name = "hello_app"
+version = "0.1.0"
+edition = "2026"
+luma_version = "0.2.3"
+
+[build]
+target = "x86_64"
+multicore = true</code></pre>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th scope="col">Key</th><th scope="col">Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>name</code>, <code>version</code></td><td>Name of the project and its own version.</td></tr>
+              <tr><td><code>edition</code></td><td>Language edition. The current one is <code>2026</code>.</td></tr>
+              <tr><td><code>luma_version</code></td><td>Oldest compiler that may build this project (<code>E0502</code> otherwise).</td></tr>
+              <tr><td><code>target</code></td><td><code>x86_64</code> or <code>mbr</code>.</td></tr>
+              <tr><td><code>multicore</code></td><td>Written by <code>luma new</code> but not read by the compiler yet. Use <code>@singleCore</code> or <code>--single-core</code> instead.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="types"><a class="anchor" href="#types">Types</a></h2>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th scope="col">Type</th><th scope="col">Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>i8</code> <code>i16</code> <code>i32</code> <code>i64</code></td><td>Signed integers. <code>isize</code> is the same as <code>i64</code>.</td></tr>
+              <tr><td><code>u8</code> <code>u16</code> <code>u32</code> <code>u64</code></td><td>Unsigned integers. <code>usize</code> is the same as <code>u64</code>.</td></tr>
+              <tr><td><code>bool</code></td><td><code>true</code> or <code>false</code>.</td></tr>
+              <tr><td><code>str</code></td><td>String literals. Escapes: <code>\n \r \t \0 \" \\</code>.</td></tr>
+              <tr><td><code>[T; N]</code></td><td>Fixed-size array of <code>N</code> values, 1 to 65535.</td></tr>
+              <tr><td><code>[T]</code>, <code>mut [T]</code></td><td>Slice (pointer and length). Only as a function parameter.</td></tr>
+              <tr><td><code>void</code></td><td>No value. The default return type.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          <li>An integer without a type annotation is <code>i64</code>. Literals adapt to the type they're used as, and are range checked.</li>
+          <li>Widening happens automatically only when no value can be lost, for example <code>u8</code> to <code>i16</code>. Anything else needs <code>as</code>.</li>
+          <li>Every integer type has <code>.MIN</code> and <code>.MAX</code>, such as <code>i32.MAX</code>.</li>
+        </ul>
+
+        <h2 id="operators"><a class="anchor" href="#operators">Operators</a></h2>
+        <p>From lowest to highest precedence (the same order as Rust):</p>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th scope="col">Kind</th><th scope="col">Operators</th></tr></thead>
+            <tbody>
+              <tr><td>Logical</td><td><code>||</code>, then <code>&amp;&amp;</code>. Both short-circuit.</td></tr>
+              <tr><td>Comparison</td><td><code>==</code> <code>!=</code>, then <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code></td></tr>
+              <tr><td>Bitwise</td><td><code>|</code>, then <code>^</code>, then <code>&amp;</code></td></tr>
+              <tr><td>Shift</td><td><code>&lt;&lt;</code> <code>&gt;&gt;</code> (<code>&gt;&gt;</code> keeps the sign for signed types)</td></tr>
+              <tr><td>Additive</td><td><code>+</code> <code>-</code>, wrapping <code>+%</code> <code>-%</code>, saturating <code>+|</code> <code>-|</code></td></tr>
+              <tr><td>Multiplicative</td><td><code>*</code> <code>/</code> <code>%</code>, wrapping <code>*%</code>, saturating <code>*|</code></td></tr>
+              <tr><td>Cast</td><td><code>x as u8</code></td></tr>
+              <tr><td>Unary</td><td><code>-x</code> <code>!x</code> <code>~x</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Assignment: <code>=</code> and every compound form, from <code>+=</code> to <code>&gt;&gt;=</code>. <code>x++</code> and <code>x--</code> are statements, not expressions.</p>
+
+        <h2 id="modules"><a class="anchor" href="#modules">Modules</a></h2>
+<pre><code class="lang-luma">export fn gcd(a: i64, b: i64): i64 { ... }
+import { gcd, gcd as greatestCommon } from "./lib/math";</code></pre>
+        <ul>
+          <li>Functions are private to their file unless declared <code>export fn</code>.</li>
+          <li>Import paths are relative to the importing file's directory (or absolute); <code>.lm</code> is added when omitted.</li>
+          <li>Each file is loaded once (deduplicated by inode); import cycles are allowed.</li>
+          <li>Imports are scoped to the importing file and are not re-exported.</li>
+          <li>Only the main file may contain top-level statements; imported files hold imports, functions and directives.</li>
+        </ul>
+
+        <h2 id="builtins"><a class="anchor" href="#builtins">Builtins</a></h2>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th scope="col">Function</th><th scope="col">What it does</th></tr></thead>
+            <tbody>
+              <tr><td><code>print(x)</code></td><td>Write an integer, <code>bool</code> or <code>str</code> to standard output.</td></tr>
+              <tr><td><code>println(x)</code></td><td>The same, followed by a newline.</td></tr>
+              <tr><td><code>xs.len()</code></td><td>Number of elements in an array or slice.</td></tr>
+              <tr><td><code>memRead(addr)</code></td><td>Read 64 bits from a raw address. Unsafe.</td></tr>
+              <tr><td><code>memWrite(addr, value)</code></td><td>Write 64 bits to a raw address. Unsafe.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="directives"><a class="anchor" href="#directives">Directives</a></h2>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th scope="col">Directive</th><th scope="col">Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>@luma("0.2.3")</code></td><td>Minimum compiler version for this file (<code>E0502</code> otherwise).</td></tr>
+              <tr><td><code>@singleCore</code></td><td>Turn off automatic parallelism.</td></tr>
+              <tr><td><code>@target("x86_64")</code></td><td>Linux executable. The default.</td></tr>
+              <tr><td><code>@target("mbr")</code></td><td>512-byte boot sector. Only <code>print</code> and <code>println</code> of string literals are supported.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="errors"><a class="anchor" href="#errors">Compile errors</a></h2>
+        <p>Every compile error has the same parts: a code and summary, the position as <code>file:line:col</code>, the source line with the problem underlined, what caused it, where the name involved was declared and which function used it (when that helps), and a suggested fix.</p>
+<pre class="out"><code class="lang-out">error[E0201]: cannot assign to immutable binding
+  --&gt; count.lm:2:1
+   |
+ 2 | total = total + 1;
+   | ^^^^^
+  caused by: variables declared with 'let' or 'const' are memory-safe and immutable by default
+  defined at: count.lm:1:5 ('total')
+  used by: function 'main'
+  help / what you can do: change the declaration to 'let mut &lt;name&gt; = ...;' if you intend to mutate this variable</code></pre>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th scope="col">Code</th><th scope="col">Meaning</th><th scope="col">Usual fix</th></tr></thead>
+            <tbody>
+              <tr id="E0001"><td><code>E0001</code></td><td>Unexpected character, or a string that's never closed.</td><td>Fix the typo or close the <code>"</code>.</td></tr>
+              <tr id="E0002"><td><code>E0002</code></td><td>Unexpected token, or a missing <code>;</code> <code>)</code> <code>}</code>.</td><td>Add what's missing at the marked spot.</td></tr>
+              <tr id="E0101"><td><code>E0101</code></td><td>Unsafe operation, <code>unsafe fn</code> call or <code>unsafe let</code> binding used in safe code.</td><td>Move it inside <code>unsafe { }</code>.</td></tr>
+              <tr id="E0201"><td><code>E0201</code></td><td>Assigning to a <code>let</code> or <code>const</code> binding.</td><td>Declare it with <code>let mut</code>.</td></tr>
+              <tr id="E0202"><td><code>E0202</code></td><td>The same name declared twice in one scope, or an import clashes with a local name.</td><td>Rename one of them (or use <code>as</code> on the import).</td></tr>
+              <tr id="E0203"><td><code>E0203</code></td><td><code>break</code> or <code>continue</code> outside a loop.</td><td>Use <code>return</code>, or move it into the loop.</td></tr>
+              <tr id="E0301"><td><code>E0301</code></td><td>Unknown variable.</td><td>Declare it before using it, or fix the spelling.</td></tr>
+              <tr id="E0302"><td><code>E0302</code></td><td>Unknown function.</td><td>Define it, import it, or fix the spelling.</td></tr>
+              <tr id="E0303"><td><code>E0303</code></td><td>Wrong number of arguments.</td><td>Match the function's parameters.</td></tr>
+              <tr id="E0304"><td><code>E0304</code></td><td>Too many parameters (the limit is 6, and a slice counts as 2).</td><td>Use fewer parameters.</td></tr>
+              <tr id="E0305"><td><code>E0305</code></td><td>Imported file could not be opened.</td><td>Check the path shown in the error (relative to the importing file).</td></tr>
+              <tr id="E0306"><td><code>E0306</code></td><td>Imported function does not exist or is not <code>export fn</code>.</td><td>Check the name or mark the function <code>export fn</code>.</td></tr>
+              <tr id="E0401"><td><code>E0401</code></td><td>Type mismatch: in an assignment, an operator, a call, a return or a cast.</td><td>Make the types match, or convert with <code>as</code>.</td></tr>
+              <tr id="E0402"><td><code>E0402</code></td><td>Integer literal doesn't fit its type, like <code>let a: u8 = 300;</code></td><td>Use a wider type.</td></tr>
+              <tr id="E0403"><td><code>E0403</code></td><td>Constant array index out of range.</td><td>Use an index between 0 and length minus 1.</td></tr>
+              <tr id="E0501"><td><code>E0501</code></td><td>Target or feature not available.</td><td>Use <code>x86_64</code> or <code>mbr</code>.</td></tr>
+              <tr id="E0502"><td><code>E0502</code></td><td>The project or file needs a newer compiler.</td><td>Update Luma.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="runtime"><a class="anchor" href="#runtime">Runtime errors</a></h2>
+        <p>These checks are on in every build. When one fails, the program prints a single line to standard error and exits with code <strong>101</strong>:</p>
+<pre class="out"><code class="lang-out">error: integer overflow at main.lm:12:15
+error: division by zero at main.lm:4:14
+error: shift amount out of range at main.lm:7:20
+error: index out of bounds (index 5, length 3) at main.lm:9:13</code></pre>
+        <p>With <code>--release</code>, the error names the function and where it was defined instead of the exact line:</p>
+<pre class="out"><code class="lang-out">error: integer overflow in function 'step' (defined at main.lm:3)</code></pre>
+        <p>If wrapping or clamping is what you want, use <code>+%</code> <code>-%</code> <code>*%</code> or <code>+|</code> <code>-|</code> <code>*|</code>.</p>
+
+        <h2 id="crashes"><a class="anchor" href="#crashes">Crashes</a></h2>
+        <p>Safe code shouldn't crash, but unsafe code can, for example by passing a bad address to <code>memRead</code>. When that happens, <code>luma file.lm</code> and <code>luma run</code> tell you which signal ended the program and exit with 128 plus the signal number:</p>
+<pre class="out"><code class="lang-out">error: program terminated by signal 11 (SIGSEGV: invalid memory access or stack overflow)</code></pre>
+        <p>Signal 11 (exit code 139) usually means an invalid address in <code>memRead</code> or <code>memWrite</code>, or a stack overflow from very deep recursion.</p>
+
+        <nav class="pager" aria-label="More pages">
+          <a href="/learn/tour/">Previous: A tour of Luma</a>
+          <a href="/learn/bare-metal/">Next: Bare metal</a>
+        </nav>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>Luma is open source under the MIT license.</p>
+      <ul>
+        <li><a href="/learn/">Learn</a></li>
+        <li><a href="/learn/get-started/">Install</a></li>
+        <li><a href="/roadmap/">Roadmap</a></li>
+        <li><a href="https://github.com/PopsukKlinmonta/luma">Source code</a></li>
+        <li><a href="https://github.com/PopsukKlinmonta/luma/issues">Report an issue</a></li>
+      </ul>
+    </div>
+  </footer>
+
+  <script src="/assets/site.js" defer></script>
+</body>
+</html>

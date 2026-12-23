@@ -1,56 +1,400 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Luma — Low-Level, Pure-ASM, Memory-Safe Language</title>
-  <style>
-    :root { --bg: #0b0f17; --card: #131a26; --fg: #e6edf7; --muted: #93a4be; --accent: #5eead4; --accent2: #60a5fa; }
-    * { box-sizing: border-box; }
-    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.6; }
-    header { max-width: 980px; margin: 0 auto; padding: 64px 24px 36px; }
-    h1 { font-size: 3rem; margin: 0 0 12px; background: linear-gradient(90deg, var(--accent), var(--accent2)); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
-    .tagline { font-size: 1.2rem; color: var(--muted); max-width: 680px; }
-    .cta { display: inline-flex; gap: 12px; margin-top: 24px; }
-    .btn { padding: 10px 18px; border-radius: 8px; text-decoration: none; font-weight: 600; background: var(--accent); color: #051314; }
-    .btn.secondary { background: var(--card); color: var(--fg); border: 1px solid #243248; }
-    main { max-width: 980px; margin: 0 auto; padding: 16px 24px 80px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-top: 24px; }
-    .card { background: var(--card); border: 1px solid #223047; border-radius: 12px; padding: 20px; }
-    .card h3 { margin: 0 0 8px; color: var(--accent); }
-    .card p { margin: 0; color: var(--muted); font-size: 0.95rem; }
-    pre { background: #070b12; border: 1px solid #1e293b; border-radius: 10px; padding: 16px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92rem; }
-  </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Luma programming language</title>
+  <meta name="description" content="Luma is a low-level programming language designed to be clear to both humans and AI models: familiar syntax, nothing implicit, and errors that say how to fix them.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="alternate" href="/llms.txt" type="text/plain" title="Luma reference for AI models">
+  <link rel="preload" href="/assets/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/style.css">
 </head>
 <body>
-  <header>
-    <h1>Luma</h1>
-    <p class="tagline">A low-level programming language with TypeScript-like syntax, immutable-by-default bindings, and a compiler written in x86_64 assembly. Work in progress (v0.2.0).</p>
-    <div class="cta">
-      <a class="btn" href="../playground/index.html">Open Playground</a>
-      <a class="btn secondary" href="../guide/getting-started.md">Human Guide</a>
-      <a class="btn secondary" href="../../ai/README.md">AI / LLM Docs</a>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="/" aria-label="Luma home">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="ring" cx="12" cy="12" r="10" stroke-width="2.4"/><path class="half" d="M12 3.2a8.8 8.8 0 0 0 0 17.6z"/></svg>
+        luma
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <ul>
+          <li><a href="/learn/">Learn</a></li>
+          <li><a href="/learn/get-started/">Install</a></li>
+          <li><a href="/roadmap/">Roadmap</a></li>
+          <li><a href="https://github.com/PopsukKlinmonta/luma">GitHub</a></li>
+        </ul>
+      </nav>
     </div>
   </header>
-  <main>
-    <pre><code>// Safe, TypeScript-like syntax (compiles to a minimal native ELF)
-fn fib(n: i64): i64 {
-    if (n &lt;= 1) { return n; }
-    return fib(n - 1) + fib(n - 2);
+
+  <main id="main">
+    <div class="wrap hero">
+      <div class="hero-text">
+        <h1>Empowering humans and machines to build small, fast, and clear software.</h1>
+        <p class="lede">Luma is a low-level programming language with syntax you already know from TypeScript. Overflow and out-of-bounds bugs stop the program and tell you the line. The compiler itself is written in x86_64 assembly.</p>
+        <div class="actions">
+          <a class="button" href="/learn/get-started/">Get started</a>
+          <a class="button quiet" href="/learn/tour/">Take the tour</a>
+        </div>
+        <p class="hero-status">Version 0.2.3 for Linux x86_64. Luma is early and still changing. <a href="/roadmap/">See what works today.</a></p>
+      </div>
+
+      <div>
+        <figure class="code">
+          <figcaption>sort.lm</figcaption>
+<pre><code class="lang-luma">fn insertionSort(xs: mut [i64]) {
+    for (let i of 1..xs.len()) {
+        let key = xs[i];
+        let mut j = i - 1;
+        while (j &gt;= 0 &amp;&amp; xs[j] &gt; key) {
+            xs[j + 1] = xs[j];
+            j -= 1;
+        }
+        xs[j + 1] = key;
+    }
 }
 
 fn main() {
-    let result = fib(12);   // Safe &amp; immutable by default
-    println(result);
+    let mut data = [5, 3, 8, 1, 9, 2];
+    insertionSort(data);
+    for (let v of data) {
+        print(v);
+        print(" ");
+    }
+    println("");
 }</code></pre>
-    <div class="grid">
-      <div class="card"><h3>Assembly Compiler</h3><p>No C, no Rust, no LLVM. Machine code and ELF/MBR output are emitted directly; small programs compile in under a millisecond.</p></div>
-      <div class="card"><h3>Memory-Safe by Default</h3><p>Immutable bindings and strict compile-time safety gates. Hardware access requires explicit <code>unsafe</code>.</p></div>
-      <div class="card"><h3>Dual CLI Workflow</h3><p>Run scripts instantly with <code>luma file.lm</code> or manage serious projects with <code>luma new / build / run</code>.</p></div>
-      <div class="card"><h3>Multi-Core by Default</h3><p>Pure loops and recursions are parallelized automatically when provably safe. Opt out with <code>@singleCore</code> or <code>--single-core</code>.</p></div>
-      <div class="card"><h3>Bare Metal</h3><p>Linux ELF64 and 512-byte MBR boot sectors today. UEFI, Linux kernel, Pi Pico, and ESP32 targets are planned.</p></div>
-      <div class="card"><h3>Rich Diagnostics</h3><p>Exact file/line/column, source highlights, root cause, usage provenance, and concrete fixes.</p></div>
+        </figure>
+        <figure class="code">
+          <figcaption>terminal</figcaption>
+<pre class="out"><code class="lang-out">$ luma sort.lm
+1 2 3 5 8 9</code></pre>
+        </figure>
+      </div>
     </div>
+
+    <section class="section" aria-labelledby="clear">
+      <div class="wrap">
+        <div class="feature-head">
+          <div>
+            <h2 id="clear">Clear code for humans and AI</h2>
+            <p class="section-intro">More and more code is written and read by humans and AI models together. Luma is designed for both: nothing important is left implicit, and every error says what went wrong, where, and what to do about it. The same rules that let a human read a program at a glance also leave a model less room to guess.</p>
+          </div>
+          <svg class="illo" viewBox="0 0 480 296" role="img" aria-labelledby="illo-title">
+            <title id="illo-title">A human and a robot pointing at the same piece of code, which has passed its checks</title>
+            <line class="ground" x1="24" y1="272" x2="456" y2="272"/>
+
+            <!-- shared code -->
+            <rect class="card" x="172" y="28" width="136" height="148" rx="10"/>
+            <line class="line" x1="172" y1="54" x2="308" y2="54"/>
+            <circle class="dot" cx="188" cy="41" r="3.5"/>
+            <circle class="dot" cx="201" cy="41" r="3.5"/>
+            <circle class="dot" cx="214" cy="41" r="3.5"/>
+            <path class="code k" d="M190 76h20M204 94h20M204 130h20"/>
+            <path class="code t" d="M220 76h46M234 94h52M220 112h42M234 130h30M190 148h10"/>
+            <circle class="ok" cx="284" cy="152" r="13"/>
+            <path class="tick" d="M278 152l4.5 4.5 8-9"/>
+
+            <!-- human -->
+            <path class="body-h" d="M48 272v-24a48 42 0 0 1 96 0v24"/>
+            <circle class="face" cx="96" cy="170" r="28"/>
+            <path class="ink" d="M68.5 166a28 28 0 0 1 55.2-1.5c-15-3-27-10-35-20-4 10-10 17-20.2 21.5z"/>
+            <circle class="ink" cx="104" cy="174" r="2.8"/>
+            <circle class="ink" cx="117" cy="174" r="2.8"/>
+            <path class="line" d="M106 186q6 4 12 0"/>
+            <path class="line" d="M128 236q22-10 34-34"/>
+            <circle class="face" cx="164" cy="198" r="6"/>
+
+            <!-- robot -->
+            <path class="body-r" d="M336 272v-40a14 14 0 0 1 14-14h68a14 14 0 0 1 14 14v40"/>
+            <circle class="accent" cx="384" cy="243" r="6"/>
+            <path class="line" d="M362 243h8M398 243h8"/>
+            <rect class="ink" x="376" y="203" width="16" height="16"/>
+            <line class="line" x1="384" y1="142" x2="384" y2="124"/>
+            <circle class="accent" cx="384" cy="118" r="7"/>
+            <rect class="face" x="343" y="160" width="8" height="22" rx="3"/>
+            <rect class="face" x="417" y="160" width="8" height="22" rx="3"/>
+            <rect class="face" x="350" y="142" width="68" height="62" rx="12"/>
+            <rect class="ink" x="358" y="158" width="52" height="26" rx="8"/>
+            <circle class="eye" cx="369" cy="171" r="4.5"/>
+            <circle class="eye" cx="387" cy="171" r="4.5"/>
+            <path class="line" d="M375 194h18"/>
+            <path class="line" d="M340 236q-22-10-34-34"/>
+            <circle class="face" cx="316" cy="198" r="6"/>
+          </svg>
+        </div>
+
+        <div class="principles">
+          <div>
+            <h3>Nothing important is implicit</h3>
+            <p>Values never change, wrap around or lose bits silently. If they can, the code says so with <code>mut</code>, <code>+%</code> or <code>as</code>, and raw memory access sits inside <code>unsafe</code>. What you read is what runs.</p>
+          </div>
+          <div>
+            <h3>Syntax you've already seen</h3>
+            <p>Luma looks like TypeScript, one of the most widely used syntaxes and familiar to humans and AI models alike. Braces and semicolons are always required, so code never depends on layout. The language is small enough to learn in an afternoon.</p>
+          </div>
+          <div>
+            <h3>Errors that say what to do</h3>
+            <p>Every compile error has the same parts: a code, the file, line and column, the cause, where the name was declared and a suggested fix. A human can skim it and a tool can parse it. Runtime errors are one line with a location.</p>
+          </div>
+          <div>
+            <h3>Documented for both</h3>
+            <p>Next to the <a href="/learn/">guides for humans</a>, there's a compact reference for AI assistants at <a href="/llms.txt"><code>/llms.txt</code></a>, plus a formal grammar. Both list what Luma can't do yet, so nobody has to guess.</p>
+          </div>
+        </div>
+
+        <article class="trait loop">
+          <div class="trait-text">
+            <h3>Write, check, fix</h3>
+            <p>The same loop works whether a human or an AI agent is at the keyboard. <code>luma check</code> runs every type and safety check without building anything.</p>
+            <p>The error names the problem, points at the call and at the definition it has to match, and says what to change. One edit later, the check passes.</p>
+          </div>
+          <div>
+            <figure class="code">
+              <figcaption>area.lm</figcaption>
+<pre><code class="lang-luma">fn area(w: i64, h: i64): i64 {
+    return w * h;
+}
+
+println(area(3));</code></pre>
+            </figure>
+            <figure class="code">
+              <figcaption>terminal</figcaption>
+<pre class="out"><code class="lang-out">$ luma check area.lm
+error[E0303]: wrong number of arguments in function call
+  --&gt; area.lm:5:9
+   |
+ 5 | println(area(3));
+   |         ^^^^
+  caused by: the argument count passed here does not match the function parameter list
+  defined at: area.lm:1:4 ('area')
+  used by: function 'main'
+  help / what you can do: add or remove arguments so the call matches the function signature shown at 'defined at'</code></pre>
+            </figure>
+            <figure class="code">
+              <figcaption>after changing the call to area(3, 4)</figcaption>
+<pre class="out"><code class="lang-out">$ luma check area.lm
+OK: memory safety and type checks passed (0 errors)
+$ luma area.lm
+12</code></pre>
+            </figure>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="what">
+      <div class="wrap">
+        <h2 id="what">What Luma is like</h2>
+        <p class="section-intro">The language is young and a lot is still missing, but these ideas are in place today and are here to stay.</p>
+
+        <div class="traits">
+          <article class="trait">
+            <div class="trait-text">
+              <h3>Mistakes stop the program, and say where</h3>
+              <p>Every integer operation and every array index is checked. Overflow, division by zero and out-of-bounds access end the program with one line of explanation and exit code 101, instead of quietly carrying on with a wrong value.</p>
+              <p>When you actually want numbers to wrap around or clamp, you say so: <code>+%</code> wraps, <code>+|</code> saturates.</p>
+            </div>
+            <div>
+              <figure class="code">
+                <figcaption>overflow.lm</figcaption>
+<pre><code class="lang-luma">let small: u8 = 200;
+println(small +% 100);  // wraps on purpose
+println(small +| 100);  // saturates at u8.MAX
+println(small + 100);   // stops the program</code></pre>
+              </figure>
+              <figure class="code">
+                <figcaption>terminal</figcaption>
+<pre class="out"><code class="lang-out">$ luma overflow.lm
+44
+255
+error: integer overflow at overflow.lm:4:15</code></pre>
+              </figure>
+            </div>
+          </article>
+
+          <article class="trait">
+            <div class="trait-text">
+              <h3>Immutable unless you write <code>mut</code></h3>
+              <p>Bindings are read-only by default. If you change one by accident, the compiler points at the line, shows where the name was declared, and tells you what to do about it.</p>
+            </div>
+            <div>
+              <figure class="code">
+                <figcaption>count.lm</figcaption>
+<pre><code class="lang-luma">let total = 10;
+total = total + 1;</code></pre>
+              </figure>
+              <figure class="code">
+                <figcaption>terminal</figcaption>
+<pre class="out"><code class="lang-out">$ luma count.lm
+error[E0201]: cannot assign to immutable binding
+  --&gt; count.lm:2:1
+   |
+ 2 | total = total + 1;
+   | ^^^^^
+  caused by: variables declared with 'let' or 'const' are memory-safe and immutable by default
+  defined at: count.lm:1:5 ('total')
+  used by: function 'main'
+  help / what you can do: change the declaration to 'let mut &lt;name&gt; = ...;' if you intend to mutate this variable</code></pre>
+              </figure>
+            </div>
+          </article>
+
+          <article class="trait">
+            <div class="trait-text">
+              <h3>Unsafe code is fenced off</h3>
+              <p>Luma is meant for kernels and hardware, so raw memory access is allowed, but only inside an <code>unsafe</code> block. An address stored with <code>unsafe let</code> can't be touched from safe code at all.</p>
+              <p>The risky parts of a program are always marked, which makes them easy to find and review.</p>
+            </div>
+            <div>
+              <figure class="code">
+                <figcaption>vga.lm</figcaption>
+<pre><code class="lang-luma">// Put a white "H" in the corner of VGA text memory.
+unsafe let vga = 0xB8000;
+
+unsafe {
+    memWrite(vga, 0x0F48);
+}</code></pre>
+              </figure>
+            </div>
+          </article>
+
+          <article class="trait">
+            <div class="trait-text">
+              <h3>Uses your cores without being asked</h3>
+              <p>When the compiler can prove that a loop only adds into one total, or that a recursive function splits into two independent halves, it spreads the work across CPU cores. The result is the same either way.</p>
+              <p>To keep everything on one thread, put <code>@singleCore</code> at the top of the file or pass <code>--single-core</code>.</p>
+            </div>
+            <div>
+              <figure class="code">
+                <figcaption>squares.lm</figcaption>
+<pre><code class="lang-luma">fn sumSquares(n: i64): i64 {
+    let mut total = 0;
+    for (let i of 0..n) {
+        total += i * i;
+    }
+    return total;
+}
+
+println(sumSquares(1_000_000));</code></pre>
+              </figure>
+              <figure class="code">
+                <figcaption>terminal</figcaption>
+<pre class="out"><code class="lang-out">$ luma squares.lm
+333332833333500000</code></pre>
+              </figure>
+            </div>
+          </article>
+
+          <article class="trait">
+            <div class="trait-text">
+              <h3>Tiny binaries, down to a boot sector</h3>
+              <p>Luma writes the machine code and the executable file itself, and only includes the runtime pieces your program uses. There is no libc and no garbage collector. The hello-world example builds to 434 bytes.</p>
+              <p>The same compiler can also produce a 512-byte BIOS boot sector that you can run in QEMU. <a href="/learn/bare-metal/">Read the bare-metal guide.</a></p>
+            </div>
+            <div>
+              <figure class="code">
+                <figcaption>terminal</figcaption>
+<pre class="out"><code class="lang-out">$ luma build hello.lm -o hello
+Compiled -&gt; hello (434 bytes, multi-core default: 32 CPUs)
+$ ./hello
+Hello from Luma (pure-ASM compiler)!
+Answer = 42
+$ luma build --target mbr boot.lm -o boot.bin
+Compiled -&gt; boot.bin (512 bytes, single-core mode)</code></pre>
+              </figure>
+            </div>
+          </article>
+
+          <article class="trait">
+            <div class="trait-text">
+              <h3>A compiler written in assembly</h3>
+              <p>The whole compiler is about 19,500 lines of x86_64 assembly, built with nothing but GNU <code>as</code> and <code>ld</code>. No C, no LLVM, no libc. It reads your source, checks it, optimizes it and writes the binary in a single process, typically in under a millisecond.</p>
+              <p>That keeps the toolchain small: the compiler is one static file of about 270&nbsp;KB.</p>
+            </div>
+            <div>
+              <figure class="code">
+                <figcaption>terminal</figcaption>
+<pre class="out"><code class="lang-out">$ git clone https://github.com/PopsukKlinmonta/luma.git
+$ cd luma
+$ make
+$ ./build/luma --version
+luma 0.2.3 (6a570f4 2026-12-23)</code></pre>
+              </figure>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="perf">
+      <div class="wrap">
+        <h2 id="perf">Performance</h2>
+        <p class="section-intro">An integer benchmark (prime counting, recursive Fibonacci, Collatz, GCD sums and modular exponentiation), with every program printing identical results.</p>
+        <div class="perf">
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr><th scope="col">Build</th><th scope="col" class="num">Median time</th><th scope="col">Notes</th></tr>
+              </thead>
+              <tbody>
+                <tr class="luma"><td>Luma (default)</td><td class="num">~27 ms</td><td>several cores, overflow checks on</td></tr>
+                <tr class="luma"><td>Luma <code>--single-core</code></td><td class="num">~47 ms</td><td>one thread, overflow checks on</td></tr>
+                <tr><td>C, <code>gcc -O3</code></td><td class="num">~48 ms</td><td>one thread, no overflow checks</td></tr>
+                <tr><td>Rust, <code>-O3</code> (release)</td><td class="num">~53 ms</td><td>one thread, no overflow checks</td></tr>
+                <tr><td>C, <code>gcc -O0</code></td><td class="num">~117 ms</td><td>one thread</td></tr>
+                <tr><td>Rust, debug</td><td class="num">~190 ms</td><td>one thread, overflow checks on</td></tr>
+                <tr><td>Python 3</td><td class="num">~2580 ms</td><td></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="perf-notes">
+            <p>Measured on an AMD Ryzen 9 5950X (16 cores, 32 threads).</p>
+            <p>Single-threaded, Luma with every overflow check on is level with <code>gcc -O3</code> (46.9&nbsp;ms vs 47.6&nbsp;ms median, within run-to-run noise) and about 11% faster than Rust <code>-O3</code>. Checks are only omitted where the compiler can prove they never fail, and error paths are kept out of the hot code. The faster default time comes from automatic parallelization.</p>
+            <p>The <code>--release</code> binary is 4.6&nbsp;KB (2.7&nbsp;KB with <code>--single-core</code>) and compiles in ~0.6&nbsp;ms. The harness is in <a href="https://github.com/PopsukKlinmonta/luma/tree/main/bench"><code>bench/</code></a>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="try">
+      <div class="wrap">
+        <h2 id="try">Try it</h2>
+        <p class="section-intro">You need a 64-bit Linux machine with <code>git</code>, <code>make</code> and GNU binutils. Nothing else.</p>
+        <ol class="steps">
+          <li>
+            <p>Get the source and build the compiler.</p>
+<pre><code class="lang-sh">git clone https://github.com/PopsukKlinmonta/luma.git
+cd luma
+make</code></pre>
+          </li>
+          <li>
+            <p>Run an example straight from source. Luma compiles it in memory and runs it.</p>
+<pre><code class="lang-sh">./build/luma examples/scripts/hello.lm</code></pre>
+          </li>
+          <li>
+            <p>Read <a href="/learn/get-started/">Getting started</a> to set up a project, then <a href="/learn/tour/">take the tour</a> of the language.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
   </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>Luma is open source under the MIT license.</p>
+      <ul>
+        <li><a href="/learn/">Learn</a></li>
+        <li><a href="/learn/get-started/">Install</a></li>
+        <li><a href="/roadmap/">Roadmap</a></li>
+        <li><a href="https://github.com/PopsukKlinmonta/luma">Source code</a></li>
+        <li><a href="https://github.com/PopsukKlinmonta/luma/issues">Report an issue</a></li>
+      </ul>
+    </div>
+  </footer>
+
+  <script src="/assets/site.js" defer></script>
 </body>
 </html>

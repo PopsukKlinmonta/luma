@@ -1,0 +1,36 @@
+# Luma
+
+> Luma is a small, low-level programming language with TypeScript-shaped syntax, checked integer arithmetic and a compiler written entirely in x86_64 assembly. This file describes version 0.2.3 (edition 2026) as it is actually implemented. Source files use the `.lm` extension.
+
+Key facts for generating correct Luma code:
+
+- Syntax looks like TypeScript: `let x = 1;`, `let mut n = 0;`, `fn add(a: i64, b: i64): i64 { return a + b; }`, `if (x > 0) { ... }`, `for (let i of 0..10) { ... }`. Semicolons are required, and bodies always need braces.
+- Bindings are immutable unless declared `let mut`. Name functions and variables in `camelCase`.
+- Types available: `i8`-`i64`, `u8`-`u64`, `bool`, `str` (literals only), fixed arrays `[T; N]`, and slices `[T]` / `mut [T]` as function parameters only.
+- Integer overflow, division by zero, bad shifts and out-of-bounds indexing stop the program with `error: ... at file:line:col` and exit code 101. Use `+%` to wrap and `+|` to saturate on purpose. Convert types with `as`.
+- `memRead`/`memWrite` and calls to `unsafe fn` must be inside `unsafe { ... }`.
+- Modules: one per file; mark functions `export fn` and import them with `import { a, b as c } from "./file.lm";` (relative to the importing file, `.lm` optional).
+- NOT available yet, so do not generate them: floats, `char`, structs, enums, `match`, `null`/`T?`, `Result`/`?`/`try`, string operations, dynamic or nested arrays, returning arrays, closures, generics, packages, `extern`, binary literals (`0b...`).
+- Run a file with `luma file.lm`. Check without running: `luma check file.lm`. Projects: `luma new NAME`, `luma build`, `luma run`.
+
+## Docs
+
+- [Agent guide](/ai/skills.md): rules for writing, compiling and debugging Luma code, including how to read compiler diagnostics
+- [Syntax](/ai/parts/syntax.md): types, literals, operators and precedence, arrays, slices, functions, control flow, directives, builtins
+- [Modules](/ai/parts/modules.md): `export fn`, `import { a, b as c } from "./file.lm";`, path rules and per-file privacy
+- [Errors](/ai/parts/errors.md): every compile error code (E0001-E0502) with its fix, runtime errors and crash signals
+- [Command line](/ai/parts/cli.md): `luma file.lm`, `luma new/build/run/check`, templates, `luma.toml`
+- [Safety](/ai/parts/safety.md): what is allowed in safe code and what needs `unsafe`
+- [Grammar](/ai/grammar.ebnf): formal EBNF grammar of the language
+
+## Guides
+
+- [Bare metal](/ai/parts/baremetal.md): the 512-byte MBR boot sector target and planned freestanding targets
+- [A tour of Luma](/learn/tour/): the same material written for humans, with runnable examples (HTML)
+- [Roadmap](/roadmap/): what is planned for versions 0.3 to 0.6, with a preview of syntax that does not compile yet (HTML)
+
+## Optional
+
+- [FFI](/ai/parts/ffi.md): planned C interop design; not implemented in 0.2.3
+- [Everything in one file](/llms-full.txt): all of the documents above concatenated
+- [Source code](https://github.com/PopsukKlinmonta/luma): compiler, examples and tests

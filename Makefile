@@ -59,7 +59,7 @@ ASM_SRCS := \
 
 OBJS := $(patsubst %.s,$(OBJ_DIR)/%.o,$(ASM_SRCS)) $(OBJ_DIR)/gen/version.o
 
-.PHONY: all clean test bench mbr-demo help docker-image FORCE
+.PHONY: all clean test bench mbr-demo site site-deploy help docker-image FORCE
 
 ifeq ($(HOST_OS)/$(HOST_ARCH),Darwin/arm64)
 
@@ -167,6 +167,31 @@ mbr-demo: $(TARGET)
 
 endif
 
+SITE_HOST ?= miyabidell
+SITE_DIR  ?= /var/www/luma
+
+SITE_OUT  := $(BUILD_DIR)/site
+AI_DOCS   := docs/ai/README.md docs/ai/skills.md docs/ai/parts/syntax.md docs/ai/parts/modules.md \
+             docs/ai/parts/errors.md docs/ai/parts/cli.md docs/ai/parts/safety.md \
+             docs/ai/parts/baremetal.md docs/ai/parts/ffi.md
+
+site:
+	@rm -rf $(SITE_OUT)
+	@mkdir -p $(SITE_OUT)
+	cp -r docs/human/website/. $(SITE_OUT)/
+	cp -r docs/ai $(SITE_OUT)/ai
+	@v=$$(cat $(SITE_OUT)/assets/style.css $(SITE_OUT)/assets/site.js | sha1sum | cut -c1-8); \
+	 find $(SITE_OUT) -name '*.html' -exec sed -i \
+	   -e "s|/assets/style.css\"|/assets/style.css?v=$$v\"|" \
+	   -e "s|/assets/site.js\"|/assets/site.js?v=$$v\"|" {} +
+	@{ printf '# Luma $(LUMA_VERSION): complete reference for AI models\n\n'; \
+	   for f in $(AI_DOCS); do cat $$f; printf '\n\n'; done; \
+	   printf '# Grammar (EBNF)\n\n```ebnf\n'; cat docs/ai/grammar.ebnf; printf '```\n'; } > $(SITE_OUT)/llms-full.txt
+	@printf "Site: %s\n" "$(SITE_OUT)"
+
+site-deploy: site
+	rsync -a --delete $(SITE_OUT)/ $(SITE_HOST):$(SITE_DIR)/
+
 clean:
 	rm -rf $(BUILD_DIR) tests/.tmp
 
@@ -176,4 +201,6 @@ help:
 	@echo "  make test      Run the test suite"
 	@echo "  make bench     Benchmark compile speed and output binary size"
 	@echo "  make mbr-demo  Compile the 512-byte bootable MBR example"
+	@echo "  make site      Assemble the website into build/site/"
+	@echo "  make site-deploy  Build the site and upload it to the web server"
 	@echo "  make clean     Remove build artifacts"

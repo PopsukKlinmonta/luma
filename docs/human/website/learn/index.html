@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Learn · Luma</title>
+  <meta name="description" content="Guides, a language tour and reference material for the Luma programming language.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="alternate" href="/llms.txt" type="text/plain" title="Luma reference for AI models">
+  <link rel="preload" href="/assets/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="/" aria-label="Luma home">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="ring" cx="12" cy="12" r="10" stroke-width="2.4"/><path class="half" d="M12 3.2a8.8 8.8 0 0 0 0 17.6z"/></svg>
+        luma
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <ul>
+          <li><a href="/learn/" aria-current="page">Learn</a></li>
+          <li><a href="/learn/get-started/">Install</a></li>
+          <li><a href="/roadmap/">Roadmap</a></li>
+          <li><a href="https://github.com/PopsukKlinmonta/luma">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <div class="page-head">
+      <h1>Learn Luma</h1>
+      <p class="lede">Luma is still small, so you can learn all of it in an afternoon. Start at the top and work down, or jump straight to what you need.</p>
+    </div>
+
+    <section class="learn-start" aria-labelledby="start">
+      <div>
+        <h2 id="start">New here? Start with these two.</h2>
+        <p class="muted">Build the compiler and run your first program, then read through the language with runnable examples.</p>
+      </div>
+      <div class="actions">
+        <a class="button" href="/learn/get-started/">Getting started</a>
+        <a class="button quiet" href="/learn/tour/">A tour of Luma</a>
+      </div>
+    </section>
+
+    <section class="resource-group" aria-labelledby="language">
+      <h2 id="language">The language</h2>
+      <ul class="resources">
+        <li>
+          <a href="/learn/get-started/">Getting started</a>
+          <p>What you need, building the compiler, your first script, and setting up a project.</p>
+        </li>
+        <li>
+          <a href="/learn/tour/">A tour of Luma</a>
+          <p>Every feature of the current language, from bindings and integers to unsafe code and automatic parallelism. About twenty minutes.</p>
+        </li>
+        <li>
+          <a href="/learn/reference/">Reference</a>
+          <p>Command line, project file, types, operators, builtins and every error code on one page, for when you need to look something up.</p>
+        </li>
+      </ul>
+    </section>
+
+    <section class="resource-group" aria-labelledby="guides">
+      <h2 id="guides">Guides and examples</h2>
+      <ul class="resources">
+        <li>
+          <a href="/learn/bare-metal/">Bare metal: a 512-byte boot sector</a>
+          <p>Build a program that runs without an operating system, and boot it in QEMU.</p>
+        </li>
+        <li>
+          <a href="https://github.com/PopsukKlinmonta/luma/tree/main/examples">Example programs</a>
+          <p>Short, commented programs in the repository: sorting, loops, recursion, multi-file modules and the safety rules.</p>
+        </li>
+      </ul>
+    </section>
+
+    <section class="resource-group" aria-labelledby="inside">
+      <h2 id="inside">How it works</h2>
+      <ul class="resources">
+        <li>
+          <a href="https://github.com/PopsukKlinmonta/luma/blob/main/docs/architecture/overview.md">Compiler architecture</a>
+          <p>How a pure-assembly compiler goes from source text to an executable, and how automatic parallelism works.</p>
+        </li>
+        <li>
+          <a href="https://github.com/PopsukKlinmonta/luma/blob/main/docs/architecture/memory-safety.md">Memory safety design</a>
+          <p>The safety rules: what the compiler checks today, and the plan for pointers, heap memory and ownership.</p>
+        </li>
+        <li>
+          <a href="https://github.com/PopsukKlinmonta/luma/blob/main/docs/architecture/abi-and-ffi.md">ABI and C interop <span class="tag">planned</span></a>
+          <p>How Luma will call C libraries and be called from them.</p>
+        </li>
+        <li>
+          <a href="/roadmap/">Roadmap</a>
+          <p>What works now, what's coming in each version, and a preview of planned syntax.</p>
+        </li>
+      </ul>
+    </section>
+
+    <section class="resource-group" aria-labelledby="ai">
+      <h2 id="ai">For AI assistants</h2>
+      <p class="muted">Luma is meant to be as clear to AI models as it is to humans. These are the same facts as the pages above, written compactly for a model's context. Give your assistant the link, or paste the text in.</p>
+      <ul class="resources">
+        <li>
+          <a href="/llms.txt"><code>llms.txt</code></a>
+          <p>A short summary of the language, the rules that matter most, and the features that don't exist yet, with links to each part of the reference.</p>
+        </li>
+        <li>
+          <a href="/llms-full.txt"><code>llms-full.txt</code></a>
+          <p>The whole AI reference in one file: syntax, error codes with fixes, command line, safety rules and the formal grammar.</p>
+        </li>
+        <li>
+          <a href="/ai/skills.md">Agent guide</a>
+          <p>How a coding agent should write Luma and work through compiler errors with <code>luma check</code>.</p>
+        </li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>Luma is open source under the MIT license.</p>
+      <ul>
+        <li><a href="/learn/">Learn</a></li>
+        <li><a href="/learn/get-started/">Install</a></li>
+        <li><a href="/roadmap/">Roadmap</a></li>
+        <li><a href="https://github.com/PopsukKlinmonta/luma">Source code</a></li>
+        <li><a href="https://github.com/PopsukKlinmonta/luma/issues">Report an issue</a></li>
+      </ul>
+    </div>
+  </footer>
+
+  <script src="/assets/site.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Getting started · Luma</title>
+  <meta name="description" content="Build the Luma compiler from source, run your first program and create a project.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="alternate" href="/llms.txt" type="text/plain" title="Luma reference for AI models">
+  <link rel="preload" href="/assets/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="/" aria-label="Luma home">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="ring" cx="12" cy="12" r="10" stroke-width="2.4"/><path class="half" d="M12 3.2a8.8 8.8 0 0 0 0 17.6z"/></svg>
+        luma
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <ul>
+          <li><a href="/learn/">Learn</a></li>
+          <li><a href="/learn/get-started/" aria-current="page">Install</a></li>
+          <li><a href="/roadmap/">Roadmap</a></li>
+          <li><a href="https://github.com/PopsukKlinmonta/luma">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <div class="page-head">
+      <p class="crumbs"><a href="/learn/">Learn</a> /</p>
+      <h1>Getting started</h1>
+      <p class="lede">There are no prebuilt downloads yet, so you build the compiler from source. It takes a few seconds and needs almost nothing installed.</p>
+    </div>
+
+    <div class="prose">
+      <h2 id="requirements"><a class="anchor" href="#requirements">What you need</a></h2>
+      <ul>
+        <li>A 64-bit Linux machine on x86_64. Luma programs are Linux executables for now.</li>
+        <li><code>git</code> and <code>make</code>.</li>
+        <li>GNU binutils, which gives you the <code>as</code> assembler and the <code>ld</code> linker.</li>
+      </ul>
+      <p>There's no C compiler, LLVM or Rust toolchain involved. If you don't have the tools yet:</p>
+<pre><code class="lang-sh"># Debian, Ubuntu
+sudo apt install git make binutils
+
+# Fedora
+sudo dnf install git make binutils
+
+# Arch
+sudo pacman -S git make binutils</code></pre>
+      <p>If you want to try the boot sector example later, also install QEMU (<code>qemu-system-x86</code>).</p>
+
+      <h2 id="build"><a class="anchor" href="#build">Build the compiler</a></h2>
+<pre><code class="lang-sh">git clone https://github.com/PopsukKlinmonta/luma.git
+cd luma
+make</code></pre>
+      <p>This produces <code>build/luma</code>, a single static executable. Check that it works:</p>
+<pre class="out"><code class="lang-out">$ ./build/luma --version
+luma 0.2.3 (6a570f4 2026-12-23)</code></pre>
+      <p>Run <code>luma -vV</code> for full build details including host architecture and detected CPU count.</p>
+
+      <h3 id="path">Put it on your <code>PATH</code></h3>
+      <p>The compiler doesn't depend on any other files, so you can copy it wherever you like. The rest of these pages just write <code>luma</code>.</p>
+<pre><code class="lang-sh">mkdir -p ~/.local/bin
+cp build/luma ~/.local/bin/
+# make sure ~/.local/bin is in your PATH, then:
+luma --help</code></pre>
+
+      <h2 id="first-program"><a class="anchor" href="#first-program">Your first program</a></h2>
+      <p>Create a file called <code>hello.lm</code>:</p>
+      <figure class="code">
+        <figcaption>hello.lm</figcaption>
+<pre><code class="lang-luma">let name = "Luma";
+let answer = 21 * 2;
+print("Hello from ");
+println(name);
+println(answer);</code></pre>
+      </figure>
+      <p>Run it:</p>
+<pre class="out"><code class="lang-out">$ luma hello.lm
+Hello from Luma
+42</code></pre>
+      <p>That's a complete program. Statements at the top level of a file run from top to bottom, like a script. Luma compiled it to native machine code in memory and ran it straight away; nothing was written to disk.</p>
+      <p>To get an executable you can keep, use <code>build</code>:</p>
+<pre class="out"><code class="lang-out">$ luma build hello.lm -o hello
+Compiled -&gt; hello (399 bytes, multi-core default: 32 CPUs)
+$ ./hello
+Hello from Luma
+42</code></pre>
+
+      <h2 id="project"><a class="anchor" href="#project">Start a project</a></h2>
+      <p>For anything bigger than one file, create a project. If you've used Cargo, this will feel familiar.</p>
+<pre class="out"><code class="lang-out">$ luma new hello_app
+Created Luma project 'hello_app' (template: app)
+  src/main.lm
+  luma.toml
+  libs/
+  tests/
+  build/{debug,release}/
+$ cd hello_app
+$ luma run
+Hello from Luma!
+42</code></pre>
+      <p>The project settings live in <code>luma.toml</code>:</p>
+      <figure class="code">
+        <figcaption>luma.toml</figcaption>
+<pre><code class="lang-toml">[package]
+name = "hello_app"
+version = "0.1.0"
+edition = "2026"
+luma_version = "0.2.3"
+
+[build]
+target = "x86_64"
+multicore = true</code></pre>
+      </figure>
+      <p><code>luma_version</code> is the oldest compiler that can build the project. An older compiler refuses with error <code>E0502</code> instead of failing in a confusing way.</p>
+      <p>Inside a project, these are the commands you'll use:</p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th scope="col">Command</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            <tr><td><code>luma run</code></td><td>Compile and run the project.</td></tr>
+            <tr><td><code>luma build</code></td><td>Write the executable to <code>build/debug/</code>.</td></tr>
+            <tr><td><code>luma build --release</code></td><td>Write a smaller executable to <code>build/release/</code>. Keeps every overflow and bounds check; runtime errors name the function instead of the exact line.</td></tr>
+            <tr><td><code>luma check</code></td><td>Type and safety checks only, no output file. Fast feedback while you edit.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>There are other templates too, for example <code>luma new my_boot --template mbr</code> for a boot sector. See the <a href="/learn/reference/#cli">CLI reference</a>.</p>
+
+      <h2 id="errors"><a class="anchor" href="#errors">When something goes wrong</a></h2>
+      <p>Compile errors show the file, line and column, the source with the problem underlined, the cause, and a suggested fix. Runtime problems such as overflow or a bad array index stop the program with a single line and exit code 101:</p>
+<pre class="out"><code class="lang-out">error: index out of bounds (index 3, length 3) at bounds.lm:3:13</code></pre>
+      <p>The <a href="/learn/reference/#errors">error reference</a> lists every error code and what to do about it.</p>
+
+      <h2 id="contributing"><a class="anchor" href="#contributing">Working on Luma itself</a></h2>
+      <p>If you want to hack on the compiler, the repository has a test suite and benchmarks:</p>
+<pre><code class="lang-sh">make test
+make bench</code></pre>
+      <p>The <a href="https://github.com/PopsukKlinmonta/luma/blob/main/docs/architecture/overview.md">architecture overview</a> explains how the compiler is put together.</p>
+    </div>
+
+    <nav class="pager" aria-label="Next page">
+      <a href="/learn/">Back to Learn</a>
+      <a href="/learn/tour/">Next: A tour of Luma</a>
+    </nav>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>Luma is open source under the MIT license.</p>
+      <ul>
+        <li><a href="/learn/">Learn</a></li>
+        <li><a href="/learn/get-started/">Install</a></li>
+        <li><a href="/roadmap/">Roadmap</a></li>
+        <li><a href="https://github.com/PopsukKlinmonta/luma">Source code</a></li>
+        <li><a href="https://github.com/PopsukKlinmonta/luma/issues">Report an issue</a></li>
+      </ul>
+    </div>
+  </footer>
+
+  <script src="/assets/site.js" defer></script>
+</body>
+</html>

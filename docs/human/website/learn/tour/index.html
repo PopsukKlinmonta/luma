@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>A tour of Luma · Luma</title>
+  <meta name="description" content="Learn the whole Luma language as it exists today, one short example at a time.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="alternate" href="/llms.txt" type="text/plain" title="Luma reference for AI models">
+  <link rel="preload" href="/assets/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="/" aria-label="Luma home">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="ring" cx="12" cy="12" r="10" stroke-width="2.4"/><path class="half" d="M12 3.2a8.8 8.8 0 0 0 0 17.6z"/></svg>
+        luma
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <ul>
+          <li><a href="/learn/" aria-current="page">Learn</a></li>
+          <li><a href="/learn/get-started/">Install</a></li>
+          <li><a href="/roadmap/">Roadmap</a></li>
+          <li><a href="https://github.com/PopsukKlinmonta/luma">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <div class="page-head">
+      <p class="crumbs"><a href="/learn/">Learn</a> /</p>
+      <h1>A tour of Luma</h1>
+      <p class="lede">The whole language as it exists in version 0.2.3, one short example at a time. Every example on this page compiles and prints what the comments say. It takes about twenty minutes to read.</p>
+    </div>
+
+    <div class="with-toc">
+      <nav class="toc" aria-label="On this page">
+        <p>On this page</p>
+        <ol>
+          <li><a href="#programs">Programs</a></li>
+          <li><a href="#bindings">Bindings</a></li>
+          <li><a href="#integers">Integers</a></li>
+          <li><a href="#arithmetic">Arithmetic</a></li>
+          <li><a href="#bools-strings">Booleans and strings</a></li>
+          <li><a href="#arrays">Arrays</a></li>
+          <li><a href="#functions">Functions and slices</a></li>
+          <li><a href="#modules">Modules</a></li>
+          <li><a href="#control-flow">Control flow</a></li>
+          <li><a href="#errors">When things go wrong</a></li>
+          <li><a href="#unsafe">Unsafe code</a></li>
+          <li><a href="#parallel">Running in parallel</a></li>
+          <li><a href="#directives">Directives</a></li>
+          <li><a href="#missing">Not here yet</a></li>
+        </ol>
+      </nav>
+
+      <div class="prose">
+        <p>If you know TypeScript, JavaScript, Rust or Go, most of this will look familiar. The tour assumes you've <a href="/learn/get-started/">built the compiler</a> so you can run the examples yourself with <code>luma file.lm</code>.</p>
+
+        <h2 id="programs"><a class="anchor" href="#programs">Programs</a></h2>
+        <p>A Luma file can be a plain script. Statements at the top level run from top to bottom:</p>
+<pre><code class="lang-luma">println("Hello, world!");</code></pre>
+        <p>Once a program grows, write a <code>main</code> function. That's where the program starts, and it can call other functions defined anywhere in the file:</p>
+<pre><code class="lang-luma">fn greet() {
+    println("Hello!");
+}
+
+fn main() {
+    greet();
+    greet();
+}</code></pre>
+        <p><code>print</code> writes a value, <code>println</code> writes a value and a newline. Both accept integers, booleans and strings. Comments are <code>// to the end of the line</code> or <code>/* between markers */</code>; block comments don't nest.</p>
+
+        <h2 id="bindings"><a class="anchor" href="#bindings">Bindings</a></h2>
+        <p>You name values with <code>let</code>. A <code>let</code> binding can't be changed after it's set. If you want to change it later, write <code>let mut</code>.</p>
+<pre><code class="lang-luma">let width = 80;          // immutable, type inferred as i64
+let height: i32 = 24;    // type written out
+let mut cursor = 0;      // mutable
+const MAX_LINES = 1000;  // constant
+
+cursor += 1;
+cursor = cursor * 10;
+println(cursor);         // 10</code></pre>
+        <p>Assigning to <code>width</code> here would be a compile error, <code>E0201</code>. The compiler would show you where <code>width</code> was declared and suggest adding <code>mut</code>.</p>
+        <p>The convention is <code>camelCase</code> for variables and functions and <code>UPPER_CASE</code> for constants.</p>
+
+        <h2 id="integers"><a class="anchor" href="#integers">Integers</a></h2>
+        <p>Luma has signed and unsigned integers in four sizes: <code>i8</code>, <code>i16</code>, <code>i32</code>, <code>i64</code> and <code>u8</code>, <code>u16</code>, <code>u32</code>, <code>u64</code>. <code>isize</code> and <code>usize</code> are 64-bit. Without a type, a number is an <code>i64</code>.</p>
+<pre><code class="lang-luma">let a = 42;              // i64, the default
+let b: u8 = 255;
+let c: i16 = -300;
+
+println(u8.MAX);         // 255
+println(i32.MIN);        // -2147483648
+
+let wide: i64 = c;       // i16 to i64 can't lose anything, so it's allowed
+let low = 300 as u8;     // narrowing needs `as`, and truncates
+println(low);            // 44</code></pre>
+        <p>Numbers can be written as <code>1_000_000</code> or in hex as <code>0xFF</code>. A literal that doesn't fit its type, like <code>let a: u8 = 300;</code>, is rejected when you compile.</p>
+        <p>Conversions that could lose information never happen silently. Going from a wider type to a narrower one, or from signed to unsigned, needs an explicit <code>as</code>:</p>
+        <figure class="code">
+          <figcaption>bytes.lm</figcaption>
+<pre><code class="lang-luma">let big: i64 = 1000;
+let byte: u8 = big;</code></pre>
+        </figure>
+        <figure class="code">
+          <figcaption>terminal</figcaption>
+<pre class="out"><code class="lang-out">$ luma bytes.lm
+error[E0401]: type mismatch in variable initialization
+  --&gt; bytes.lm:2:5
+   |
+ 2 | let byte: u8 = big;
+   |     ^^^^
+  caused by: the initializer expression type does not match the explicit type annotation
+  used by: function 'main'
+  help / what you can do: update the type annotation or change the initializer expression to match</code></pre>
+        </figure>
+
+        <h2 id="arithmetic"><a class="anchor" href="#arithmetic">Arithmetic</a></h2>
+        <p>The usual operators work as you'd expect: <code>+ - * / %</code>, comparisons, bitwise <code>&amp; | ^ ~</code> and shifts <code>&lt;&lt; &gt;&gt;</code>. Both sides of an operator must have the same type.</p>
+        <p>The difference from C is what happens at the edges. If a result doesn't fit its type, the program stops with an error instead of wrapping around. When wrapping or clamping is what you actually want, there are separate operators for it:</p>
+<pre><code class="lang-luma">let x: u8 = 250;
+
+println(x +% 10);    // 4    wraps around
+println(x +| 10);    // 255  sticks at the top
+println(x -| 255);   // 0    sticks at the bottom
+println(7 / 2);      // 3    integer division
+println(7 % 2);      // 1
+
+let flags: u8 = 0x0A;
+println(flags &amp; 0x02);   // 2
+println(flags | 0x01);   // 11
+println(flags &lt;&lt; 2);     // 40</code></pre>
+        <p>The wrapping operators are <code>+%</code> <code>-%</code> <code>*%</code> and the saturating ones are <code>+|</code> <code>-|</code> <code>*|</code>. Division by zero and shifting by more than the type's width also stop the program.</p>
+        <p>Every operator has a compound form (<code>+=</code>, <code>&lt;&lt;=</code> and so on), and <code>x++</code> and <code>x--</code> work as statements.</p>
+
+        <h2 id="bools-strings"><a class="anchor" href="#bools-strings">Booleans and strings</a></h2>
+        <p><code>bool</code> is <code>true</code> or <code>false</code>, and prints as such. <code>&amp;&amp;</code> and <code>||</code> short-circuit.</p>
+<pre><code class="lang-luma">let ready = true;
+let count = 3;
+println(ready &amp;&amp; count &gt; 2);   // true
+println(!ready);               // false
+
+let words = ["one", "two", "three"];
+for (let w of words) {
+    println(w);
+}</code></pre>
+        <p>Strings are limited for now. You can write string literals (with escapes like <code>\n</code> and <code>\t</code>), print them and keep them in arrays, but you can't join, compare or slice them yet. Real UTF-8 strings are planned for version 0.4.</p>
+
+        <h2 id="arrays"><a class="anchor" href="#arrays">Arrays</a></h2>
+        <p>An array has a fixed length that's part of its type: <code>[i64; 5]</code> is five <code>i64</code> values. Arrays live inline, without any heap allocation.</p>
+<pre><code class="lang-luma">let primes = [2, 3, 5, 7, 11];   // [i64; 5]
+let mut grid: [u8; 4] = [0; 4];  // four zeros
+
+grid[0] = 9;
+grid[1] += 1;
+
+println(primes.len());           // 5
+println(primes[2]);              // 5
+
+for (let p of primes) {
+    print(p);
+    print(" ");
+}
+println("");                     // 2 3 5 7 11</code></pre>
+        <p>Every index is checked. If the index is a constant and it's out of range, that's a compile error. Otherwise the program stops at run time and tells you the index, the length and the line. Assigning one array to another copies the elements.</p>
+
+        <h2 id="functions"><a class="anchor" href="#functions">Functions and slices</a></h2>
+        <p>Functions declare their parameter types, and their return type after a colon. Functions that return nothing leave it off.</p>
+<pre><code class="lang-luma">fn gcd(a: u64, b: u64): u64 {
+    if (b == 0) {
+        return a;
+    }
+    return gcd(b, a % b);
+}
+
+fn main() {
+    println(gcd(1071, 462));   // 21
+}</code></pre>
+        <p>To pass an array to a function, take a slice. <code>[i64]</code> is a read-only view of any number of <code>i64</code> values; <code>mut [i64]</code> lets the function change them, and the caller has to pass a <code>let mut</code> array.</p>
+<pre><code class="lang-luma">fn sum(xs: [i64]): i64 {
+    let mut total = 0;
+    for (let v of xs) {
+        total += v;
+    }
+    return total;
+}
+
+fn double(xs: mut [i64]) {
+    for (let i of 0..xs.len()) {
+        xs[i] *= 2;
+    }
+}
+
+fn main() {
+    let mut nums = [1, 2, 3, 4];
+    println(sum(nums));   // 10
+    double(nums);
+    println(sum(nums));   // 20
+}</code></pre>
+        <p>A function can take up to six parameters, and a slice counts as two. Functions can't return arrays yet.</p>
+
+        <h2 id="modules"><a class="anchor" href="#modules">Modules</a></h2>
+        <p>Every <code>.lm</code> file is a module. Functions are private to their file unless marked <code>export fn</code>:</p>
+        <figure class="code">
+          <figcaption>stats/basic.lm</figcaption>
+<pre><code class="lang-luma">export fn sum(xs: [i64]): i64 {
+    let mut total = 0;
+    for (let v of xs) {
+        total += v;
+    }
+    return total;
+}
+
+// Private to this file
+fn helper(x: i64): i64 {
+    return x * 2;
+}</code></pre>
+        </figure>
+        <p>Other files bring exported functions in with <code>import</code>. Paths are relative to the importing file, <code>.lm</code> is optional, and <code>as</code> lets you rename an import locally:</p>
+        <figure class="code">
+          <figcaption>main.lm</figcaption>
+<pre><code class="lang-luma">import { sum, sum as totalOf } from "./stats/basic";
+
+let xs = [3, 4, 5];
+println(sum(xs));       // 12
+println(totalOf(xs));   // 12</code></pre>
+        </figure>
+        <p>Each file is loaded once even if several modules import it (and import cycles are allowed). Only the main file can hold top-level statements; imported files contain imports, functions and directives. Both compile errors and runtime errors point to the exact file they happen in.</p>
+
+        <h2 id="control-flow"><a class="anchor" href="#control-flow">Control flow</a></h2>
+        <p><code>if</code>, <code>while</code> and <code>for</code> look like TypeScript. Conditions go in parentheses and bodies always need braces.</p>
+<pre><code class="lang-luma">fn classify(n: i64) {
+    if (n &lt; 0) {
+        println("negative");
+    } else if (n == 0) {
+        println("zero");
+    } else {
+        println("positive");
+    }
+}</code></pre>
+        <p>The most common loop is <code>for .. of</code> over a range or an array. <code>a..b</code> stops before <code>b</code>, <code>a..=b</code> includes it, and the loop variable can't be changed inside the loop.</p>
+<pre><code class="lang-luma">for (let i of 0..3) { print(i); }     // 012
+for (let i of 1..=3) { print(i); }    // 123</code></pre>
+        <p>The classic three-part <code>for</code> loop and <code>while</code> are there when you need more control:</p>
+<pre><code class="lang-luma">for (let mut i = 10; i &gt; 0; i -= 3) {
+    print(i);
+    print(" ");
+}
+println("");                         // 10 7 4 1
+
+let mut n = 27;
+let mut steps = 0;
+while (n != 1) {
+    if (n % 2 == 0) { n /= 2; } else { n = 3 * n + 1; }
+    steps++;
+}
+println(steps);                      // 111</code></pre>
+        <p><code>break</code> leaves a loop and <code>continue</code> skips to the next round, in every kind of loop:</p>
+<pre><code class="lang-luma">for (let i of 0..100) {
+    if (i % 2 == 0) { continue; }
+    if (i &gt; 7) { break; }
+    print(i);
+}
+println("");                         // 1357</code></pre>
+
+        <h2 id="errors"><a class="anchor" href="#errors">When things go wrong</a></h2>
+        <p>Luma has two kinds of errors.</p>
+        <p><strong>Compile errors</strong> are found before the program runs. Each one has a code, the exact position, the line with the problem underlined, the cause, and a suggestion:</p>
+<pre class="out"><code class="lang-out">error[E0402]: integer literal does not fit in the expected type
+  --&gt; lit.lm:1:13
+   |
+ 1 | let a: u8 = 300;
+   |             ^^^
+  caused by: the value is outside the range of the integer type required here
+  used by: function 'main'
+  help / what you can do: use a wider type, or check the limits with constants like u8.MAX and i32.MIN</code></pre>
+        <p><strong>Runtime errors</strong> happen when a check fails while the program runs: overflow, division by zero, a shift that's too large, or an index out of bounds. The program prints one line and exits with code 101:</p>
+        <figure class="code">
+          <figcaption>div.lm</figcaption>
+<pre><code class="lang-luma">fn divide(a: i64, b: i64): i64 {
+    return a / b;
+}
+
+println(divide(10, 0));</code></pre>
+        </figure>
+        <figure class="code">
+          <figcaption>terminal</figcaption>
+<pre class="out"><code class="lang-out">$ luma div.lm
+error: division by zero at div.lm:2:14</code></pre>
+        </figure>
+        <p>Luma doesn't have a way to recover from errors in code yet. <code>Result</code> types, the <code>?</code> operator and <code>try</code>/<code>catch</code> are planned for version 0.3. The <a href="/learn/reference/#errors">error reference</a> lists every code.</p>
+
+        <h2 id="unsafe"><a class="anchor" href="#unsafe">Unsafe code</a></h2>
+        <p>Some programs need to read and write raw memory: drivers, boot loaders, kernels. Luma allows it, but only inside an <code>unsafe</code> block, so it's always clear where the dangerous parts are.</p>
+<pre><code class="lang-luma">unsafe fn poke(addr: i64, value: i64) {
+    memWrite(addr, value);
+}
+
+fn main() {
+    unsafe let port = 0x3F8;
+    unsafe {
+        poke(port, 65);
+    }
+}</code></pre>
+        <ul>
+          <li><code>memRead(addr)</code> and <code>memWrite(addr, value)</code> read and write 64-bit values at an address.</li>
+          <li>An <code>unsafe fn</code> can do unsafe things in its body, but can only be called from inside an <code>unsafe</code> block.</li>
+          <li>A binding made with <code>unsafe let</code> can only be used inside an <code>unsafe</code> block. It's a way to mark raw addresses so they can't leak into ordinary code.</li>
+        </ul>
+        <p>Breaking any of these rules is compile error <code>E0101</code>. Inside the block, you're responsible: a bad address will crash the program, and <code>luma</code> reports which signal it died from.</p>
+
+        <h2 id="parallel"><a class="anchor" href="#parallel">Running in parallel</a></h2>
+        <p>On multi-core machines Luma looks for two patterns it can safely spread across cores:</p>
+        <ul>
+          <li>a <code>for .. of</code> loop whose only effect is adding into one accumulator, and</li>
+          <li>a pure recursive function that calls itself twice and combines the results, like <code>fib(n - 1) + fib(n - 2)</code>.</li>
+        </ul>
+        <p>You don't write anything special and the output is identical. If you need a program to stay on one thread, for timing or debugging, add <code>@singleCore</code> at the top of the file or pass <code>--single-core</code>:</p>
+<pre><code class="lang-luma">@singleCore
+
+fn fib(n: i64): i64 {
+    if (n &lt; 2) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+println(fib(30));   // 832040</code></pre>
+        <p>Bare-metal targets such as the boot sector always run on one core.</p>
+
+        <h2 id="directives"><a class="anchor" href="#directives">Directives</a></h2>
+        <p>Lines starting with <code>@</code> at the top of a file give instructions to the compiler.</p>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th scope="col">Directive</th><th scope="col">Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>@luma("0.2.3")</code></td><td>This file needs at least this compiler version.</td></tr>
+              <tr><td><code>@singleCore</code></td><td>Don't parallelize anything in this file.</td></tr>
+              <tr><td><code>@target("mbr")</code></td><td>Build a 512-byte boot sector instead of a Linux program. See the <a href="/learn/bare-metal/">bare-metal guide</a>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="missing"><a class="anchor" href="#missing">Not here yet</a></h2>
+        <p>That's the whole language today. It's enough for algorithms, number crunching and tiny freestanding programs, but a lot of everyday features are still missing:</p>
+        <ul>
+          <li>floating-point numbers, <code>char</code>, structs and enums, <code>match</code></li>
+          <li>optional values (<code>T?</code>) and <code>Result</code> error handling</li>
+          <li>real strings, growable arrays, maps, reading files and input</li>
+          <li>generics, closures and packages</li>
+          <li>calling C libraries, and targets other than Linux x86_64 and the boot sector</li>
+        </ul>
+        <p>Most of these are planned for the next few versions. The <a href="/roadmap/">roadmap</a> has the order and a preview of what the code will look like.</p>
+
+        <nav class="pager" aria-label="More pages">
+          <a href="/learn/get-started/">Previous: Getting started</a>
+          <a href="/learn/reference/">Next: Reference</a>
+        </nav>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>Luma is open source under the MIT license.</p>
+      <ul>
+        <li><a href="/learn/">Learn</a></li>
+        <li><a href="/learn/get-started/">Install</a></li>
+        <li><a href="/roadmap/">Roadmap</a></li>
+        <li><a href="https://github.com/PopsukKlinmonta/luma">Source code</a></li>
+        <li><a href="https://github.com/PopsukKlinmonta/luma/issues">Report an issue</a></li>
+      </ul>
+    </div>
+  </footer>
+
+  <script src="/assets/site.js" defer></script>
+</body>
+</html>

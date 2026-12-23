@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bare metal: a 512-byte boot sector · Luma</title>
+  <meta name="description" content="Build a 512-byte BIOS boot sector with Luma and run it in QEMU.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="alternate" href="/llms.txt" type="text/plain" title="Luma reference for AI models">
+  <link rel="preload" href="/assets/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="/" aria-label="Luma home">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="ring" cx="12" cy="12" r="10" stroke-width="2.4"/><path class="half" d="M12 3.2a8.8 8.8 0 0 0 0 17.6z"/></svg>
+        luma
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <ul>
+          <li><a href="/learn/" aria-current="page">Learn</a></li>
+          <li><a href="/learn/get-started/">Install</a></li>
+          <li><a href="/roadmap/">Roadmap</a></li>
+          <li><a href="https://github.com/PopsukKlinmonta/luma">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <div class="page-head">
+      <p class="crumbs"><a href="/learn/">Learn</a> /</p>
+      <h1>Bare metal: a 512-byte boot sector</h1>
+      <p class="lede">Luma can build programs that run with no operating system at all. Today that means a BIOS boot sector: the first 512 bytes a PC loads from a disk.</p>
+    </div>
+
+    <div class="prose">
+      <p>This is a small target with tight limits, but it shows the idea Luma is built around: the compiler writes every byte of the output itself, so it can produce exactly the format the hardware expects.</p>
+
+      <h2 id="write"><a class="anchor" href="#write">Write it</a></h2>
+      <p>The <code>@target("mbr")</code> directive at the top tells the compiler what to build:</p>
+      <figure class="code">
+        <figcaption>boot.lm</figcaption>
+<pre><code class="lang-luma">@target("mbr")
+
+fn main() {
+    println("Hello from the boot sector!");
+}</code></pre>
+      </figure>
+
+      <h2 id="build"><a class="anchor" href="#build">Build it</a></h2>
+<pre class="out"><code class="lang-out">$ luma build --target mbr boot.lm -o boot.bin
+Compiled -&gt; boot.bin (512 bytes, multi-core default: 32 CPUs)</code></pre>
+      <p>The file is always exactly 512 bytes. The code is loaded at address <code>0x7C00</code> and runs in 16-bit real mode, and the last two bytes are the <code>0x55 0xAA</code> signature that tells the BIOS the disk is bootable.</p>
+
+      <h2 id="run"><a class="anchor" href="#run">Run it</a></h2>
+      <p>You don't need spare hardware. <a href="https://www.qemu.org/">QEMU</a> emulates a PC:</p>
+<pre><code class="lang-sh">qemu-system-x86_64 -drive format=raw,file=boot.bin</code></pre>
+      <p>A window opens, the emulated BIOS boots from the disk, and your message appears. Close the window to stop it.</p>
+      <p>From a checkout of the repository, <code>make mbr-demo</code> builds the example in <code>examples/mbr_boot/</code>, and <code>tools/run_mbr_qemu.sh</code> runs it inside your terminal instead of a window (press <kbd>Ctrl</kbd>+<kbd>A</kbd>, then <kbd>X</kbd> to quit).</p>
+      <p class="note">Writing a boot sector to a real disk will overwrite whatever boots from it now. Stick to QEMU unless you know exactly which device you're writing to.</p>
+
+      <h2 id="project"><a class="anchor" href="#project">As a project</a></h2>
+      <p>You can also start from a template, which sets the target in <code>luma.toml</code> for you:</p>
+<pre><code class="lang-sh">luma new my_boot --template mbr
+cd my_boot
+luma build</code></pre>
+
+      <h2 id="limits"><a class="anchor" href="#limits">Limits</a></h2>
+      <p>512 bytes doesn't leave much room, so this target supports very little for now:</p>
+      <ul>
+        <li><code>print</code> and <code>println</code> of string literals.</li>
+        <li>Everything runs on one core; <code>@singleCore</code> is implied.</li>
+        <li>No integer printing, arrays or loops on this target yet.</li>
+      </ul>
+
+      <h2 id="next"><a class="anchor" href="#next">What's next</a></h2>
+      <p>The boot sector is the first of several freestanding targets. These are planned, roughly in this order, as part of version 0.6:</p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th scope="col">Target</th><th scope="col">Hardware</th><th scope="col">Output</th></tr></thead>
+          <tbody>
+            <tr><td><code>uefi</code></td><td>x86_64 and AArch64 PCs</td><td>PE32+ <code>.efi</code></td></tr>
+            <tr><td><code>linux-kernel</code></td><td>x86_64, ARM64, RISC-V</td><td>Freestanding ELF object</td></tr>
+            <tr><td><code>arm-cortex-m</code></td><td>Raspberry Pi Pico (RP2040)</td><td>Binary, ELF32 or UF2</td></tr>
+            <tr><td><code>riscv32</code></td><td>ESP32-C3/C6, RP2350</td><td>Binary or ELF32</td></tr>
+            <tr><td><code>riscv64</code></td><td>RV64GC boards</td><td>Binary or ELF64</td></tr>
+            <tr><td><code>xtensa</code></td><td>ESP32</td><td>Binary or ELF32</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>See the <a href="/roadmap/">roadmap</a> for what comes before them.</p>
+
+      <nav class="pager" aria-label="More pages">
+        <a href="/learn/reference/">Previous: Reference</a>
+        <a href="/learn/">Back to Learn</a>
+      </nav>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>Luma is open source under the MIT license.</p>
+      <ul>
+        <li><a href="/learn/">Learn</a></li>
+        <li><a href="/learn/get-started/">Install</a></li>
+        <li><a href="/roadmap/">Roadmap</a></li>
+        <li><a href="https://github.com/PopsukKlinmonta/luma">Source code</a></li>
+        <li><a href="https://github.com/PopsukKlinmonta/luma/issues">Report an issue</a></li>
+      </ul>
+    </div>
+  </footer>
+
+  <script src="/assets/site.js" defer></script>
+</body>
+</html>

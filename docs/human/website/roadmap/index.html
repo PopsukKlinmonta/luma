@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Roadmap · Luma</title>
+  <meta name="description" content="What works in Luma today, what comes in each upcoming version, and a preview of planned syntax.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="alternate" href="/llms.txt" type="text/plain" title="Luma reference for AI models">
+  <link rel="preload" href="/assets/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="/" aria-label="Luma home">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="ring" cx="12" cy="12" r="10" stroke-width="2.4"/><path class="half" d="M12 3.2a8.8 8.8 0 0 0 0 17.6z"/></svg>
+        luma
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <ul>
+          <li><a href="/learn/">Learn</a></li>
+          <li><a href="/learn/get-started/">Install</a></li>
+          <li><a href="/roadmap/" aria-current="page">Roadmap</a></li>
+          <li><a href="https://github.com/PopsukKlinmonta/luma">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <div class="page-head">
+      <h1>Roadmap</h1>
+      <p class="lede">Luma is at version 0.2.3. This page is the honest version of where it stands: what works, what's next, and the order it's coming in.</p>
+    </div>
+
+    <div class="with-toc">
+      <nav class="toc" aria-label="On this page">
+        <p>On this page</p>
+        <ol>
+          <li><a href="#today">Works today</a></li>
+          <li><a href="#versions">Upcoming versions</a></li>
+          <li><a href="#preview">Planned syntax</a></li>
+          <li><a href="#decisions">Settled decisions</a></li>
+          <li><a href="#influences">Influences</a></li>
+        </ol>
+      </nav>
+
+      <div class="prose">
+        <h2 id="today"><a class="anchor" href="#today">Works today</a></h2>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th scope="col">Feature</th><th scope="col">Status</th></tr></thead>
+            <tbody>
+              <tr><td>Integers <code>i8</code> to <code>u64</code>, <code>MIN</code>/<code>MAX</code>, <code>as</code> casts</td><td class="status-yes">Done</td></tr>
+              <tr><td>Overflow checks, wrapping and saturating operators</td><td class="status-yes">Done</td></tr>
+              <tr><td>Fixed-size arrays with bounds checks, slice parameters</td><td class="status-yes">Done</td></tr>
+              <tr><td>Immutable by default, <code>unsafe</code> blocks</td><td class="status-yes">Done</td></tr>
+              <tr><td>Compile and runtime errors with file, line and column (function name in <code>--release</code>)</td><td class="status-yes">Done</td></tr>
+              <tr><td>Multi-file modules (<code>export fn</code>, <code>import { a, b as c } from "./file.lm";</code>)</td><td class="status-yes">Done</td></tr>
+              <tr><td>Automatic parallelism for pure loops and recursion</td><td class="status-yes">Done</td></tr>
+              <tr><td><code>luma new</code>, <code>build</code>, <code>run</code>, <code>check</code></td><td class="status-yes">Done</td></tr>
+              <tr><td>Linux x86_64 executables, 512-byte boot sectors</td><td class="status-yes">Done</td></tr>
+              <tr><td>Floats, structs, enums, <code>match</code></td><td class="status-no">0.3</td></tr>
+              <tr><td>Optional values (<code>T?</code>), <code>Result</code>, <code>?</code>, <code>try</code>/<code>catch</code></td><td class="status-no">0.3</td></tr>
+              <tr><td>UTF-8 strings, files, input, command-line arguments</td><td class="status-no">0.4</td></tr>
+              <tr><td><code>Vec</code>/<code>Map</code>/<code>Set</code>, threads and channels</td><td class="status-no">0.5</td></tr>
+              <tr><td><code>luma fmt</code>, <code>luma test</code>, packages, editor support (LSP)</td><td class="status-no">0.5</td></tr>
+              <tr><td>Calling C, inline assembly, UEFI, ARM, RISC-V, ESP32</td><td class="status-no">0.6</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="versions"><a class="anchor" href="#versions">Upcoming versions</a></h2>
+
+        <h3 id="v0-3">0.3: Data and errors</h3>
+        <p><code>f32</code> and <code>f64</code>; structs; enums that carry data, with <code>match</code>; optional types with <code>null</code> and TypeScript-style narrowing; <code>Result</code>, the <code>?</code> operator and <code>try</code>/<code>catch</code>; <code>panic("message")</code>.</p>
+
+        <h3 id="v0-4">0.4: Strings, memory and I/O</h3>
+        <p>UTF-8 string slices and a <code>String</code> builder; parsing and formatting; an allocator and ownership rules; files, standard input, arguments, environment variables and time.</p>
+
+        <h3 id="v0-5">0.5: Tooling and collections</h3>
+        <p><code>luma test</code> and <code>luma fmt</code>; <code>Vec</code>, <code>Map</code> and <code>Set</code>; threads, channels and atomics; packages in <code>luma.toml</code>; a language server for editors.</p>
+
+        <h3 id="v0-6">0.6: Interop and targets</h3>
+        <p><code>extern "C"</code> and <code>export "C"</code>; linking <code>.so</code> and <code>.a</code> files; inline assembly; UEFI, ARM Cortex-M, RISC-V and Xtensa backends; Linux kernel modules.</p>
+
+        <p class="note">Every one of these is written in x86_64 assembly. Floating point, generics and an editor language server are each big jobs at that level, so expect this to take months, not weeks.</p>
+
+        <h2 id="preview"><a class="anchor" href="#preview">Planned syntax</a></h2>
+        <p>A sketch of what Luma code should look like once 0.3 and 0.4 land. <strong>None of this compiles yet</strong>, and details may change.</p>
+<pre><code class="lang-luma">struct Point { x: f64, y: f64 }
+
+enum Shape {
+    Circle(f64),
+    Rect(f64, f64),
+}
+
+fn area(s: Shape): f64 {
+    match (s) {
+        Circle(r) =&gt; 3.14159 * r * r,
+        Rect(w, h) =&gt; w * h,
+    }
+}
+
+// null is only allowed on `?` types, and checks narrow the type
+fn describe(port: u16?) {
+    if (port != null) {
+        println(port + 1);   // port is a u16 here
+    }
+}
+
+enum ParseError { Empty, BadDigit(i64) }
+
+fn parsePort(text: str): Result&lt;u16, ParseError&gt; {
+    if (text.len() == 0) { return err(ParseError.Empty); }
+    let n = u16.parse(text)?;   // `?` hands the error to the caller
+    return ok(n);
+}
+
+fn main() {
+    try {
+        let p = parsePort("8080")?;
+        println(p);
+    } catch (e) {
+        match (e) {
+            Empty =&gt; println("empty input"),
+            BadDigit(i) =&gt; println("bad digit at", i),
+        }
+    }
+}</code></pre>
+        <p><code>try</code>/<code>catch</code> is only a nicer way to write <code>Result</code> handling. There are no hidden exceptions and no stack unwinding, so it still works inside a kernel or on a microcontroller.</p>
+
+        <h2 id="decisions"><a class="anchor" href="#decisions">Settled decisions</a></h2>
+        <p>These won't change:</p>
+        <ul>
+          <li><code>let x = 1</code> is an <code>i64</code>.</li>
+          <li>Overflow always stops the program. <code>+%</code> wraps and <code>+|</code> saturates, on purpose.</li>
+          <li>Errors are values (<code>Result</code> and <code>?</code>), with <code>try</code>/<code>catch</code> as syntax on top.</li>
+          <li><code>camelCase</code> for functions and variables, <code>PascalCase</code> for types.</li>
+          <li><code>let</code>, <code>let mut</code>, <code>unsafe let</code>, <code>unsafe fn</code> and <code>unsafe { }</code> stay as they are.</li>
+        </ul>
+
+        <h2 id="influences"><a class="anchor" href="#influences">Influences</a></h2>
+        <p>Luma borrows openly from languages that got things right:</p>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th scope="col">From</th><th scope="col">What</th></tr></thead>
+            <tbody>
+              <tr><td>TypeScript</td><td>The shape of the syntax, <code>T?</code> with narrowing, the look of <code>try</code>/<code>catch</code>, <code>camelCase</code></td></tr>
+              <tr><td>Rust</td><td>Enums with data, <code>match</code>, <code>Result</code>, <code>?</code>, <code>unsafe</code></td></tr>
+              <tr><td>Zig</td><td>Wrapping and saturating operators, trapping on overflow, a freestanding standard library</td></tr>
+              <tr><td>Go</td><td>One official tool for building, testing and formatting</td></tr>
+              <tr><td>C and Odin</td><td>Simple memory layout, the C ABI</td></tr>
+              <tr><td>Swift</td><td><code>i32.MAX</code>-style limits, safe integer conversions</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Want to help, or have an opinion on any of this? <a href="https://github.com/PopsukKlinmonta/luma/issues">Open an issue on GitHub.</a></p>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>Luma is open source under the MIT license.</p>
+      <ul>
+        <li><a href="/learn/">Learn</a></li>
+        <li><a href="/learn/get-started/">Install</a></li>
+        <li><a href="/roadmap/">Roadmap</a></li>
+        <li><a href="https://github.com/PopsukKlinmonta/luma">Source code</a></li>
+        <li><a href="https://github.com/PopsukKlinmonta/luma/issues">Report an issue</a></li>
+      </ul>
+    </div>
+  </footer>
+
+  <script src="/assets/site.js" defer></script>
+</body>
+</html>
