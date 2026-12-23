@@ -66,6 +66,7 @@ cg_fn_loc:           .quad 0        # packed location of the current function (r
 # +0 u32 rel32 field offset, +4 u32 packed trap code, +12 u32 stub offset, +16 u8 prefix len, +17 prefix
 cg_trap_tab:         .space CG_TRAP_CAP * 32
 cg_trap_cnt:         .quad 0
+cg_mod_trap:         .space MOD_MAX * 4  # per file: code offset of its trap entry + 1, or 1 once a trap needs one
 cg_px_buf:           .space 32
 cg_spec_budget:      .quad 0
 cg_guard:            .quad 0        # 0, or the jcc byte (0x8x) that skips a trap after the guard test
@@ -954,9 +955,37 @@ cg_emit_trap:
     or ebx, dword ptr [rip + cg_trap_loc]
     mov edi, 0xBF; call emit_u8
     mov edi, ebx; call emit_u32
+    call cg_trap_call
+    pop rbx
+    ret
+
+# cg_trap_call(): call __rt_trap. With more than one source file the call goes to the trap entry
+# of the current function's file, `lea r9, [rip + path]; jmp __rt_trap`, emitted after the runtime.
+cg_trap_call:
+    cmp qword ptr [rip + g_mod_count], 1
+    ja 1f
     mov edi, HELPER_TRAP
     mov esi, HBIT_TRAP
-    call emit_call_helper
+    jmp emit_call_helper
+1:  push rbx
+    or qword ptr [rip + g_used_helpers], HBIT_TRAP
+    mov rax, qword ptr [rip + cg_cur_fn_idx]
+    shl rax, FN_SHIFT
+    add rax, qword ptr [rip + g_fns]
+    movzx ebx, byte ptr [rax + FN_OFF_MOD]
+    lea rax, [rip + cg_mod_trap]
+    mov dword ptr [rax + rbx * 4], 1
+    mov edi, 0xE8
+    call emit_u8
+    mov rdi, qword ptr [rip + g_code_len]
+    push rdi
+    xor edi, edi
+    call emit_u32
+    pop rdi
+    mov esi, PATCH_TRAP_MOD
+    mov edx, ebx
+    xor ecx, ecx
+    call patch_add
     pop rbx
     ret
 
@@ -1147,9 +1176,7 @@ cg_flush_traps:
     mov edx, eax
     xor ecx, ecx
     call patch_add
-5:  mov edi, HELPER_TRAP
-    mov esi, HBIT_TRAP
-    call emit_call_helper
+5:  call cg_trap_call
     jmp 4f
 2:  mov rax, r15                            # jmp back to the shared tail (short when in range)
     sub rax, qword ptr [rip + g_code_len]
@@ -3978,6 +4005,9 @@ x86_64_codegen:
     mov qword ptr [rip + cg_brk_cnt], 0
     mov qword ptr [rip + cg_cnt_cnt], 0
     mov qword ptr [rip + cg_trap_cnt], 0
+    lea rdi, [rip + cg_mod_trap]
+    mov esi, MOD_MAX * 4
+    call mem_zero
 
     lea rdi, [rip + .Lcg_main]
     mov esi, 4
@@ -4115,6 +4145,59 @@ x86_64_codegen:
     lea rdi, [rip + .Lrt_trap_start]
     mov esi, (.Lrt_trap_end - .Lrt_trap_start)
     call emit_bytes
+    cmp qword ptr [rip + g_mod_count], 1
+    jbe .Lcg_trap_one
+    # More than one file: the path comes in r9 from the file's trap entry
+    mov rax, qword ptr [rip + g_code_buf]
+    lea rax, [rax + r13 + (.Ltr_path - .Lrt_trap_start)]
+    mov dword ptr [rax], 0x00CE894C         # mov rsi, r9
+    mov dword ptr [rax + 3], 0x00401F0F     # nop dword ptr [rax]
+    xor ebx, ebx
+.Lcg_trap_mods:
+    cmp rbx, qword ptr [rip + g_mod_count]
+    jae .Lcg_patch
+    lea rax, [rip + cg_mod_trap]
+    cmp dword ptr [rax + rbx * 4], 0
+    je .Lcg_trap_mnext
+    mov rcx, qword ptr [rip + g_code_len]
+    lea ecx, [ecx + 1]
+    mov dword ptr [rax + rbx * 4], ecx
+    mov edi, 0x4C; call emit_u8             # lea r9, [rip + path]
+    mov edi, 0x8D; call emit_u8
+    mov edi, 0x0D; call emit_u8
+    push qword ptr [rip + g_code_len]
+    xor edi, edi; call emit_u32
+    mov rax, rbx
+    shl rax, MOD_SHIFT
+    lea rcx, [rip + g_mod_tab]
+    mov rdi, qword ptr [rcx + rax + MOD_OFF_DISP]
+    push rdi
+    call cstr_len
+    mov rsi, rax
+    pop rdi
+    call add_rodata_cstr
+    pop rdi
+    mov esi, PATCH_RODATA
+    mov edx, eax
+    xor ecx, ecx
+    call patch_add
+    mov rax, r13                            # jmp __rt_trap
+    sub rax, qword ptr [rip + g_code_len]
+    sub rax, 2
+    cmp rax, -128
+    jl 1f
+    push rax
+    mov edi, 0xEB; call emit_u8
+    pop rdi; call emit_u8
+    jmp .Lcg_trap_mnext
+1:  sub rax, 3
+    push rax
+    mov edi, 0xE9; call emit_u8
+    pop rdi; call emit_u32
+.Lcg_trap_mnext:
+    inc rbx
+    jmp .Lcg_trap_mods
+.Lcg_trap_one:
     # The trap helper prints the source path: store it in rodata and patch its `lea`
     mov rdi, qword ptr [rip + g_src_path]
     call cstr_len
@@ -4145,7 +4228,13 @@ x86_64_codegen:
     cmp edx, PATCH_CALL_FN; je .Lcg_p_fn
     cmp edx, PATCH_RODATA;  je .Lcg_p_rodata
     cmp edx, PATCH_HELPER;  je .Lcg_p_helper
+    cmp edx, PATCH_TRAP_MOD; je .Lcg_p_trap
     jmp .Lcg_p_next
+.Lcg_p_trap:
+    lea r9, [rip + cg_mod_trap]
+    mov eax, dword ptr [r9 + r8 * 4]
+    dec eax
+    jmp .Lcg_p_apply
 .Lcg_p_fn:
     mov rax, r8; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
     mov eax, dword ptr [rax + FN_OFF_CODE_OFF]; jmp .Lcg_p_apply

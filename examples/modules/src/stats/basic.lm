@@ -1,0 +1,21 @@
+// Totals over a slice. `export fn` makes a function importable.
+
+export fn sum(xs: [i64]): i64 {
+    let mut total = 0;
+    for (let v of xs) {
+        total += v;
+    }
+    return total;
+}
+
+export fn mean(xs: [i64]): i64 {
+    return divOrZero(sum(xs), xs.len());
+}
+
+// Private to this file
+fn divOrZero(a: i64, b: i64): i64 {
+    if (b == 0) {
+        return 0;
+    }
+    return a / b;
+}

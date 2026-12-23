@@ -1,0 +1,10 @@
+// expect-error: integer overflow at lib/grow.lm:5:18
+// expect-release: integer overflow in function 'grow' (defined at lib/grow.lm:3)
+import { grow } from "./lib/grow";
+
+fn local(x: i64): i64 {
+    return x / 1;
+}
+
+println(local(5));
+println(grow(4611686018427387904));

@@ -1,0 +1,14 @@
+// A program split into files.
+// Build and run: cd examples/modules && ../../build/luma run
+// Or directly:   ./build/luma examples/modules/src/main.lm
+
+import { sum, mean } from "./stats/basic";
+import { isSorted, insertionSort as sort } from "./stats/order";
+
+let mut xs = [31, 4, 15, 9, 26, 5, 3];
+println(isSorted(xs));
+sort(xs);
+println(isSorted(xs));
+println(sum(xs));
+println(mean(xs));
+println(xs[xs.len() / 2]);

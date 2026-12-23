@@ -24,7 +24,7 @@ print_src_line:
     mov r14d, 1
 .Lpsl_span_ok:
 
-    mov rbx, qword ptr [rip + g_src_buf]
+    mov rbx, qword ptr [rip + g_src_text]
     mov r15, qword ptr [rip + g_src_len]
     xor ecx, ecx            # cur byte offset
     mov eax, 1              # cur line
@@ -247,8 +247,16 @@ diag_report_loc:
     lea rsi, [rip + .Ld_defined_at]
     call write_cstr
 
+    mov rdi, qword ptr [rbp + 32]
+    dec edi
+    call mod_of_tok
+    shl rax, MOD_SHIFT
+    lea rcx, [rip + g_mod_tab]
+    mov rsi, qword ptr [rcx + rax + MOD_OFF_DISP]
+    cmp qword ptr [rip + g_mod_count], 0
+    jne 1f
     mov rsi, qword ptr [rip + g_src_path]
-    test rsi, rsi
+1:  test rsi, rsi
     jnz .Ldrl_dp
     lea rsi, [rip + .Ld_unknown_file]
 .Ldrl_dp:
@@ -350,9 +358,34 @@ diag_report_tok:
     mov rbp, rsp
     push rbx
 
+    push r12
+    push r13
+    push r14
+    push r15
+
     mov rbx, rdi
     shl rbx, TOK_SHIFT
     add rbx, qword ptr [rip + g_toks]
+
+    # The message points into the token's own file
+    push qword ptr [rip + g_src_path]
+    push qword ptr [rip + g_src_text]
+    push qword ptr [rip + g_src_len]
+    mov r12, rsi
+    mov r13, rdx
+    mov r14, rcx
+    mov r15, r8
+    push r9
+    cmp qword ptr [rip + g_mod_count], 0
+    je 1f
+    call mod_of_tok
+    mov edi, eax
+    call mod_view
+1:  pop r9
+    mov rsi, r12
+    mov rdx, r13
+    mov rcx, r14
+    mov r8, r15
 
     # Push stack args for diag_report_loc: def_tok_plus1, used_fn_tok_plus1, help_cstr
     push r9
@@ -368,7 +401,14 @@ diag_report_tok:
     mov edx, dword ptr [rbx + TOK_OFF_LEN]
     call diag_report_loc
     add rsp, 24
+    pop qword ptr [rip + g_src_len]
+    pop qword ptr [rip + g_src_text]
+    pop qword ptr [rip + g_src_path]
 
+    pop r15
+    pop r14
+    pop r13
+    pop r12
     pop rbx
     leave
     ret

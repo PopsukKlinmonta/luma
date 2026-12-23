@@ -63,6 +63,25 @@
 .equ VMETA_CAP,             0x40000   # 256 KiB = 65536 per-variable type entries
 .equ VMETA_IMM_OFF,         VMETA_CAP # then 1 byte per entry: 1 if the binding is never reassigned
 
+# --- Source files (modules): the main file is module 0, imported files follow ---
+.equ MOD_MAX,               255
+.equ MOD_SHIFT,             6
+.equ MOD_OFF_DISP,          0    # path as shown in messages
+.equ MOD_OFF_KEY,           8    # normalized path, imports inside the file resolve against it
+.equ MOD_OFF_TEXT,          16   # source text inside g_src_buf
+.equ MOD_OFF_LEN,           24
+.equ MOD_OFF_TOK0,          32   # u32: first token
+.equ MOD_OFF_TOK1,          36   # u32: one past the last token (its EOF)
+.equ MOD_OFF_DEV,           40   # device and inode: the same file reached by two paths loads once
+.equ MOD_OFF_INO,           48
+.equ IMP_MAX,               4096
+.equ IMP_SHIFT,             5
+.equ IMP_OFF_MOD,           0    # u32: importing module
+.equ IMP_OFF_LOCAL,         4    # u32: token of the local name
+.equ IMP_OFF_REMOTE,        8    # u32: token of the imported function's name
+.equ IMP_OFF_TARGET,        12   # u32: module imported from
+.equ IMP_OFF_FN,            16   # i32: resolved function, -1 until sema resolves it
+
 # --- Token Kinds ---
 .equ TOK_EOF,               0
 .equ TOK_IDENT,             1
@@ -86,6 +105,7 @@
 .equ TOK_BREAK,             24
 .equ TOK_CONTINUE,          25
 .equ TOK_AS,                26
+.equ TOK_IMPORT,            27
 
 .equ TOK_LPAREN,            30
 .equ TOK_RPAREN,            31
@@ -250,6 +270,7 @@
 .equ FN_OFF_IS_PURE,        60   # u8:  1 if side-effect-free (safe for parallel loops)
 .equ FN_OFF_LOOP_CTX,       61   # u8:  1 if (transitively) called repeatedly (from a loop or recursion)
 .equ FN_OFF_SELF_REC,       62   # u8:  1 if the function calls itself
+.equ FN_OFF_MOD,            63   # u8:  source file (module) the function is defined in
 .equ FN_SIZE,               64
 .equ FN_SHIFT,              6
 
@@ -278,6 +299,7 @@
 .equ PATCH_CALL_FN,         1
 .equ PATCH_RODATA,          2
 .equ PATCH_HELPER,          3
+.equ PATCH_TRAP_MOD,        4    # call to the trap entry of module <target> (more than one file)
 
 # --- Helper IDs & Bitmasks ---
 .equ HELPER_PRINT_STR,      0

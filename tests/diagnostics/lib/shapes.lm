@@ -1,0 +1,11 @@
+export fn area(w: i64, h: i64): i64 {
+    return w * h;
+}
+
+fn secret(): i64 {
+    return 42;
+}
+
+export fn broken(): i64 {
+    return 1 + true;
+}

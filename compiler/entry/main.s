@@ -503,19 +503,9 @@ run_frontend_and_sema:
     call arena_reset
 
     mov rdi, qword ptr [rip + m_in_file]
-    mov qword ptr [rip + g_src_path], rdi
-    mov rsi, qword ptr [rip + g_src_buf]
-    mov edx, SRC_BUF_CAP - 1
-    call read_entire_file
-    test rax, rax
-    js .Lrfs_open_err
-    mov qword ptr [rip + g_src_len], rax
-
-    call lexer_run
-    test rax, rax
-    jnz .Lrfs_err
-
-    call parser_run
+    call modules_load
+    cmp rax, -2
+    je .Lrfs_open_err
     test rax, rax
     jnz .Lrfs_err
 

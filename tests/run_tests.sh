@@ -93,6 +93,16 @@ else
     fail "loops.lm mismatch:\n$OUT"
 fi
 
+# 5c. A project split into files: `luma run` from the project directory
+rm -rf "$TMP/modules_proj"
+cp -r "$ROOT/examples/modules" "$TMP/modules_proj"
+OUT="$(cd "$TMP/modules_proj" && "$LUMA" run 2>&1 | tr '\n' ' ')"
+if [ "$OUT" = "false true 93 13 9 " ]; then
+    ok "Modules example project (export fn, import, nested directories)"
+else
+    fail "examples/modules mismatch: [$OUT]"
+fi
+
 # 6. CLI --single-core opt-out
 OUT="$("$LUMA" build --single-core "$ROOT/examples/scripts/hello.lm" -o "$TMP/hello_sc")"
 SIZE="$(stat -c%s "$TMP/hello_sc")"
@@ -225,6 +235,23 @@ for SRC in "$ROOT"/tests/runtime/*.lm; do
         fi
     fi
 done
+
+# 11e2. Imports: missing file (E0305), private / unknown / clashing names (E0306, E0202),
+# errors inside an imported file point into that file, imported files hold no statements
+ERR_IMP="$("$LUMA" check "$ROOT/tests/diagnostics/import_errors_fail.lm" 2>&1 || true)"
+ERR_MISS="$("$LUMA" check "$ROOT/tests/diagnostics/import_missing_fail.lm" 2>&1 || true)"
+ERR_SCR="$("$LUMA" check "$ROOT/tests/diagnostics/import_script_fail.lm" 2>&1 || true)"
+if echo "$ERR_IMP" | grep -q "error\[E0306\]: imported function is not exported" \
+   && echo "$ERR_IMP" | grep -q "error\[E0306\]: imported function does not exist" \
+   && echo "$ERR_IMP" | grep -q "error\[E0202\]: imported name is already taken" \
+   && echo "$ERR_IMP" | grep -q "lib/shapes.lm:10:14" \
+   && echo "$ERR_MISS" | grep -q "error\[E0305\]" \
+   && echo "$ERR_MISS" | grep -q "lib/no_such_file.lm" \
+   && echo "$ERR_SCR" | grep -q "lib/script.lm:5:1"; then
+    ok "Import diagnostics E0305 (missing file), E0306 (private/unknown name), E0202 (name clash)"
+else
+    fail "Import diagnostics failed:\n$ERR_IMP\n$ERR_MISS\n$ERR_SCR"
+fi
 
 # 11f. E0304 (more than 6 params), E0401 (str comparison), integer type errors
 ERR_NP="$("$LUMA" check "$ROOT/tests/diagnostics/too_many_params_fail.lm" 2>&1 || true)"

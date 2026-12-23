@@ -1,0 +1,13 @@
+import { clamp } from "./numbers";
+
+export fn sumTo(n: i64): i64 {
+    let mut s = 0;
+    for (let i of 1..clamp(n, 0, 1000) + 1) {
+        s = s + i;
+    }
+    return s + step();
+}
+
+fn step(): i64 {
+    return 100;
+}

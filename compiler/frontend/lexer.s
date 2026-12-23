@@ -157,6 +157,13 @@ lex_keyword:
     test eax, eax
     jnz .Lret_as
 
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rip + .Lkw_import]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lret_import
+
     mov eax, TOK_IDENT
     jmp .Lkw_done
 .Lret_let:      mov eax, TOK_LET;      jmp .Lkw_done
@@ -175,7 +182,8 @@ lex_keyword:
 .Lret_for:      mov eax, TOK_FOR;      jmp .Lkw_done
 .Lret_break:    mov eax, TOK_BREAK;    jmp .Lkw_done
 .Lret_continue: mov eax, TOK_CONTINUE; jmp .Lkw_done
-.Lret_as:       mov eax, TOK_AS
+.Lret_as:       mov eax, TOK_AS;       jmp .Lkw_done
+.Lret_import:   mov eax, TOK_IMPORT
 .Lkw_done:
     pop r12
     pop rbx
@@ -198,7 +206,7 @@ lexer_run:
     push r14
     push r15
 
-    mov r12, qword ptr [rip + g_src_buf]
+    mov r12, qword ptr [rip + g_src_text]
     mov r13, qword ptr [rip + g_src_len]
     xor r14d, r14d
     mov r15d, 1
@@ -876,6 +884,7 @@ lexer_run:
 .Lkw_break:    .asciz "break"
 .Lkw_continue: .asciz "continue"
 .Lkw_as:       .asciz "as"
+.Lkw_import:   .asciz "import"
 .Lerr_big_title: .asciz "integer literal is too large"
 .Lerr_big_cause: .asciz "the literal does not fit in 64 bits (largest is u64.MAX = 18446744073709551615)"
 .Lerr_big_help:  .asciz "use a smaller value"

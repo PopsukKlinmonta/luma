@@ -1,0 +1,3 @@
+import { one } from "./lib/script";
+
+println(one());

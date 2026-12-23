@@ -30,6 +30,7 @@ ASM_SRCS := \
 	compiler/diag/diagnostics.s \
 	compiler/frontend/lexer.s \
 	compiler/frontend/parser.s \
+	compiler/frontend/modules.s \
 	compiler/sema/sema.s \
 	compiler/ir/opt.s \
 	compiler/backend/targets.s \

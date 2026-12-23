@@ -21,6 +21,7 @@ s_fn_meta_base:  .quad 0    # this function's first entry in g_var_meta
 .section .text
 
 # find_fn(rdi=name_ptr, rsi=name_len) -> rax (fn_idx or -1)
+# Sees the functions of module g_cur_mod and the functions it imports.
 .global sema_find_fn
 sema_find_fn:
     push rbx
@@ -33,10 +34,13 @@ sema_find_fn:
     mov r14, qword ptr [rip + g_fn_count]
 .Lff_loop:
     cmp rbx, r14
-    jae .Lff_none
+    jae .Lff_imports
     mov rax, rbx
     shl rax, FN_SHIFT
     add rax, qword ptr [rip + g_fns]
+    movzx ecx, byte ptr [rax + FN_OFF_MOD]
+    cmp rcx, qword ptr [rip + g_cur_mod]
+    jne .Lff_next
     mov rdi, r12
     mov rsi, r13
     mov rdx, qword ptr [rax + FN_OFF_NAME_PTR]
@@ -44,10 +48,21 @@ sema_find_fn:
     call slice_eq
     test eax, eax
     jnz .Lff_found
+.Lff_next:
     inc rbx
     jmp .Lff_loop
 .Lff_found:
     mov rax, rbx
+    jmp .Lff_ret
+.Lff_imports:
+    mov rdi, r12
+    mov rsi, r13
+    call sema_find_import
+    test rax, rax
+    js .Lff_none
+    shl rax, IMP_SHIFT
+    lea rcx, [rip + g_imp_tab]
+    movsxd rax, dword ptr [rcx + rax + IMP_OFF_FN]
     jmp .Lff_ret
 .Lff_none:
     mov rax, -1
@@ -56,6 +71,169 @@ sema_find_fn:
     pop r13
     pop r12
     pop rbx
+    ret
+
+# sema_find_import(rdi=name_ptr, rsi=name_len) -> rax: resolved import of module g_cur_mod
+# with this local name, or -1
+sema_find_import:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13, rsi
+    xor ebx, ebx
+.Lfi_loop:
+    cmp rbx, qword ptr [rip + g_imp_count]
+    jae .Lfi_none
+    mov rax, rbx
+    shl rax, IMP_SHIFT
+    lea rcx, [rip + g_imp_tab]
+    add rax, rcx
+    cmp dword ptr [rax + IMP_OFF_FN], -1
+    je .Lfi_next
+    mov ecx, dword ptr [rax + IMP_OFF_MOD]
+    cmp rcx, qword ptr [rip + g_cur_mod]
+    jne .Lfi_next
+    mov eax, dword ptr [rax + IMP_OFF_LOCAL]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, qword ptr [rax + TOK_OFF_PTR]
+    mov ecx, dword ptr [rax + TOK_OFF_LEN]
+    call slice_eq
+    test eax, eax
+    jnz .Lfi_found
+.Lfi_next:
+    inc rbx
+    jmp .Lfi_loop
+.Lfi_found:
+    mov rax, rbx
+    jmp .Lfi_ret
+.Lfi_none:
+    mov rax, -1
+.Lfi_ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# resolve_imports(): bind every imported name to the exported function it names
+resolve_imports:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    xor ebx, ebx
+.Lri_loop:
+    cmp rbx, qword ptr [rip + g_imp_count]
+    jae .Lri_done
+    mov r12, rbx
+    shl r12, IMP_SHIFT
+    lea rax, [rip + g_imp_tab]
+    add r12, rax                            # r12 = import entry
+    mov eax, dword ptr [r12 + IMP_OFF_TARGET]
+    mov qword ptr [rip + g_cur_mod], rax
+    mov eax, dword ptr [r12 + IMP_OFF_REMOTE]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call sema_find_fn
+    mov r13, rax
+    mov eax, dword ptr [r12 + IMP_OFF_MOD]
+    mov qword ptr [rip + g_cur_mod], rax
+    test r13, r13
+    js .Lri_missing
+    mov rax, r13
+    shl rax, FN_SHIFT
+    add rax, qword ptr [rip + g_fns]
+    movzx ecx, byte ptr [rax + FN_OFF_MOD]
+    cmp ecx, dword ptr [r12 + IMP_OFF_TARGET]
+    jne .Lri_missing                        # imported there, not defined there
+    test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXPORT
+    jz .Lri_private
+    mov eax, dword ptr [r12 + IMP_OFF_LOCAL]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call sema_find_fn
+    test rax, rax
+    jns .Lri_dup
+    mov dword ptr [r12 + IMP_OFF_FN], r13d
+    jmp .Lri_next
+.Lri_dup:
+    mov r13, rax
+    mov edi, dword ptr [r12 + IMP_OFF_LOCAL]
+    call sema_def_tok_of
+    lea r9, [rax + 1]
+    mov edi, dword ptr [r12 + IMP_OFF_LOCAL]
+    lea rsi, [rip + .Le_dup_code]
+    lea rdx, [rip + .Le_dup_imp_title]
+    lea rcx, [rip + .Le_dup_imp_cause]
+    lea r8, [rip + .Le_dup_imp_help]
+    jmp .Lri_report
+.Lri_missing:
+    mov edi, dword ptr [r12 + IMP_OFF_REMOTE]
+    lea rsi, [rip + .Le_imp_code]
+    lea rdx, [rip + .Le_imp_none_title]
+    lea rcx, [rip + .Le_imp_none_cause]
+    lea r8, [rip + .Le_imp_none_help]
+    xor r9d, r9d
+    jmp .Lri_report
+.Lri_private:
+    mov r9d, dword ptr [rax + FN_OFF_DEF_TOK]
+    inc r9
+    mov edi, dword ptr [r12 + IMP_OFF_REMOTE]
+    lea rsi, [rip + .Le_imp_code]
+    lea rdx, [rip + .Le_imp_priv_title]
+    lea rcx, [rip + .Le_imp_priv_cause]
+    lea r8, [rip + .Le_imp_priv_help]
+.Lri_report:
+    push 0
+    push 0
+    call diag_report_tok
+    add rsp, 16
+.Lri_next:
+    inc rbx
+    jmp .Lri_loop
+.Lri_done:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# sema_def_tok_of(r13=fn idx found for a clashing name) -> rax: token to show as the earlier
+# definition: the function's name, or the local name of the import it came from
+sema_def_tok_of:
+    mov rax, r13
+    shl rax, FN_SHIFT
+    add rax, qword ptr [rip + g_fns]
+    movzx ecx, byte ptr [rax + FN_OFF_MOD]
+    mov edx, dword ptr [rax + FN_OFF_DEF_TOK]
+    cmp rcx, qword ptr [rip + g_cur_mod]
+    jne 1f
+    mov eax, edx
+    ret
+1:  push rdx
+    mov rax, rdi
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call sema_find_import
+    pop rdx
+    test rax, rax
+    js 2f
+    shl rax, IMP_SHIFT
+    lea rcx, [rip + g_imp_tab]
+    mov eax, dword ptr [rcx + rax + IMP_OFF_LOCAL]
+    ret
+2:  mov eax, edx
     ret
 
 # find_var(rdi=name_ptr, rsi=name_len) -> rax (var_idx or -1, searches innermost first)
@@ -298,6 +476,9 @@ sema_run:
     cmp eax, NODE_FN
     jne .Ls1_next
 
+    mov edi, dword ptr [r13 + NODE_OFF_TOK]
+    call mod_of_tok
+    mov qword ptr [rip + g_cur_mod], rax
     mov eax, dword ptr [r13 + NODE_OFF_TOK]
     mov r14, rax                            # def_tok
     shl rax, TOK_SHIFT
@@ -352,6 +533,8 @@ sema_run:
     mov dword ptr [r15 + FN_OFF_FRAME], 0
     mov dword ptr [r15 + FN_OFF_VMETA], 0
     mov dword ptr [r15 + FN_OFF_CALLED], 0
+    mov rax, qword ptr [rip + g_cur_mod]
+    mov byte ptr [r15 + FN_OFF_MOD], al
 
     # Functions return scalars only for now
     mov eax, dword ptr [r15 + FN_OFF_RET_TYPE]
@@ -438,6 +621,8 @@ sema_run:
     jmp .Ls1_loop
 
 .Ls1_done:
+    call resolve_imports
+
     # --- Pass 2: Type-check & safety-check every function body ---
     xor r12d, r12d
 .Ls2_loop:
@@ -447,6 +632,8 @@ sema_run:
     mov r13, r12
     shl r13, FN_SHIFT
     add r13, qword ptr [rip + g_fns]        # r13 = FnSym ptr
+    movzx edi, byte ptr [r13 + FN_OFF_MOD]
+    call mod_set
 
     # Set current enclosing function for rich 'used by:' diagnostics
     mov eax, dword ptr [r13 + FN_OFF_DEF_TOK]
@@ -517,6 +704,8 @@ sema_run:
     jmp .Ls2_loop
 
 .Ls2_done:
+    xor edi, edi
+    call mod_set
     cmp qword ptr [rip + g_err_count], 0
     jne .Ls_fail
     xor eax, eax
@@ -2188,6 +2377,7 @@ sema_expr:
     push qword ptr [rip + g_cur_fn_tok]
     call diag_report_tok
     add rsp, 8
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
     mov eax, TY_I64
     jmp .Lse_ret
 
@@ -2419,6 +2609,16 @@ g_ty_size:  .byte 0, 8, 1, 8, 8, 1, 2, 4, 1, 2, 4, 8     # bytes per array eleme
 .Le_dup_fn_title:    .asciz "duplicate function definition"
 .Le_dup_fn_cause:    .asciz "another function with the same name was already defined in this module"
 .Le_dup_fn_help:     .asciz "rename one of the functions or remove the duplicate definition"
+.Le_dup_imp_title:   .asciz "imported name is already taken"
+.Le_dup_imp_cause:   .asciz "this file already has a function or another import with this name"
+.Le_dup_imp_help:    .asciz "import it under another name: import { f as other_name } from \"./file.lm\";"
+.Le_imp_code:        .asciz "E0306"
+.Le_imp_none_title:  .asciz "imported function does not exist"
+.Le_imp_none_cause:  .asciz "the imported file defines no function with this name"
+.Le_imp_none_help:   .asciz "check the spelling, or add 'export fn <name>(...)' to the imported file"
+.Le_imp_priv_title:  .asciz "imported function is not exported"
+.Le_imp_priv_cause:  .asciz "functions are private to their file unless declared with 'export fn'"
+.Le_imp_priv_help:   .asciz "add 'export' before 'fn' where the function is defined"
 
 .Le_undef_var_code:  .asciz "E0301"
 .Le_undef_var_title: .asciz "use of undeclared variable"

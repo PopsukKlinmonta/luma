@@ -5,6 +5,10 @@
 .section .bss
 .align 8
 p_pos:      .quad 0         # current token index
+p_items:    .quad 0, 0      # head and tail of top-level items (directives + functions) of all files
+p_stmts:    .quad 0, 0      # head and tail of the main file's top-level script statements
+p_mod:      .quad 0         # module being parsed
+p_msg_buf:  .space 4200
 
 .section .text
 
@@ -278,9 +282,26 @@ decode_string_tok:
     pop rbx
     ret
 
-# parser_run() -> rax (0 ok, -1 err), sets g_root_node
-.global parser_run
-parser_run:
+# parser_begin(): allocate the program root; each file is then added by parser_module
+.global parser_begin
+parser_begin:
+    mov edi, NODE_PROGRAM
+    xor esi, esi
+    call node_alloc
+    mov qword ptr [rip + g_root_node], rax
+    mov rax, -1
+    mov qword ptr [rip + p_items], rax
+    mov qword ptr [rip + p_items + 8], rax
+    mov qword ptr [rip + p_stmts], rax
+    mov qword ptr [rip + p_stmts + 8], rax
+    ret
+
+# parser_module(edi=first token, esi=module id): parse one file's top-level items
+# Lists kept in registers while parsing:
+#   r12 = head of top-level items (-1 if empty), r13 = tail
+#   r14 = head of top-level script statements (-1 if empty), r15 = tail
+.global parser_module
+parser_module:
     push rbp
     mov rbp, rsp
     push rbx
@@ -288,33 +309,31 @@ parser_run:
     push r13
     push r14
     push r15
-
-    mov qword ptr [rip + p_pos], 0
-
-    # Allocate root NODE_PROGRAM
-    mov edi, NODE_PROGRAM
-    xor esi, esi
-    call node_alloc
-    mov qword ptr [rip + g_root_node], rax
-
-    # Maintain two linked lists:
-    #   r12 = head of top-level items (directives + functions) (-1 if empty)
-    #   r13 = tail of top-level items
-    #   r14 = head of top-level script statements (-1 if empty)
-    #   r15 = tail of top-level script statements
-    mov r12, -1
-    mov r13, -1
-    mov r14, -1
-    mov r15, -1
+    mov eax, edi
+    mov qword ptr [rip + p_pos], rax
+    mov eax, esi
+    mov qword ptr [rip + p_mod], rax
+    mov r12, qword ptr [rip + p_items]
+    mov r13, qword ptr [rip + p_items + 8]
+    mov r14, qword ptr [rip + p_stmts]
+    mov r15, qword ptr [rip + p_stmts + 8]
 
 .Ltop_loop:
     call peek_kind
     cmp eax, TOK_EOF
-    je .Ltop_done
+    je .Ltop_mod_done
 
     # Directive: @name or @name(arg)
     cmp eax, TOK_AT
     je .Ltop_directive
+
+    cmp eax, TOK_IMPORT
+    jne 1f
+    call parse_import
+    test eax, eax
+    jz .Ltop_loop
+    jmp .Ltop_sync
+1:
 
     # Function: [export] [unsafe] fn ...
     cmp eax, TOK_FN
@@ -355,6 +374,8 @@ parser_run:
     jmp .Ltop_loop
 
 .Ltop_stmt:
+    cmp qword ptr [rip + p_mod], 0
+    jne .Ltop_stmt_lib
     call parse_stmt
     cmp rax, -1
     je .Ltop_sync
@@ -371,13 +392,55 @@ parser_run:
     mov r15, rax
     jmp .Ltop_loop
 
+.Ltop_stmt_lib:
+    push qword ptr [rip + p_pos]
+    push qword ptr [rip + g_err_count]
+    call parse_stmt
+    pop rcx
+    pop rdi
+    cmp rax, -1
+    je .Ltop_sync
+    cmp rcx, qword ptr [rip + g_err_count]
+    jne .Ltop_loop
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_lib_stmt]
+    lea rcx, [rip + .Lerr_lib_stmt_cause]
+    lea r8, [rip + .Lerr_lib_stmt_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+    jmp .Ltop_loop
+
 .Ltop_sync:
     # Advance at least one token on error to guarantee termination
     call peek_kind
     cmp eax, TOK_EOF
-    je .Ltop_done
+    je .Ltop_mod_done
     call advance
     jmp .Ltop_loop
+
+.Ltop_mod_done:
+    mov qword ptr [rip + p_items], r12
+    mov qword ptr [rip + p_items + 8], r13
+    mov qword ptr [rip + p_stmts], r14
+    mov qword ptr [rip + p_stmts + 8], r15
+    jmp .Lpar_ret
+
+# parser_finish() -> rax (0 ok, -1 on error): add the implicit main of a script and link the items
+.global parser_finish
+parser_finish:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, qword ptr [rip + p_items]
+    mov r13, qword ptr [rip + p_items + 8]
+    mov r14, qword ptr [rip + p_stmts]
+    mov r15, qword ptr [rip + p_stmts + 8]
 
 .Ltop_done:
     # If there were top-level script statements (r14 != -1), synthesize an implicit fn main()
@@ -446,6 +509,160 @@ parser_run:
     pop r12
     pop rbx
     leave
+    ret
+
+# parse_import() -> eax (0 ok, -1 on error): `import { a, b as c } from "./path";`
+# Each name becomes an entry of g_imp_tab; sema resolves them once every function is known.
+parse_import:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    call advance                            # 'import'
+    mov edi, TOK_LBRACE
+    lea rsi, [rip + .Lerr_exp_lbrace]
+    call expect
+    cmp eax, -1
+    je .Lpi_fail
+    mov r12, qword ptr [rip + g_imp_count]  # first entry of this import
+.Lpi_name:
+    call peek_kind
+    cmp eax, TOK_RBRACE
+    je .Lpi_close
+    mov edi, TOK_IDENT
+    lea rsi, [rip + .Lerr_exp_ident]
+    call expect
+    cmp eax, -1
+    je .Lpi_fail
+    mov ebx, eax                            # imported name
+    mov r13d, eax                           # local name
+    call peek_kind
+    cmp eax, TOK_AS
+    jne 1f
+    call advance
+    mov edi, TOK_IDENT
+    lea rsi, [rip + .Lerr_exp_ident]
+    call expect
+    cmp eax, -1
+    je .Lpi_fail
+    mov r13d, eax
+1:  mov rax, qword ptr [rip + g_imp_count]
+    cmp rax, IMP_MAX
+    jb 1f
+    mov edi, TOK_EOF
+    lea rsi, [rip + .Lerr_imp_max]
+    call expect
+    jmp .Lpi_fail
+1:
+    shl rax, IMP_SHIFT
+    lea rcx, [rip + g_imp_tab]
+    add rax, rcx
+    mov rcx, qword ptr [rip + p_mod]
+    mov dword ptr [rax + IMP_OFF_MOD], ecx
+    mov dword ptr [rax + IMP_OFF_LOCAL], r13d
+    mov dword ptr [rax + IMP_OFF_REMOTE], ebx
+    mov dword ptr [rax + IMP_OFF_FN], -1
+    inc qword ptr [rip + g_imp_count]
+    call peek_kind
+    cmp eax, TOK_COMMA
+    jne .Lpi_close
+    call advance
+    jmp .Lpi_name
+.Lpi_close:
+    mov edi, TOK_RBRACE
+    lea rsi, [rip + .Lerr_exp_rbrace]
+    call expect
+    cmp eax, -1
+    je .Lpi_fail
+    call peek_kind                          # `from` is only a keyword here
+    cmp eax, TOK_IDENT
+    jne .Lpi_from
+    mov rax, qword ptr [rip + p_pos]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_from]
+    call slice_eq_cstr
+    test eax, eax
+    jz .Lpi_from
+    call advance
+    mov edi, TOK_STRING
+    lea rsi, [rip + .Lerr_exp_path]
+    call expect
+    cmp eax, -1
+    je .Lpi_fail
+    mov r14d, eax                           # path token
+    mov edi, TOK_SEMI
+    lea rsi, [rip + .Lerr_exp_semi]
+    call expect
+    cmp eax, -1
+    je .Lpi_fail
+    mov rax, r14
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rsi, qword ptr [rax + TOK_OFF_PTR]
+    inc rsi
+    mov edx, dword ptr [rax + TOK_OFF_LEN]
+    sub edx, 2
+    mov rdi, qword ptr [rip + p_mod]
+    call mod_import
+    test rax, rax
+    js .Lpi_missing
+    mov rcx, r12                            # every name of this import comes from that module
+    shl rcx, IMP_SHIFT
+    lea rdx, [rip + g_imp_tab]
+    add rcx, rdx
+    mov rdx, qword ptr [rip + g_imp_count]
+    shl rdx, IMP_SHIFT
+    lea r8, [rip + g_imp_tab]
+    add rdx, r8
+2:  cmp rcx, rdx
+    jae 3f
+    mov dword ptr [rcx + IMP_OFF_TARGET], eax
+    add rcx, 1 << IMP_SHIFT
+    jmp 2b
+3:  xor eax, eax
+    jmp .Lpi_ret
+.Lpi_missing:
+    mov qword ptr [rip + g_imp_count], r12
+    lea rdi, [rip + p_msg_buf]
+    lea rsi, [rip + .Lerr_mod_cause]
+    mov rdx, qword ptr [rip + g_mod_last_path]
+    call cstr_concat
+    mov rdi, r14
+    lea rsi, [rip + .Lerr_mod_code]
+    lea rdx, [rip + .Lerr_mod_title]
+    lea rcx, [rip + p_msg_buf]
+    lea r8, [rip + .Lerr_mod_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+    xor eax, eax
+    jmp .Lpi_ret
+.Lpi_from:
+    mov edi, TOK_EOF                        # report "expected 'from'" at this token
+    lea rsi, [rip + .Lerr_exp_from]
+    call expect
+.Lpi_fail:                                  # skip the rest of the import
+    call peek_kind
+    cmp eax, TOK_EOF
+    je 1f
+    call advance
+    mov rcx, rax
+    shl rcx, TOK_SHIFT
+    add rcx, qword ptr [rip + g_toks]
+    cmp dword ptr [rcx + TOK_OFF_KIND], TOK_SEMI
+    jne .Lpi_fail
+1:  xor eax, eax
+.Lpi_ret:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 # parse_directive() -> rax (node idx)
@@ -1916,6 +2133,7 @@ parse_primary:
 
 .section .rodata
 .Lstr_main:     .asciz "main"
+.Lstr_from:     .asciz "from"
 .Lstr_max:      .asciz "MAX"
 .Lstr_len:      .asciz "len"
 .Lstr_min:      .asciz "MIN"
@@ -1973,6 +2191,16 @@ parse_primary:
 .Lerr_p_cause:          .asciz "syntax did not match the expected Luma grammar rule"
 .Lerr_p_help:           .asciz "insert or fix the missing punctuation or keyword at the highlighted position"
 .Lerr_exp_ident:        .asciz "expected an identifier"
+.Lerr_exp_from:         .asciz "expected 'from' after the imported names"
+.Lerr_imp_max:          .asciz "too many imported names in one program (the limit is 4096)"
+.Lerr_exp_path:         .asciz "expected a file path in double quotes"
+.Lerr_lib_stmt:         .asciz "statement outside a function in an imported file"
+.Lerr_lib_stmt_cause:   .asciz "only the main file may have top-level statements"
+.Lerr_lib_stmt_help:    .asciz "move this code into a function; an imported file holds functions, imports and directives"
+.Lerr_mod_code:         .asciz "E0305"
+.Lerr_mod_title:        .asciz "cannot find the imported file"
+.Lerr_mod_cause:        .asciz "could not read "
+.Lerr_mod_help:         .asciz "import paths are relative to the importing file, e.g. import { f } from \"./util.lm\";"
 .Lerr_exp_fn:           .asciz "expected 'fn' keyword"
 .Lerr_exp_lparen:       .asciz "expected '('"
 .Lerr_exp_rparen:       .asciz "expected ')'"
