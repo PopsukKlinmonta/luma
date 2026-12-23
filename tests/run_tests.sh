@@ -528,9 +528,14 @@ run_uefi_qemu() {
 }
 
 if command -v qemu-system-x86_64 >/dev/null 2>&1 && [ -n "$OVMF_CODE" ]; then
-    run_uefi_qemu "$TMP/uefi_hello.efi" "$TMP/uefi_hello.log" "Hello UEFI from Luma!"
-    if grep -aqF "Hello UEFI from Luma!" "$TMP/uefi_hello.log"; then
-        ok "QEMU + OVMF booted uefi_hello.efi and printed 'Hello UEFI from Luma!'"
+    run_uefi_qemu "$TMP/uefi_hello.efi" "$TMP/uefi_hello.log" " MB"
+    UEFI_HELLO_OUT="$(tr -d '\r' < "$TMP/uefi_hello.log")"
+    if echo "$UEFI_HELLO_OUT" | grep -aqF "Hello UEFI from Luma!" \
+       && echo "$UEFI_HELLO_OUT" | grep -aqE "Arch:[[:space:]]+x86_64" \
+       && echo "$UEFI_HELLO_OUT" | grep -aqE "Firmware:[[:space:]]+EDK II" \
+       && echo "$UEFI_HELLO_OUT" | grep -aqE "UEFI:[[:space:]]+2\." \
+       && echo "$UEFI_HELLO_OUT" | grep -aqE "RAM:[[:space:]]+[0-9]+ MB"; then
+        ok "QEMU + OVMF booted uefi_hello.efi and reported x86_64, firmware, UEFI rev, and RAM"
     else
         fail "QEMU + OVMF uefi_hello boot failed"
     fi
@@ -600,6 +605,208 @@ EOF
         ok "QEMU + OVMF UEFI runtime trap prints error and returns EFI_ABORTED cleanly"
     else
         fail "QEMU + OVMF UEFI runtime trap failed"
+    fi
+fi
+
+# 14b. UEFI AArch64 PE32+ (.efi) build, header validation, project workflow, and QEMU + EDK2 boot tests
+"$LUMA" build --target uefi-arm64 "$ROOT/examples/uefi_hello/src/main.lm" -o "$TMP/uefi_hello_arm64.efi" >/dev/null
+"$LUMA" build --target uefi-aarch64 "$ROOT/examples/uefi_hello/src/main.lm" -o "$TMP/uefi_hello_aarch64.efi" >/dev/null
+EFI64_SIZE="$(stat -c%s "$TMP/uefi_hello_arm64.efi")"
+EFI64_MZ="$(od -An -tx2 -j 0 -N 2 "$TMP/uefi_hello_arm64.efi" | tr -d ' \n')"
+EFI64_PE="$(od -An -tx4 -j 64 -N 4 "$TMP/uefi_hello_arm64.efi" | tr -d ' \n')"
+EFI64_MACH="$(od -An -tx2 -j 68 -N 2 "$TMP/uefi_hello_arm64.efi" | tr -d ' \n')"
+EFI64_MAGIC="$(od -An -tx2 -j 88 -N 2 "$TMP/uefi_hello_arm64.efi" | tr -d ' \n')"
+EFI64_SUBSYS="$(od -An -tx2 -j 156 -N 2 "$TMP/uefi_hello_arm64.efi" | tr -d ' \n')"
+if [ $((EFI64_SIZE % 512)) -eq 0 ] && [ "$EFI64_MZ" = "5a4d" ] && [ "$EFI64_PE" = "00004550" ] \
+   && [ "$EFI64_MACH" = "aa64" ] && [ "$EFI64_MAGIC" = "020b" ] && [ "$EFI64_SUBSYS" = "000a" ] \
+   && cmp -s "$TMP/uefi_hello_arm64.efi" "$TMP/uefi_hello_aarch64.efi"; then
+    ok "UEFI AArch64 PE32+ build emits valid ARM64 EFI application (${EFI64_SIZE} bytes)"
+else
+    fail "UEFI AArch64 PE32+ header invalid (size=$EFI64_SIZE mz=$EFI64_MZ pe=$EFI64_PE mach=$EFI64_MACH magic=$EFI64_MAGIC subsys=$EFI64_SUBSYS)"
+fi
+
+(
+    cd "$TMP"
+    "$LUMA" new demo_uefi_a64 --template uefi >/dev/null
+    cd demo_uefi_a64
+    "$LUMA" build --target uefi-arm64 >/dev/null
+    "$LUMA" build --release --target uefi-arm64 >/dev/null
+    [ -f build/debug/demo_uefi_a64.efi ] && [ -f build/release/demo_uefi_a64.efi ] \
+        && [ "$(od -An -tx2 -j 68 -N 2 build/debug/demo_uefi_a64.efi | tr -d ' \n')" = "aa64" ]
+) && ok "UEFI AArch64 project workflow (--target uefi-arm64 debug & release -> ARM64 .efi)" \
+  || fail "UEFI AArch64 project workflow failed"
+
+# Freestanding & uefi module sema checks:
+# - reject fs/os and x86 port I/O on uefi-arm64 (E0501)
+# - reject "uefi" module on non-UEFI target (E0501)
+# - reject uefi.systemTable() outside unsafe (E0101)
+printf 'import { exists } from "fs";\nfunction main() { println(exists("/")); }\n' > "$TMP/uefi_a64_fs.lm"
+printf 'function main() { unsafe { const b = inb(0x60); println(b); } }\n' > "$TMP/uefi_a64_port.lm"
+printf 'import * as uefi from "uefi";\nfunction main() { println(uefi.arch()); }\n' > "$TMP/uefi_nonuefi.lm"
+printf 'import * as uefi from "uefi";\nfunction main() { println(uefi.systemTable()); }\n' > "$TMP/uefi_unsafe.lm"
+printf 'import * as uefi from "uefi";\nfunction main() { println(uefi.firmwareRev()); unsafe { println(uefi.systemTable()); println(uefi.imageHandle()); } }\n' > "$TMP/uefi_raw_ok.lm"
+UEFI_A64_FS_OUT="$("$LUMA" check --target uefi-arm64 "$TMP/uefi_a64_fs.lm" 2>&1 || true)"
+UEFI_A64_PORT_OUT="$("$LUMA" check --target uefi-arm64 "$TMP/uefi_a64_port.lm" 2>&1 || true)"
+UEFI_NONUEFI_OUT="$("$LUMA" check --target x86_64 "$TMP/uefi_nonuefi.lm" 2>&1 || true)"
+UEFI_UNSAFE_OUT="$("$LUMA" check --target uefi-arm64 "$TMP/uefi_unsafe.lm" 2>&1 || true)"
+if echo "$UEFI_A64_FS_OUT" | grep -q "error\[E0501\]" \
+   && echo "$UEFI_A64_PORT_OUT" | grep -q "error\[E0501\]" \
+   && echo "$UEFI_NONUEFI_OUT" | grep -q "error\[E0501\]" \
+   && echo "$UEFI_UNSAFE_OUT" | grep -q "error\[E0101\]" \
+   && "$LUMA" build --target uefi "$TMP/uefi_raw_ok.lm" -o "$TMP/uefi_raw_x64.efi" >/dev/null \
+   && "$LUMA" build --target uefi-arm64 "$TMP/uefi_raw_ok.lm" -o "$TMP/uefi_raw_a64.efi" >/dev/null; then
+    ok "UEFI sema enforces E0501 (fs/os, inb/outb, non-UEFI 'uefi' import) & E0101 (unsafe systemTable)"
+else
+    fail "UEFI AArch64 freestanding sema check failed"
+fi
+
+AAVMF_CODE=""
+AAVMF_VARS=""
+for pair in \
+    "/usr/share/edk2/aarch64/QEMU_EFI.fd:/usr/share/edk2/aarch64/QEMU_VARS.fd" \
+    "/usr/share/edk2/aarch64/QEMU_EFI-silent-pflash.raw:/usr/share/edk2/aarch64/vars-template-pflash.raw" \
+    "/usr/share/AAVMF/AAVMF_CODE.fd:/usr/share/AAVMF/AAVMF_VARS.fd" \
+    "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd:"; do
+    c="${pair%%:*}"
+    v="${pair##*:}"
+    if [ -r "$c" ] && { [ -z "$v" ] || [ -r "$v" ]; }; then
+        AAVMF_CODE="$c"
+        AAVMF_VARS="$v"
+        break
+    fi
+done
+
+run_uefi_arm64_qemu() {
+    local efi="$1"
+    local log="$2"
+    local wait_pat="$3"
+    local esp="$TMP/uefi_arm64_esp"
+    rm -rf "$esp" "$log"
+    mkdir -p "$esp/EFI/BOOT"
+    cp "$efi" "$esp/EFI/BOOT/BOOTAA64.EFI"
+    local pflash=(-drive "if=pflash,format=raw,readonly=on,file=$AAVMF_CODE")
+    if [ -n "$AAVMF_VARS" ]; then
+        pflash+=(-drive "if=pflash,format=raw,snapshot=on,file=$AAVMF_VARS")
+    fi
+    qemu-system-aarch64 \
+        -machine virt \
+        -cpu cortex-a57 \
+        -m 256M \
+        -nographic \
+        -monitor none \
+        -serial "file:$log" \
+        "${pflash[@]}" \
+        -drive "format=raw,file=fat:rw:$esp" \
+        -net none >/dev/null 2>&1 &
+    local qpid=$!
+    for _ in $(seq 1 150); do
+        if [ -f "$log" ] && grep -aqF "$wait_pat" "$log" 2>/dev/null; then
+            break
+        fi
+        kill -0 "$qpid" 2>/dev/null || break
+        sleep 0.1
+    done
+    kill "$qpid" 2>/dev/null || true
+    wait "$qpid" 2>/dev/null || true
+}
+
+if command -v qemu-system-aarch64 >/dev/null 2>&1 && [ -n "$AAVMF_CODE" ]; then
+    run_uefi_arm64_qemu "$TMP/uefi_hello_arm64.efi" "$TMP/uefi_a64_hello.log" " MB"
+    UEFI64_HELLO_OUT="$(tr -d '\r' < "$TMP/uefi_a64_hello.log")"
+    if echo "$UEFI64_HELLO_OUT" | grep -aqF "Hello UEFI from Luma!" \
+       && echo "$UEFI64_HELLO_OUT" | grep -aqE "Arch:[[:space:]]+aarch64" \
+       && echo "$UEFI64_HELLO_OUT" | grep -aqE "Firmware:[[:space:]]+EDK II" \
+       && echo "$UEFI64_HELLO_OUT" | grep -aqE "UEFI:[[:space:]]+2\." \
+       && echo "$UEFI64_HELLO_OUT" | grep -aqE "RAM:[[:space:]]+256 MB"; then
+        ok "QEMU AArch64 + EDK2 booted uefi_hello_arm64.efi and reported aarch64, firmware, UEFI rev, and 256 MB RAM"
+    else
+        fail "QEMU AArch64 + EDK2 uefi_hello_arm64 boot failed"
+    fi
+
+    cat > "$TMP/uefi_a64_app.lm" <<'EOF'
+function fib(n: i64): i64 {
+    if (n <= 1) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+function sort(xs: i64[]) {
+    for (const i of 1..xs.len()) {
+        const key = xs[i];
+        let j = i - 1;
+        while (j >= 0 && xs[j] > key) {
+            xs[j + 1] = xs[j];
+            j -= 1;
+        }
+        xs[j + 1] = key;
+    }
+}
+function main() {
+    println(fib(10));
+    let sum = 0;
+    for (const i of 1..=100) { sum += i; }
+    println(sum);
+    let xs = [5, 3, 8, 1, 9, 2];
+    sort(xs);
+    for (const v of xs) { print(v); print(","); }
+    println("");
+    println(i64.MIN);
+    println(u64.MAX);
+    println(3.14159);
+    println(true);
+    println(false);
+    const n: i64 = 42;
+    println("uefi_str=" + n.toString());
+    unsafe { asm("nop; dsb sy; isb"); }
+    // >128 bytes to exercise UTF-16LE chunk flushing in __rt_uefi_write
+    println("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_CHUNK_OK");
+    println("UEFI_ARM64_APP_DONE");
+}
+EOF
+    "$LUMA" build --target uefi-arm64 "$TMP/uefi_a64_app.lm" -o "$TMP/uefi_a64_app.efi" >/dev/null
+    run_uefi_arm64_qemu "$TMP/uefi_a64_app.efi" "$TMP/uefi_a64_app.log" "UEFI_ARM64_APP_DONE"
+    UEFI64_OUT="$(tr -d '\r' < "$TMP/uefi_a64_app.log")"
+    if echo "$UEFI64_OUT" | grep -aqF "55" \
+       && echo "$UEFI64_OUT" | grep -aqF "5050" \
+       && echo "$UEFI64_OUT" | grep -aqF "1,2,3,5,8,9," \
+       && echo "$UEFI64_OUT" | grep -aqF -- "-9223372036854775808" \
+       && echo "$UEFI64_OUT" | grep -aqF "18446744073709551615" \
+       && echo "$UEFI64_OUT" | grep -aqF "3.14159" \
+       && echo "$UEFI64_OUT" | grep -aqF "true" \
+       && echo "$UEFI64_OUT" | grep -aqF "false" \
+       && echo "$UEFI64_OUT" | grep -aqF "uefi_str=42" \
+       && echo "$UEFI64_OUT" | grep -aqF "_CHUNK_OK" \
+       && echo "$UEFI64_OUT" | grep -aqF "UEFI_ARM64_APP_DONE"; then
+        ok "QEMU AArch64 + EDK2 ran full Luma app (recursion, slices, f64, str concat, asm, long strings)"
+    else
+        fail "QEMU AArch64 + EDK2 full Luma app output mismatch"
+    fi
+
+    cat > "$TMP/uefi_a64_trap.lm" <<'EOF'
+function overflowIt(x: u8): u8 { return x + 10; }
+function main() {
+    const a: u8 = 250;
+    println(overflowIt(a));
+}
+EOF
+    "$LUMA" build --target uefi-arm64 "$TMP/uefi_a64_trap.lm" -o "$TMP/uefi_a64_trap.efi" >/dev/null
+    run_uefi_arm64_qemu "$TMP/uefi_a64_trap.efi" "$TMP/uefi_a64_trap.log" "Aborted"
+    if grep -aqF "error: integer overflow at" "$TMP/uefi_a64_trap.log" \
+       && grep -aqF "Aborted" "$TMP/uefi_a64_trap.log"; then
+        ok "QEMU AArch64 + EDK2 UEFI runtime trap prints error and returns EFI_ABORTED cleanly"
+    else
+        fail "QEMU AArch64 + EDK2 UEFI runtime trap failed"
+    fi
+
+    cat > "$TMP/uefi_a64_panic.lm" <<'EOF'
+function failNow() { panic("uefi arm64 boom"); }
+function main() { failNow(); }
+EOF
+    "$LUMA" build --target uefi-arm64 "$TMP/uefi_a64_panic.lm" -o "$TMP/uefi_a64_panic.efi" >/dev/null
+    run_uefi_arm64_qemu "$TMP/uefi_a64_panic.efi" "$TMP/uefi_a64_panic.log" "Aborted"
+    if grep -aqF "error: panic: uefi arm64 boom" "$TMP/uefi_a64_panic.log" \
+       && grep -aqF "Aborted" "$TMP/uefi_a64_panic.log"; then
+        ok "QEMU AArch64 + EDK2 UEFI panic(\"msg\") prints error and returns EFI_ABORTED cleanly"
+    else
+        fail "QEMU AArch64 + EDK2 UEFI panic failed"
     fi
 fi
 
