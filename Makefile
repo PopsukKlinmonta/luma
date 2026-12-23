@@ -45,6 +45,7 @@ ASM_COMMON_SRCS := \
 	compiler/ir/opt.s \
 	compiler/backend/targets.s \
 	compiler/backend/x86_64/codegen.s \
+	compiler/backend/x86_32/codegen.s \
 	compiler/backend/arm64/codegen.s \
 	compiler/backend/formats/elf64.s \
 	compiler/backend/formats/elf64_obj.s \
@@ -60,6 +61,7 @@ ASM_COMMON_SRCS := \
 	compiler/backend/riscv/rv32_codegen.s \
 	compiler/backend/xtensa/target.s \
 	compiler/backend/formats/pe32plus.s \
+	compiler/backend/formats/pe32.s \
 	compiler/project/project.s \
 	compiler/project/fmt.s
 

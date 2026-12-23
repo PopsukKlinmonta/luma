@@ -265,6 +265,12 @@ luma_entry:
     je .Lcb_write
     cmp rax, TARGET_WINDOWS_X64
     je .Lcb_write
+    cmp rax, TARGET_LINUX_X86
+    je .Lcb_write
+    cmp rax, TARGET_WINDOWS_X86
+    je .Lcb_write
+    cmp rax, TARGET_LINUX_ARM32
+    je .Lcb_write
     mov ecx, 0644
 .Lcb_write:
     mov rdi, qword ptr [rip + m_out_file]
