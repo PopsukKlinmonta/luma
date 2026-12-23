@@ -592,6 +592,8 @@ a64_emit_wrap:
 
 # a64_emit_norm_check(edi=type): for narrow types, trap TRAP_OVERFLOW unless x0 is in range
 a64_emit_norm_check:
+    cmp qword ptr [rip + g_no_ovf_checks], 0
+    jne a64_emit_wrap
     cmp edi, TY_I8
     jb 9f
     cmp edi, TY_U32
@@ -668,6 +670,8 @@ a64_emit_binop:
 .Lab_add:
     mov edi, 0xAB010000                     # adds x0, x0, x1
     call a64_emit32
+    cmp qword ptr [rip + g_no_ovf_checks], 0
+    jne 2f
     cmp r15d, TY_I64
     jne 1f
     mov edi, 6                              # b.vs
@@ -687,6 +691,8 @@ a64_emit_binop:
 .Lab_sub:
     mov edi, 0xEB010000                     # subs x0, x0, x1
     call a64_emit32
+    cmp qword ptr [rip + g_no_ovf_checks], 0
+    jne 2f
     cmp r15d, TY_I64
     jne 1f
     mov edi, 6                              # b.vs
@@ -704,10 +710,13 @@ a64_emit_binop:
     jmp .Lab_ret
 
 .Lab_mul:
+    cmp qword ptr [rip + g_no_ovf_checks], 0
+    jne .Lab_mul_unchecked
     cmp r15d, TY_I64
     je .Lab_mul_i64
     cmp r15d, TY_U64
     je .Lab_mul_u64
+.Lab_mul_unchecked:
     mov edi, 0x9B017C00                     # mul x0, x0, x1
     call a64_emit32
     mov edi, r15d
@@ -742,6 +751,8 @@ a64_emit_binop:
     cmp r15d, TY_U64
     je .Lab_udiv
     # For signed i64 div, also trap INT64_MIN / -1 as overflow
+    cmp qword ptr [rip + g_no_ovf_checks], 0
+    jne .Lab_sdiv
     cmp r15d, TY_I64
     jne .Lab_sdiv
     cmp ebx, TOK_SLASH
@@ -2058,6 +2069,8 @@ a64_emit_expr:
     cmp r14d, TY_I64
     jne 1f
     mov edi, 0xEB0003E0; call a64_emit32    # negs x0, x0
+    cmp qword ptr [rip + g_no_ovf_checks], 0
+    jne .Lae_ret
     mov rdi, r12
     call a64_set_loc
     mov edi, 6                              # b.vs
@@ -2988,6 +3001,13 @@ a64_emit_net_helpers:
 2:  mov edi, 0x910043E3; call a64_emit32    # add x3, sp, #16
     mov edi, 0xD2800084; call a64_emit32    # x4 = 4
     mov edi, 208; mov esi, 105; call a64_emit_syscall_checked
+    # setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, 4) once on listening socket
+    mov edi, 0xAA1303E0; call a64_emit32    # x0 = fd
+    mov edi, 0xD28000C1; call a64_emit32    # x1 = 6 (IPPROTO_TCP)
+    mov edi, 0xD2800022; call a64_emit32    # x2 = 1 (TCP_NODELAY)
+    mov edi, 0x910043E3; call a64_emit32    # add x3, sp, #16
+    mov edi, 0xD2800084; call a64_emit32    # x4 = 4
+    mov edi, 208; mov esi, 105; call a64_emit_syscall_checked
     # bind(fd, sp, 16)
     call a64_emit_pack_sa
     mov edi, 0xAA1303E0; call a64_emit32
@@ -2997,9 +3017,9 @@ a64_emit_net_helpers:
     mov edi, 0xF100001F; call a64_emit32
     mov edi, 11; call a64_emit_bcond_ph     # b.lt err_close
     mov r14, rax
-    # listen(fd, 128)
+    # listen(fd, 4096)
     mov edi, 0xAA1303E0; call a64_emit32
-    mov edi, 0xD2801001; call a64_emit32    # x1 = 128
+    mov edi, 0xD2820001; call a64_emit32    # x1 = 4096
     mov edi, 201; mov esi, 106; call a64_emit_syscall_checked
     mov edi, 0xF100001F; call a64_emit32
     mov edi, 11; call a64_emit_bcond_ph     # b.lt err_close
@@ -3022,28 +3042,13 @@ a64_emit_net_helpers:
 .Larh_net_ta:
     test rbx, HBIT_NET_TCP_ACCEPT
     jz .Larh_net_tc
-    # --- HELPER_NET_TCP_ACCEPT(x0=srv) -> x0=cli ---
+    # --- HELPER_NET_TCP_ACCEPT(x0=srv) -> x0=cli (inherits TCP_NODELAY from listener) ---
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_NET_TCP_ACCEPT * 8], rax
-    call a64_emit_net_pro
     mov edi, 0xD2800001; call a64_emit32    # x1 = 0
     mov edi, 0xD2800002; call a64_emit32    # x2 = 0
     mov edi, 202; mov esi, 30; call a64_emit_syscall_checked
-    mov edi, 0xF100001F; call a64_emit32
-    mov edi, 11; call a64_emit_bcond_ph     # b.lt done
-    mov r13, rax
-    mov edi, 0xAA0003F3; call a64_emit32    # x19 = cli
-    mov edi, 0xD2800029; call a64_emit32    # x9 = 1
-    mov edi, 0xB90003E9; call a64_emit32    # str w9, [sp]
-    mov edi, 0xAA1303E0; call a64_emit32    # x0 = cli
-    mov edi, 0xD28000C1; call a64_emit32    # x1 = 6 (IPPROTO_TCP)
-    mov edi, 0xD2800022; call a64_emit32    # x2 = 1 (TCP_NODELAY)
-    mov edi, 0x910003E3; call a64_emit32    # x3 = sp
-    mov edi, 0xD2800084; call a64_emit32    # x4 = 4
-    mov edi, 208; mov esi, 105; call a64_emit_syscall_checked
-    mov edi, 0xAA1303E0; call a64_emit32    # x0 = cli
-    mov edi, r13d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
-    call a64_emit_net_epi
+    mov edi, 0xD65F03C0; call a64_emit32    # ret
 
 .Larh_net_tc:
     test rbx, HBIT_NET_TCP_CONNECT

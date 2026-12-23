@@ -343,6 +343,7 @@ parse_common_flags:
     mov qword ptr [rip + m_cli_target], -1
     mov qword ptr [rip + g_release], 0
     mov qword ptr [rip + g_single_core], 0
+    mov qword ptr [rip + g_no_ovf_checks], 0
 
 .Lpcf_loop:
     cmp r12, qword ptr [rip + m_argc]
@@ -351,6 +352,7 @@ parse_common_flags:
 
     mov rdi, rbx; lea rsi, [rip + .Lf_release]; call cstr_eq; test eax, eax; jnz .Lpcf_rel
     mov rdi, rbx; lea rsi, [rip + .Lf_sc];      call cstr_eq; test eax, eax; jnz .Lpcf_sc
+    mov rdi, rbx; lea rsi, [rip + .Lf_no_ovf];  call cstr_eq; test eax, eax; jnz .Lpcf_no_ovf
     mov rdi, rbx; lea rsi, [rip + .Lf_target];  call cstr_eq; test eax, eax; jnz .Lpcf_target
     mov rdi, rbx; lea rsi, [rip + .Lf_out];     call cstr_eq; test eax, eax; jnz .Lpcf_out
     mov rdi, rbx; lea rsi, [rip + .Lf_obj];     call cstr_eq; test eax, eax; jnz .Lpcf_obj
@@ -371,6 +373,9 @@ parse_common_flags:
     jmp .Lpcf_next
 .Lpcf_sc:
     mov qword ptr [rip + g_single_core], 1
+    jmp .Lpcf_next
+.Lpcf_no_ovf:
+    mov qword ptr [rip + g_no_ovf_checks], 1
     jmp .Lpcf_next
 .Lpcf_obj:
     mov qword ptr [rip + m_cli_target], TARGET_OBJ
@@ -616,6 +621,7 @@ SEC_RODATA
 .Lf_v:          .asciz "-V"
 .Lf_release:    .asciz "--release"
 .Lf_sc:         .asciz "--single-core"
+.Lf_no_ovf:     .asciz "--no-overflow-checks"
 .Lf_target:     .asciz "--target"
 .Lf_out:        .asciz "-o"
 .Lf_obj:        .asciz "--obj"
@@ -703,18 +709,20 @@ SEC_RODATA
     .ascii "Options:\n"
     .ascii "    -o <path>          output file (default: a.out, a.o with --obj, or build/debug/)\n"
     .ascii "    --obj, -c          emit relocatable ELF64 .o for linking with C/system libraries\n"
-    .ascii "    --release          smaller binary; runtime errors name the function, not the line\n"
-    .ascii "    --target <target>  x86_64 (default), linux-arm64, macos-arm64, macos-x86_64, obj, linux-kernel, uefi, mbr\n"
-    .ascii "    --single-core      do not run loops on several cores\n"
-    .asciz "    -j 1               same as --single-core\n"
+    .ascii "    --release            smaller binary; runtime errors name the function, not the line\n"
+    .ascii "    --no-overflow-checks disable integer overflow traps (wrapping arithmetic; bounds checks stay on)\n"
+    .ascii "    --target <target>    x86_64 (default), linux-arm64, macos-arm64, macos-x86_64, obj, linux-kernel, uefi, mbr\n"
+    .ascii "    --single-core        do not run loops on several cores\n"
+    .asciz "    -j 1                 same as --single-core\n"
 
 .Lhelp_run:
     .ascii "Usage: luma run [options] [FILE]\n\n"
     .ascii "Compile FILE, or the project in the current directory, and run it from memory.\n"
     .ascii "`luma FILE` does the same.\n\n"
     .ascii "Options:\n"
-    .ascii "    --release          same code as `luma build --release`\n"
-    .asciz "    --single-core      do not run loops on several cores\n"
+    .ascii "    --release            same code as `luma build --release`\n"
+    .ascii "    --no-overflow-checks disable integer overflow traps (wrapping arithmetic)\n"
+    .asciz "    --single-core        do not run loops on several cores\n"
 
 .Lhelp_check:
     .ascii "Usage: luma check [FILE]\n\n"

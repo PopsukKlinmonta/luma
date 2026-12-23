@@ -798,5 +798,46 @@ else
     fail "net diagnostics mismatch: nk=[$ERR_NK] nu=[$ERR_NU]"
 fi
 
+# --no-overflow-checks opt-out: default traps overflow (exit 101); --no-overflow-checks wraps
+# arithmetic while keeping array bounds checks and division-by-zero checks ON (x86_64 + arm64)
+cat > "$TMP/no_ovf_wrap.lm" <<'EOF'
+function main() {
+    let a: u8 = 200;
+    let b: u8 = 100;
+    let c: u8 = a + b;
+    println(c);
+    let m: i64 = i64.MAX;
+    let n: i64 = m + 1;
+    println(n);
+}
+EOF
+NO_OVF_DEF_RC=0
+"$LUMA" "$TMP/no_ovf_wrap.lm" >/dev/null 2>&1 || NO_OVF_DEF_RC=$?
+"$LUMA" build --release --no-overflow-checks "$TMP/no_ovf_wrap.lm" -o "$TMP/no_ovf_x64" >/dev/null
+NO_OVF_X64_OUT="$("$TMP/no_ovf_x64")"
+NO_OVF_EXP="$(printf '44\n-9223372036854775808')"
+# Bounds check in fused do-while MUST still trap even with --release --no-overflow-checks
+"$LUMA" build --release --no-overflow-checks "$ROOT/tests/runtime/index_dowhile.lm" -o "$TMP/dw_no_ovf" >/dev/null
+DW_RC=0
+"$TMP/dw_no_ovf" >/dev/null 2>&1 || DW_RC=$?
+if [ "$NO_OVF_DEF_RC" -eq 101 ] && [ "$NO_OVF_X64_OUT" = "$NO_OVF_EXP" ] && [ "$DW_RC" -eq 101 ]; then
+    ok "--no-overflow-checks wraps overflow on x86_64 while default & bounds checks trap (exit 101)"
+else
+    fail "--no-overflow-checks x86_64 mismatch: def_rc=$NO_OVF_DEF_RC out=[$NO_OVF_X64_OUT] dw_rc=$DW_RC"
+fi
+
+if command -v qemu-aarch64 >/dev/null 2>&1; then
+    "$LUMA" build --target linux-arm64 --no-overflow-checks "$TMP/no_ovf_wrap.lm" -o "$TMP/no_ovf_a64" >/dev/null
+    NO_OVF_A64_OUT="$(qemu-aarch64 "$TMP/no_ovf_a64")"
+    "$LUMA" build --target linux-arm64 --no-overflow-checks "$ROOT/tests/runtime/index_dowhile.lm" -o "$TMP/dw_a64" >/dev/null
+    DW_A64_RC=0
+    qemu-aarch64 "$TMP/dw_a64" >/dev/null 2>&1 || DW_A64_RC=$?
+    if [ "$NO_OVF_A64_OUT" = "$NO_OVF_EXP" ] && [ "$DW_A64_RC" -eq 101 ]; then
+        ok "--no-overflow-checks wraps overflow on qemu-aarch64 while bounds checks still trap (exit 101)"
+    else
+        fail "--no-overflow-checks arm64 mismatch: out=[$NO_OVF_A64_OUT] dw_rc=$DW_A64_RC"
+    fi
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

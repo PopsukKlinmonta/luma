@@ -81,6 +81,8 @@ g_single_core:  .quad 0
 g_cpu_count:    .quad 0
 .global g_release
 g_release:      .quad 0
+.global g_no_ovf_checks
+g_no_ovf_checks: .quad 0
 .global g_used_helpers
 g_used_helpers: .quad 0
 .global g_helper_offs

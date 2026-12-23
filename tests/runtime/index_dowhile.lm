@@ -1,0 +1,15 @@
+// expect-error: index out of bounds (index 4, length 4) at index_dowhile.lm:6:12
+// expect-release: index out of bounds (index 4, length 4) in function 'scan' (defined at index_dowhile.lm:3)
+function scan(xs: i64[]): i64 {
+    let i = -1;
+    i += 1;
+    while (xs[i] < 9999) {
+        i += 1;
+    }
+    return i;
+}
+
+function main() {
+    let arr = [1, 2, 3, 4];
+    println(scan(arr));
+}

@@ -241,6 +241,8 @@
 .equ FLAG_ARR_REPEAT,       4096 # NODE_ARRAY_LIT written as [value; count]
 .equ FLAG_FN_HAS_ARR,       4096 # FnSym flag: function has array or slice variables
 .equ FLAG_FN_SLICE_PARAMS,  8192 # FnSym flag: some parameter is a slice (passed as pointer + length)
+.equ FLAG_FN_PAR_SLICE_DC,  16384 # FnSym flag: pure divide-and-conquer slice recursion
+.equ FLAG_PAR_ACCEPT,       16384 # NODE_WHILE flag: pure infinite net.tcpAccept server loop
 
 # --- AST Node Kinds ---
 .equ NODE_PROGRAM,          1
@@ -370,6 +372,8 @@
 .equ HELPER_NET_CLOSE,      18
 .equ HELPER_NET_UDP_BIND,   19
 .equ HELPER_NET_UDP_SENDTO, 20
+.equ HELPER_PAR_SLICE_DC,   21
+.equ HELPER_PAR_ACCEPT,     22
 
 .equ HBIT_PRINT_STR,        1
 .equ HBIT_PRINT_NL,         2
@@ -392,6 +396,8 @@
 .equ HBIT_NET_CLOSE,        262144
 .equ HBIT_NET_UDP_BIND,     524288
 .equ HBIT_NET_UDP_SENDTO,   1048576
+.equ HBIT_PAR_SLICE_DC,     2097152
+.equ HBIT_PAR_ACCEPT,       4194304
 
 # --- Runtime trap kinds (passed to the trap helper in esi) ---
 .equ TRAP_OVERFLOW,         1
