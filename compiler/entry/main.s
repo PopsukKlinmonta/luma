@@ -885,7 +885,11 @@ resolve_input_only:
     lea rax, [rip + .Ldef_main_lm]
     mov qword ptr [rip + m_in_file], rax
 .Lrio_ok:
-    xor eax, eax
+    mov rax, qword ptr [rip + m_cli_target]
+    cmp rax, -1
+    je 1f
+    mov qword ptr [rip + g_target], rax
+1:  xor eax, eax
     ret
 .Lrio_no_proj:
     mov edi, STDERR_FD
@@ -1295,7 +1299,7 @@ SEC_RODATA
 .Lerr_noval1:   .asciz "error: '"
 .Lerr_noval2:   .asciz "' needs a value after it\n"
 .Lerr_target1:  .asciz "error: unknown target '"
-.Lerr_target2:  .asciz "'\n  help / what you can do: use one of x86_64, linux-arm64, riscv64, riscv32, arm-cortex-m, pico, macos-arm64, macos-x86_64, windows-x86_64, obj, linux-kernel, uefi, mbr\n"
+.Lerr_target2:  .asciz "'\n  help / what you can do: use one of x86_64, linux-arm64, riscv64, riscv32, arm-cortex-m, pico, macos-arm64, macos-x86_64, windows-x86_64, obj, linux-kernel, uefi, uefi-arm64, mbr\n"
 .Lerr_two1:     .asciz "error: more than one input file ('"
 .Lerr_two2:     .asciz "')\n  help / what you can do: pass a single .lm file\n"
 
@@ -1333,7 +1337,7 @@ SEC_RODATA
     .ascii "    --lib              build a native shared library (.so) exporting 'export \"C\"' symbols\n"
     .ascii "    --release            smaller binary; runtime errors name the function, not the line\n"
     .ascii "    --no-overflow-checks disable integer overflow traps (wrapping arithmetic; bounds checks stay on)\n"
-    .ascii "    --target <target>    x86_64 (default), linux-arm64, linux-arm32, linux-x86, riscv64, riscv32, arm-cortex-m, pico, macos-arm64, macos-x86_64, windows-x86_64, windows-x86, obj, linux-kernel, uefi, mbr\n"
+    .ascii "    --target <target>    x86_64 (default), linux-arm64, linux-arm32, linux-x86, riscv64, riscv32, arm-cortex-m, pico, macos-arm64, macos-x86_64, windows-x86_64, windows-x86, obj, linux-kernel, uefi, uefi-arm64, mbr\n"
     .ascii "    --single-core        do not run loops on several cores\n"
     .asciz "    -j 1                 same as --single-core\n"
 

@@ -474,6 +474,8 @@ project_prepare_outpath:
     je .Lppo_bin
     cmp qword ptr [rip + g_target], TARGET_UEFI
     je .Lppo_efi
+    cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
+    je .Lppo_efi
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
     je .Lppo_exe
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_X86
