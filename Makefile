@@ -53,6 +53,7 @@ ASM_COMMON_SRCS := \
 	compiler/backend/formats/flat.s \
 	compiler/backend/arm/target.s \
 	compiler/backend/riscv/target.s \
+	compiler/backend/riscv/codegen.s \
 	compiler/backend/xtensa/target.s \
 	compiler/backend/formats/pe32plus.s \
 	compiler/project/project.s \

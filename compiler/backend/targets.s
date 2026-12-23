@@ -89,7 +89,7 @@ backend_emit_for_target:
     cmp eax, TARGET_RISCV32
     je .Lbe_rv
     cmp eax, TARGET_RISCV64
-    je .Lbe_rv
+    je .Lbe_rv64
     cmp eax, TARGET_XTENSA
     je .Lbe_xtensa
 
@@ -156,6 +156,13 @@ backend_emit_for_target:
     test rax, rax
     jnz .Lbe_err
     call pe32plus_win64_emit
+    ret
+
+.Lbe_rv64:
+    call riscv64_codegen
+    test rax, rax
+    jnz .Lbe_err
+    call elf64_emit
     ret
 
 .Lbe_arm:

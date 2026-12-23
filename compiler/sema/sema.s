@@ -3647,6 +3647,12 @@ sema_expr:
     mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_addr_of]
     call slice_eq_cstr; test eax, eax; jnz .Lse_bi_addr_of
 
+    # Builtin: x86 bare-metal port I/O inb(port: u16): u8 and outb(port: u16, val: u8): void (UNSAFE)
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_inb]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_bi_inb
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_outb]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_bi_outb
+
     # Table-driven unsafe builtins (memRead8/16/32, memWrite8/16/32)
     lea rbx, [rip + .Lbi_unsafe_tab]
 .Lse_bi_utab:
@@ -3897,6 +3903,74 @@ sema_expr:
     push qword ptr [rip + g_cur_fn_tok]
     call diag_report_tok
     add rsp, 8
+    jmp .Lse_ret_void
+
+.Lse_bi_x86_check:
+    mov rax, qword ptr [rip + g_target]
+    cmp rax, TARGET_LINUX_ARM64; je 1f
+    cmp rax, TARGET_MACOS_ARM64; je 1f
+    cmp rax, TARGET_RISCV64;     je 1f
+    cmp rax, TARGET_RISCV32;     je 1f
+    cmp rax, TARGET_ARM_CM;      je 1f
+    cmp rax, TARGET_XTENSA;      je 1f
+    ret
+1:  mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_fsos_code]
+    lea rdx, [rip + .Le_port_title]
+    lea rcx, [rip + .Le_port_cause]
+    lea r8, [rip + .Le_port_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    ret
+
+.Lse_bi_inb:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_INB
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_U8
+    cmp qword ptr [rip + s_in_unsafe], 0
+    jne 1f
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_unsafe_code]; lea rdx, [rip + .Le_unsafe_op_title]
+    lea rcx, [rip + .Le_unsafe_op_cause]; lea r8, [rip + .Le_unsafe_op_help]
+    xor r9d, r9d; push qword ptr [rip + g_cur_fn_tok]; call diag_report_tok; add rsp, 8
+1:  call .Lse_bi_x86_check
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 1
+    jne .Lse_arity_err_bi
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov esi, TY_U16; call sema_coerce
+    cmp eax, -1; jne 2f
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]; lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]; lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d; push qword ptr [rip + g_cur_fn_tok]; call diag_report_tok; add rsp, 8
+2:  mov eax, TY_U8
+    jmp .Lse_ret
+
+.Lse_bi_outb:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_OUTB
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    cmp qword ptr [rip + s_in_unsafe], 0
+    jne 1f
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_unsafe_code]; lea rdx, [rip + .Le_unsafe_op_title]
+    lea rcx, [rip + .Le_unsafe_op_cause]; lea r8, [rip + .Le_unsafe_op_help]
+    xor r9d, r9d; push qword ptr [rip + g_cur_fn_tok]; call diag_report_tok; add rsp, 8
+1:  call .Lse_bi_x86_check
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 2
+    jne .Lse_arity_err_bi
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov esi, TY_U16; call sema_coerce
+    cmp eax, -1; je 2f
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    mov esi, TY_U8; call sema_coerce
+    cmp eax, -1; jne .Lse_ret_void
+2:  mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]; lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]; lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d; push qword ptr [rip + g_cur_fn_tok]; call diag_report_tok; add rsp, 8
     jmp .Lse_ret_void
 
 .Lse_bi_int_parse:
@@ -5512,6 +5586,11 @@ g_ty_size:  .byte 0, 8, 1, 8, 8, 1, 2, 4, 1, 2, 4, 8, 4, 8     # bytes per array
 .Lbi_m_indexof:     .asciz "indexOf"
 .Lbi_panic:         .asciz "panic"
 .Lbi_assert:        .asciz "assert"
+.Lbi_inb:           .asciz "inb"
+.Lbi_outb:          .asciz "outb"
+.Le_port_title:     .asciz "x86 port I/O (inb/outb) is not supported on non-x86 targets"
+.Le_port_cause:     .asciz "hardware port I/O instructions exist only on x86/x86_64 architectures"
+.Le_port_help:      .asciz "compile with an x86 target (e.g. --target linux-kernel, uefi, or x86_64) or use MMIO (memRead8/memWrite8)"
 .Lbi_ok:            .asciz "ok"
 .Lbi_err:           .asciz "err"
 .Lbi_net_tl:        .asciz "tcpListen"

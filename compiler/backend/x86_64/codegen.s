@@ -13264,6 +13264,8 @@ cg_emit_expr:
     cmp ebx, BUILTIN_OS_EXIT;         je .Lcc_os_exit
     cmp ebx, BUILTIN_ADDR_OF;         je .Lcc_addr_of
     cmp ebx, BUILTIN_FN_PTR;          je .Lcc_fn_ptr
+    cmp ebx, BUILTIN_INB;             je .Lcc_inb
+    cmp ebx, BUILTIN_OUTB;            je .Lcc_outb
 
     mov rax, rbx
     shl rax, FN_SHIFT
@@ -14354,6 +14356,26 @@ cg_emit_expr:
     mov edx, dword ptr [r12 + NODE_OFF_AUX]
     xor ecx, ecx
     call patch_add
+    jmp .Lce_ret
+
+# x86 bare-metal port I/O: inb(port: u16): u8 -> mov edx, eax; xor eax, eax; in al, dx
+.Lcc_inb:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call cg_emit_expr
+    mov edi, 0x89; call emit_u8; mov edi, 0xC2; call emit_u8
+    mov edi, 0x31; call emit_u8; mov edi, 0xC0; call emit_u8
+    mov edi, 0xEC; call emit_u8
+    jmp .Lce_ret
+
+# x86 bare-metal port I/O: outb(port: u16, val: u8): void -> out dx, al
+.Lcc_outb:
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    mov rdi, r13; call cg_emit_expr
+    mov edi, 0x50; call emit_u8             # push port
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    call cg_emit_expr                       # al = val
+    mov edi, 0x5A; call emit_u8             # pop rdx (dx = port)
+    mov edi, 0xEE; call emit_u8             # out dx, al
 
 .Lce_ret:
     pop r15

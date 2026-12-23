@@ -1483,5 +1483,88 @@ EOF
     fi
 fi
 
+# Native RISC-V 64 (RV64IMFD) Linux ELF64 backend
+"$LUMA" build examples/scripts/hello.lm --target riscv64 -o "$TMP/rv_hello" >/dev/null
+RV_HDR="$(readelf -h "$TMP/rv_hello" 2>&1 || true)"
+if echo "$RV_HDR" | grep -q "RISC-V" && [ "$(stat -c%s "$TMP/rv_hello")" -lt 1024 ]; then
+    ok "riscv64 backend emits compact static RISC-V ELF64 ($(stat -c%s "$TMP/rv_hello") bytes)"
+else
+    fail "riscv64 ELF64 header check failed: $RV_HDR"
+fi
+
+if command -v qemu-riscv64 >/dev/null 2>&1; then
+    RV_PARITY_OK=1
+    for f in examples/scripts/hello.lm examples/scripts/fib.lm examples/scripts/loops.lm examples/scripts/sort.lm \
+             tests/run/arrays.lm tests/run/int_types.lm tests/run/u64_u8_ops.lm tests/run/structs.lm \
+             tests/run/enums_switch.lm tests/run/optionals_result.lm tests/run/floats.lm \
+             tests/run/imports.lm tests/run/tail_calls.lm tests/run/short_circuit.lm; do
+        base="$(basename "$f" .lm)"
+        "$LUMA" build "$f" --target riscv64 -o "$TMP/rv_$base" >/dev/null
+        "$LUMA" "$f" > "$TMP/rv_${base}.x86.out"
+        qemu-riscv64 "$TMP/rv_$base" > "$TMP/rv_${base}.rv.out"
+        if ! diff -q "$TMP/rv_${base}.x86.out" "$TMP/rv_${base}.rv.out" >/dev/null; then
+            RV_PARITY_OK=0
+            echo "  riscv64 mismatch on $f" >&2
+        fi
+    done
+    if [ "$RV_PARITY_OK" -eq 1 ]; then
+        ok "riscv64 matches x86_64 output across 14 programs on qemu-riscv64 (arrays, ints, floats, structs, enums, Result, modules)"
+    else
+        fail "riscv64 parity failed on one or more programs"
+    fi
+
+    RV_TRAPS_OK=1
+    for tf in tests/runtime/div_zero.lm tests/runtime/index_dowhile.lm tests/runtime/overflow_i64.lm tests/runtime/overflow_u8.lm tests/runtime/shift_range.lm; do
+        tb="$(basename "$tf" .lm)"
+        "$LUMA" build "$tf" --target riscv64 -o "$TMP/rv_$tb" >/dev/null
+        RC_RV=0
+        OUT_RV="$(qemu-riscv64 "$TMP/rv_$tb" 2>&1)" || RC_RV=$?
+        if [ "$RC_RV" -ne 101 ] || ! echo "$OUT_RV" | grep -q "error:"; then
+            RV_TRAPS_OK=0
+            echo "  riscv64 trap failed on $tf (rc=$RC_RV out=$OUT_RV)" >&2
+        fi
+    done
+    "$LUMA" build tests/runtime/overflow_i64.lm --target riscv64 --no-overflow-checks -o "$TMP/rv_ovf_off" >/dev/null
+    if [ "$(qemu-riscv64 "$TMP/rv_ovf_off")" != "-9223372036854775806" ]; then
+        RV_TRAPS_OK=0
+    fi
+    if [ "$RV_TRAPS_OK" -eq 1 ]; then
+        ok "riscv64 runtime traps (div0, bounds, overflow, shift -> exit 101) and --no-overflow-checks work on qemu-riscv64"
+    else
+        fail "riscv64 runtime trap check failed"
+    fi
+fi
+
+# x86 bare-metal port I/O: inb(port: u16): u8 & outb(port: u16, val: u8)
+cat > "$TMP/portio_kern.lm" <<'EOF'
+@target("linux-kernel")
+export function serialProbe(port: u16, ch: u8): u8 {
+    unsafe {
+        outb(port, ch);
+        return inb(port);
+    }
+}
+EOF
+cat > "$TMP/portio_unsafe_fail.lm" <<'EOF'
+function main() { const v = inb(0x3F8); println(v); }
+EOF
+cat > "$TMP/portio_nonx86.lm" <<'EOF'
+function main() { unsafe { outb(0x3F8, 65); println(inb(0x3F8)); } }
+EOF
+"$LUMA" build "$TMP/portio_kern.lm" --target linux-kernel -o "$TMP/portio_kern.o" >/dev/null
+PORTIO_ASM="$(objdump -d "$TMP/portio_kern.o")"
+PORTIO_SAFE_ERR="$("$LUMA" check "$TMP/portio_unsafe_fail.lm" 2>&1 || true)"
+PORTIO_RV_ERR="$("$LUMA" build "$TMP/portio_nonx86.lm" --target riscv64 -o "$TMP/portio_rv" 2>&1 || true)"
+PORTIO_A64_ERR="$("$LUMA" build "$TMP/portio_nonx86.lm" --target linux-arm64 -o "$TMP/portio_a64" 2>&1 || true)"
+if echo "$PORTIO_ASM" | grep -q "out    %al,(%dx)" \
+   && echo "$PORTIO_ASM" | grep -q "in     (%dx),%al" \
+   && echo "$PORTIO_SAFE_ERR" | grep -q "error\[E0101\]" \
+   && echo "$PORTIO_RV_ERR" | grep -q "error\[E0501\]" \
+   && echo "$PORTIO_A64_ERR" | grep -q "error\[E0501\]"; then
+    ok "x86 inb/outb emits hardware in/out instructions on linux-kernel, enforces E0101 outside unsafe, and rejects non-x86 targets (E0501)"
+else
+    fail "x86 inb/outb verification failed"
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

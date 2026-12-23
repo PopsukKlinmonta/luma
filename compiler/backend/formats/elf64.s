@@ -53,16 +53,22 @@ elf64_emit:
 
     mov word ptr [r12 + 16], 2          # e_type = ET_EXEC
     mov eax, 62                         # EM_X86_64
+    xor edx, edx                        # e_flags = 0
     cmp qword ptr [rip + g_target], TARGET_LINUX_ARM64
     jne 1f
     mov eax, 183                        # EM_AARCH64
-1:  mov word ptr [r12 + 18], ax         # e_machine
+    jmp 2f
+1:  cmp qword ptr [rip + g_target], TARGET_RISCV64
+    jne 2f
+    mov eax, 243                        # EM_RISCV
+    mov edx, 4                          # EF_RISCV_FLOAT_ABI_DOUBLE
+2:  mov word ptr [r12 + 18], ax         # e_machine
     mov dword ptr [r12 + 20], 1         # e_version = 1
     lea rax, [r15 + ELF_BASE_VADDR]
     mov qword ptr [r12 + 24], rax       # e_entry = 0x400000 + hdr_total
     mov qword ptr [r12 + 32], 64        # e_phoff = 64
     mov qword ptr [r12 + 40], 0         # e_shoff = 0
-    mov dword ptr [r12 + 48], 0         # e_flags = 0
+    mov dword ptr [r12 + 48], edx       # e_flags
     mov word ptr [r12 + 52], 64         # e_ehsize = 64
     mov word ptr [r12 + 54], 56         # e_phentsize = 56
     mov eax, 1
