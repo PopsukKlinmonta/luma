@@ -1,6 +1,6 @@
-// Expected compile failure: E0401 (comparison on str values is not supported yet)
+// Expected compile failure: E0401 (ordered comparison on str values is not supported)
 function main() {
     const s = "a";
-    const same = s == "a";
-    println(same);
+    const less = s < "b";
+    println(less);
 }

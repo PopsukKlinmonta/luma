@@ -865,6 +865,13 @@ if command -v qemu-aarch64 >/dev/null 2>&1; then
     else
         fail "optionals_result suite mismatch on qemu-aarch64"
     fi
+
+    "$LUMA" build --target linux-arm64 "$ROOT/tests/run/strings_mut_struct.lm" -o "$TMP/str_mut_a64" >/dev/null
+    if [ "$(qemu-aarch64 "$TMP/str_mut_a64")" = "$(cat "$ROOT/tests/run/strings_mut_struct.out")" ]; then
+        ok "UTF-8 strings + parse/toString + mut struct params suite matches on qemu-aarch64"
+    else
+        fail "strings_mut_struct suite mismatch on qemu-aarch64"
+    fi
 fi
 
 # Float diagnostics: reject int+float mix, float modulo, and bitwise not on float
@@ -1003,6 +1010,55 @@ if [ "$OPT_ERR_OK" -eq 1 ]; then
     ok "Optional/Result/try/panic diagnostics enforce narrowing, null annotation, ??, E0404, and ?"
 else
     fail "Optional/Result/try/panic diagnostics missed an invalid program"
+fi
+
+# String OOB runtime traps (s[i] & s.slice(a, b)) on x86_64 and qemu-aarch64
+STR_OOB_OK=1
+for snippet in \
+    'function main() { const s = "abc"; println(s[3]); }' \
+    'function main() { const s = "abc"; println(s[-1]); }' \
+    'function main() { const s = "abc"; println(s.slice(2, 1)); }' \
+    'function main() { const s = "abc"; println(s.slice(0, 4)); }'; do
+    printf '%s\n' "$snippet" > "$TMP/str_oob.lm"
+    RC_X=0
+    OUT_X="$("$LUMA" "$TMP/str_oob.lm" 2>&1)" || RC_X=$?
+    if [ "$RC_X" -ne 101 ] || ! echo "$OUT_X" | grep -q "index out of bounds"; then
+        STR_OOB_OK=0
+    fi
+    if command -v qemu-aarch64 >/dev/null 2>&1; then
+        "$LUMA" build --target linux-arm64 "$TMP/str_oob.lm" -o "$TMP/str_oob_a64" >/dev/null
+        RC_A=0
+        OUT_A="$(qemu-aarch64 "$TMP/str_oob_a64" 2>&1)" || RC_A=$?
+        if [ "$RC_A" -ne 101 ] || ! echo "$OUT_A" | grep -q "index out of bounds"; then
+            STR_OOB_OK=0
+        fi
+    fi
+done
+if [ "$STR_OOB_OK" -eq 1 ]; then
+    ok "String indexing s[i] and s.slice(a, b) trap out-of-bounds (exit 101) on x86_64 and qemu-aarch64"
+else
+    fail "String OOB runtime trap failed on x86_64 or qemu-aarch64"
+fi
+
+# String & mut struct param diagnostics
+STR_ERR_OK=1
+for snippet in \
+    'function main() { let s = "abc"; s[0] = 65; }' \
+    'struct P { x: i64 } function f(mut p: P) { p.x = 1; } function main() { const p = P { x: 0 }; f(p); }' \
+    'struct P { x: i64 } function f(mut p: P) { p.x = 1; } function main() { f(P { x: 0 }); }' \
+    'struct P { x: i64 } function g(mut p: P) { p.x = 1; } function f(p: P) { g(p); } function main() {}' \
+    'function f(mut x: i64) { x = 1; } function main() {}' \
+    'function main() { const x = "abc".noSuchMethod(); println(x); }' \
+    'function main() { const r = i64.parse(42); }'; do
+    printf '%s\n' "$snippet" > "$TMP/str_bad.lm"
+    if "$LUMA" check "$TMP/str_bad.lm" >/dev/null 2>&1; then
+        STR_ERR_OK=0
+    fi
+done
+if [ "$STR_ERR_OK" -eq 1 ]; then
+    ok "String & mut struct diagnostics enforce immutability (E0201), mut struct-only, unknown method, and parse types"
+else
+    fail "String & mut struct diagnostics missed an invalid program"
 fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="

@@ -889,9 +889,30 @@ sema_run:
     mov rbx, r15
     shl rbx, NODE_SHIFT
     add rbx, qword ptr [rip + g_nodes]
-    mov edi, dword ptr [rbx + NODE_OFF_TOK]
     mov esi, dword ptr [rbx + NODE_OFF_TYPE]
-    mov edx, FLAG_PARAM
+    mov edx, dword ptr [rbx + NODE_OFF_FLAGS]
+    and edx, FLAG_MUT
+    test edx, edx
+    jz 1f
+    # `mut` parameters are supported for struct types (pass-by-mutable-reference)
+    cmp esi, TY_STRUCT_BASE
+    jb 2f
+    cmp esi, TY_ENUM_BASE
+    jb 1f
+2:  push rsi
+    mov edi, dword ptr [rbx + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_mut_param_title]
+    lea rcx, [rip + .Le_mut_param_cause]
+    lea r8, [rip + .Le_mut_param_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    pop rsi
+    xor edx, edx
+1:  or edx, FLAG_PARAM
+    mov edi, dword ptr [rbx + NODE_OFF_TOK]
     call add_var
     shl rax, VAR_SHIFT
     add rax, qword ptr [rip + g_vars]
@@ -1480,9 +1501,12 @@ sema_stmt:
     jae .Lss_ia_array
     cmp ecx, TY_MSLICE_BASE
     jae .Lss_ia_index
+    cmp ecx, TY_STR
+    je .Lss_ia_str_immut
     cmp ecx, TY_SLICE_BASE
     jb .Lss_ia_notidx
     # read-only slice
+.Lss_ia_str_immut:
     mov r9d, dword ptr [rbx + VAR_OFF_DEF_TOK]
     inc r9
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
@@ -1493,6 +1517,8 @@ sema_stmt:
     push qword ptr [rip + g_cur_fn_tok]
     call diag_report_tok
     add rsp, 8
+    cmp dword ptr [r12 + NODE_OFF_AUX], TY_STR
+    je .Lss_ret
     jmp .Lss_ia_index
 .Lss_ia_array:
     test dword ptr [rbx + VAR_OFF_FLAGS], FLAG_MUT
@@ -3015,6 +3041,8 @@ sema_expr:
     je .Lse_coalesce
     cmp eax, NODE_TRY_OP
     je .Lse_try_op
+    cmp eax, NODE_METHOD
+    je .Lse_method
     jmp .Lse_i64
 
 .Lse_null:  mov eax, dword ptr [r12 + NODE_OFF_TYPE]; jmp .Lse_ret
@@ -3054,7 +3082,7 @@ sema_expr:
     mov eax, dword ptr [r12 + NODE_OFF_TYPE]
     jmp .Lse_ret
 
-# `xs[i]`
+# `xs[i]` (array, slice, or str byte index -> u8)
 .Lse_index:
     mov rdi, r12
     call sema_var_ref
@@ -3065,6 +3093,8 @@ sema_expr:
     mov dword ptr [r12 + NODE_OFF_AUX], eax
     mov ecx, dword ptr [rbx + VAR_OFF_ID]
     mov dword ptr [r12 + NODE_OFF_SYM], ecx
+    cmp eax, TY_STR
+    je .Lse_index_str
     movzx ecx, al
     cmp ecx, TY_SLICE_BASE
     jb .Lse_noindex
@@ -3075,6 +3105,12 @@ sema_expr:
     mov eax, dword ptr [r12 + NODE_OFF_AUX]
     and eax, 15
     mov dword ptr [r12 + NODE_OFF_TYPE], eax
+    jmp .Lse_ret
+.Lse_index_str:
+    mov rdi, r12
+    call sema_index_expr
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_U8
+    mov eax, TY_U8
     jmp .Lse_ret
 .Lse_noindex:
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
@@ -3089,7 +3125,7 @@ sema_expr:
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
     jmp .Lse_i64
 
-# `xs.len()` -> i64
+# `xs.len()` -> i64 (array, slice, or str)
 .Lse_len:
     mov rdi, r12
     call sema_var_ref
@@ -3098,11 +3134,14 @@ sema_expr:
     mov rbx, rax
     mov eax, dword ptr [rbx + VAR_OFF_TYPE]
     mov dword ptr [r12 + NODE_OFF_AUX], eax
+    cmp eax, TY_STR
+    je .Lse_len_ok
     movzx ecx, al
     cmp ecx, TY_SLICE_BASE
     jb .Lse_noindex
     cmp ecx, TY_ARRAY_BASE + 16
     jae .Lse_noindex
+.Lse_len_ok:
     mov ecx, dword ptr [rbx + VAR_OFF_ID]
     mov dword ptr [r12 + NODE_OFF_SYM], ecx
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
@@ -3332,7 +3371,13 @@ sema_expr:
     ja .Lse_bin_arith
     # Comparison
     cmp r15d, TY_STR
-    je .Lse_bin_strerr
+    jne .Lse_bin_cmp_notstr
+    cmp ecx, TOK_EQ
+    je .Lse_bin_bool
+    cmp ecx, TOK_NEQ
+    je .Lse_bin_bool
+    jmp .Lse_bin_strerr
+.Lse_bin_cmp_notstr:
     cmp r15d, TY_BOOL
     jne .Lse_bin_cmp_int
     cmp ecx, TOK_EQ
@@ -3366,7 +3411,12 @@ sema_expr:
 1:  mov dword ptr [r12 + NODE_OFF_AUX], TY_I64
     jmp .Lse_bin_bool
 .Lse_bin_arith:
-    mov edi, r15d
+    cmp r15d, TY_STR
+    jne 2f
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], TOK_PLUS
+    je 1f
+    jmp .Lse_bin_tyerr
+2:  mov edi, r15d
     call ty_is_int
     test eax, eax
     jnz 1f
@@ -3464,6 +3514,10 @@ sema_expr:
     jmp .Lse_c_args
 
 .Lse_c_lookup:
+    # Type-qualified `T.parse(s)` pre-tagged by parser
+    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_INT_PARSE
+    je .Lse_bi_int_parse
+
     mov eax, dword ptr [r12 + NODE_OFF_TOK]
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
@@ -3486,6 +3540,10 @@ sema_expr:
     # Builtin: strEq(a: str, b: str): bool
     mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_str_eq]
     call slice_eq_cstr; test eax, eax; jnz .Lse_bi_str_eq
+
+    # Builtin: toString(x): str
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_to_string]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_bi_to_string
 
     # Builtin: panic(msg: str)
     mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_panic]
@@ -3574,6 +3632,26 @@ sema_expr:
     jnz .Lse_bi_net
     jmp .Lse_c_undef
 .Lse_c_ns_undef:
+    # Not a namespace import: check if `ns` is a local variable -> convert to NODE_METHOD!
+    mov rax, rbx
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call find_var
+    cmp rax, -1
+    je .Lse_c_ns_err
+    mov r8, qword ptr [r12 + NODE_OFF_A]    # save already-checked arg list
+    push r8
+    mov edi, NODE_IDENT
+    mov esi, ebx                            # receiver ident tok
+    call node_alloc
+    pop r8
+    mov dword ptr [r12 + NODE_OFF_KIND], NODE_METHOD
+    mov qword ptr [r12 + NODE_OFF_A], rax   # receiver = NODE_IDENT(ns_tok)
+    mov qword ptr [r12 + NODE_OFF_B], r8    # args = old NODE_OFF_A
+    jmp .Lse_method_after_args
+.Lse_c_ns_err:
     mov edi, ebx
     lea rsi, [rip + .Le_undef_var_code]
     lea rdx, [rip + .Le_undef_var_title]
@@ -3690,6 +3768,204 @@ sema_expr:
     call diag_report_tok
     add rsp, 8
     jmp .Lse_ret_void
+
+.Lse_bi_int_parse:
+    # T.parse(s: str): Result<T, str>; AUX = target int type
+    mov r14d, dword ptr [r12 + NODE_OFF_AUX]
+    mov edi, r14d
+    mov esi, TY_STR
+    call result_intern
+    mov r15d, eax                           # res_ty = Result<T, str>
+    mov dword ptr [r12 + NODE_OFF_TYPE], r15d
+    mov edi, r15d
+    call sema_alloc_temp_var
+    mov qword ptr [r12 + NODE_OFF_D], rax   # hidden Result temp slot
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov esi, TY_STR
+    call sema_coerce
+    cmp eax, -1
+    jne 1f
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]
+    lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+1:  mov eax, r15d
+    jmp .Lse_ret
+
+.Lse_bi_to_string:
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 1
+    jne .Lse_arity_err_bi
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov r13d, dword ptr [rax + NODE_OFF_TYPE]
+    mov dword ptr [r12 + NODE_OFF_KIND], NODE_METHOD
+    mov qword ptr [r12 + NODE_OFF_B], -1
+    mov dword ptr [r12 + NODE_OFF_EXTRA], 0
+    jmp .Lse_m_to_string_chk
+
+# --- Method Call Resolution (`expr.method(args...)`) ---
+.Lse_method:
+    mov r13, qword ptr [r12 + NODE_OFF_B]
+.Lse_m_args:
+    cmp r13, -1
+    je .Lse_method_after_args
+    mov rdi, r13
+    call sema_expr
+    mov rax, r13
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
+    jmp .Lse_m_args
+
+.Lse_method_after_args:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call sema_expr
+    mov r13d, eax                           # receiver type
+    mov eax, dword ptr [r12 + NODE_OFF_TOK]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov r14, qword ptr [rax + TOK_OFF_PTR]
+    mov r15d, dword ptr [rax + TOK_OFF_LEN]
+
+    # .toString() on int, float, bool, str
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_to_string]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_m_to_string
+
+    # Remaining methods require `str` receiver
+    cmp r13d, TY_STR
+    jne .Lse_m_unknown
+
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_len]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_m_str_len
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_slice]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_m_str_slice
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_starts]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_m_str_starts
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_ends]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_m_str_ends
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_contains]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_m_str_contains
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_m_indexof]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_m_str_indexof
+
+.Lse_m_unknown:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_undef_fn_code]
+    lea rdx, [rip + .Le_m_undef_title]
+    lea rcx, [rip + .Le_m_undef_cause]
+    lea r8, [rip + .Le_m_undef_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    jmp .Lse_i64
+
+.Lse_m_to_string:
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 0
+    jne .Lse_arity_err_bi
+.Lse_m_to_string_chk:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_TO_STRING
+    mov dword ptr [r12 + NODE_OFF_AUX], r13d
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_STR
+    cmp r13d, TY_BOOL; je 1f
+    cmp r13d, TY_STR;  je 1f
+    mov edi, r13d; call ty_is_int; test eax, eax; jnz 1f
+    mov edi, r13d; call ty_is_float; test eax, eax; jnz 1f
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]
+    lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+1:  mov eax, TY_STR
+    jmp .Lse_ret
+
+.Lse_m_str_len:
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 0
+    jne .Lse_arity_err_bi
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_LEN
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    jmp .Lse_i64
+
+.Lse_m_str_slice:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_SLICE
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_STR
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 2
+    jne .Lse_arity_err_bi
+    mov r13, qword ptr [r12 + NODE_OFF_B]
+    mov rdi, r13; mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr_str
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr_str
+    mov eax, TY_STR
+    jmp .Lse_ret
+
+.Lse_m_str_starts:
+    mov eax, BUILTIN_STR_STARTS
+    jmp .Lse_m_str_pred
+.Lse_m_str_ends:
+    mov eax, BUILTIN_STR_ENDS
+    jmp .Lse_m_str_pred
+.Lse_m_str_contains:
+    mov eax, BUILTIN_STR_CONTAINS
+.Lse_m_str_pred:
+    mov dword ptr [r12 + NODE_OFF_SYM], eax
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_BOOL
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 1
+    jne .Lse_arity_err_bi
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    mov esi, TY_STR
+    call sema_coerce
+    cmp eax, -1
+    jne 1f
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]
+    lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+1:  mov eax, TY_BOOL
+    jmp .Lse_ret
+
+.Lse_m_str_indexof:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_INDEX_OF
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_OPT_BASE + TY_I64
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 1
+    jne .Lse_arity_err_bi
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    mov esi, TY_STR
+    call sema_coerce
+    cmp eax, -1
+    jne 1f
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]
+    lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+1:  mov edi, TY_OPT_BASE + TY_I64
+    call sema_alloc_temp_var
+    mov qword ptr [r12 + NODE_OFF_D], rax   # temp 16B i64? slot
+    mov eax, TY_OPT_BASE + TY_I64
+    jmp .Lse_ret
 
 .Lse_bi_ok:
     mov eax, NODE_RES_OK
@@ -3956,6 +4232,7 @@ sema_expr:
     shl rax, NODE_SHIFT
     add rax, qword ptr [rip + g_nodes]
     mov esi, dword ptr [rax + NODE_OFF_TYPE]
+    mov r14d, dword ptr [rax + NODE_OFF_FLAGS]
     movsxd r15, dword ptr [rax + NODE_OFF_NEXT]
     movzx ecx, sil
     cmp ecx, TY_SLICE_BASE
@@ -3976,7 +4253,52 @@ sema_expr:
     shl rax, NODE_SHIFT
     add rax, qword ptr [rip + g_nodes]
     cmp ecx, -1
-    jne .Lse_pt_next
+    je .Lse_pt_tyerr
+    # If parameter is `mut p: Struct`, verify caller passed a mutable variable (or field of one)
+    test r14d, FLAG_MUT
+    jz .Lse_pt_next
+    mov rdx, rax
+.Lse_pt_mut_walk:
+    cmp dword ptr [rdx + NODE_OFF_KIND], NODE_FIELD
+    jne 1f
+    mov rdx, qword ptr [rdx + NODE_OFF_A]
+    shl rdx, NODE_SHIFT
+    add rdx, qword ptr [rip + g_nodes]
+    jmp .Lse_pt_mut_walk
+1:  cmp dword ptr [rdx + NODE_OFF_KIND], NODE_IDENT
+    jne .Lse_pt_mut_err
+    push rax
+    mov eax, dword ptr [rdx + NODE_OFF_TOK]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call find_var
+    cmp rax, -1
+    je .Lse_pt_mut_err_pop
+    shl rax, VAR_SHIFT
+    add rax, qword ptr [rip + g_vars]
+    test dword ptr [rax + VAR_OFF_FLAGS], FLAG_MUT
+    jz .Lse_pt_mut_err_pop
+    pop rax
+    jmp .Lse_pt_next
+.Lse_pt_mut_err_pop:
+    pop rax
+.Lse_pt_mut_err:
+    mov r9d, dword ptr [rbx + FN_OFF_DEF_TOK]
+    inc r9
+    mov edi, dword ptr [rax + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_immut_code]
+    lea rdx, [rip + .Le_mut_arg_title]
+    lea rcx, [rip + .Le_mut_arg_cause]
+    lea r8, [rip + .Le_mut_arg_help]
+    push rax
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    pop rax
+    jmp .Lse_pt_next
+.Lse_pt_tyerr:
     # Type mismatch in arg -> E0401
     mov r9d, dword ptr [rbx + FN_OFF_DEF_TOK]
     inc r9
@@ -4561,6 +4883,13 @@ g_ty_size:  .byte 0, 8, 1, 8, 8, 1, 2, 4, 1, 2, 4, 8, 4, 8     # bytes per array
 .Lbi_print:         .asciz "print"
 .Lbi_println:       .asciz "println"
 .Lbi_str_eq:        .asciz "strEq"
+.Lbi_to_string:     .asciz "toString"
+.Lbi_m_len:         .asciz "len"
+.Lbi_m_slice:       .asciz "slice"
+.Lbi_m_starts:      .asciz "startsWith"
+.Lbi_m_ends:        .asciz "endsWith"
+.Lbi_m_contains:    .asciz "contains"
+.Lbi_m_indexof:     .asciz "indexOf"
 .Lbi_panic:         .asciz "panic"
 .Lbi_ok:            .asciz "ok"
 .Lbi_err:           .asciz "err"
@@ -4727,9 +5056,18 @@ SEC_RODATA
 .Le_lit_cause:       .asciz "the value is outside the range of the integer type required here"
 .Le_lit_help:        .asciz "use a wider type, or check the limits with constants like u8.MAX and i32.MIN"
 .Le_ty_arg_title:    .asciz "argument type mismatch in function call"
-.Le_ty_strcmp_title: .asciz "comparison and logical operators are not supported on 'str' values yet"
-.Le_ty_strcmp_cause: .asciz "str values are string-literal pointers in v0.1; comparing them would compare addresses, not contents"
-.Le_ty_strcmp_help:  .asciz "compare integers or bools instead; string comparison is planned for a later version"
+.Le_ty_strcmp_title: .asciz "ordered comparison and logical operators are not supported on 'str' values"
+.Le_ty_strcmp_cause: .asciz "only '==' and '!=' are supported on str values (ordered <, <=, >, >= are not supported)"
+.Le_ty_strcmp_help:  .asciz "use '==' or '!=' (or strEq(a, b)) to compare strings"
+.Le_mut_param_title: .asciz "'mut' parameter modifier is only supported for struct types"
+.Le_mut_param_cause: .asciz "slices already express mutability via 'T[]' vs 'readonly T[]', and scalar parameters are passed by value"
+.Le_mut_param_help:  .asciz "use 'mut p: StructName' for mutable struct parameters, or 'T[]' for mutable slices"
+.Le_mut_arg_title:   .asciz "cannot pass immutable value to 'mut' parameter"
+.Le_mut_arg_cause:   .asciz "the callee parameter is declared 'mut' and may mutate the struct in place"
+.Le_mut_arg_help:    .asciz "declare the variable with 'let' instead of 'const' (or pass a 'mut' struct parameter)"
+.Le_m_undef_title:   .asciz "unknown method on this type"
+.Le_m_undef_cause:   .asciz "this type does not provide the requested method"
+.Le_m_undef_help:    .asciz "str supports .len(), .slice(a, b), .startsWith(s), .endsWith(s), .contains(s), .indexOf(s), .toString(); scalars support .toString()"
 .Le_np_code:         .asciz "E0304"
 .Le_np_title:        .asciz "function has more than 6 parameters"
 .Le_np_cause:        .asciz "v0.1 passes arguments only in the 6 System V registers (rdi, rsi, rdx, rcx, r8, r9)"

@@ -1,0 +1,77 @@
+0
+5
+3
+hello, world!
+13
+true
+false
+false
+true
+eq-branch
+ne-branch
+532
+104
+111
+world
+true
+0
+true
+true
+false
+true
+true
+false
+true
+true
+false
+true
+false
+false
+7
+-1
+0
+0
+-4201
+-9223372036854775808
+9223372036854775807
+18446744073709551615
+255
+-128
+-12.5
+true/false
+n=42
+ok:42
+ok:99
+ok:-12345
+ok:-9223372036854775808
+ok:9223372036854775807
+err:integer overflow
+err:integer overflow
+err:invalid integer
+err:invalid integer
+err:invalid integer
+ok:18446744073709551615
+err:integer overflow
+err:invalid integer
+ok:-128
+ok:127
+err:integer overflow
+ok:255
+err:integer overflow
+ok:77
+err:invalid integer
+42
+caught:invalid integer
+15
+17
+19
+25
+99
+-7
+4
+6
+11
+14
+26
+v0.4.0
+2

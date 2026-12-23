@@ -1468,23 +1468,49 @@ parse_fn:
     je .Lpfn_end_params
 
 .Lpfn_param_loop:
-    mov edi, TOK_IDENT
+    xor eax, eax
+    push rax                # [rsp] = param flags (0 or FLAG_MUT)
+    call peek_kind
+    cmp eax, TOK_IDENT
+    jne 1f
+    mov edi, 1
+    call peek_kind_n
+    cmp eax, TOK_IDENT
+    jne 1f
+    mov rax, qword ptr [rip + p_pos]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    lea rdx, [rip + .Lkw_mut_old]
+    call slice_eq_cstr
+    test eax, eax
+    jz 1f
+    call advance
+    mov qword ptr [rsp], FLAG_MUT
+1:  mov edi, TOK_IDENT
     lea rsi, [rip + .Lerr_exp_ident]
     call expect
     cmp eax, -1
-    je .Lpfn_end_params
-    push rax                # param name tok
+    jne 2f
+    pop rcx
+    jmp .Lpfn_end_params
+2:  push rax                # [rsp] = param name tok, [rsp+8] = flags
     mov edi, TOK_COLON
     lea rsi, [rip + .Lerr_exp_colon]
     call expect
     call parse_type_name
     mov r8d, eax            # type_id
     pop rsi                 # param name tok
+    pop r9                  # param flags
     push r8
+    push r9
     mov edi, NODE_PARAM
     call node_alloc
+    pop r9
     pop r8
     mov dword ptr [rdx + NODE_OFF_TYPE], r8d
+    mov dword ptr [rdx + NODE_OFF_FLAGS], r9d
     inc r15d
     cmp r13, -1
     jne .Lpfn_ptail
@@ -2695,7 +2721,7 @@ parse_primary:
     mov dword ptr [rdx + NODE_OFF_TYPE], TY_STR
     mov qword ptr [rdx + NODE_OFF_A], r12
     mov qword ptr [rdx + NODE_OFF_B], r13
-    jmp .Lpp_ret
+    jmp .Lpp_postfix
 
 .Lpp_true:
     call advance
@@ -2704,7 +2730,7 @@ parse_primary:
     call node_alloc
     mov dword ptr [rdx + NODE_OFF_TYPE], TY_BOOL
     mov qword ptr [rdx + NODE_OFF_A], 1
-    jmp .Lpp_ret
+    jmp .Lpp_postfix
 
 .Lpp_false:
     call advance
@@ -2713,7 +2739,7 @@ parse_primary:
     call node_alloc
     mov dword ptr [rdx + NODE_OFF_TYPE], TY_BOOL
     mov qword ptr [rdx + NODE_OFF_A], 0
-    jmp .Lpp_ret
+    jmp .Lpp_postfix
 
 .Lpp_null:
     call advance
@@ -2780,6 +2806,12 @@ parse_primary:
     lea r13, [rip + g_ty_min]
     test eax, eax
     jnz .Lpp_limit_make
+    mov rdi, qword ptr [r12 + TOK_OFF_PTR]
+    mov esi, dword ptr [r12 + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_parse]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lpp_int_parse
     dec qword ptr [rip + p_pos]
 .Lpp_limit_err:
     mov rdi, qword ptr [rip + p_pos]
@@ -2804,6 +2836,30 @@ parse_primary:
     mov dword ptr [rdx + NODE_OFF_TYPE], r14d
     mov qword ptr [rdx + NODE_OFF_A], r13
     jmp .Lpp_ret
+
+# `i64.parse(s)` / `u16.parse(s)` -> NODE_CALL with SYM=BUILTIN_INT_PARSE, AUX=target int type
+.Lpp_int_parse:
+    cmp r14d, TY_F32
+    je .Lpp_limit_err
+    cmp r14d, TY_F64
+    je .Lpp_limit_err
+    mov edi, TOK_LPAREN
+    lea rsi, [rip + .Lerr_exp_lparen]
+    call expect
+    call parse_expr
+    mov r12, rax
+    mov edi, TOK_RPAREN
+    lea rsi, [rip + .Lerr_exp_rparen]
+    call expect
+    mov edi, NODE_CALL
+    mov esi, ebx
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], r12
+    mov qword ptr [rdx + NODE_OFF_B], 0
+    mov dword ptr [rdx + NODE_OFF_EXTRA], 1
+    mov dword ptr [rdx + NODE_OFF_SYM], BUILTIN_INT_PARSE
+    mov dword ptr [rdx + NODE_OFF_AUX], r14d
+    jmp .Lpp_postfix
 
 # `EnumName.Variant` or `EnumName.Variant(arg0, arg1, ...)`
 .Lpp_enum_val:
@@ -3008,7 +3064,7 @@ parse_primary:
     mov esi, ebx
     call node_alloc
     mov qword ptr [rdx + NODE_OFF_A], r12
-    jmp .Lpp_ret
+    jmp .Lpp_postfix
 
 # `xs.len()`, `ns.method(args...)`, or `ident.field[.field2...]`
 .Lpp_dot_prop:
@@ -3071,7 +3127,7 @@ parse_primary:
     mov edi, NODE_LEN
     mov esi, ebx
     call node_alloc
-    jmp .Lpp_ret
+    jmp .Lpp_postfix
 
 # `[a, b, c]` or `[value; count]`
 .Lpp_array:
@@ -3240,10 +3296,56 @@ parse_primary:
     call expect
     cmp eax, -1
     je .Lpp_pf_done
-    mov esi, eax
+    mov r14, rax            # member tok idx
+    call peek_kind
+    cmp eax, TOK_LPAREN
+    je .Lpp_pf_method
+    mov esi, r14d
     mov edi, NODE_FIELD
     call node_alloc
     mov qword ptr [rdx + NODE_OFF_A], rbx
+    mov rbx, rax
+    jmp .Lpp_pf_loop
+.Lpp_pf_method:
+    call advance            # consume '('
+    mov r12, -1             # arg head
+    mov r13, -1             # arg tail
+    xor r15d, r15d          # argc
+    call peek_kind
+    cmp eax, TOK_RPAREN
+    je .Lpp_pf_mclose
+.Lpp_pf_mloop:
+    call parse_expr
+    cmp rax, -1
+    je .Lpp_pf_mclose
+    inc r15d
+    cmp r12, -1
+    jne .Lpp_pf_mtail
+    mov r12, rax
+    mov r13, rax
+    jmp .Lpp_pf_mnext
+.Lpp_pf_mtail:
+    mov rcx, r13
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    mov dword ptr [rcx + NODE_OFF_NEXT], eax
+    mov r13, rax
+.Lpp_pf_mnext:
+    call peek_kind
+    cmp eax, TOK_COMMA
+    jne .Lpp_pf_mclose
+    call advance
+    jmp .Lpp_pf_mloop
+.Lpp_pf_mclose:
+    mov edi, TOK_RPAREN
+    lea rsi, [rip + .Lerr_exp_rparen]
+    call expect
+    mov edi, NODE_METHOD
+    mov esi, r14d
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], rbx
+    mov qword ptr [rdx + NODE_OFF_B], r12
+    mov dword ptr [rdx + NODE_OFF_EXTRA], r15d
     mov rbx, rax
     jmp .Lpp_pf_loop
 .Lpp_pf_done:
@@ -3583,6 +3685,7 @@ SEC_RODATA
 .Lstr_size:     .asciz "SIZE"
 .Lstr_packed:   .asciz "packed"
 .Lstr_result:   .asciz "Result"
+.Lstr_parse:    .asciz "parse"
 .Lty_isize:     .asciz "isize"
 .Lty_usize:     .asciz "usize"
 

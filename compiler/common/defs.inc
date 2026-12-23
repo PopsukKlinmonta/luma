@@ -317,6 +317,7 @@
 .equ FLAG_FN_PAR_SLICE_DC,  16384 # FnSym flag: pure divide-and-conquer slice recursion
 .equ FLAG_PAR_ACCEPT,       16384 # NODE_WHILE flag: pure infinite net.tcpAccept server loop
 .equ FLAG_FN_SRET,          32768 # FnSym flag: returns aggregate via hidden first pointer param
+.equ FN_MUT_SHIFT,          24    # FnSym flags bits 24..31: mut-param bitmask for params 0..7
 .equ FLAG_UNWRAP_OPT,       16384 # NODE_IDENT flag: narrowed T? variable (load [ptr + 8])
 .equ FLAG_CASE_ENUM,        1     # NODE_CASE flag: enum variant pattern (vs scalar literal)
 .equ FLAG_STRUCT_PACKED,    1     # StructSym flag: @packed (1-byte field alignment)
@@ -366,6 +367,7 @@
 .equ NODE_RES_ERR,          42   # A = err value expr, TYPE = TY_RES_BASE+rid, SYM = temp slot var_id
 .equ NODE_TRY_OP,           43   # A = Result expr, TYPE = ok_ty, AUX = err_ty, EXTRA = res_ty, SYM = 0(fn)/1(try)
 .equ NODE_OPT_UNWRAP,       44   # SYM = narrowed T? var_id, TYPE = inner T (loads [opt_ptr + 8])
+.equ NODE_METHOD,           45   # TOK = method tok, A = receiver expr, B = arg list/-1, EXTRA = argc, SYM = BUILTIN_*
 
 # --- Node Struct (64 bytes = 1 << 6) ---
 .equ NODE_OFF_KIND,         0
@@ -469,6 +471,17 @@
 .equ HELPER_PAR_ACCEPT,     22
 .equ HELPER_PRINT_F64,      23
 .equ HELPER_PANIC,          24
+.equ HELPER_STR_ALLOC,      25
+.equ HELPER_STR_LEN,        26
+.equ HELPER_STR_CONCAT,     27
+.equ HELPER_STR_SLICE,      28
+.equ HELPER_STR_STARTS,     29
+.equ HELPER_STR_ENDS,       30
+.equ HELPER_STR_INDEX_OF,   31
+.equ HELPER_I64_TO_STR,     32
+.equ HELPER_U64_TO_STR,     33
+.equ HELPER_F64_TO_STR,     34
+.equ HELPER_STR_PARSE_INT,  35
 
 .equ HBIT_PRINT_STR,        1
 .equ HBIT_PRINT_NL,         2
@@ -495,6 +508,17 @@
 .equ HBIT_PAR_ACCEPT,       4194304
 .equ HBIT_PRINT_F64,        8388608
 .equ HBIT_PANIC,            16777216
+.equ HBIT_STR_ALLOC,        33554432
+.equ HBIT_STR_LEN,          67108864
+.equ HBIT_STR_CONCAT,       134217728
+.equ HBIT_STR_SLICE,        268435456
+.equ HBIT_STR_STARTS,       536870912
+.equ HBIT_STR_ENDS,         1073741824
+.equ HBIT_STR_INDEX_OF,     2147483648
+.equ HBIT_I64_TO_STR,       4294967296
+.equ HBIT_U64_TO_STR,       8589934592
+.equ HBIT_F64_TO_STR,       17179869184
+.equ HBIT_STR_PARSE_INT,    34359738368
 
 # --- Runtime trap kinds (passed to the trap helper in esi) ---
 .equ TRAP_OVERFLOW,         1
@@ -544,3 +568,11 @@
 .equ BUILTIN_NET_UDP_SENDTO,0x10013
 .equ BUILTIN_NET_UDP_RECV,  0x10014
 .equ BUILTIN_PANIC,         0x10015
+.equ BUILTIN_STR_LEN,       0x10016
+.equ BUILTIN_STR_SLICE,     0x10017
+.equ BUILTIN_STR_STARTS,    0x10018
+.equ BUILTIN_STR_ENDS,      0x10019
+.equ BUILTIN_STR_CONTAINS,  0x1001A
+.equ BUILTIN_STR_INDEX_OF,  0x1001B
+.equ BUILTIN_TO_STRING,     0x1001C
+.equ BUILTIN_INT_PARSE,     0x1001D

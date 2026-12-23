@@ -1,0 +1,212 @@
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+struct Rect {
+    origin: Point,
+    w: i64,
+    h: i64,
+}
+
+struct Label {
+    text: str,
+    count: i64,
+}
+
+function translate(mut p: Point, dx: i64, dy: i64) {
+    p.x += dx;
+    p.y += dy;
+}
+
+function shiftTwice(mut p: Point, dx: i64, dy: i64) {
+    translate(p, dx, dy);
+    translate(p, dx, dy);
+}
+
+function resetPoint(mut p: Point) {
+    p = Point { x: 99, y: -7 };
+}
+
+function moveRect(mut r: Rect, dx: i64, dy: i64) {
+    translate(r.origin, dx, dy);
+    r.w += 1;
+}
+
+function appendLabel(mut lbl: Label, suffix: str) {
+    lbl.text = lbl.text + suffix;
+    lbl.count += 1;
+}
+
+function parseAdd(a: str, b: str): Result<i64, str> {
+    const x = i64.parse(a)?;
+    const y = i64.parse(b)?;
+    return ok(x + y);
+}
+
+function checkParse(r: Result<i64, str>): str {
+    switch (r) {
+        case ok(v): { return "ok:" + v.toString(); }
+        case err(e): { return "err:" + e; }
+    }
+}
+
+function checkParseU8(r: Result<u8, str>): str {
+    switch (r) {
+        case ok(v): { return "ok:" + v.toString(); }
+        case err(e): { return "err:" + e; }
+    }
+}
+
+function checkParseI8(r: Result<i8, str>): str {
+    switch (r) {
+        case ok(v): { return "ok:" + v.toString(); }
+        case err(e): { return "err:" + e; }
+    }
+}
+
+function checkParseU64(r: Result<u64, str>): str {
+    switch (r) {
+        case ok(v): { return "ok:" + v.toString(); }
+        case err(e): { return "err:" + e; }
+    }
+}
+
+function main() {
+    // 1. Lengths, indexing, concatenation, equality
+    const empty = "";
+    const hello = "hello";
+    const world = "world";
+    const joined = hello + ", " + world + "!";
+    println(empty.len());
+    println(hello.len());
+    println("abc".len());
+    println(joined);
+    println(joined.len());
+    println(joined == "hello, world!");
+    println(joined != "hello, world!");
+    println(joined == "hello, world?");
+    println(empty == "");
+
+    if (hello + "!" == "hello!") {
+        println("eq-branch");
+    }
+    if (hello != world) {
+        println("ne-branch");
+    }
+
+    // Byte indexing returns u8
+    let sum: i64 = 0;
+    for (const i of 0..hello.len()) {
+        sum += hello[i] as i64;
+    }
+    println(sum);
+    println(hello[0]);
+    println(hello[4]);
+
+    // 2. Slicing & search methods
+    const sub = joined.slice(7, 12);
+    println(sub);
+    println(sub == world);
+    println(joined.slice(3, 3).len());
+    println(joined.slice(0, joined.len()) == joined);
+    println(joined.startsWith("hello"));
+    println(joined.startsWith("world"));
+    println(joined.startsWith(""));
+    println(joined.endsWith("world!"));
+    println(joined.endsWith("hello"));
+    println(joined.endsWith(""));
+    println(joined.contains("lo, wo"));
+    println(joined.contains("nope"));
+    println(joined.contains(""));
+    println("hi".startsWith("longer"));
+    println("hi".endsWith("longer"));
+
+    const p1 = joined.indexOf("world");
+    const p2 = joined.indexOf("missing");
+    const p3 = joined.indexOf("");
+    if (p1 != null) {
+        println(p1);
+    }
+    println(p2 ?? -1);
+    println(p3 ?? -1);
+
+    // 3. toString / .toString()
+    const zero: i64 = 0;
+    const neg: i64 = -4201;
+    const imin: i64 = i64.MIN;
+    const imax: i64 = i64.MAX;
+    const umax: u64 = u64.MAX;
+    const b8: u8 = 255;
+    const s8: i8 = -128;
+    const f: f64 = -12.5;
+    println(zero.toString());
+    println(neg.toString());
+    println(imin.toString());
+    println(imax.toString());
+    println(umax.toString());
+    println(b8.toString());
+    println(s8.toString());
+    println(toString(f));
+    println(true.toString() + "/" + false.toString());
+    println("n=" + toString(42));
+
+    // 4. T.parse(str): Result<T, str> + ? + try/catch
+    println(checkParse(i64.parse("42")));
+    println(checkParse(i64.parse("+99")));
+    println(checkParse(i64.parse("-12345")));
+    println(checkParse(i64.parse("-9223372036854775808")));
+    println(checkParse(i64.parse("9223372036854775807")));
+    println(checkParse(i64.parse("9223372036854775808")));
+    println(checkParse(i64.parse("-9223372036854775809")));
+    println(checkParse(i64.parse("")));
+    println(checkParse(i64.parse("-")));
+    println(checkParse(i64.parse("12a")));
+    println(checkParseU64(u64.parse("18446744073709551615")));
+    println(checkParseU64(u64.parse("18446744073709551616")));
+    println(checkParseU64(u64.parse("-1")));
+    println(checkParseI8(i8.parse("-128")));
+    println(checkParseI8(i8.parse("127")));
+    println(checkParseI8(i8.parse("128")));
+    println(checkParseU8(u8.parse("255")));
+    println(checkParseU8(u8.parse("256")));
+    println(checkParse(parseAdd("100", "-23")));
+    println(checkParse(parseAdd("100", "bad")));
+
+    try {
+        const total = parseAdd("20", "22")?;
+        println(total);
+        const fail = i64.parse("nope")?;
+        println(fail);
+    } catch (e) {
+        println("caught:" + e);
+    }
+
+    // 5. Mutable struct parameters (mut p: Struct)
+    let pt = Point { x: 10, y: 20 };
+    translate(pt, 5, -3);
+    println(pt.x);
+    println(pt.y);
+
+    shiftTwice(pt, 2, 4);
+    println(pt.x);
+    println(pt.y);
+
+    resetPoint(pt);
+    println(pt.x);
+    println(pt.y);
+
+    let r = Rect { origin: Point { x: 1, y: 2 }, w: 10, h: 20 };
+    moveRect(r, 3, 4);
+    println(r.origin.x);
+    println(r.origin.y);
+    println(r.w);
+    translate(r.origin, 10, 20);
+    println(r.origin.x);
+    println(r.origin.y);
+
+    let lbl = Label { text: "v0", count: 1 };
+    appendLabel(lbl, ".4.0");
+    println(lbl.text);
+    println(lbl.count);
+}
