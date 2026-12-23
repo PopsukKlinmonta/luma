@@ -2,6 +2,11 @@
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
+SEC_DATA
+.p2align 3
+.global g_test_fn_idx
+g_test_fn_idx:  .quad -1        # -1 = normal (entry = main); >=0 = luma test entry fn_idx
+
 SEC_BSS
 .p2align 3
 

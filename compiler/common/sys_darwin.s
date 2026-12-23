@@ -562,6 +562,46 @@ sys_spawn_cc:
     leave
     ret
 
+.global sys_spawn_path
+sys_spawn_path:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 32
+    push rbx
+    push r12
+    mov r12, rdi
+    call _fork
+    test eax, eax
+    js 8f
+    jnz 1f
+    mov qword ptr [rbp - 24], r12
+    mov qword ptr [rbp - 16], 0
+    mov rdi, r12
+    lea rsi, [rbp - 24]
+    call _execvp
+    mov edi, 127
+    call sys_exit
+1:  mov edi, eax
+    lea rsi, [rbp - 8]
+    xor edx, edx
+    call _waitpid
+    test eax, eax
+    js 8f
+    mov eax, dword ptr [rbp - 8]
+    mov ecx, eax
+    and ecx, 0x7F
+    jz 2f
+    lea eax, [rcx + 128]
+    jmp 9f
+2:  shr eax, 8
+    and eax, 0xFF
+    jmp 9f
+8:  mov eax, -1
+9:  pop r12
+    pop rbx
+    leave
+    ret
+
 SEC_RODATA
 .Ldcc_name:     .asciz "cc"
 .Lsc_ncpu:      .asciz "hw.logicalcpu"

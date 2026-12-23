@@ -1381,5 +1381,107 @@ else
     fail "Vec<T> OOB trap or immutability check failed"
 fi
 
+# v0.5.0 Tooling: `luma test` (@test / test_* / assert), `luma fmt` (--check / --stdin / idempotent), [dependencies.native]
+cat > "$TMP/unit_suite.lm" <<'EOF'
+function mul2(x: i64): i64 { return x * 2; }
+
+@test
+function passesBasic() {
+    assert(mul2(21) == 42);
+}
+
+function test_vec_growth() {
+    let v = Vec<i64>.new();
+    for (const i of 0..100) { v.push(i); }
+    assert(v.len() == 100 && v[99] == 99, "vec mismatch");
+}
+EOF
+cat > "$TMP/unit_fail_suite.lm" <<'EOF'
+@test
+function firstFails() { assert(1 == 2, "boom"); }
+@test
+function secondStillRuns() { assert(2 + 2 == 4); }
+EOF
+UT_PASS_OUT="$("$LUMA" test "$TMP/unit_suite.lm")"
+UT_FAIL_RC=0
+UT_FAIL_OUT="$("$LUMA" test "$TMP/unit_fail_suite.lm" 2>&1)" || UT_FAIL_RC=$?
+if echo "$UT_PASS_OUT" | grep -q "test result: ok. 2 passed; 0 failed" \
+   && [ "$UT_FAIL_RC" -eq 1 ] \
+   && echo "$UT_FAIL_OUT" | grep -q "test secondStillRuns ... ok" \
+   && echo "$UT_FAIL_OUT" | grep -q "test result: FAILED. 1 passed; 1 failed"; then
+    ok "luma test discovers @test & test_*, runs isolated per-test processes, and supports assert()"
+else
+    fail "luma test mismatch: pass=[$UT_PASS_OUT] fail_rc=$UT_FAIL_RC fail=[$UT_FAIL_OUT]"
+fi
+
+cat > "$TMP/fmt_raw.lm" <<'EOF'
+// top comment
+function   add( a : i64 ,b:i64 ) : i64{
+let x=a + b ; // side comment
+    if(x==42){
+        /* multi
+           block */
+for(const i of 0..=3){
+x+=i;
+}
+    }
+    return x;
+}
+EOF
+FMT_EXP="$(cat <<'EOF'
+// top comment
+function add(a: i64, b: i64): i64 {
+    let x = a + b; // side comment
+    if (x == 42) {
+        /* multi
+           block */
+        for (const i of 0..=3) {
+            x += i;
+        }
+    }
+    return x;
+}
+EOF
+)"
+FMT_RC1=0; "$LUMA" fmt --check "$TMP/fmt_raw.lm" >/dev/null 2>&1 || FMT_RC1=$?
+"$LUMA" fmt "$TMP/fmt_raw.lm"
+FMT_RC2=0; "$LUMA" fmt --check "$TMP/fmt_raw.lm" >/dev/null 2>&1 || FMT_RC2=$?
+FMT_STDIN="$(printf 'function f(x:i64):i64{\nreturn x;\n}\n' | "$LUMA" fmt --stdin)"
+if [ "$FMT_RC1" -eq 1 ] && [ "$FMT_RC2" -eq 0 ] \
+   && [ "$(cat "$TMP/fmt_raw.lm")" = "$FMT_EXP" ] \
+   && [ "$FMT_STDIN" = "$(printf 'function f(x: i64): i64 {\n    return x;\n}')" ]; then
+    ok "luma fmt formats with 4-space indent, preserves comments, supports --check & --stdin, and is idempotent"
+else
+    fail "luma fmt failed: rc1=$FMT_RC1 rc2=$FMT_RC2 got=[$(cat "$TMP/fmt_raw.lm")] stdin=[$FMT_STDIN]"
+fi
+
+if command -v cc >/dev/null 2>&1; then
+    rm -rf "$TMP/nat_proj" && mkdir -p "$TMP/nat_proj/src"
+    cat > "$TMP/nat_proj/luma.toml" <<'EOF'
+[package]
+name = "nat_proj"
+version = "0.1.0"
+edition = "2026"
+luma_version = "0.4.0"
+
+[build]
+target = "x86_64"
+
+[dependencies.native]
+libs = ["m"]
+paths = ["./libs"]
+EOF
+    cat > "$TMP/nat_proj/src/main.lm" <<'EOF'
+extern "C" function sqrt(x: f64): f64;
+function main() { unsafe { println("nat:" + sqrt(169.0).toString()); } }
+EOF
+    NAT_OUT="$(cd "$TMP/nat_proj" && "$LUMA" build >/dev/null && ./build/debug/nat_proj && "$LUMA" run)"
+    if [ "$NAT_OUT" = "$(printf 'nat:13\nnat:13')" ]; then
+        ok "luma.toml [dependencies.native] automatically links libs & paths on luma build and luma run"
+    else
+        fail "luma.toml [dependencies.native] mismatch: [$NAT_OUT]"
+    fi
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

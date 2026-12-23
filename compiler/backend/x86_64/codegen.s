@@ -6423,6 +6423,9 @@ x86_64_codegen:
     cmp qword ptr [rip + g_target], TARGET_KERNEL
     je .Lcg_emit_fns
 
+    mov rax, qword ptr [rip + g_test_fn_idx]
+    cmp rax, -1
+    jne .Lcg_has_main
     lea rdi, [rip + .Lcg_main]
     mov esi, 4
     call sema_find_fn
@@ -13227,6 +13230,7 @@ cg_emit_expr:
     cmp ebx, BUILTIN_PRINT;       je .Lcc_print
     cmp ebx, BUILTIN_PRINTLN;     je .Lcc_println
     cmp ebx, BUILTIN_PANIC;       je .Lcc_panic
+    cmp ebx, BUILTIN_ASSERT;      je .Lcc_assert
     cmp ebx, BUILTIN_INT_PARSE;   je .Lcc_int_parse
     cmp ebx, BUILTIN_MEM_READ;    je .Lcc_mem_read
     cmp ebx, BUILTIN_MEM_WRITE;   je .Lcc_mem_write
@@ -14051,6 +14055,36 @@ cg_emit_expr:
     mov edi, HELPER_PANIC
     mov esi, HBIT_PANIC
     call emit_call_helper
+    jmp .Lce_ret
+
+.Lcc_assert:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call cg_emit_expr
+    # test rax, rax (48 85 C0); jnz .ok (0F 85 <rel32>)
+    mov edi, 0x48; call emit_u8; mov edi, 0x85; call emit_u8; mov edi, 0xC0; call emit_u8
+    mov edi, 0x0F; call emit_u8; mov edi, 0x85; call emit_u8
+    mov r13, qword ptr [rip + g_code_len]
+    xor edi, edi; call emit_u32
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 2
+    jne 1f
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    call cg_emit_expr
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC7; call emit_u8
+    jmp 2f
+1:  lea rdi, [rip + .Lcg_s_assert]; mov esi, 16; call add_rodata_cstr
+    mov rbx, rax
+    mov edi, 0x48; call emit_u8; mov edi, 0x8D; call emit_u8; mov edi, 0x3D; call emit_u8 # lea rdi, [rip + disp32]
+    mov r14, qword ptr [rip + g_code_len]
+    xor edi, edi; call emit_u32
+    mov edi, r14d; mov esi, PATCH_RODATA; mov edx, ebx; xor ecx, ecx; call patch_add
+2:  mov edi, HELPER_PANIC; mov esi, HBIT_PANIC; call emit_call_helper
+    mov rax, qword ptr [rip + g_code_len]
+    lea rcx, [r13 + 4]; sub rax, rcx
+    mov rdx, qword ptr [rip + g_code_buf]
+    mov dword ptr [rdx + r13], eax
+    mov qword ptr [rip + cg_rax_end], -1
     jmp .Lce_ret
 
 .Lcc_int_parse:
@@ -19379,5 +19413,6 @@ SEC_RODATA
     .asciz "error[E0501]: print/println cannot be used with freestanding --target linux-kernel\n  caused by: kernel object files cannot invoke Linux userspace write syscalls\n  help / what you can do: remove print/println for '--target linux-kernel', or use '--obj' for hosted Linux C linking\n"
 .Lcg_net_err:
     .asciz "error[E0501]: built-in 'net' module requires a hosted OS target (x86_64, linux-arm64, macos-arm64, macos-x86_64)\n  caused by: freestanding/object targets do not emit standalone POSIX socket syscalls\n  help / what you can do: build with a hosted target, or use extern \"C\" for custom socket linking\n"
-.Lcg_s_true:  .asciz "true"
-.Lcg_s_false: .asciz "false"
+.Lcg_s_true:   .asciz "true"
+.Lcg_s_false:  .asciz "false"
+.Lcg_s_assert: .asciz "assertion failed"

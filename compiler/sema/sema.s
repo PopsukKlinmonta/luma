@@ -3625,6 +3625,10 @@ sema_expr:
     mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_panic]
     call slice_eq_cstr; test eax, eax; jnz .Lse_bi_panic
 
+    # Builtin: assert(cond: bool [, msg: str])
+    mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_assert]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_bi_assert
+
     # Builtin Result constructors: ok(val) and err(e)
     mov rdi, r14; mov rsi, r15; lea rdx, [rip + .Lbi_ok]
     call slice_eq_cstr; test eax, eax; jnz .Lse_bi_ok
@@ -3857,6 +3861,34 @@ sema_expr:
     cmp eax, -1
     jne .Lse_ret_void
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_ty_arg_title]
+    lea rcx, [rip + .Le_ty_arg_cause]
+    lea r8, [rip + .Le_ty_arg_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lse_ret_void
+
+.Lse_bi_assert:
+    mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_ASSERT
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
+    mov r13d, dword ptr [r12 + NODE_OFF_EXTRA]
+    cmp r13d, 1; je 1f
+    cmp r13d, 2; jne .Lse_arity_err_bi
+1:  mov rdi, qword ptr [r12 + NODE_OFF_A]
+    mov esi, TY_BOOL
+    call sema_coerce
+    cmp eax, -1; je 2f
+    cmp r13d, 2; jne .Lse_ret_void
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    mov esi, TY_STR
+    call sema_coerce
+    cmp eax, -1; jne .Lse_ret_void
+2:  mov edi, dword ptr [r12 + NODE_OFF_TOK]
     lea rsi, [rip + .Le_ty_code]
     lea rdx, [rip + .Le_ty_arg_title]
     lea rcx, [rip + .Le_ty_arg_cause]
@@ -5479,6 +5511,7 @@ g_ty_size:  .byte 0, 8, 1, 8, 8, 1, 2, 4, 1, 2, 4, 8, 4, 8     # bytes per array
 .Lbi_m_contains:    .asciz "contains"
 .Lbi_m_indexof:     .asciz "indexOf"
 .Lbi_panic:         .asciz "panic"
+.Lbi_assert:        .asciz "assert"
 .Lbi_ok:            .asciz "ok"
 .Lbi_err:           .asciz "err"
 .Lbi_net_tl:        .asciz "tcpListen"

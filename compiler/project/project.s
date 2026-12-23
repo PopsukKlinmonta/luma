@@ -11,6 +11,13 @@ SEC_BSS
 g_proj_name:    .space 256
 .global g_proj_outpath
 g_proj_outpath: .space 512
+.global g_proj_link_count
+g_proj_link_count: .quad 0
+.global g_proj_link_args
+g_proj_link_args:  .space 32 * 8
+p_link_pool:    .space 2048
+p_link_pool_len:.quad 0
+p_in_native:    .quad 0
 p_path_tmp:     .space 512
 p_toml_buf:     .space 4096
 
@@ -176,6 +183,9 @@ project_load_manifest:
     push r13
 
     # Default name "app"
+    mov qword ptr [rip + g_proj_link_count], 0
+    mov qword ptr [rip + p_link_pool_len], 0
+    mov qword ptr [rip + p_in_native], 0
     lea rdi, [rip + g_proj_name]
     lea rsi, [rip + .Ltpl_app]
     lea rdx, [rip + .Lempty_t]
@@ -215,6 +225,40 @@ project_load_manifest:
     call starts_with_n
     test eax, eax
     jnz .Lplm_parse_luma_ver
+
+    # Track [dependencies.native] section for libs = [...] and paths = [...]
+    cmp byte ptr [rbx + r13], 91            # '['
+    jne .Lplm_chk_nat_keys
+    lea rdi, [rbx + r13]
+    lea rsi, [rip + .Lk_sec_native]
+    mov edx, 21
+    call starts_with_n
+    mov qword ptr [rip + p_in_native], rax
+    jmp .Lplm_skip_line
+
+.Lplm_chk_nat_keys:
+    cmp qword ptr [rip + p_in_native], 0
+    je .Lplm_skip_line
+    lea rdi, [rbx + r13]
+    lea rsi, [rip + .Lk_libs]
+    mov edx, 4
+    call starts_with_n
+    test eax, eax
+    jz 1f
+    add r13, 4
+    mov edi, 108                            # 'l' -> "-l<name>"
+    call .Lplm_parse_str_list
+    jmp .Lplm_skip_line
+1:  lea rdi, [rbx + r13]
+    lea rsi, [rip + .Lk_paths]
+    mov edx, 5
+    call starts_with_n
+    test eax, eax
+    jz .Lplm_skip_line
+    add r13, 5
+    mov edi, 76                             # 'L' -> "-L<dir>"
+    call .Lplm_parse_str_list
+    jmp .Lplm_skip_line
 
 .Lplm_skip_line:
     cmp r13, r12
@@ -319,6 +363,64 @@ project_load_manifest:
     pop r12
     pop rbx
     leave
+    ret
+
+# .Lplm_parse_str_list(edi=flag_char 'l' or 'L'): scans ["a", "b"] on current line in rbx+r13..r12
+.Lplm_parse_str_list:
+    push r14
+    push r15
+    mov r14d, edi                           # flag char ('l' or 'L')
+1:  cmp r13, r12; jae 9f
+    movzx eax, byte ptr [rbx + r13]
+    cmp eax, 10; je 9f                      # '\n'
+    cmp eax, 91; je 2f                      # '['
+    inc r13
+    jmp 1b
+2:  inc r13                                 # past '['
+3:  cmp r13, r12; jae 9f
+    movzx eax, byte ptr [rbx + r13]
+    cmp eax, 10; je 9f
+    cmp eax, 93; je 9f                      # ']'
+    cmp eax, 34; je 4f                      # '"'
+    inc r13
+    jmp 3b
+4:  inc r13                                 # start of quoted item
+    mov r15, r13
+5:  cmp r13, r12; jae 9f
+    movzx eax, byte ptr [rbx + r13]
+    cmp eax, 10; je 9f
+    cmp eax, 34; je 6f                      # closing '"'
+    inc r13
+    jmp 5b
+6:  mov rcx, r13
+    sub rcx, r15                            # item len
+    inc r13                                 # past closing '"'
+    test rcx, rcx; jz 3b
+    mov rax, qword ptr [rip + g_proj_link_count]
+    cmp rax, 32; jae 3b
+    mov rdx, qword ptr [rip + p_link_pool_len]
+    lea r8, [rdx + rcx + 4]
+    cmp r8, 2048; jae 3b
+    lea r9, [rip + p_link_pool]
+    add r9, rdx
+    mov byte ptr [r9], 45                   # '-'
+    mov byte ptr [r9 + 1], r14b             # 'l' or 'L'
+    push rcx; push rax; push r9; push rdx
+    lea rdi, [r9 + 2]
+    lea rsi, [rbx + r15]
+    mov rdx, rcx
+    call mem_copy
+    pop rdx; pop r9; pop rax; pop rcx
+    mov byte ptr [r9 + rcx + 2], 0
+    lea r8, [rdx + rcx + 3]
+    mov qword ptr [rip + p_link_pool_len], r8
+    lea r8, [rip + g_proj_link_args]
+    mov qword ptr [r8 + rax * 8], r9
+    inc rax
+    mov qword ptr [rip + g_proj_link_count], rax
+    jmp 3b
+9:  pop r15
+    pop r14
     ret
 
 # starts_with_n(rdi=buf, rsi=prefix, edx=n) -> eax (1/0)
@@ -451,6 +553,9 @@ SEC_RODATA
 .Lk_name:       .asciz "name = \""
 .Lk_target:     .asciz "target = \""
 .Lk_luma_ver:   .asciz "luma_version = \""
+.Lk_sec_native: .asciz "[dependencies.native]"
+.Lk_libs:       .asciz "libs"
+.Lk_paths:      .asciz "paths"
 .Lver_err1:     .asciz "error[E0502]: luma.toml requires a newer Luma compiler (>= "
 .Lver_err2:     .asciz "), but installed compiler is "
 .Lver_err3:     .asciz "\n  caused by: 'luma_version' in luma.toml exceeds the current compiler version\n  help / what you can do: upgrade Luma or lower 'luma_version' in luma.toml if compatible\n"
@@ -469,11 +574,11 @@ SEC_RODATA
 .Ltoml_p2a:     .asciz "\"\nversion = \"0.1.0\"\nedition = \""
 .Ltoml_p2b:     .asciz "\"\nluma_version = \""
 .Ltoml_p2c:     .asciz "\"\n\n[build]\ntarget = \""
-.Ltoml_p3:      .asciz "\"\nmulticore = true\n\n# [dependencies.native] (planned, not supported in this version)\n"
+.Ltoml_p3:      .asciz "\"\nmulticore = true\n\n# [dependencies.native]\n# libs = [\"m\"]\n# paths = [\"./libs\"]\n"
 
 .Lgi_body:      .asciz "build/\n*.o\n*.bin\n*.efi\n"
 .Llibs_body:    .asciz "# Native & Luma Libraries\nPlace C/Rust shared or static libraries (.so, .dll, .a) or local Luma modules here.\n"
-.Ltest_body:    .asciz "function main() {\n    const expected = 42;\n    println(expected);\n}\n"
+.Ltest_body:    .asciz "@test\nfunction test_basic() {\n    const expected = 42;\n    assert(expected == 20 + 22);\n}\n"
 
 .Lsrc_app:      .asciz "// Safe & fast Luma application (multi-core enabled by default)\nfunction add(a: i64, b: i64): i64 {\n    return a + b;\n}\n\nfunction main() {\n    const result = add(20, 22);\n    println(\"Hello from Luma!\");\n    println(result);\n}\n"
 .Lsrc_lib:      .asciz "// Luma library template (C ABI exportable)\nexport function lumaAdd(a: i64, b: i64): i64 {\n    return a + b;\n}\n\nfunction main() {\n    println(lumaAdd(10, 32));\n}\n"

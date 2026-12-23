@@ -20,6 +20,12 @@ m_link_count:   .quad 0
 m_link_args:    .space 64 * 8   # native linker flags/files (-l*, -L*, -Wl,*, --link <file>)
 m_cc_argv:      .space 72 * 8
 m_tmp_obj_path: .space 128
+m_tmp_exe_path: .space 128
+m_test_fns:     .space 256 * 8  # discovered test fn indices for `luma test`
+m_test_count:   .quad 0
+m_fmt_check:    .quad 0
+m_fmt_stdout:   .quad 0
+m_fmt_stdin:    .quad 0
 
 SEC_TEXT
 
@@ -307,6 +313,326 @@ luma_entry:
     xor edi, edi
     call sys_exit
 
+# --- `luma test [flags] [file.lm]` ---
+.Lcmd_test:
+    mov edi, 2
+    call parse_common_flags
+    cmp qword ptr [rip + m_in_file], 0
+    jne .Lct_run_file
+    # Project mode: try src/main.lm (or tests/basic.lm if src/main.lm has 0 tests)
+    call project_load_manifest
+    cmp rax, -2
+    je .Lexit_fail
+    test eax, eax
+    js .Lct_no_proj
+    call merge_proj_link_args
+    lea rax, [rip + .Ldef_test_lm]
+    mov rdi, rax
+    mov rsi, qword ptr [rip + g_src_buf]
+    mov edx, 64
+    call read_entire_file
+    test rax, rax
+    js 1f
+    lea rax, [rip + .Ldef_test_lm]
+    mov qword ptr [rip + m_in_file], rax
+    jmp .Lct_run_file
+1:  lea rax, [rip + .Ldef_main_lm]
+    mov qword ptr [rip + m_in_file], rax
+    jmp .Lct_run_file
+.Lct_no_proj:
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lerr_no_input]
+    call write_cstr
+    jmp .Lexit_fail
+
+.Lct_run_file:
+    call run_frontend_and_sema
+    test eax, eax
+    jnz .Lexit_fail
+
+    # Discover module-0 functions marked @test or named test_* (0 params)
+    mov qword ptr [rip + m_test_count], 0
+    xor r12d, r12d
+.Lct_scan:
+    cmp r12, qword ptr [rip + g_fn_count]
+    jae .Lct_scan_done
+    mov rax, r12
+    shl rax, FN_SHIFT
+    add rax, qword ptr [rip + g_fns]
+    cmp byte ptr [rax + FN_OFF_MOD], 0
+    jne .Lct_scan_next
+    cmp dword ptr [rax + FN_OFF_NPARAMS], 0
+    jne .Lct_scan_next
+    test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXTERN
+    jnz .Lct_scan_next
+    test dword ptr [rax + FN_OFF_FLAGS], FLAG_TEST
+    jnz .Lct_add_test
+    # Check "test_" prefix (len >= 5)
+    cmp dword ptr [rax + FN_OFF_NAME_LEN], 5
+    jb .Lct_scan_next
+    mov rcx, qword ptr [rax + FN_OFF_NAME_PTR]
+    cmp dword ptr [rcx], 0x74736574         # "test"
+    jne .Lct_scan_next
+    cmp byte ptr [rcx + 4], 95              # '_'
+    jne .Lct_scan_next
+.Lct_add_test:
+    mov rcx, qword ptr [rip + m_test_count]
+    cmp rcx, 256
+    jae .Lct_scan_next
+    lea rdx, [rip + m_test_fns]
+    mov qword ptr [rdx + rcx * 8], r12
+    inc rcx
+    mov qword ptr [rip + m_test_count], rcx
+.Lct_scan_next:
+    inc r12
+    jmp .Lct_scan
+
+.Lct_scan_done:
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_run1]; call write_cstr
+    mov edi, STDOUT_FD; mov rsi, qword ptr [rip + m_test_count]; call write_u64
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_run2]; call write_cstr
+
+    xor r12d, r12d                          # idx
+    xor r13d, r13d                          # pass count
+    xor r14d, r14d                          # fail count
+.Lct_exec_loop:
+    cmp r12, qword ptr [rip + m_test_count]
+    jae .Lct_summary
+    lea rcx, [rip + m_test_fns]
+    mov rbx, qword ptr [rcx + r12 * 8]      # fn_idx
+    mov rax, rbx
+    shl rax, FN_SHIFT
+    add rax, qword ptr [rip + g_fns]
+    push rax
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_item]; call write_cstr
+    pop rax
+    mov edi, STDOUT_FD
+    mov rsi, qword ptr [rax + FN_OFF_NAME_PTR]
+    mov edx, dword ptr [rax + FN_OFF_NAME_LEN]
+    call sys_write
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_dots]; call write_cstr
+
+    mov qword ptr [rip + g_test_fn_idx], rbx
+    call backend_emit_for_target
+    mov qword ptr [rip + g_test_fn_idx], -1
+    test rax, rax
+    jnz .Lct_one_fail
+    mov rdi, qword ptr [rip + g_out_buf]
+    mov rsi, qword ptr [rip + g_out_len]
+    call run_elf_in_memory
+    test eax, eax
+    jnz .Lct_one_fail_code
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_ok]; call write_cstr
+    inc r13
+    jmp .Lct_exec_next
+.Lct_one_fail:
+    mov eax, 1
+.Lct_one_fail_code:
+    push rax
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_fail1]; call write_cstr
+    pop rsi
+    mov edi, STDOUT_FD; call write_u64
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_fail2]; call write_cstr
+    inc r14
+.Lct_exec_next:
+    inc r12
+    jmp .Lct_exec_loop
+
+.Lct_summary:
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_res]; call write_cstr
+    test r14, r14
+    jnz 1f
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_res_ok]; call write_cstr
+    jmp 2f
+1:  mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_res_fl]; call write_cstr
+2:  mov edi, STDOUT_FD; mov rsi, r13; call write_u64
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_p]; call write_cstr
+    mov edi, STDOUT_FD; mov rsi, r14; call write_u64
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_f]; call write_cstr
+    xor edi, edi
+    test r14, r14
+    setnz dil
+    call sys_exit
+
+# --- `luma fmt [--check | --stdout | --stdin] [file.lm ...]` ---
+.Lcmd_fmt:
+    mov qword ptr [rip + m_fmt_check], 0
+    mov qword ptr [rip + m_fmt_stdout], 0
+    mov qword ptr [rip + m_fmt_stdin], 0
+    xor r14d, r14d                          # files processed
+    xor r15d, r15d                          # any needs-formatting / error count
+    mov r12d, 2
+.Lcf_arg_loop:
+    cmp r12, qword ptr [rip + m_argc]
+    jae .Lcf_after_args
+    mov rcx, qword ptr [rip + m_argv]
+    mov rbx, qword ptr [rcx + r12 * 8]
+    mov rdi, rbx; lea rsi, [rip + .Lf_check];  call cstr_eq; test eax, eax; jnz .Lcf_set_chk
+    mov rdi, rbx; lea rsi, [rip + .Lf_stdout]; call cstr_eq; test eax, eax; jnz .Lcf_set_out
+    mov rdi, rbx; lea rsi, [rip + .Lf_stdin];  call cstr_eq; test eax, eax; jnz .Lcf_set_in
+    cmp byte ptr [rbx], 45                  # '-'
+    je .Lcf_bad_flag
+    # Format file rbx
+    inc r14
+    mov rdi, rbx
+    mov rsi, qword ptr [rip + g_src_buf]
+    mov edx, SRC_BUF_CAP - 1
+    call read_entire_file
+    test rax, rax
+    js .Lcf_open_err
+    mov rdi, qword ptr [rip + g_src_buf]
+    mov rsi, rax
+    push rax
+    mov rdx, qword ptr [rip + g_out_buf]
+    mov ecx, OUT_BUF_CAP - 1
+    call luma_format_source
+    pop r8                                  # orig_len
+    test rax, rax
+    js .Lcf_open_err
+    mov r9, rax                             # new_len
+    cmp qword ptr [rip + m_fmt_stdout], 0
+    je .Lcf_chk_diff
+    mov edi, STDOUT_FD
+    mov rsi, qword ptr [rip + g_out_buf]
+    mov rdx, r9
+    call sys_write
+    jmp .Lcf_next_arg
+.Lcf_chk_diff:
+    cmp r8, r9
+    jne .Lcf_changed
+    # Bytewise compare g_src_buf and g_out_buf
+    mov rdi, qword ptr [rip + g_src_buf]
+    mov rsi, qword ptr [rip + g_out_buf]
+    xor ecx, ecx
+1:  cmp rcx, r8
+    jae .Lcf_next_arg                       # identical -> no rewrite needed
+    mov dl, byte ptr [rdi + rcx]
+    cmp dl, byte ptr [rsi + rcx]
+    jne .Lcf_changed
+    inc rcx
+    jmp 1b
+.Lcf_changed:
+    cmp qword ptr [rip + m_fmt_check], 0
+    je .Lcf_write_back
+    inc r15
+    mov edi, STDERR_FD; lea rsi, [rip + .Lfmt_need]; call write_cstr
+    mov edi, STDERR_FD; mov rsi, rbx; call write_cstr
+    mov edi, STDERR_FD; lea rsi, [rip + .Ls_nl]; call write_cstr
+    jmp .Lcf_next_arg
+.Lcf_write_back:
+    mov rdi, rbx
+    mov rsi, qword ptr [rip + g_out_buf]
+    mov rdx, r9
+    mov ecx, 0644
+    call write_entire_file
+    test rax, rax
+    jns .Lcf_next_arg
+.Lcf_open_err:
+    inc r15
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_open1]; call write_cstr
+    mov edi, STDERR_FD; mov rsi, rbx; call write_cstr
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_open2]; call write_cstr
+    jmp .Lcf_next_arg
+.Lcf_set_chk:
+    mov qword ptr [rip + m_fmt_check], 1
+    jmp .Lcf_next_arg
+.Lcf_set_out:
+    mov qword ptr [rip + m_fmt_stdout], 1
+    jmp .Lcf_next_arg
+.Lcf_set_in:
+    mov qword ptr [rip + m_fmt_stdin], 1
+    jmp .Lcf_next_arg
+.Lcf_bad_flag:
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_flag1]; call write_cstr
+    mov edi, STDERR_FD; mov rsi, rbx; call write_cstr
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_flag2]; call write_cstr
+    mov edi, 2
+    call sys_exit
+.Lcf_next_arg:
+    inc r12
+    jmp .Lcf_arg_loop
+
+.Lcf_after_args:
+    cmp qword ptr [rip + m_fmt_stdin], 0
+    je .Lcf_chk_none
+    # Read stdin into g_src_buf and write formatted output to stdout
+    xor r12d, r12d
+.Lcf_sin_loop:
+    mov rdx, SRC_BUF_CAP - 1
+    sub rdx, r12
+    jbe .Lcf_sin_done
+    xor edi, edi                            # STDIN_FD
+    mov rsi, qword ptr [rip + g_src_buf]
+    add rsi, r12
+    call sys_read
+    test rax, rax
+    jle .Lcf_sin_done
+    add r12, rax
+    jmp .Lcf_sin_loop
+.Lcf_sin_done:
+    mov rdi, qword ptr [rip + g_src_buf]
+    mov rsi, r12
+    mov rdx, qword ptr [rip + g_out_buf]
+    mov ecx, OUT_BUF_CAP - 1
+    call luma_format_source
+    test rax, rax
+    js .Lexit_fail
+    mov edi, STDOUT_FD
+    mov rsi, qword ptr [rip + g_out_buf]
+    mov rdx, rax
+    call sys_write
+    xor edi, edi
+    call sys_exit
+.Lcf_chk_none:
+    test r14, r14
+    jnz .Lcf_done
+    # Default in project mode: format src/main.lm
+    call project_load_manifest
+    test eax, eax
+    js .Lct_no_proj
+    lea rbx, [rip + .Ldef_main_lm]
+    mov rdi, rbx
+    mov rsi, qword ptr [rip + g_src_buf]
+    mov edx, SRC_BUF_CAP - 1
+    call read_entire_file
+    test rax, rax
+    js .Lcf_open_err
+    mov rdi, qword ptr [rip + g_src_buf]
+    mov rsi, rax
+    push rax
+    mov rdx, qword ptr [rip + g_out_buf]
+    mov ecx, OUT_BUF_CAP - 1
+    call luma_format_source
+    pop r8
+    test rax, rax
+    js .Lexit_fail
+    mov r9, rax
+    cmp qword ptr [rip + m_fmt_stdout], 0
+    je 1f
+    mov edi, STDOUT_FD; mov rsi, qword ptr [rip + g_out_buf]; mov rdx, r9; call sys_write
+    jmp .Lcf_done
+1:  cmp r8, r9
+    jne 2f
+    mov rdi, qword ptr [rip + g_src_buf]; mov rsi, qword ptr [rip + g_out_buf]
+    xor ecx, ecx
+3:  cmp rcx, r8; jae .Lcf_done
+    mov dl, byte ptr [rdi + rcx]; cmp dl, byte ptr [rsi + rcx]; jne 2f
+    inc rcx; jmp 3b
+2:  cmp qword ptr [rip + m_fmt_check], 0
+    je 4f
+    inc r15
+    mov edi, STDERR_FD; lea rsi, [rip + .Lfmt_need]; call write_cstr
+    mov edi, STDERR_FD; mov rsi, rbx; call write_cstr
+    mov edi, STDERR_FD; lea rsi, [rip + .Ls_nl]; call write_cstr
+    jmp .Lcf_done
+4:  mov rdi, rbx; mov rsi, qword ptr [rip + g_out_buf]; mov rdx, r9; mov ecx, 0644
+    call write_entire_file
+.Lcf_done:
+    xor edi, edi
+    test r15, r15
+    setnz dil
+    call sys_exit
+
 .Lerr_write_out:
     mov edi, STDERR_FD
     lea rsi, [rip + .Lerr_wout]
@@ -511,6 +837,24 @@ parse_common_flags:
     mov edi, 2
     call sys_exit
 
+# merge_proj_link_args(): appends [dependencies.native] flags from luma.toml into m_link_args
+merge_proj_link_args:
+    xor ecx, ecx
+    lea r8, [rip + g_proj_link_args]
+    lea r9, [rip + m_link_args]
+1:  cmp rcx, qword ptr [rip + g_proj_link_count]
+    jae 2f
+    mov rax, qword ptr [rip + m_link_count]
+    cmp rax, 64
+    jae 2f
+    mov rdx, qword ptr [r8 + rcx * 8]
+    mov qword ptr [r9 + rax * 8], rdx
+    inc rax
+    mov qword ptr [rip + m_link_count], rax
+    inc rcx
+    jmp 1b
+2:  ret
+
 # resolve_input_only() -> sets m_in_file (from luma.toml project if omitted)
 resolve_input_only:
     cmp qword ptr [rip + m_in_file], 0
@@ -520,6 +864,7 @@ resolve_input_only:
     je .Lrio_ver_err
     test eax, eax
     js .Lrio_no_proj
+    call merge_proj_link_args
     lea rax, [rip + .Ldef_main_lm]
     mov qword ptr [rip + m_in_file], rax
 .Lrio_ok:
@@ -544,6 +889,7 @@ resolve_input_and_output:
     je .Lriao_ver_err
     test eax, eax
     js .Lriao_err
+    call merge_proj_link_args
     mov ebx, 1
     lea rax, [rip + .Ldef_main_lm]
     mov qword ptr [rip + m_in_file], rax
@@ -656,6 +1002,9 @@ do_run_mode:
     call resolve_input_only
     test eax, eax
     jnz .Ldrm_err
+    # If native linker deps are present (-l/-L/--link or [dependencies.native]), link temp exe & run
+    cmp qword ptr [rip + m_link_count], 0
+    jne .Ldrm_linked
     call compile_pipeline
     test eax, eax
     jnz .Ldrm_err
@@ -673,6 +1022,49 @@ do_run_mode:
     mov rsi, qword ptr [rip + g_out_len]
     call run_elf_in_memory
     ret
+.Ldrm_linked:
+    mov qword ptr [rip + g_target], TARGET_OBJ
+    call compile_pipeline
+    test eax, eax
+    jnz .Ldrm_err
+    call sys_getpid
+    lea rdi, [rip + m_tmp_exe_path]
+    lea rsi, [rip + .Ltmp_exe_pref]
+    mov edx, 14
+    call mem_copy
+    lea rcx, [rip + m_tmp_exe_path + 14]
+    sub rsp, 32
+    lea r8, [rsp + 31]
+    xor r9d, r9d
+1:  xor edx, edx
+    mov r10d, 10
+    div r10d
+    add dl, 48
+    dec r8
+    mov byte ptr [r8], dl
+    inc r9d
+    test eax, eax
+    jnz 1b
+2:  mov al, byte ptr [r8]
+    mov byte ptr [rcx], al
+    inc r8
+    inc rcx
+    dec r9d
+    jnz 2b
+    add rsp, 32
+    mov byte ptr [rcx], 0
+    lea rax, [rip + m_tmp_exe_path]
+    mov qword ptr [rip + m_out_file], rax
+    call link_with_cc_quiet
+    test eax, eax
+    jnz .Ldrm_err
+    lea rdi, [rip + m_tmp_exe_path]
+    call sys_spawn_path
+    push rax
+    lea rdi, [rip + m_tmp_exe_path]
+    call sys_unlink
+    pop rax
+    ret
 .Ldrm_err:
     mov eax, 1
     ret
@@ -684,6 +1076,17 @@ link_with_cc:
     push rbx
     push r12
     push r13
+    xor eax, eax
+    jmp .Llwc_body
+link_with_cc_quiet:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    mov eax, 1
+.Llwc_body:
+    push rax                                # quiet flag (0=print summary, 1=quiet)
 
     # Build "/tmp/luma_link_<pid>.o"
     call sys_getpid
@@ -752,16 +1155,20 @@ link_with_cc:
     test r12d, r12d
     jnz .Llwc_cc_fail
 
+    pop rax
+    test eax, eax
+    jnz 5f
     mov edi, STDOUT_FD; lea rsi, [rip + .Llnk_ok1]; call write_cstr
     mov edi, STDOUT_FD; mov rsi, qword ptr [rip + m_out_file]; call write_cstr
     mov edi, STDOUT_FD; lea rsi, [rip + .Llnk_ok2]; call write_cstr
-    xor eax, eax
+5:  xor eax, eax
     jmp .Llwc_ret
 .Llwc_cc_fail:
     mov edi, STDERR_FD
     lea rsi, [rip + .Lerr_cc_fail]
     call write_cstr
 .Llwc_err:
+    pop rax
     mov eax, 1
 .Llwc_ret:
     pop r13
@@ -785,7 +1192,25 @@ SEC_RODATA
 .Lf_j:          .asciz "-j"
 .Lf_link:       .asciz "--link"
 .Lf_template:   .asciz "--template"
+.Lf_check:      .asciz "--check"
+.Lf_stdout:     .asciz "--stdout"
+.Lf_stdin:      .asciz "--stdin"
 .Ltmp_obj_pref: .asciz "/tmp/luma_link_"
+.Ltmp_exe_pref: .asciz "/tmp/luma_run_"
+.Ldef_test_lm:  .asciz "tests/basic.lm"
+.Ltst_run1:     .asciz "running "
+.Ltst_run2:     .asciz " tests\n"
+.Ltst_item:     .asciz "  test "
+.Ltst_dots:     .asciz " ... "
+.Ltst_ok:       .asciz "ok\n"
+.Ltst_fail1:    .asciz "FAILED (exit "
+.Ltst_fail2:    .asciz ")\n"
+.Ltst_res:      .asciz "\ntest result: "
+.Ltst_res_ok:   .asciz "ok. "
+.Ltst_res_fl:   .asciz "FAILED. "
+.Ltst_p:        .asciz " passed; "
+.Ltst_f:        .asciz " failed\n"
+.Lfmt_need:     .asciz "needs formatting: "
 .Lcc_arg0:      .asciz "cc"
 .Llnk_ok1:      .asciz "Linked -> "
 .Llnk_ok2:      .asciz " (native C/FFI via cc)\n"
@@ -796,6 +1221,8 @@ SEC_RODATA
 .Lc_build:      .asciz "build"
 .Lc_run:        .asciz "run"
 .Lc_check:      .asciz "check"
+.Lc_test:       .asciz "test"
+.Lc_fmt:        .asciz "fmt"
 
 .Ldef_main_lm:  .asciz "src/main.lm"
 .Ldef_out:      .asciz "a.out"
@@ -851,6 +1278,8 @@ SEC_RODATA
     .ascii "    build      compile a project or file\n"
     .ascii "    run        compile and run a project or file\n"
     .ascii "    check      check types and memory safety only\n"
+    .ascii "    test       discover and run @test / test_* functions\n"
+    .ascii "    fmt        format Luma source files\n"
     .ascii "    version    print the Luma version\n"
     .ascii "    help       show help for a command\n\n"
     .ascii "Options:\n"
@@ -890,6 +1319,19 @@ SEC_RODATA
     .ascii "Usage: luma check [FILE]\n\n"
     .asciz "Check types and memory safety of FILE, or the current project, without generating code.\n"
 
+.Lhelp_test:
+    .ascii "Usage: luma test [options] [FILE]\n\n"
+    .ascii "Discover and run all '@test' and 'test_*' functions in isolated processes.\n"
+    .asciz "Inside a project, runs tests/basic.lm (or src/main.lm) when FILE is omitted.\n"
+
+.Lhelp_fmt:
+    .ascii "Usage: luma fmt [--check | --stdout | --stdin] [FILE...]\n\n"
+    .ascii "Format Luma source files with 4-space indentation while preserving comments.\n\n"
+    .ascii "Options:\n"
+    .ascii "    --check     exit 1 if any file is not formatted\n"
+    .ascii "    --stdout    print formatted output to stdout without modifying files\n"
+    .asciz "    --stdin     read source from stdin and print formatted output to stdout\n"
+
 .Lhelp_version:
     .ascii "Usage: luma version [-v]\n\n"
     .ascii "Print the Luma version, commit and build date.\n\n"
@@ -908,6 +1350,8 @@ SEC_RELRO
     .quad .Lc_build,   .Lhelp_build,   .Lcmd_build
     .quad .Lc_run,     .Lhelp_run,     .Lcmd_run
     .quad .Lc_check,   .Lhelp_check,   .Lcmd_check
+    .quad .Lc_test,    .Lhelp_test,    .Lcmd_test
+    .quad .Lc_fmt,     .Lhelp_fmt,     .Lcmd_fmt
     .quad .Lc_version, .Lhelp_version, .Lcmd_version
     .quad .Lc_help,    .Lhelp_help,    .Lcmd_help
     .quad 0

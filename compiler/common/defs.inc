@@ -322,6 +322,7 @@
 .equ FLAG_PAR_ACCEPT,       16384 # NODE_WHILE flag: pure infinite net.tcpAccept server loop
 .equ FLAG_FN_SRET,          32768 # FnSym flag: returns aggregate via hidden first pointer param
 .equ FLAG_EXPORT_C,         65536 # FnSym flag: export "C" function (System V xmm float params/return)
+.equ FLAG_TEST,             131072 # FnSym/NODE_FN flag: @test unit test function
 .equ FN_MUT_SHIFT,          24    # FnSym flags bits 24..31: mut-param bitmask for params 0..7
 .equ FLAG_UNWRAP_OPT,       16384 # NODE_IDENT flag: narrowed T? variable (load [ptr + 8])
 .equ FLAG_CASE_ENUM,        1     # NODE_CASE flag: enum variant pattern (vs scalar literal)
@@ -648,3 +649,4 @@
 .equ BUILTIN_SB_TO_STR,     0x10035
 .equ BUILTIN_STR_SPLIT,     0x10036
 .equ BUILTIN_FS_READ_LINE,  0x10037
+.equ BUILTIN_ASSERT,        0x10038

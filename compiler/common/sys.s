@@ -539,6 +539,58 @@ sys_getpid:
     syscall
     ret
 
+# sys_spawn_path(rdi=exe_path) -> eax (child exit code, 128+sig on signal, or -1 on error)
+.global sys_spawn_path
+sys_spawn_path:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 32
+    push rbx
+    push r12
+    mov r12, rdi
+    mov eax, SYS_FORK
+    syscall
+    test rax, rax
+    js .Lsp_err
+    jnz .Lsp_parent
+    mov qword ptr [rbp - 24], r12
+    mov qword ptr [rbp - 16], 0
+    mov rdi, r12
+    lea rsi, [rbp - 24]
+    mov rdx, qword ptr [rip + g_envp]
+    mov eax, SYS_EXECVE
+    syscall
+    mov edi, 127
+    call sys_exit
+.Lsp_parent:
+    mov rbx, rax
+    mov dword ptr [rbp - 8], 0
+    mov rdi, rbx
+    lea rsi, [rbp - 8]
+    xor edx, edx
+    xor r10d, r10d
+    mov eax, SYS_WAIT4
+    syscall
+    test rax, rax
+    js .Lsp_err
+    mov eax, dword ptr [rbp - 8]
+    mov ecx, eax
+    and ecx, 0x7F
+    jz .Lsp_exited
+    lea eax, [rcx + 128]
+    jmp .Lsp_ret
+.Lsp_exited:
+    shr eax, 8
+    and eax, 0xFF
+    jmp .Lsp_ret
+.Lsp_err:
+    mov eax, -1
+.Lsp_ret:
+    pop r12
+    pop rbx
+    leave
+    ret
+
 SEC_RODATA
 .Lcc_fb1:
     .asciz "/usr/bin/cc"

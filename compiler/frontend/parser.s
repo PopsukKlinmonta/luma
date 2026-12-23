@@ -463,12 +463,31 @@ parser_module:
     inc rax
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
+    push rax
     mov rdi, qword ptr [rax + TOK_OFF_PTR]
     mov esi, dword ptr [rax + TOK_OFF_LEN]
     lea rdx, [rip + .Lstr_packed]
     call slice_eq_cstr
+    pop rcx
+    test eax, eax
+    jnz .Ltop_at_packed
+    mov rdi, qword ptr [rcx + TOK_OFF_PTR]
+    mov esi, dword ptr [rcx + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_test]
+    call slice_eq_cstr
     test eax, eax
     jz .Ltop_directive
+    call advance            # consume '@'
+    call advance            # consume 'test'
+    call parse_fn
+    cmp rax, -1
+    je .Ltop_sync
+    mov rcx, rax
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    or dword ptr [rcx + NODE_OFF_FLAGS], FLAG_TEST
+    jmp .Ltop_append_item
+.Ltop_at_packed:
     call advance            # consume '@'
     call advance            # consume 'packed'
     call peek_kind
@@ -3777,6 +3796,7 @@ SEC_RODATA
 .Lstr_min:      .asciz "MIN"
 .Lstr_size:     .asciz "SIZE"
 .Lstr_packed:   .asciz "packed"
+.Lstr_test:     .asciz "test"
 .Lstr_result:   .asciz "Result"
 .Lstr_vec:      .asciz "Vec"
 .Lstr_parse:    .asciz "parse"

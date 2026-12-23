@@ -55,7 +55,8 @@ ASM_COMMON_SRCS := \
 	compiler/backend/riscv/target.s \
 	compiler/backend/xtensa/target.s \
 	compiler/backend/formats/pe32plus.s \
-	compiler/project/project.s
+	compiler/project/project.s \
+	compiler/project/fmt.s
 
 ifeq ($(HOST_OS),Darwin)
 HOST_DARWIN := 1

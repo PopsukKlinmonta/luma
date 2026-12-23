@@ -1149,6 +1149,9 @@ arm64_codegen:
     mov esi, MOD_MAX * 4
     call mem_zero
 
+    mov rax, qword ptr [rip + g_test_fn_idx]
+    cmp rax, -1
+    jne .La64_has_main
     lea rdi, [rip + .La64_main]
     mov esi, 4
     call sema_find_fn
@@ -3568,6 +3571,7 @@ a64_emit_expr:
     cmp ebx, BUILTIN_PRINT;       je .Lac_print
     cmp ebx, BUILTIN_PRINTLN;     je .Lac_println
     cmp ebx, BUILTIN_PANIC;       je .Lac_panic
+    cmp ebx, BUILTIN_ASSERT;      je .Lac_assert
     cmp ebx, BUILTIN_INT_PARSE;   je .Lac_int_parse
     cmp ebx, BUILTIN_MEM_READ;    je .Lac_mread64
     cmp ebx, BUILTIN_MEM_WRITE;   je .Lac_mwrite64
@@ -3781,6 +3785,27 @@ a64_emit_expr:
     mov edi, HELPER_PANIC
     mov esi, HBIT_PANIC
     call a64_emit_bl_helper
+    jmp .Lae_ret
+
+.Lac_assert:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call a64_emit_expr
+    xor edi, edi
+    call a64_emit_cbnz_ph
+    mov r13, rax
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 2
+    jne 1f
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    call a64_emit_expr
+    jmp 2f
+1:  lea rdi, [rip + .La64_s_assert]; mov esi, 16; call a64_add_rodata
+    xor edi, edi; mov esi, eax; call a64_emit_adr_rodata
+2:  mov edi, HELPER_PANIC; mov esi, HBIT_PANIC; call a64_emit_bl_helper
+    mov edi, r13d
+    mov rsi, qword ptr [rip + g_code_len]
+    call a64_patch_b19
     jmp .Lae_ret
 
 .Lac_int_parse:
@@ -6641,6 +6666,7 @@ SEC_RODATA
 .La64_ext_err:  .asciz "error[E0501]: extern \"C\" calls require '--obj' (x86_64 relocatable .o) for now\n"
 .La64_s_true:   .ascii "true"
 .La64_s_false:  .ascii "false"
+.La64_s_assert: .ascii "assertion failed"
 .La64_t_err:    .ascii "error: "
 .La64_t_ovf:    .ascii "integer overflow"
 .La64_t_idx:    .ascii "index out of bounds"
