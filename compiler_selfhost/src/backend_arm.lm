@@ -1,0 +1,559 @@
+// compiler_selfhost/src/backend_arm.lm - Pure-Luma Direct ARM64 (Linux/macOS) & ARM32 (Linux ARMv7-A) Backends
+import {
+    TGT_LINUX_A64, TGT_MACOS_A64, TGT_LINUX_A32,
+    ST_CODE_LEN, ST_PATCH_CNT, ST_TARGET, ST_IR_CNT, ST_MAIN_FN,
+    ST_H_PINT, ST_H_PSTR, ST_H_PBOOL, ST_H_PNL, ST_H_DIVMOD, ST_RO_TRUE, ST_RO_FALSE,
+    FN_BASE, PAT_BASE, LBL_BASE, IR_BASE,
+    PAT_FN, PAT_LBL, PAT_RO, PAT_HELPER,
+    HLP_PINT, HLP_PSTR, HLP_PBOOL, HLP_PNL, HLP_DIVMOD,
+    OP_FUNC, OP_ENDFUNC, OP_PUSH_INT, OP_PUSH_STR, OP_LOAD, OP_STORE,
+    OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_AND, OP_OR, OP_XOR, OP_SHL, OP_SHR, OP_NEG, OP_NOT,
+    OP_EQ, OP_NEQ, OP_LT, OP_LE, OP_GT, OP_GE,
+    OP_LABEL, OP_JMP, OP_JZ, OP_CALL, OP_RET, OP_POP,
+    OP_PRINT_INT, OP_PRINT_STR, OP_PRINT_BOOL, OP_PRINT_NL,
+    emit32, patchCode32, readCode32, addPatch, addRodataStr, alignUp
+} from "./common.lm";
+
+// --- ARM64 (AArch64) Helpers ---
+
+function a64MovImm(ir: i64[], mem: u8[], rd: i64, val: i64) {
+    if (val >= 0 && val < 65536) {
+        emit32(ir, mem, 0xD2800000 | ((val as i64) << 5) | (rd as i64));      // movz xd, #val
+        return;
+    }
+    if (val < 0 && val >= -65536) {
+        const inv = (0 - val) - 1;
+        emit32(ir, mem, 0x92800000 | (((inv & 65535) as i64) << 5) | (rd as i64)); // movn xd, #~val
+        return;
+    }
+    const lo = val & 65535;
+    const hi = (val >> 16) & 65535;
+    emit32(ir, mem, 0xD2800000 | ((lo as i64) << 5) | (rd as i64));
+    emit32(ir, mem, 0xF2A00000 | ((hi as i64) << 5) | (rd as i64));           // movk xd, #hi, lsl #16
+    if (val < 0) {
+        emit32(ir, mem, 0xF2C00000 | (0xFFFF << 5) | (rd as i64));
+        emit32(ir, mem, 0xF2E00000 | (0xFFFF << 5) | (rd as i64));
+    }
+}
+
+function a64AdrRo(ir: i64[], mem: u8[], rd: i64, roOff: i64) {
+    const off = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0x10000000 | (rd as i64));
+    addPatch(ir, off, PAT_RO(), roOff, 0);
+}
+
+function a64BlHelper(ir: i64[], mem: u8[], hid: i64) {
+    const off = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0x94000000);
+    addPatch(ir, off, PAT_HELPER(), hid, 0);
+}
+
+function a64WriteSvc(ir: i64[], mem: u8[], tgt: i64) {
+    emit32(ir, mem, 0xD2800020);                                              // mov x0, #1 (stdout)
+    if (tgt == TGT_MACOS_A64()) {
+        emit32(ir, mem, 0xD2800090);                                          // mov x16, #4
+        emit32(ir, mem, 0xD4001001);                                          // svc #0x80
+    } else {
+        emit32(ir, mem, 0xD2800808);                                          // mov x8, #64
+        emit32(ir, mem, 0xD4000001);                                          // svc #0
+    }
+}
+
+function a64PatchB26(mem: u8[], insnOff: i64, destOff: i64) {
+    const w = readCode32(mem, insnOff);
+    const delta = ((destOff - insnOff) >> 2) & 0x03FFFFFF;
+    patchCode32(mem, insnOff, ((w & 0xFC000000) | delta) as i64);
+}
+
+function a64PatchB19(mem: u8[], insnOff: i64, destOff: i64) {
+    const w = readCode32(mem, insnOff);
+    const delta = ((destOff - insnOff) >> 2) & 0x7FFFF;
+    patchCode32(mem, insnOff, ((w & 0xFF00001F) | (delta << 5)) as i64);
+}
+
+function a64PatchAdr(mem: u8[], insnOff: i64, destOff: i64) {
+    const w = readCode32(mem, insnOff);
+    const delta = destOff - insnOff;
+    const immlo = delta & 3;
+    const immhi = (delta >> 2) & 0x7FFFF;
+    patchCode32(mem, insnOff, ((w & 0x9F00001F) | (immlo << 29) | (immhi << 5)) as i64);
+}
+
+function emitA64Helpers(ir: i64[], mem: u8[], tgt: i64) {
+    ir[ST_RO_TRUE()]  = addRodataStr(ir, mem, "true");
+    ir[ST_RO_FALSE()] = addRodataStr(ir, mem, "false");
+
+    // HLP_PNL
+    ir[ST_H_PNL()] = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0xD2800149);                                              // mov x9, #10
+    emit32(ir, mem, 0xF81F0FE9);                                              // str x9, [sp, #-16]!
+    emit32(ir, mem, 0x910003E1);                                              // mov x1, sp
+    emit32(ir, mem, 0xD2800022);                                              // mov x2, #1
+    a64WriteSvc(ir, mem, tgt);
+    emit32(ir, mem, 0x910043FF);                                              // add sp, sp, #16
+    emit32(ir, mem, 0xD65F03C0);                                              // ret
+
+    // HLP_PSTR(x0 = cstr)
+    ir[ST_H_PSTR()] = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0xAA0003E1);                                              // mov x1, x0
+    emit32(ir, mem, 0xD2800002);                                              // mov x2, #0
+    const sTop = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0x38626829);                                              // ldrb w9, [x1, x2]
+    const sJz = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x34000009);               // cbz w9, done
+    emit32(ir, mem, 0x91000442);                                              // add x2, x2, #1
+    const sBack = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x14000000);
+    a64PatchB26(mem, sBack, sTop);
+    a64PatchB19(mem, sJz, ir[ST_CODE_LEN()]);
+    a64WriteSvc(ir, mem, tgt);
+    emit32(ir, mem, 0xD65F03C0);
+
+    // HLP_PBOOL(x0 = b)
+    ir[ST_H_PBOOL()] = ir[ST_CODE_LEN()];
+    const bJz = ir[ST_CODE_LEN()]; emit32(ir, mem, 0xB4000000);               // cbz x0, false
+    a64AdrRo(ir, mem, 1, ir[ST_RO_TRUE()]);
+    emit32(ir, mem, 0xD2800082);                                              // mov x2, #4
+    const bEnd = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x14000000);
+    a64PatchB19(mem, bJz, ir[ST_CODE_LEN()]);
+    a64AdrRo(ir, mem, 1, ir[ST_RO_FALSE()]);
+    emit32(ir, mem, 0xD28000A2);                                              // mov x2, #5
+    a64PatchB26(mem, bEnd, ir[ST_CODE_LEN()]);
+    a64WriteSvc(ir, mem, tgt);
+    emit32(ir, mem, 0xD65F03C0);
+
+    // HLP_PINT(x0 = signed i64)
+    ir[ST_H_PINT()] = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0xD100C3FF);                                              // sub sp, sp, #48
+    emit32(ir, mem, 0x9100BFE9);                                              // add x9, sp, #47 (end/cursor)
+    emit32(ir, mem, 0xAA0903EA);                                              // mov x10, x9 (save end)
+    emit32(ir, mem, 0xD280000B);                                              // mov x11, #0 (neg)
+    emit32(ir, mem, 0xF100001F);                                              // cmp x0, #0
+    const pPos = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x5400000A);              // b.ge pos
+    emit32(ir, mem, 0xD280002B);                                              // mov x11, #1
+    emit32(ir, mem, 0xCB0003E0);                                              // neg x0, x0
+    a64PatchB19(mem, pPos, ir[ST_CODE_LEN()]);
+    emit32(ir, mem, 0xD280014C);                                              // mov x12, #10
+    const dTop = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0x9ACC080D);                                              // udiv x13, x0, x12
+    emit32(ir, mem, 0x9B0C81AE);                                              // msub x14, x13, x12, x0 (rem)
+    emit32(ir, mem, 0x9100C1CE);                                              // add x14, x14, #48 ('0')
+    emit32(ir, mem, 0x381FFD2E);                                              // strb w14, [x9, #-1]!
+    emit32(ir, mem, 0xAA0D03E0);                                              // mov x0, x13
+    const dNz = ir[ST_CODE_LEN()]; emit32(ir, mem, 0xB5000000);               // cbnz x0, dTop
+    a64PatchB19(mem, dNz, dTop);
+    const pNoNeg = ir[ST_CODE_LEN()]; emit32(ir, mem, 0xB400000B);            // cbz x11, done_sign
+    emit32(ir, mem, 0xD28005AE);                                              // mov x14, #45 ('-')
+    emit32(ir, mem, 0x381FFD2E);                                              // strb w14, [x9, #-1]!
+    a64PatchB19(mem, pNoNeg, ir[ST_CODE_LEN()]);
+    emit32(ir, mem, 0xAA0903E1);                                              // mov x1, x9
+    emit32(ir, mem, 0xCB090142);                                              // sub x2, x10, x9
+    a64WriteSvc(ir, mem, tgt);
+    emit32(ir, mem, 0x9100C3FF);                                              // add sp, sp, #48
+    emit32(ir, mem, 0xD65F03C0);
+}
+
+export function codegenA64(ir: i64[], mem: u8[]) {
+    const tgt = ir[ST_TARGET()];
+    ir[ST_CODE_LEN()] = 0;
+    ir[ST_PATCH_CNT()] = 0;
+
+    // _start: bl main; exit(0)
+    const mc = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x94000000);
+    addPatch(ir, mc, PAT_FN(), ir[ST_MAIN_FN()], 0);
+    emit32(ir, mem, 0xD2800000);                                              // mov x0, #0
+    if (tgt == TGT_MACOS_A64()) {
+        emit32(ir, mem, 0xD2800030);                                          // mov x16, #1
+        emit32(ir, mem, 0xD4001001);                                          // svc #0x80
+    } else {
+        emit32(ir, mem, 0xD2800BC8);                                          // mov x8, #94
+        emit32(ir, mem, 0xD4000001);                                          // svc #0
+    }
+
+    const n = ir[ST_IR_CNT()];
+    for (let i: i64 = 0; i < n; i = i + 1) {
+        const p = IR_BASE() + i * 3;
+        const op = ir[p + 0];
+        const a  = ir[p + 1];
+        const b  = ir[p + 2];
+
+        if (op == OP_FUNC()) {
+            ir[FN_BASE() + a * 6 + 5] = ir[ST_CODE_LEN()];
+            const np = (b >> 16) & 65535;
+            const nl = b & 65535;
+            const frame = alignUp((nl + 2) * 8, 16);
+            emit32(ir, mem, 0xA9BF7BFD);                                      // stp x29, x30, [sp, #-16]!
+            emit32(ir, mem, 0x910003FD);                                      // mov x29, sp
+            emit32(ir, mem, 0xD10003FF | (((frame & 4095) as i64) << 10));    // sub sp, sp, #frame
+            for (let k: i64 = 0; k < np; k = k + 1) {
+                const srcOff = 16 + (np - 1 - k) * 16;
+                const dstOff = (k + 1) * 8;
+                emit32(ir, mem, 0xF94003A0 | (((srcOff >> 3) as i64) << 10)); // ldr x0, [x29, #srcOff]
+                a64MovImm(ir, mem, 9, dstOff);
+                emit32(ir, mem, 0xCB0903A9);                                  // sub x9, x29, x9
+                emit32(ir, mem, 0xF9000120);                                  // str x0, [x9]
+            }
+        } else if (op == OP_PUSH_INT()) {
+            a64MovImm(ir, mem, 0, a);
+            emit32(ir, mem, 0xF81F0FE0);                                      // str x0, [sp, #-16]!
+        } else if (op == OP_PUSH_STR()) {
+            a64AdrRo(ir, mem, 0, a);
+            emit32(ir, mem, 0xF81F0FE0);
+        } else if (op == OP_LOAD()) {
+            a64MovImm(ir, mem, 9, (a + 1) * 8);
+            emit32(ir, mem, 0xCB0903A9);                                      // sub x9, x29, x9
+            emit32(ir, mem, 0xF9400120);                                      // ldr x0, [x9]
+            emit32(ir, mem, 0xF81F0FE0);
+        } else if (op == OP_STORE()) {
+            emit32(ir, mem, 0xF84107E0);                                      // ldr x0, [sp], #16
+            a64MovImm(ir, mem, 9, (a + 1) * 8);
+            emit32(ir, mem, 0xCB0903A9);
+            emit32(ir, mem, 0xF9000120);                                      // str x0, [x9]
+        } else if (op == OP_POP()) {
+            emit32(ir, mem, 0x910043FF);                                      // add sp, sp, #16
+        } else if (op == OP_NEG()) {
+            emit32(ir, mem, 0xF84107E0);
+            emit32(ir, mem, 0xCB0003E0);                                      // neg x0, x0
+            emit32(ir, mem, 0xF81F0FE0);
+        } else if (op == OP_NOT()) {
+            emit32(ir, mem, 0xF84107E0);
+            emit32(ir, mem, 0xF100001F);                                      // cmp x0, #0
+            emit32(ir, mem, 0x9A9F17E0);                                      // cset x0, eq
+            emit32(ir, mem, 0xF81F0FE0);
+        } else if (op >= OP_ADD() && op <= OP_GE()) {
+            emit32(ir, mem, 0xF84107E1);                                      // ldr x1, [sp], #16 (rhs)
+            emit32(ir, mem, 0xF84107E0);                                      // ldr x0, [sp], #16 (lhs)
+            if (op == OP_ADD())      { emit32(ir, mem, 0x8B010000); }         // add x0, x0, x1
+            else if (op == OP_SUB()) { emit32(ir, mem, 0xCB010000); }         // sub x0, x0, x1
+            else if (op == OP_MUL()) { emit32(ir, mem, 0x9B017C00); }         // mul x0, x0, x1
+            else if (op == OP_DIV()) { emit32(ir, mem, 0x9AC10C00); }         // sdiv x0, x0, x1
+            else if (op == OP_MOD()) { emit32(ir, mem, 0x9AC10C02); emit32(ir, mem, 0x9B018040); } // sdiv x2,x0,x1; msub x0,x2,x1,x0
+            else if (op == OP_AND()) { emit32(ir, mem, 0x8A010000); }
+            else if (op == OP_OR())  { emit32(ir, mem, 0xAA010000); }
+            else if (op == OP_XOR()) { emit32(ir, mem, 0xCA010000); }
+            else if (op == OP_SHL()) { emit32(ir, mem, 0x9AC12000); }         // lslv x0, x0, x1
+            else if (op == OP_SHR()) { emit32(ir, mem, 0x9AC12800); }         // asrv x0, x0, x1
+            else {
+                emit32(ir, mem, 0xEB01001F);                                  // cmp x0, x1
+                // cset x0, cond => csinc x0, xzr, xzr, invert(cond)
+                let inv: i64 = 1; // eq -> inv=ne(1)
+                if (op == OP_NEQ()) { inv = 0; }
+                else if (op == OP_LT()) { inv = 10; } // ge
+                else if (op == OP_LE()) { inv = 12; } // gt
+                else if (op == OP_GT()) { inv = 13; } // le
+                else if (op == OP_GE()) { inv = 11; } // lt
+                emit32(ir, mem, 0x9A9F07E0 | ((inv as i64) << 12));
+            }
+            emit32(ir, mem, 0xF81F0FE0);
+        } else if (op == OP_LABEL()) {
+            ir[LBL_BASE() + a] = ir[ST_CODE_LEN()];
+        } else if (op == OP_JMP()) {
+            const po = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x14000000);
+            addPatch(ir, po, PAT_LBL(), a, 0);
+        } else if (op == OP_JZ()) {
+            emit32(ir, mem, 0xF84107E0);
+            const po = ir[ST_CODE_LEN()]; emit32(ir, mem, 0xB4000000);        // cbz x0, lbl
+            addPatch(ir, po, PAT_LBL(), a, 1);
+        } else if (op == OP_CALL()) {
+            const po = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x94000000);
+            addPatch(ir, po, PAT_FN(), a, 0);
+            if (b > 0) {
+                emit32(ir, mem, 0x910003FF | (((b * 16) as i64) << 10));      // add sp, sp, #(b*16)
+            }
+            emit32(ir, mem, 0xF81F0FE0);
+        } else if (op == OP_RET()) {
+            if (a != 0) { emit32(ir, mem, 0xF84107E0); }
+            else { emit32(ir, mem, 0xD2800000); }
+            emit32(ir, mem, 0x910003BF);                                      // mov sp, x29
+            emit32(ir, mem, 0xA8C17BFD);                                      // ldp x29, x30, [sp], #16
+            emit32(ir, mem, 0xD65F03C0);                                      // ret
+        } else if (op == OP_PRINT_INT()) {
+            emit32(ir, mem, 0xF84107E0); a64BlHelper(ir, mem, HLP_PINT());
+        } else if (op == OP_PRINT_STR()) {
+            emit32(ir, mem, 0xF84107E0); a64BlHelper(ir, mem, HLP_PSTR());
+        } else if (op == OP_PRINT_BOOL()) {
+            emit32(ir, mem, 0xF84107E0); a64BlHelper(ir, mem, HLP_PBOOL());
+        } else if (op == OP_PRINT_NL()) {
+            a64BlHelper(ir, mem, HLP_PNL());
+        }
+    }
+
+    emitA64Helpers(ir, mem, tgt);
+
+    const codeLen = ir[ST_CODE_LEN()];
+    const pcnt = ir[ST_PATCH_CNT()];
+    for (let i: i64 = 0; i < pcnt; i = i + 1) {
+        const pb = PAT_BASE() + i * 4;
+        const coff = ir[pb + 0];
+        const kind = ir[pb + 1];
+        const targ = ir[pb + 2];
+        const ext  = ir[pb + 3];
+        if (kind == PAT_RO()) {
+            a64PatchAdr(mem, coff, codeLen + targ);
+        } else if (kind == PAT_LBL()) {
+            if (ext == 1) { a64PatchB19(mem, coff, ir[LBL_BASE() + targ]); }
+            else { a64PatchB26(mem, coff, ir[LBL_BASE() + targ]); }
+        } else if (kind == PAT_FN()) {
+            a64PatchB26(mem, coff, ir[FN_BASE() + targ * 6 + 5]);
+        } else if (kind == PAT_HELPER()) {
+            let dest = ir[ST_H_PNL()];
+            if (targ == HLP_PINT()) { dest = ir[ST_H_PINT()]; }
+            else if (targ == HLP_PSTR()) { dest = ir[ST_H_PSTR()]; }
+            else if (targ == HLP_PBOOL()) { dest = ir[ST_H_PBOOL()]; }
+            a64PatchB26(mem, coff, dest);
+        }
+    }
+}
+
+// ==============================================================================
+// ARM32 (Linux ARMv7-A A32 EABI svc #0)
+// ==============================================================================
+
+function a32MovImm(ir: i64[], mem: u8[], rd: i64, val: i64) {
+    if (val >= 0 && val < 256) {
+        emit32(ir, mem, 0xE3A00000 | ((rd as i64) << 12) | (val as i64));
+        return;
+    }
+    const lo = val & 65535;
+    const hi = (val >> 16) & 65535;
+    emit32(ir, mem, 0xE3000000 | (((lo & 0xF000) as i64) << 4) | ((rd as i64) << 12) | ((lo & 4095) as i64));
+    if (hi != 0) {
+        emit32(ir, mem, 0xE3400000 | (((hi & 0xF000) as i64) << 4) | ((rd as i64) << 12) | ((hi & 4095) as i64));
+    }
+}
+
+function a32MovRo(ir: i64[], mem: u8[], rd: i64, roOff: i64) {
+    const off = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0xE3000000 | ((rd as i64) << 12));
+    emit32(ir, mem, 0xE3400000 | ((rd as i64) << 12));
+    addPatch(ir, off, PAT_RO(), roOff, 0);
+}
+
+function a32BlHelper(ir: i64[], mem: u8[], hid: i64) {
+    const off = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0xEB000000);
+    addPatch(ir, off, PAT_HELPER(), hid, 0);
+}
+
+function a32PatchB(mem: u8[], insnOff: i64, destOff: i64) {
+    const w = readCode32(mem, insnOff);
+    const delta = ((destOff - (insnOff + 8)) >> 2) & 0x00FFFFFF;
+    patchCode32(mem, insnOff, ((w & 0xFF000000) | delta) as i64);
+}
+
+function a32PatchMovwt(mem: u8[], insnOff: i64, val: i64) {
+    const lo = val & 65535;
+    const hi = (val >> 16) & 65535;
+    const w0 = readCode32(mem, insnOff);
+    const w1 = readCode32(mem, insnOff + 4);
+    patchCode32(mem, insnOff, (w0 | ((lo & 0xF000) << 4) | (lo & 4095)) as i64);
+    patchCode32(mem, insnOff + 4, (w1 | ((hi & 0xF000) << 4) | (hi & 4095)) as i64);
+}
+
+function emitA32Helpers(ir: i64[], mem: u8[]) {
+    ir[ST_RO_TRUE()]  = addRodataStr(ir, mem, "true");
+    ir[ST_RO_FALSE()] = addRodataStr(ir, mem, "false");
+
+    // HLP_DIVMOD(r0=num, r1=den, r2=unsigned) -> r0=q, r1=rem
+    ir[ST_H_DIVMOD()] = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0xE92D4070);                                              // push {r4,r5,r6,lr}
+    emit32(ir, mem, 0xE3A04000); emit32(ir, mem, 0xE3A05000);
+    emit32(ir, mem, 0xE3520000);
+    const bUns = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x1A000000);
+    emit32(ir, mem, 0xE3500000); emit32(ir, mem, 0xB2600000); emit32(ir, mem, 0xB2244001); emit32(ir, mem, 0xB3A05001);
+    emit32(ir, mem, 0xE3510000); emit32(ir, mem, 0xB2611000); emit32(ir, mem, 0xB2244001);
+    a32PatchB(mem, bUns, ir[ST_CODE_LEN()]);
+    emit32(ir, mem, 0xE3A02000); emit32(ir, mem, 0xE3A03000); emit32(ir, mem, 0xE3A06020);
+    const dTop = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0xE1B00080); emit32(ir, mem, 0xE0A33003); emit32(ir, mem, 0xE1A02082);
+    emit32(ir, mem, 0xE1530001); emit32(ir, mem, 0x20433001); emit32(ir, mem, 0x22822001);
+    emit32(ir, mem, 0xE2566001);
+    const dLp = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x1A000000);
+    a32PatchB(mem, dLp, dTop);
+    emit32(ir, mem, 0xE1A00002); emit32(ir, mem, 0xE1A01003);
+    emit32(ir, mem, 0xE3540000); emit32(ir, mem, 0x12600000);
+    emit32(ir, mem, 0xE3550000); emit32(ir, mem, 0x12611000);
+    emit32(ir, mem, 0xE8BD8070);
+
+    // HLP_PNL
+    ir[ST_H_PNL()] = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0xE92D4080);
+    emit32(ir, mem, 0xE3A0000A); emit32(ir, mem, 0xE52D0004);
+    emit32(ir, mem, 0xE3A00001); emit32(ir, mem, 0xE1A0100D); emit32(ir, mem, 0xE3A02001);
+    emit32(ir, mem, 0xE3A07004); emit32(ir, mem, 0xEF000000);
+    emit32(ir, mem, 0xE28DD004); emit32(ir, mem, 0xE8BD8080);
+
+    // HLP_PSTR
+    ir[ST_H_PSTR()] = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0xE92D4080);
+    emit32(ir, mem, 0xE1A01000); emit32(ir, mem, 0xE3A02000);
+    const sTop = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0xE7D13002); emit32(ir, mem, 0xE3530000);
+    const sJz = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0A000000);
+    emit32(ir, mem, 0xE2822001);
+    const sBk = ir[ST_CODE_LEN()]; emit32(ir, mem, 0xEA000000);
+    a32PatchB(mem, sBk, sTop); a32PatchB(mem, sJz, ir[ST_CODE_LEN()]);
+    emit32(ir, mem, 0xE3A00001); emit32(ir, mem, 0xE3A07004); emit32(ir, mem, 0xEF000000);
+    emit32(ir, mem, 0xE8BD8080);
+
+    // HLP_PBOOL
+    ir[ST_H_PBOOL()] = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0xE92D4080);
+    emit32(ir, mem, 0xE3500000);
+    const bF = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0A000000);
+    a32MovRo(ir, mem, 1, ir[ST_RO_TRUE()]); emit32(ir, mem, 0xE3A02004);
+    const bE = ir[ST_CODE_LEN()]; emit32(ir, mem, 0xEA000000);
+    a32PatchB(mem, bF, ir[ST_CODE_LEN()]);
+    a32MovRo(ir, mem, 1, ir[ST_RO_FALSE()]); emit32(ir, mem, 0xE3A02005);
+    a32PatchB(mem, bE, ir[ST_CODE_LEN()]);
+    emit32(ir, mem, 0xE3A00001); emit32(ir, mem, 0xE3A07004); emit32(ir, mem, 0xEF000000);
+    emit32(ir, mem, 0xE8BD8080);
+
+    // HLP_PINT
+    ir[ST_H_PINT()] = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0xE92D40F0); emit32(ir, mem, 0xE24DD020);
+    emit32(ir, mem, 0xE28D401F); emit32(ir, mem, 0xE3A05000);
+    emit32(ir, mem, 0xE3500000); emit32(ir, mem, 0xB2600000); emit32(ir, mem, 0xB3A05001);
+    const pTop = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0xE3A0100A); emit32(ir, mem, 0xE3A02001);
+    a32BlHelper(ir, mem, HLP_DIVMOD());
+    emit32(ir, mem, 0xE2811030); emit32(ir, mem, 0xE5641001);
+    emit32(ir, mem, 0xE3500000);
+    const pNz = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x1A000000);
+    a32PatchB(mem, pNz, pTop);
+    emit32(ir, mem, 0xE3550000);
+    const pNs = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0A000000);
+    emit32(ir, mem, 0xE3A0102D); emit32(ir, mem, 0xE5641001);
+    a32PatchB(mem, pNs, ir[ST_CODE_LEN()]);
+    emit32(ir, mem, 0xE28D201F); emit32(ir, mem, 0xE0422004); emit32(ir, mem, 0xE1A01004);
+    emit32(ir, mem, 0xE3A00001); emit32(ir, mem, 0xE3A07004); emit32(ir, mem, 0xEF000000);
+    emit32(ir, mem, 0xE28DD020); emit32(ir, mem, 0xE8BD80F0);
+}
+
+export function codegenA32(ir: i64[], mem: u8[]) {
+    ir[ST_CODE_LEN()] = 0;
+    ir[ST_PATCH_CNT()] = 0;
+
+    const mc = ir[ST_CODE_LEN()]; emit32(ir, mem, 0xEB000000);
+    addPatch(ir, mc, PAT_FN(), ir[ST_MAIN_FN()], 0);
+    emit32(ir, mem, 0xE3A00000); emit32(ir, mem, 0xE3A070F8); emit32(ir, mem, 0xEF000000);
+
+    const n = ir[ST_IR_CNT()];
+    for (let i: i64 = 0; i < n; i = i + 1) {
+        const p = IR_BASE() + i * 3;
+        const op = ir[p + 0];
+        const a  = ir[p + 1];
+        const b  = ir[p + 2];
+
+        if (op == OP_FUNC()) {
+            ir[FN_BASE() + a * 6 + 5] = ir[ST_CODE_LEN()];
+            const np = (b >> 16) & 65535;
+            const nl = b & 65535;
+            const frame = alignUp((nl + 2) * 4, 8);
+            emit32(ir, mem, 0xE92D4800);                                      // push {fp, lr}
+            emit32(ir, mem, 0xE1A0B00D);                                      // mov fp, sp
+            a32MovImm(ir, mem, 12, frame);
+            emit32(ir, mem, 0xE04DD00C);                                      // sub sp, sp, r12
+            for (let k: i64 = 0; k < np; k = k + 1) {
+                const srcOff = 8 + (np - 1 - k) * 4;
+                const dstOff = (k + 1) * 4;
+                emit32(ir, mem, 0xE59B0000 | (srcOff as i64));                // ldr r0, [fp, #srcOff]
+                emit32(ir, mem, 0xE50B0000 | (dstOff as i64));                // str r0, [fp, #-dstOff]
+            }
+        } else if (op == OP_PUSH_INT()) {
+            a32MovImm(ir, mem, 0, a); emit32(ir, mem, 0xE52D0004);
+        } else if (op == OP_PUSH_STR()) {
+            a32MovRo(ir, mem, 0, a); emit32(ir, mem, 0xE52D0004);
+        } else if (op == OP_LOAD()) {
+            emit32(ir, mem, 0xE51B0000 | (((a + 1) * 4) as i64));
+            emit32(ir, mem, 0xE52D0004);
+        } else if (op == OP_STORE()) {
+            emit32(ir, mem, 0xE49D0004);
+            emit32(ir, mem, 0xE50B0000 | (((a + 1) * 4) as i64));
+        } else if (op == OP_POP()) {
+            emit32(ir, mem, 0xE28DD004);
+        } else if (op == OP_NEG()) {
+            emit32(ir, mem, 0xE49D0004); emit32(ir, mem, 0xE2600000); emit32(ir, mem, 0xE52D0004);
+        } else if (op == OP_NOT()) {
+            emit32(ir, mem, 0xE49D0004); emit32(ir, mem, 0xE3500000);
+            emit32(ir, mem, 0xE3A00000); emit32(ir, mem, 0x03A00001); emit32(ir, mem, 0xE52D0004);
+        } else if (op >= OP_ADD() && op <= OP_GE()) {
+            emit32(ir, mem, 0xE49D1004);                                      // pop r1 (rhs)
+            emit32(ir, mem, 0xE49D0004);                                      // pop r0 (lhs)
+            if (op == OP_ADD())      { emit32(ir, mem, 0xE0800001); }
+            else if (op == OP_SUB()) { emit32(ir, mem, 0xE0400001); }
+            else if (op == OP_MUL()) { emit32(ir, mem, 0xE0020190); emit32(ir, mem, 0xE1A00002); }
+            else if (op == OP_DIV()) { emit32(ir, mem, 0xE3A02000); a32BlHelper(ir, mem, HLP_DIVMOD()); }
+            else if (op == OP_MOD()) { emit32(ir, mem, 0xE3A02000); a32BlHelper(ir, mem, HLP_DIVMOD()); emit32(ir, mem, 0xE1A00001); }
+            else if (op == OP_AND()) { emit32(ir, mem, 0xE0000001); }
+            else if (op == OP_OR())  { emit32(ir, mem, 0xE1800001); }
+            else if (op == OP_XOR()) { emit32(ir, mem, 0xE0200001); }
+            else if (op == OP_SHL()) { emit32(ir, mem, 0xE1A00110); }
+            else if (op == OP_SHR()) { emit32(ir, mem, 0xE1A00150); }
+            else {
+                emit32(ir, mem, 0xE1500001); emit32(ir, mem, 0xE3A00000);
+                let cc: i64 = 0; // EQ
+                if (op == OP_NEQ()) { cc = 1; }
+                else if (op == OP_LT()) { cc = 11; }
+                else if (op == OP_LE()) { cc = 13; }
+                else if (op == OP_GT()) { cc = 12; }
+                else if (op == OP_GE()) { cc = 10; }
+                emit32(ir, mem, ((cc as i64) << 28) | 0x03A00001);
+            }
+            emit32(ir, mem, 0xE52D0004);
+        } else if (op == OP_LABEL()) {
+            ir[LBL_BASE() + a] = ir[ST_CODE_LEN()];
+        } else if (op == OP_JMP()) {
+            const po = ir[ST_CODE_LEN()]; emit32(ir, mem, 0xEA000000);
+            addPatch(ir, po, PAT_LBL(), a, 0);
+        } else if (op == OP_JZ()) {
+            emit32(ir, mem, 0xE49D0004); emit32(ir, mem, 0xE3500000);
+            const po = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0A000000);
+            addPatch(ir, po, PAT_LBL(), a, 0);
+        } else if (op == OP_CALL()) {
+            const po = ir[ST_CODE_LEN()]; emit32(ir, mem, 0xEB000000);
+            addPatch(ir, po, PAT_FN(), a, 0);
+            if (b > 0) {
+                a32MovImm(ir, mem, 12, b * 4);
+                emit32(ir, mem, 0xE08DD00C);
+            }
+            emit32(ir, mem, 0xE52D0004);
+        } else if (op == OP_RET()) {
+            if (a != 0) { emit32(ir, mem, 0xE49D0004); }
+            else { emit32(ir, mem, 0xE3A00000); }
+            emit32(ir, mem, 0xE1A0D00B); emit32(ir, mem, 0xE8BD8800);
+        } else if (op == OP_PRINT_INT()) {
+            emit32(ir, mem, 0xE49D0004); a32BlHelper(ir, mem, HLP_PINT());
+        } else if (op == OP_PRINT_STR()) {
+            emit32(ir, mem, 0xE49D0004); a32BlHelper(ir, mem, HLP_PSTR());
+        } else if (op == OP_PRINT_BOOL()) {
+            emit32(ir, mem, 0xE49D0004); a32BlHelper(ir, mem, HLP_PBOOL());
+        } else if (op == OP_PRINT_NL()) {
+            a32BlHelper(ir, mem, HLP_PNL());
+        }
+    }
+
+    emitA32Helpers(ir, mem);
+
+    const codeLen = ir[ST_CODE_LEN()];
+    const textVA = 0x10000 + 84;
+    const pcnt = ir[ST_PATCH_CNT()];
+    for (let i: i64 = 0; i < pcnt; i = i + 1) {
+        const pb = PAT_BASE() + i * 4;
+        const coff = ir[pb + 0];
+        const kind = ir[pb + 1];
+        const targ = ir[pb + 2];
+        if (kind == PAT_RO()) {
+            a32PatchMovwt(mem, coff, textVA + codeLen + targ);
+        } else if (kind == PAT_LBL()) {
+            a32PatchB(mem, coff, ir[LBL_BASE() + targ]);
+        } else if (kind == PAT_FN()) {
+            a32PatchB(mem, coff, ir[FN_BASE() + targ * 6 + 5]);
+        } else if (kind == PAT_HELPER()) {
+            let dest = ir[ST_H_PNL()];
+            if (targ == HLP_PINT()) { dest = ir[ST_H_PINT()]; }
+            else if (targ == HLP_PSTR()) { dest = ir[ST_H_PSTR()]; }
+            else if (targ == HLP_PBOOL()) { dest = ir[ST_H_PBOOL()]; }
+            else if (targ == HLP_DIVMOD()) { dest = ir[ST_H_DIVMOD()]; }
+            a32PatchB(mem, coff, dest);
+        }
+    }
+}

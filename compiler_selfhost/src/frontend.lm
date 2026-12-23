@@ -1,0 +1,1039 @@
+// compiler_selfhost/src/frontend.lm - Pure-Luma Lexer, Parser, Type/Safety Sema & Linear IR Emitter
+import {
+    MEM_SRC, MEM_RO,
+    ST_SRC_LEN, ST_TOK_CNT, ST_TOK_POS, ST_FN_CNT, ST_SYM_CNT, ST_ERR_CNT,
+    ST_RO_LEN, ST_IR_CNT, ST_LBL_CNT, ST_IN_UNSAFE, ST_CUR_FN, ST_LOOP_DEP, ST_MAIN_FN, ST_BRK_LBL, ST_CNT_LBL,
+    TOK_BASE, FN_BASE, SYM_BASE,
+    OP_FUNC, OP_ENDFUNC, OP_PUSH_INT, OP_PUSH_STR, OP_LOAD, OP_STORE,
+    OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_AND, OP_OR, OP_XOR, OP_SHL, OP_SHR, OP_NEG, OP_NOT,
+    OP_EQ, OP_NEQ, OP_LT, OP_LE, OP_GT, OP_GE,
+    OP_LABEL, OP_JMP, OP_JZ, OP_CALL, OP_RET, OP_POP,
+    OP_PRINT_INT, OP_PRINT_STR, OP_PRINT_BOOL, OP_PRINT_NL,
+    srcEqStr, srcEqSrc, emitIR, newLabel
+} from "./common.lm";
+
+// Token kinds
+function TK_EOF(): i64      { return 0; }
+function TK_IDENT(): i64    { return 1; }
+function TK_INT(): i64      { return 2; }
+function TK_STR(): i64      { return 3; }
+function TK_FN(): i64       { return 4; }
+function TK_LET(): i64      { return 5; }
+function TK_CONST(): i64    { return 6; }
+function TK_IF(): i64       { return 7; }
+function TK_ELSE(): i64     { return 8; }
+function TK_WHILE(): i64    { return 9; }
+function TK_FOR(): i64      { return 10; }
+function TK_RETURN(): i64   { return 11; }
+function TK_BREAK(): i64    { return 12; }
+function TK_CONTINUE(): i64 { return 13; }
+function TK_UNSAFE(): i64   { return 14; }
+function TK_TRUE(): i64     { return 15; }
+function TK_FALSE(): i64    { return 16; }
+function TK_LPAREN(): i64   { return 20; }
+function TK_RPAREN(): i64   { return 21; }
+function TK_LBRACE(): i64   { return 22; }
+function TK_RBRACE(): i64   { return 23; }
+function TK_COMMA(): i64    { return 24; }
+function TK_SEMI(): i64     { return 25; }
+function TK_COLON(): i64    { return 26; }
+function TK_DOTDOT(): i64   { return 27; }
+function TK_DOTDOTEQ(): i64 { return 28; }
+function TK_ASSIGN(): i64   { return 30; }
+function TK_PLUS(): i64     { return 31; }
+function TK_MINUS(): i64    { return 32; }
+function TK_STAR(): i64     { return 33; }
+function TK_SLASH(): i64    { return 34; }
+function TK_PERCENT(): i64  { return 35; }
+function TK_AMP(): i64      { return 36; }
+function TK_PIPE(): i64     { return 37; }
+function TK_CARET(): i64    { return 38; }
+function TK_SHL(): i64      { return 39; }
+function TK_SHR(): i64      { return 40; }
+function TK_EQ(): i64       { return 41; }
+function TK_NEQ(): i64      { return 42; }
+function TK_LT(): i64       { return 43; }
+function TK_LE(): i64       { return 44; }
+function TK_GT(): i64       { return 45; }
+function TK_GE(): i64       { return 46; }
+function TK_AND(): i64      { return 47; }
+function TK_OR(): i64       { return 48; }
+function TK_BANG(): i64     { return 49; }
+function TK_PLUSEQ(): i64   { return 50; }
+function TK_MINUSEQ(): i64  { return 51; }
+function TK_PLUSPLUS(): i64 { return 52; }
+function TK_MINMIN(): i64   { return 53; }
+function TK_EXPORT(): i64   { return 54; }
+
+// Types: 0=void, 1=int, 2=str, 3=bool
+function TY_VOID(): i64 { return 0; }
+function TY_INT(): i64  { return 1; }
+function TY_STR(): i64  { return 2; }
+function TY_BOOL(): i64 { return 3; }
+
+function isAlpha(c: i64): bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+}
+
+function isDigit(c: i64): bool {
+    return c >= 48 && c <= 57;
+}
+
+function addTok(ir: i64[], kind: i64, pos: i64, len: i64, line: i64) {
+    const n = ir[ST_TOK_CNT()];
+    if (n < 1020) {
+        const b = TOK_BASE() + n * 4;
+        ir[b + 0] = kind;
+        ir[b + 1] = pos;
+        ir[b + 2] = len;
+        ir[b + 3] = line;
+        ir[ST_TOK_CNT()] = n + 1;
+    }
+}
+
+export function lexSource(ir: i64[], mem: u8[]) {
+    const n = ir[ST_SRC_LEN()];
+    let i: i64 = 0;
+    let line: i64 = 1;
+    ir[ST_TOK_CNT()] = 0;
+
+    while (i < n) {
+        const c = mem[MEM_SRC() + i] as i64;
+        if (c == 32 || c == 9 || c == 13) { i = i + 1; continue; }
+        if (c == 10) { line = line + 1; i = i + 1; continue; }
+
+        // Comments // and /* */
+        if (c == 47 && i + 1 < n) {
+            const c2 = mem[MEM_SRC() + i + 1] as i64;
+            if (c2 == 47) {
+                i = i + 2;
+                while (i < n && (mem[MEM_SRC() + i] as i64) != 10) { i = i + 1; }
+                continue;
+            }
+            if (c2 == 42) {
+                i = i + 2;
+                while (i + 1 < n) {
+                    if ((mem[MEM_SRC() + i] as i64) == 10) { line = line + 1; }
+                    if ((mem[MEM_SRC() + i] as i64) == 42 && (mem[MEM_SRC() + i + 1] as i64) == 47) {
+                        i = i + 2;
+                        break;
+                    }
+                    i = i + 1;
+                }
+                continue;
+            }
+        }
+
+        // Directives @... (skip cleanly)
+        if (c == 64) {
+            i = i + 1;
+            while (i < n && (mem[MEM_SRC() + i] as i64) != 10) { i = i + 1; }
+            continue;
+        }
+
+        // Identifiers & keywords
+        if (isAlpha(c)) {
+            const start = i;
+            while (i < n) {
+                const ch = mem[MEM_SRC() + i] as i64;
+                if (!isAlpha(ch) && !isDigit(ch)) { break; }
+                i = i + 1;
+            }
+            const l = i - start;
+            let k = TK_IDENT();
+            if (srcEqStr(mem, start, l, "function") || srcEqStr(mem, start, l, "fn")) { k = TK_FN(); }
+            else if (srcEqStr(mem, start, l, "let"))      { k = TK_LET(); }
+            else if (srcEqStr(mem, start, l, "const"))    { k = TK_CONST(); }
+            else if (srcEqStr(mem, start, l, "if"))       { k = TK_IF(); }
+            else if (srcEqStr(mem, start, l, "else"))     { k = TK_ELSE(); }
+            else if (srcEqStr(mem, start, l, "while"))    { k = TK_WHILE(); }
+            else if (srcEqStr(mem, start, l, "for"))      { k = TK_FOR(); }
+            else if (srcEqStr(mem, start, l, "return"))   { k = TK_RETURN(); }
+            else if (srcEqStr(mem, start, l, "break"))    { k = TK_BREAK(); }
+            else if (srcEqStr(mem, start, l, "continue")) { k = TK_CONTINUE(); }
+            else if (srcEqStr(mem, start, l, "unsafe"))   { k = TK_UNSAFE(); }
+            else if (srcEqStr(mem, start, l, "true"))     { k = TK_TRUE(); }
+            else if (srcEqStr(mem, start, l, "false"))    { k = TK_FALSE(); }
+            else if (srcEqStr(mem, start, l, "export"))   { k = TK_EXPORT(); }
+            addTok(ir, k, start, l, line);
+            continue;
+        }
+
+        // Integer literal (decimal or 0x hex)
+        if (isDigit(c)) {
+            const start = i;
+            if (c == 48 && i + 1 < n && ((mem[MEM_SRC() + i + 1] as i64) == 120 || (mem[MEM_SRC() + i + 1] as i64) == 88)) {
+                i = i + 2;
+                while (i < n) {
+                    const ch = mem[MEM_SRC() + i] as i64;
+                    if (!isDigit(ch) && !(ch >= 65 && ch <= 70) && !(ch >= 97 && ch <= 102)) { break; }
+                    i = i + 1;
+                }
+            } else {
+                while (i < n && isDigit(mem[MEM_SRC() + i] as i64)) { i = i + 1; }
+            }
+            addTok(ir, TK_INT(), start, i - start, line);
+            continue;
+        }
+
+        // String literal
+        if (c == 34) {
+            const start = i + 1;
+            i = i + 1;
+            while (i < n && (mem[MEM_SRC() + i] as i64) != 34) {
+                if ((mem[MEM_SRC() + i] as i64) == 92 && i + 1 < n) { i = i + 2; continue; }
+                i = i + 1;
+            }
+            addTok(ir, TK_STR(), start, i - start, line);
+            if (i < n) { i = i + 1; }
+            continue;
+        }
+
+        // Punctuation & operators
+        let c2: i64 = 0;
+        if (i + 1 < n) { c2 = mem[MEM_SRC() + i + 1] as i64; }
+        if (c == 46 && c2 == 46) {
+            if (i + 2 < n && (mem[MEM_SRC() + i + 2] as i64) == 61) {
+                addTok(ir, TK_DOTDOTEQ(), i, 3, line); i = i + 3; continue;
+            }
+            addTok(ir, TK_DOTDOT(), i, 2, line); i = i + 2; continue;
+        }
+        if (c == 61 && c2 == 61) { addTok(ir, TK_EQ(), i, 2, line); i = i + 2; continue; }
+        if (c == 33 && c2 == 61) { addTok(ir, TK_NEQ(), i, 2, line); i = i + 2; continue; }
+        if (c == 60 && c2 == 61) { addTok(ir, TK_LE(), i, 2, line); i = i + 2; continue; }
+        if (c == 62 && c2 == 61) { addTok(ir, TK_GE(), i, 2, line); i = i + 2; continue; }
+        if (c == 60 && c2 == 60) { addTok(ir, TK_SHL(), i, 2, line); i = i + 2; continue; }
+        if (c == 62 && c2 == 62) { addTok(ir, TK_SHR(), i, 2, line); i = i + 2; continue; }
+        if (c == 38 && c2 == 38) { addTok(ir, TK_AND(), i, 2, line); i = i + 2; continue; }
+        if (c == 124 && c2 == 124) { addTok(ir, TK_OR(), i, 2, line); i = i + 2; continue; }
+        if (c == 43 && c2 == 61) { addTok(ir, TK_PLUSEQ(), i, 2, line); i = i + 2; continue; }
+        if (c == 45 && c2 == 61) { addTok(ir, TK_MINUSEQ(), i, 2, line); i = i + 2; continue; }
+        if (c == 43 && c2 == 43) { addTok(ir, TK_PLUSPLUS(), i, 2, line); i = i + 2; continue; }
+        if (c == 45 && c2 == 45) { addTok(ir, TK_MINMIN(), i, 2, line); i = i + 2; continue; }
+
+        if (c == 40)  { addTok(ir, TK_LPAREN(), i, 1, line); }
+        else if (c == 41)  { addTok(ir, TK_RPAREN(), i, 1, line); }
+        else if (c == 123) { addTok(ir, TK_LBRACE(), i, 1, line); }
+        else if (c == 125) { addTok(ir, TK_RBRACE(), i, 1, line); }
+        else if (c == 44)  { addTok(ir, TK_COMMA(), i, 1, line); }
+        else if (c == 59)  { addTok(ir, TK_SEMI(), i, 1, line); }
+        else if (c == 58)  { addTok(ir, TK_COLON(), i, 1, line); }
+        else if (c == 61)  { addTok(ir, TK_ASSIGN(), i, 1, line); }
+        else if (c == 43)  { addTok(ir, TK_PLUS(), i, 1, line); }
+        else if (c == 45)  { addTok(ir, TK_MINUS(), i, 1, line); }
+        else if (c == 42)  { addTok(ir, TK_STAR(), i, 1, line); }
+        else if (c == 47)  { addTok(ir, TK_SLASH(), i, 1, line); }
+        else if (c == 37)  { addTok(ir, TK_PERCENT(), i, 1, line); }
+        else if (c == 38)  { addTok(ir, TK_AMP(), i, 1, line); }
+        else if (c == 124) { addTok(ir, TK_PIPE(), i, 1, line); }
+        else if (c == 94)  { addTok(ir, TK_CARET(), i, 1, line); }
+        else if (c == 60)  { addTok(ir, TK_LT(), i, 1, line); }
+        else if (c == 62)  { addTok(ir, TK_GT(), i, 1, line); }
+        else if (c == 33)  { addTok(ir, TK_BANG(), i, 1, line); }
+        i = i + 1;
+    }
+    addTok(ir, TK_EOF(), n, 0, line);
+}
+
+// Token cursor helpers
+function peekK(ir: i64[]): i64 {
+    return ir[TOK_BASE() + ir[ST_TOK_POS()] * 4 + 0];
+}
+function peekPos(ir: i64[]): i64 {
+    return ir[TOK_BASE() + ir[ST_TOK_POS()] * 4 + 1];
+}
+function peekLen(ir: i64[]): i64 {
+    return ir[TOK_BASE() + ir[ST_TOK_POS()] * 4 + 2];
+}
+function peekLine(ir: i64[]): i64 {
+    return ir[TOK_BASE() + ir[ST_TOK_POS()] * 4 + 3];
+}
+function peekNextK(ir: i64[]): i64 {
+    const p = ir[ST_TOK_POS()] + 1;
+    if (p >= ir[ST_TOK_CNT()]) { return TK_EOF(); }
+    return ir[TOK_BASE() + p * 4 + 0];
+}
+function adv(ir: i64[]) {
+    if (ir[ST_TOK_POS()] + 1 < ir[ST_TOK_CNT()]) {
+        ir[ST_TOK_POS()] = ir[ST_TOK_POS()] + 1;
+    }
+}
+
+function reportErr(ir: i64[], code: str, msg: str, help: str, line: i64) {
+    ir[ST_ERR_CNT()] = ir[ST_ERR_CNT()] + 1;
+    print("error["); print(code); print("]: "); println(msg);
+    print("  --> line "); println(line);
+    print("  help: "); println(help);
+}
+
+function parseIntVal(mem: u8[], pos: i64, len: i64): i64 {
+    let v: i64 = 0;
+    if (len >= 2 && (mem[MEM_SRC() + pos] as i64) == 48 && ((mem[MEM_SRC() + pos + 1] as i64) == 120 || (mem[MEM_SRC() + pos + 1] as i64) == 88)) {
+        for (let i: i64 = 2; i < len; i = i + 1) {
+            const c = mem[MEM_SRC() + pos + i] as i64;
+            let d: i64 = 0;
+            if (c >= 48 && c <= 57) { d = c - 48; }
+            else if (c >= 65 && c <= 70) { d = c - 55; }
+            else if (c >= 97 && c <= 102) { d = c - 87; }
+            v = (v << 4) | d;
+        }
+        return v;
+    }
+    for (let i: i64 = 0; i < len; i = i + 1) {
+        const d = (mem[MEM_SRC() + pos + i] as i64) - 48;
+        v = v * 10 + d;
+    }
+    return v;
+}
+
+function internStrTok(ir: i64[], mem: u8[], pos: i64, len: i64): i64 {
+    const off = ir[ST_RO_LEN()];
+    let dst = off;
+    let i: i64 = 0;
+    while (i < len) {
+        let ch = mem[MEM_SRC() + pos + i] as i64;
+        if (ch == 92 && i + 1 < len) {
+            const e = mem[MEM_SRC() + pos + i + 1] as i64;
+            if (e == 110) { ch = 10; }
+            else if (e == 114) { ch = 13; }
+            else if (e == 116) { ch = 9; }
+            else if (e == 48)  { ch = 0; }
+            else { ch = e; }
+            i = i + 2;
+        } else {
+            i = i + 1;
+        }
+        mem[MEM_RO() + dst] = (ch & 255) as u8;
+        dst = dst + 1;
+    }
+    mem[MEM_RO() + dst] = 0;
+    ir[ST_RO_LEN()] = dst + 1;
+    return off;
+}
+
+function skipTypeAnnotation(ir: i64[]): i64 {
+    if (peekK(ir) != TK_COLON()) { return TY_INT(); }
+    adv(ir);
+    const p = peekPos(ir);
+    const l = peekLen(ir);
+    if (peekK(ir) == TK_IDENT()) {
+        adv(ir);
+    }
+    return l;
+}
+
+function parseTypeName(ir: i64[], mem: u8[]): i64 {
+    if (peekK(ir) != TK_COLON()) { return TY_VOID(); }
+    adv(ir);
+    const p = peekPos(ir);
+    const l = peekLen(ir);
+    if (peekK(ir) == TK_IDENT()) {
+        adv(ir);
+        if (srcEqStr(mem, p, l, "str"))  { return TY_STR(); }
+        if (srcEqStr(mem, p, l, "bool")) { return TY_BOOL(); }
+        if (srcEqStr(mem, p, l, "void")) { return TY_VOID(); }
+    }
+    return TY_INT();
+}
+
+function findFn(ir: i64[], mem: u8[], pos: i64, len: i64): i64 {
+    const cnt = ir[ST_FN_CNT()];
+    for (let i: i64 = 0; i < cnt; i = i + 1) {
+        const b = FN_BASE() + i * 6;
+        if (srcEqSrc(mem, ir[b + 0], ir[b + 1], pos, len)) { return i; }
+    }
+    return -1;
+}
+
+function findSym(ir: i64[], mem: u8[], pos: i64, len: i64): i64 {
+    const cnt = ir[ST_SYM_CNT()];
+    let i = cnt - 1;
+    while (i >= 0) {
+        const b = SYM_BASE() + i * 6;
+        if (srcEqSrc(mem, ir[b + 0], ir[b + 1], pos, len)) { return i; }
+        i = i - 1;
+    }
+    return -1;
+}
+
+function addSym(ir: i64[], pos: i64, len: i64, flagsTy: i64, line: i64): i64 {
+    const idx = ir[ST_SYM_CNT()];
+    const b = SYM_BASE() + idx * 6;
+    ir[b + 0] = pos;
+    ir[b + 1] = len;
+    ir[b + 2] = flagsTy & 15;
+    ir[b + 3] = (flagsTy >> 4) & 15;
+    ir[b + 4] = idx;
+    ir[b + 5] = line;
+    ir[ST_SYM_CNT()] = idx + 1;
+    return idx;
+}
+
+// Forward-ordered recursive descent expression parser (emits stack-machine IR directly, returns typeId)
+function parsePrimary(ir: i64[], mem: u8[]): i64 {
+    const k = peekK(ir);
+    const p = peekPos(ir);
+    const l = peekLen(ir);
+    const ln = peekLine(ir);
+
+    if (k == TK_INT()) {
+        adv(ir);
+        emitIR(ir, OP_PUSH_INT(), parseIntVal(mem, p, l), 0);
+        return TY_INT();
+    }
+    if (k == TK_TRUE()) {
+        adv(ir);
+        emitIR(ir, OP_PUSH_INT(), 1, 0);
+        return TY_BOOL();
+    }
+    if (k == TK_FALSE()) {
+        adv(ir);
+        emitIR(ir, OP_PUSH_INT(), 0, 0);
+        return TY_BOOL();
+    }
+    if (k == TK_STR()) {
+        adv(ir);
+        const ro = internStrTok(ir, mem, p, l);
+        emitIR(ir, OP_PUSH_STR(), ro, 0);
+        return TY_STR();
+    }
+    if (k == TK_LPAREN()) {
+        adv(ir);
+        const t = parseExpr(ir, mem);
+        if (peekK(ir) == TK_RPAREN()) { adv(ir); }
+        return t;
+    }
+    if (k == TK_IDENT()) {
+        adv(ir);
+        // Call expression?
+        if (peekK(ir) == TK_LPAREN()) {
+            adv(ir);
+            if (srcEqStr(mem, p, l, "print") || srcEqStr(mem, p, l, "println")) {
+                const isLn = srcEqStr(mem, p, l, "println");
+                if (peekK(ir) != TK_RPAREN()) {
+                    const aty = parseExpr(ir, mem);
+                    if (aty == TY_STR()) { emitIR(ir, OP_PRINT_STR(), 0, 0); }
+                    else if (aty == TY_BOOL()) { emitIR(ir, OP_PRINT_BOOL(), 0, 0); }
+                    else { emitIR(ir, OP_PRINT_INT(), 0, 0); }
+                }
+                if (peekK(ir) == TK_RPAREN()) { adv(ir); }
+                if (isLn) { emitIR(ir, OP_PRINT_NL(), 0, 0); }
+                return TY_VOID();
+            }
+            if (srcEqStr(mem, p, l, "memRead") || srcEqStr(mem, p, l, "memWrite") || srcEqStr(mem, p, l, "mem_read") || srcEqStr(mem, p, l, "mem_write")) {
+                if (ir[ST_IN_UNSAFE()] == 0) {
+                    reportErr(ir, "E0101", "unsafe operation outside 'unsafe' block", "wrap this call inside 'unsafe { ... }'", ln);
+                }
+                while (peekK(ir) != TK_RPAREN() && peekK(ir) != TK_EOF()) {
+                    parseExpr(ir, mem);
+                    emitIR(ir, OP_POP(), 0, 0);
+                    if (peekK(ir) == TK_COMMA()) { adv(ir); }
+                }
+                if (peekK(ir) == TK_RPAREN()) { adv(ir); }
+                emitIR(ir, OP_PUSH_INT(), 0, 0);
+                return TY_INT();
+            }
+            const fid = findFn(ir, mem, p, l);
+            let argc: i64 = 0;
+            while (peekK(ir) != TK_RPAREN() && peekK(ir) != TK_EOF()) {
+                parseExpr(ir, mem);
+                argc = argc + 1;
+                if (peekK(ir) == TK_COMMA()) { adv(ir); }
+            }
+            if (peekK(ir) == TK_RPAREN()) { adv(ir); }
+            if (fid < 0) {
+                reportErr(ir, "E0302", "call to undeclared function", "declare the function with 'function name(...) { ... }'", ln);
+                emitIR(ir, OP_PUSH_INT(), 0, 0);
+                return TY_INT();
+            }
+            const expected = ir[FN_BASE() + fid * 6 + 3];
+            if (argc != expected) {
+                reportErr(ir, "E0401", "wrong number of arguments in function call", "match the parameter count of the called function", ln);
+            }
+            emitIR(ir, OP_CALL(), fid, argc);
+            return ir[FN_BASE() + fid * 6 + 2];
+        }
+        // Variable load
+        const sid = findSym(ir, mem, p, l);
+        if (sid < 0) {
+            reportErr(ir, "E0301", "use of undeclared variable", "declare it first with 'const' or 'let'", ln);
+            emitIR(ir, OP_PUSH_INT(), 0, 0);
+            return TY_INT();
+        }
+        const sb = SYM_BASE() + sid * 6;
+        if ((ir[sb + 2] & 2) != 0 && ir[ST_IN_UNSAFE()] == 0) {
+            reportErr(ir, "E0101", "reading unsafe binding outside 'unsafe' block", "access this variable inside 'unsafe { ... }'", ln);
+        }
+        emitIR(ir, OP_LOAD(), ir[sb + 4], 0);
+        return ir[sb + 3];
+    }
+
+    reportErr(ir, "E0002", "unexpected token in expression", "check expression syntax near this line", ln);
+    adv(ir);
+    emitIR(ir, OP_PUSH_INT(), 0, 0);
+    return TY_INT();
+}
+
+function parseUnary(ir: i64[], mem: u8[]): i64 {
+    if (peekK(ir) == TK_MINUS()) {
+        adv(ir);
+        const t = parseUnary(ir, mem);
+        emitIR(ir, OP_NEG(), 0, 0);
+        return t;
+    }
+    if (peekK(ir) == TK_BANG()) {
+        adv(ir);
+        parseUnary(ir, mem);
+        emitIR(ir, OP_NOT(), 0, 0);
+        return TY_BOOL();
+    }
+    return parsePrimary(ir, mem);
+}
+
+function parseMul(ir: i64[], mem: u8[]): i64 {
+    let t = parseUnary(ir, mem);
+    while (peekK(ir) == TK_STAR() || peekK(ir) == TK_SLASH() || peekK(ir) == TK_PERCENT()) {
+        const op = peekK(ir);
+        const ln = peekLine(ir);
+        adv(ir);
+        const rt = parseUnary(ir, mem);
+        if (t != TY_INT() || rt != TY_INT()) {
+            reportErr(ir, "E0401", "arithmetic operator requires integer operands", "use integer values with *, /, %", ln);
+        }
+        if (op == TK_STAR()) { emitIR(ir, OP_MUL(), 0, 0); }
+        else if (op == TK_SLASH()) { emitIR(ir, OP_DIV(), 0, 0); }
+        else { emitIR(ir, OP_MOD(), 0, 0); }
+        t = TY_INT();
+    }
+    return t;
+}
+
+function parseAdd(ir: i64[], mem: u8[]): i64 {
+    let t = parseMul(ir, mem);
+    while (peekK(ir) == TK_PLUS() || peekK(ir) == TK_MINUS()) {
+        const op = peekK(ir);
+        const ln = peekLine(ir);
+        adv(ir);
+        const rt = parseMul(ir, mem);
+        if (t != TY_INT() || rt != TY_INT()) {
+            reportErr(ir, "E0401", "arithmetic operator requires integer operands", "use integer values with + and -", ln);
+        }
+        if (op == TK_PLUS()) { emitIR(ir, OP_ADD(), 0, 0); }
+        else { emitIR(ir, OP_SUB(), 0, 0); }
+        t = TY_INT();
+    }
+    return t;
+}
+
+function parseShift(ir: i64[], mem: u8[]): i64 {
+    let t = parseAdd(ir, mem);
+    while (peekK(ir) == TK_SHL() || peekK(ir) == TK_SHR()) {
+        const op = peekK(ir);
+        adv(ir);
+        parseAdd(ir, mem);
+        if (op == TK_SHL()) { emitIR(ir, OP_SHL(), 0, 0); }
+        else { emitIR(ir, OP_SHR(), 0, 0); }
+        t = TY_INT();
+    }
+    return t;
+}
+
+function parseBit(ir: i64[], mem: u8[]): i64 {
+    let t = parseShift(ir, mem);
+    while (peekK(ir) == TK_AMP() || peekK(ir) == TK_PIPE() || peekK(ir) == TK_CARET()) {
+        const op = peekK(ir);
+        adv(ir);
+        parseShift(ir, mem);
+        if (op == TK_AMP()) { emitIR(ir, OP_AND(), 0, 0); }
+        else if (op == TK_PIPE()) { emitIR(ir, OP_OR(), 0, 0); }
+        else { emitIR(ir, OP_XOR(), 0, 0); }
+        t = TY_INT();
+    }
+    return t;
+}
+
+function parseCmp(ir: i64[], mem: u8[]): i64 {
+    let t = parseBit(ir, mem);
+    while (peekK(ir) == TK_EQ() || peekK(ir) == TK_NEQ() || peekK(ir) == TK_LT() || peekK(ir) == TK_LE() || peekK(ir) == TK_GT() || peekK(ir) == TK_GE()) {
+        const op = peekK(ir);
+        adv(ir);
+        parseBit(ir, mem);
+        if (op == TK_EQ())  { emitIR(ir, OP_EQ(), 0, 0); }
+        else if (op == TK_NEQ()) { emitIR(ir, OP_NEQ(), 0, 0); }
+        else if (op == TK_LT())  { emitIR(ir, OP_LT(), 0, 0); }
+        else if (op == TK_LE())  { emitIR(ir, OP_LE(), 0, 0); }
+        else if (op == TK_GT())  { emitIR(ir, OP_GT(), 0, 0); }
+        else { emitIR(ir, OP_GE(), 0, 0); }
+        t = TY_BOOL();
+    }
+    return t;
+}
+
+function parseAnd(ir: i64[], mem: u8[]): i64 {
+    let t = parseCmp(ir, mem);
+    while (peekK(ir) == TK_AND()) {
+        adv(ir);
+        const lFalse = newLabel(ir);
+        const lEnd = newLabel(ir);
+        emitIR(ir, OP_JZ(), lFalse, 0);
+        parseCmp(ir, mem);
+        emitIR(ir, OP_JZ(), lFalse, 0);
+        emitIR(ir, OP_PUSH_INT(), 1, 0);
+        emitIR(ir, OP_JMP(), lEnd, 0);
+        emitIR(ir, OP_LABEL(), lFalse, 0);
+        emitIR(ir, OP_PUSH_INT(), 0, 0);
+        emitIR(ir, OP_LABEL(), lEnd, 0);
+        t = TY_BOOL();
+    }
+    return t;
+}
+
+function parseExpr(ir: i64[], mem: u8[]): i64 {
+    let t = parseAnd(ir, mem);
+    while (peekK(ir) == TK_OR()) {
+        adv(ir);
+        const lCheck = newLabel(ir);
+        const lTrue = newLabel(ir);
+        const lEnd = newLabel(ir);
+        emitIR(ir, OP_JZ(), lCheck, 0);
+        emitIR(ir, OP_JMP(), lTrue, 0);
+        emitIR(ir, OP_LABEL(), lCheck, 0);
+        parseAnd(ir, mem);
+        emitIR(ir, OP_JZ(), lEnd, 0);
+        emitIR(ir, OP_LABEL(), lTrue, 0);
+        emitIR(ir, OP_PUSH_INT(), 1, 0);
+        const lDone = newLabel(ir);
+        emitIR(ir, OP_JMP(), lDone, 0);
+        emitIR(ir, OP_LABEL(), lEnd, 0);
+        emitIR(ir, OP_PUSH_INT(), 0, 0);
+        emitIR(ir, OP_LABEL(), lDone, 0);
+        t = TY_BOOL();
+    }
+    return t;
+}
+
+function parseBlock(ir: i64[], mem: u8[]) {
+    if (peekK(ir) == TK_LBRACE()) { adv(ir); }
+    while (peekK(ir) != TK_RBRACE() && peekK(ir) != TK_EOF()) {
+        parseStmt(ir, mem);
+    }
+    if (peekK(ir) == TK_RBRACE()) { adv(ir); }
+}
+
+function parseVarDecl(ir: i64[], mem: u8[], isMut: i64, isUnsafe: i64) {
+    const p = peekPos(ir);
+    const l = peekLen(ir);
+    const ln = peekLine(ir);
+    adv(ir);
+    let annTy = TY_VOID();
+    if (peekK(ir) == TK_COLON()) {
+        annTy = parseTypeName(ir, mem);
+    }
+    if (peekK(ir) == TK_ASSIGN()) { adv(ir); }
+    const valTy = parseExpr(ir, mem);
+    let ty = valTy;
+    if (annTy != TY_VOID()) {
+        if (annTy != valTy) {
+            reportErr(ir, "E0401", "initializer type does not match annotation", "align variable type annotation and initializer value", ln);
+        }
+        ty = annTy;
+    }
+    const sid = addSym(ir, p, l, (ty << 4) | isMut | (isUnsafe << 1), ln);
+    emitIR(ir, OP_STORE(), ir[SYM_BASE() + sid * 6 + 4], 0);
+}
+
+function parseStmt(ir: i64[], mem: u8[]) {
+    const k = peekK(ir);
+    const ln = peekLine(ir);
+
+    if (k == TK_LET() || k == TK_CONST()) {
+        let isMut: i64 = 0;
+        if (k == TK_LET()) { isMut = 1; }
+        adv(ir);
+        parseVarDecl(ir, mem, isMut, 0);
+        if (peekK(ir) == TK_SEMI()) { adv(ir); }
+        return;
+    }
+
+    if (k == TK_UNSAFE()) {
+        adv(ir);
+        if (peekK(ir) == TK_LET() || peekK(ir) == TK_CONST()) {
+            let isMut: i64 = 0;
+            if (peekK(ir) == TK_LET()) { isMut = 1; }
+            adv(ir);
+            parseVarDecl(ir, mem, isMut, 1);
+            if (peekK(ir) == TK_SEMI()) { adv(ir); }
+            return;
+        }
+        const prev = ir[ST_IN_UNSAFE()];
+        ir[ST_IN_UNSAFE()] = 1;
+        parseBlock(ir, mem);
+        ir[ST_IN_UNSAFE()] = prev;
+        return;
+    }
+
+    if (k == TK_IF()) {
+        adv(ir);
+        if (peekK(ir) == TK_LPAREN()) { adv(ir); }
+        parseExpr(ir, mem);
+        if (peekK(ir) == TK_RPAREN()) { adv(ir); }
+        const lElse = newLabel(ir);
+        emitIR(ir, OP_JZ(), lElse, 0);
+        parseBlock(ir, mem);
+        if (peekK(ir) == TK_ELSE()) {
+            adv(ir);
+            const lEnd = newLabel(ir);
+            emitIR(ir, OP_JMP(), lEnd, 0);
+            emitIR(ir, OP_LABEL(), lElse, 0);
+            if (peekK(ir) == TK_IF()) { parseStmt(ir, mem); }
+            else { parseBlock(ir, mem); }
+            emitIR(ir, OP_LABEL(), lEnd, 0);
+        } else {
+            emitIR(ir, OP_LABEL(), lElse, 0);
+        }
+        return;
+    }
+
+    if (k == TK_WHILE()) {
+        adv(ir);
+        const lTop = newLabel(ir);
+        const lEnd = newLabel(ir);
+        const prevBrk = ir[ST_BRK_LBL()];
+        const prevCnt = ir[ST_CNT_LBL()];
+        ir[ST_BRK_LBL()] = lEnd;
+        ir[ST_CNT_LBL()] = lTop;
+        ir[ST_LOOP_DEP()] = ir[ST_LOOP_DEP()] + 1;
+        emitIR(ir, OP_LABEL(), lTop, 0);
+        if (peekK(ir) == TK_LPAREN()) { adv(ir); }
+        parseExpr(ir, mem);
+        if (peekK(ir) == TK_RPAREN()) { adv(ir); }
+        emitIR(ir, OP_JZ(), lEnd, 0);
+        parseBlock(ir, mem);
+        emitIR(ir, OP_JMP(), lTop, 0);
+        emitIR(ir, OP_LABEL(), lEnd, 0);
+        ir[ST_LOOP_DEP()] = ir[ST_LOOP_DEP()] - 1;
+        ir[ST_BRK_LBL()] = prevBrk;
+        ir[ST_CNT_LBL()] = prevCnt;
+        return;
+    }
+
+    if (k == TK_FOR()) {
+        adv(ir);
+        if (peekK(ir) == TK_LPAREN()) { adv(ir); }
+        // Support both `for (const/let i of start..[=]end)` and `for (let i = 0; i < n; i = i + 1)`
+        if (peekK(ir) == TK_LET() || peekK(ir) == TK_CONST()) {
+            let isMut: i64 = 0;
+            if (peekK(ir) == TK_LET()) { isMut = 1; }
+            adv(ir);
+            const vp = peekPos(ir);
+            const vl = peekLen(ir);
+            const vln = peekLine(ir);
+            adv(ir);
+            if (peekK(ir) == TK_IDENT() && srcEqStr(mem, peekPos(ir), peekLen(ir), "of")) {
+                adv(ir);
+                parseExpr(ir, mem);
+                let isInc: i64 = 0;
+                if (peekK(ir) == TK_DOTDOTEQ()) { isInc = 1; }
+                adv(ir); // .. or ..=
+                const sid = addSym(ir, vp, vl, (TY_INT() << 4) | isMut, vln);
+                const slot = ir[SYM_BASE() + sid * 6 + 4];
+                emitIR(ir, OP_STORE(), slot, 0);
+                parseExpr(ir, mem);
+                const endSid = addSym(ir, 0, 0, TY_INT() << 4, vln);
+                const endSlot = ir[SYM_BASE() + endSid * 6 + 4];
+                emitIR(ir, OP_STORE(), endSlot, 0);
+                if (peekK(ir) == TK_RPAREN()) { adv(ir); }
+
+                const lTop = newLabel(ir);
+                const lStep = newLabel(ir);
+                const lEnd = newLabel(ir);
+                const prevBrk = ir[ST_BRK_LBL()];
+                const prevCnt = ir[ST_CNT_LBL()];
+                ir[ST_BRK_LBL()] = lEnd;
+                ir[ST_CNT_LBL()] = lStep;
+                ir[ST_LOOP_DEP()] = ir[ST_LOOP_DEP()] + 1;
+
+                emitIR(ir, OP_LABEL(), lTop, 0);
+                emitIR(ir, OP_LOAD(), slot, 0);
+                emitIR(ir, OP_LOAD(), endSlot, 0);
+                if (isInc != 0) { emitIR(ir, OP_LE(), 0, 0); }
+                else { emitIR(ir, OP_LT(), 0, 0); }
+                emitIR(ir, OP_JZ(), lEnd, 0);
+                parseBlock(ir, mem);
+                emitIR(ir, OP_LABEL(), lStep, 0);
+                emitIR(ir, OP_LOAD(), slot, 0);
+                emitIR(ir, OP_PUSH_INT(), 1, 0);
+                emitIR(ir, OP_ADD(), 0, 0);
+                emitIR(ir, OP_STORE(), slot, 0);
+                emitIR(ir, OP_JMP(), lTop, 0);
+                emitIR(ir, OP_LABEL(), lEnd, 0);
+
+                ir[ST_LOOP_DEP()] = ir[ST_LOOP_DEP()] - 1;
+                ir[ST_BRK_LBL()] = prevBrk;
+                ir[ST_CNT_LBL()] = prevCnt;
+                return;
+            }
+            // C-style `for (let i[:T] = init; cond; step)`
+            if (peekK(ir) == TK_COLON()) { parseTypeName(ir, mem); }
+            if (peekK(ir) == TK_ASSIGN()) { adv(ir); }
+            parseExpr(ir, mem);
+            const sid = addSym(ir, vp, vl, (TY_INT() << 4) | isMut, vln);
+            emitIR(ir, OP_STORE(), ir[SYM_BASE() + sid * 6 + 4], 0);
+            if (peekK(ir) == TK_SEMI()) { adv(ir); }
+            const lTop = newLabel(ir);
+            const lBody = newLabel(ir);
+            const lStep = newLabel(ir);
+            const lEnd = newLabel(ir);
+            emitIR(ir, OP_LABEL(), lTop, 0);
+            if (peekK(ir) != TK_SEMI()) {
+                parseExpr(ir, mem);
+                emitIR(ir, OP_JZ(), lEnd, 0);
+            }
+            if (peekK(ir) == TK_SEMI()) { adv(ir); }
+            emitIR(ir, OP_JMP(), lBody, 0);
+            emitIR(ir, OP_LABEL(), lStep, 0);
+            if (peekK(ir) != TK_RPAREN()) {
+                parseStmt(ir, mem);
+            }
+            emitIR(ir, OP_JMP(), lTop, 0);
+            if (peekK(ir) == TK_RPAREN()) { adv(ir); }
+            const prevBrk = ir[ST_BRK_LBL()];
+            const prevCnt = ir[ST_CNT_LBL()];
+            ir[ST_BRK_LBL()] = lEnd;
+            ir[ST_CNT_LBL()] = lStep;
+            ir[ST_LOOP_DEP()] = ir[ST_LOOP_DEP()] + 1;
+            emitIR(ir, OP_LABEL(), lBody, 0);
+            parseBlock(ir, mem);
+            emitIR(ir, OP_JMP(), lStep, 0);
+            emitIR(ir, OP_LABEL(), lEnd, 0);
+            ir[ST_LOOP_DEP()] = ir[ST_LOOP_DEP()] - 1;
+            ir[ST_BRK_LBL()] = prevBrk;
+            ir[ST_CNT_LBL()] = prevCnt;
+            return;
+        }
+        return;
+    }
+
+    if (k == TK_BREAK()) {
+        adv(ir);
+        if (ir[ST_LOOP_DEP()] <= 0) {
+            reportErr(ir, "E0203", "'break' outside loop", "only use 'break' inside 'while' or 'for'", ln);
+        } else {
+            emitIR(ir, OP_JMP(), ir[ST_BRK_LBL()], 0);
+        }
+        if (peekK(ir) == TK_SEMI()) { adv(ir); }
+        return;
+    }
+
+    if (k == TK_CONTINUE()) {
+        adv(ir);
+        if (ir[ST_LOOP_DEP()] <= 0) {
+            reportErr(ir, "E0203", "'continue' outside loop", "only use 'continue' inside 'while' or 'for'", ln);
+        } else {
+            emitIR(ir, OP_JMP(), ir[ST_CNT_LBL()], 0);
+        }
+        if (peekK(ir) == TK_SEMI()) { adv(ir); }
+        return;
+    }
+
+    if (k == TK_RETURN()) {
+        adv(ir);
+        if (peekK(ir) != TK_SEMI() && peekK(ir) != TK_RBRACE()) {
+            parseExpr(ir, mem);
+            emitIR(ir, OP_RET(), 1, 0);
+        } else {
+            emitIR(ir, OP_RET(), 0, 0);
+        }
+        if (peekK(ir) == TK_SEMI()) { adv(ir); }
+        return;
+    }
+
+    // Assignment or compound assignment: ident = expr / += / -= / ++ / --
+    if (k == TK_IDENT()) {
+        const nk = peekNextK(ir);
+        if (nk == TK_ASSIGN() || nk == TK_PLUSEQ() || nk == TK_MINUSEQ() || nk == TK_PLUSPLUS() || nk == TK_MINMIN()) {
+            const vp = peekPos(ir);
+            const vl = peekLen(ir);
+            adv(ir);
+            const op = peekK(ir);
+            adv(ir);
+            const sid = findSym(ir, mem, vp, vl);
+            if (sid < 0) {
+                reportErr(ir, "E0301", "assignment to undeclared variable", "declare the variable with 'let' first", ln);
+                if (op != TK_PLUSPLUS() && op != TK_MINMIN()) { parseExpr(ir, mem); emitIR(ir, OP_POP(), 0, 0); }
+                if (peekK(ir) == TK_SEMI()) { adv(ir); }
+                return;
+            }
+            const sb = SYM_BASE() + sid * 6;
+            if ((ir[sb + 2] & 1) == 0) {
+                reportErr(ir, "E0201", "cannot assign to immutable 'const' binding", "declare the variable with 'let' instead of 'const'", ln);
+            }
+            const slot = ir[sb + 4];
+            if (op == TK_ASSIGN()) {
+                parseExpr(ir, mem);
+                emitIR(ir, OP_STORE(), slot, 0);
+            } else if (op == TK_PLUSEQ()) {
+                emitIR(ir, OP_LOAD(), slot, 0);
+                parseExpr(ir, mem);
+                emitIR(ir, OP_ADD(), 0, 0);
+                emitIR(ir, OP_STORE(), slot, 0);
+            } else if (op == TK_MINUSEQ()) {
+                emitIR(ir, OP_LOAD(), slot, 0);
+                parseExpr(ir, mem);
+                emitIR(ir, OP_SUB(), 0, 0);
+                emitIR(ir, OP_STORE(), slot, 0);
+            } else if (op == TK_PLUSPLUS()) {
+                emitIR(ir, OP_LOAD(), slot, 0);
+                emitIR(ir, OP_PUSH_INT(), 1, 0);
+                emitIR(ir, OP_ADD(), 0, 0);
+                emitIR(ir, OP_STORE(), slot, 0);
+            } else {
+                emitIR(ir, OP_LOAD(), slot, 0);
+                emitIR(ir, OP_PUSH_INT(), 1, 0);
+                emitIR(ir, OP_SUB(), 0, 0);
+                emitIR(ir, OP_STORE(), slot, 0);
+            }
+            if (peekK(ir) == TK_SEMI()) { adv(ir); }
+            return;
+        }
+    }
+
+    // Expression statement
+    const ety = parseExpr(ir, mem);
+    if (ety != TY_VOID()) { emitIR(ir, OP_POP(), 0, 0); }
+    if (peekK(ir) == TK_SEMI()) { adv(ir); }
+}
+
+// Pass 1: prescan all function signatures so mutual recursion / forward calls work seamlessly
+function prescanFunctions(ir: i64[], mem: u8[]) {
+    ir[ST_FN_CNT()] = 0;
+    ir[ST_MAIN_FN()] = -1;
+    let i: i64 = 0;
+    const n = ir[ST_TOK_CNT()];
+    let depth: i64 = 0;
+    while (i < n) {
+        const k = ir[TOK_BASE() + i * 4 + 0];
+        if (k == TK_LBRACE()) { depth = depth + 1; i = i + 1; continue; }
+        if (k == TK_RBRACE()) { if (depth > 0) { depth = depth - 1; } i = i + 1; continue; }
+        if (depth == 0 && k == TK_FN()) {
+            const nameIdx = i + 1;
+            const np = ir[TOK_BASE() + nameIdx * 4 + 1];
+            const nl = ir[TOK_BASE() + nameIdx * 4 + 2];
+            let j = nameIdx + 1;
+            let pcnt: i64 = 0;
+            if (j < n && ir[TOK_BASE() + j * 4 + 0] == TK_LPAREN()) {
+                j = j + 1;
+                while (j < n && ir[TOK_BASE() + j * 4 + 0] != TK_RPAREN()) {
+                    if (ir[TOK_BASE() + j * 4 + 0] == TK_IDENT()) {
+                        pcnt = pcnt + 1;
+                        j = j + 1;
+                        if (j < n && ir[TOK_BASE() + j * 4 + 0] == TK_COLON()) { j = j + 2; }
+                        if (j < n && ir[TOK_BASE() + j * 4 + 0] == TK_COMMA()) { j = j + 1; }
+                    } else {
+                        j = j + 1;
+                    }
+                }
+                if (j < n && ir[TOK_BASE() + j * 4 + 0] == TK_RPAREN()) { j = j + 1; }
+            }
+            let rty = TY_VOID();
+            if (j < n && ir[TOK_BASE() + j * 4 + 0] == TK_COLON()) {
+                const tp = ir[TOK_BASE() + (j + 1) * 4 + 1];
+                const tl = ir[TOK_BASE() + (j + 1) * 4 + 2];
+                if (srcEqStr(mem, tp, tl, "str")) { rty = TY_STR(); }
+                else if (srcEqStr(mem, tp, tl, "bool")) { rty = TY_BOOL(); }
+                else if (srcEqStr(mem, tp, tl, "void")) { rty = TY_VOID(); }
+                else { rty = TY_INT(); }
+                j = j + 2;
+            }
+            const fid = ir[ST_FN_CNT()];
+            const b = FN_BASE() + fid * 6;
+            ir[b + 0] = np;
+            ir[b + 1] = nl;
+            ir[b + 2] = rty;   // return type stored in slot +2
+            ir[b + 3] = pcnt;
+            ir[b + 4] = i;     // token index of `function`
+            ir[b + 5] = 0;     // codeOff filled by backend
+            if (srcEqStr(mem, np, nl, "main")) { ir[ST_MAIN_FN()] = fid; }
+            ir[ST_FN_CNT()] = fid + 1;
+            i = j;
+            continue;
+        }
+        i = i + 1;
+    }
+}
+
+export function compileFrontend(ir: i64[], mem: u8[]): i64 {
+    lexSource(ir, mem);
+    prescanFunctions(ir, mem);
+
+    ir[ST_TOK_POS()] = 0;
+    ir[ST_ERR_CNT()] = 0;
+    ir[ST_IR_CNT()] = 0;
+    ir[ST_LBL_CNT()] = 0;
+    ir[ST_RO_LEN()] = 0;
+    ir[ST_IN_UNSAFE()] = 0;
+    ir[ST_LOOP_DEP()] = 0;
+
+    // If top-level script without `function main`, wrap top-level statements in synthetic main
+    let hasTopStmts = false;
+    let fidCursor: i64 = 0;
+
+    while (peekK(ir) != TK_EOF()) {
+        if (peekK(ir) == TK_EXPORT()) { adv(ir); continue; }
+        if (peekK(ir) == TK_FN()) {
+            const fid = fidCursor;
+            fidCursor = fidCursor + 1;
+            ir[ST_CUR_FN()] = fid;
+            ir[ST_SYM_CNT()] = 0;
+            adv(ir); // fn/function
+            adv(ir); // name
+            if (peekK(ir) == TK_LPAREN()) { adv(ir); }
+            let pcnt: i64 = 0;
+            while (peekK(ir) != TK_RPAREN() && peekK(ir) != TK_EOF()) {
+                const pp = peekPos(ir);
+                const pl = peekLen(ir);
+                const pln = peekLine(ir);
+                adv(ir);
+                let pty = TY_INT();
+                if (peekK(ir) == TK_COLON()) { pty = parseTypeName(ir, mem); }
+                addSym(ir, pp, pl, (pty << 4) | 1, pln);
+                pcnt = pcnt + 1;
+                if (peekK(ir) == TK_COMMA()) { adv(ir); }
+            }
+            if (peekK(ir) == TK_RPAREN()) { adv(ir); }
+            if (peekK(ir) == TK_COLON()) { parseTypeName(ir, mem); }
+
+            const funcIRIdx = ir[ST_IR_CNT()];
+            emitIR(ir, OP_FUNC(), fid, pcnt << 16);
+            parseBlock(ir, mem);
+            emitIR(ir, OP_RET(), 0, 0);
+            emitIR(ir, OP_ENDFUNC(), fid, 0);
+            // Patch nLocals into OP_FUNC b field
+            ir[12864 + funcIRIdx * 3 + 2] = (pcnt << 16) | ir[ST_SYM_CNT()];
+            continue;
+        }
+        // Top-level script mode
+        if (!hasTopStmts) {
+            hasTopStmts = true;
+            const fid = ir[ST_FN_CNT()];
+            const b = FN_BASE() + fid * 6;
+            ir[b + 0] = 0; ir[b + 1] = 0; ir[b + 2] = 0; ir[b + 3] = 0; ir[b + 4] = 0; ir[b + 5] = 0;
+            ir[ST_MAIN_FN()] = fid;
+            ir[ST_FN_CNT()] = fid + 1;
+            ir[ST_CUR_FN()] = fid;
+            ir[ST_SYM_CNT()] = 0;
+            const funcIRIdx = ir[ST_IR_CNT()];
+            emitIR(ir, OP_FUNC(), fid, 0);
+            while (peekK(ir) != TK_EOF() && peekK(ir) != TK_FN()) {
+                parseStmt(ir, mem);
+            }
+            emitIR(ir, OP_RET(), 0, 0);
+            emitIR(ir, OP_ENDFUNC(), fid, 0);
+            ir[12864 + funcIRIdx * 3 + 2] = ir[ST_SYM_CNT()];
+        } else {
+            parseStmt(ir, mem);
+        }
+    }
+
+    return ir[ST_ERR_CNT()];
+}

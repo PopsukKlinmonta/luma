@@ -1,0 +1,174 @@
+// compiler_selfhost/src/main.lm - Native Self-Hosted Luma Compiler (All 10 Host Architectures)
+import * as fs from "fs";
+import * as os from "os";
+import { hostDefaultTarget, hostTargetName } from "./host_target.lm";
+import {
+    TGT_LINUX_X64, TGT_LINUX_A64, TGT_LINUX_A32, TGT_LINUX_X86, TGT_RISCV64, TGT_RISCV32,
+    TGT_MACOS_A64, TGT_MACOS_X64, TGT_WIN_X64, TGT_WIN_X86, TGT_MBR,
+    ST_SRC_LEN, ST_OUT_LEN, ST_TARGET, ST_MAIN_FN
+} from "./common.lm";
+import { compileFrontend } from "./frontend.lm";
+import { codegenX64, codegenX32, codegenMBR } from "./backend_x86.lm";
+import { codegenA64, codegenA32 } from "./backend_arm.lm";
+import { codegenRiscv } from "./backend_riscv.lm";
+import { emitBinaryFormat } from "./formats.lm";
+
+function parseTarget(name: str): i64 {
+    if (name == "x86_64" || name == "linux-x86_64") { return TGT_LINUX_X64(); }
+    if (name == "linux-arm64" || name == "aarch64") { return TGT_LINUX_A64(); }
+    if (name == "linux-arm32" || name == "arm32" || name == "armv7") { return TGT_LINUX_A32(); }
+    if (name == "linux-x86" || name == "x86" || name == "i386") { return TGT_LINUX_X86(); }
+    if (name == "riscv64") { return TGT_RISCV64(); }
+    if (name == "riscv32") { return TGT_RISCV32(); }
+    if (name == "macos-arm64") { return TGT_MACOS_A64(); }
+    if (name == "macos-x86_64") { return TGT_MACOS_X64(); }
+    if (name == "windows-x86_64" || name == "win64") { return TGT_WIN_X64(); }
+    if (name == "windows-x86" || name == "win32" || name == "windows-i386") { return TGT_WIN_X86(); }
+    if (name == "mbr") { return TGT_MBR(); }
+    return -1;
+}
+
+function printHelp() {
+    print("luma 0.7.0 (native self-hosted, host: ");
+    print(hostTargetName());
+    println(")");
+    println("Usage:");
+    println("  luma --version");
+    println("  luma check <file.lm>");
+    println("  luma build [--target <target>] <file.lm> [-o <out>]");
+    println("Targets: x86_64, linux-arm64, linux-arm32, linux-x86, riscv64, riscv32,");
+    println("         macos-arm64, macos-x86_64, windows-x86_64, windows-x86, mbr");
+}
+
+function main() {
+    const argc = os.argc() as i64;
+    if (argc < 2) {
+        printHelp();
+        os.exit(0);
+    }
+
+    const cmd = os.argStr(1);
+    if (cmd == "--version" || cmd == "-V" || cmd == "version") {
+        print("luma 0.7.0 (");
+        print(hostTargetName());
+        println(", native self-hosted)");
+        os.exit(0);
+    }
+    if (cmd == "--help" || cmd == "-h" || cmd == "help") {
+        printHelp();
+        os.exit(0);
+    }
+
+    let mode: i64 = 0; // 1 = check, 2 = build
+    let argStart: i64 = 2;
+    if (cmd == "check") { mode = 1; }
+    else if (cmd == "build") { mode = 2; }
+    else {
+        print("error: unknown command '");
+        print(cmd);
+        println("'");
+        os.exit(1);
+    }
+
+    let tgt = hostDefaultTarget();
+    let inPath = "";
+    let outPath = "a.out";
+    let i = argStart;
+    while (i < argc) {
+        const a = os.argStr(i);
+        if (a == "--target" && i + 1 < argc) {
+            i = i + 1;
+            const parsed = parseTarget(os.argStr(i));
+            if (parsed < 0) {
+                print("error[E0501]: unknown target '");
+                print(os.argStr(i));
+                println("'");
+                os.exit(1);
+            }
+            tgt = parsed;
+        } else if (a == "-o" && i + 1 < argc) {
+            i = i + 1;
+            outPath = os.argStr(i);
+        } else {
+            inPath = a;
+        }
+        i = i + 1;
+    }
+
+    if (inPath.len() == 0) {
+        println("error: missing input .lm file");
+        os.exit(1);
+    }
+
+    let ir: i64[16384] = [0; 16384];
+    let mem: u8[60000] = [0; 60000];
+    let out: u8[32768] = [0; 32768];
+
+    const nread = fs.readBytes(inPath, mem) as i64;
+    if (nread < 0) {
+        print("error: could not read file '");
+        print(inPath);
+        println("'");
+        os.exit(1);
+    }
+    if (nread > 16380) {
+        println("error: input file exceeds 16 KB self-hosted buffer");
+        os.exit(1);
+    }
+    ir[ST_SRC_LEN()] = nread;
+    ir[ST_TARGET()] = tgt;
+
+    const errs = compileFrontend(ir, mem);
+    if (errs > 0) {
+        os.exit(1);
+    }
+
+    if (mode == 1) {
+        print("OK: ");
+        print(inPath);
+        println(" passed type & safety checks");
+        os.exit(0);
+    }
+
+    if (ir[ST_MAIN_FN()] < 0 && tgt != TGT_MBR()) {
+        println("error[E0501]: no 'main' function or top-level statements found");
+        os.exit(1);
+    }
+
+    // Dispatch CPU codegen
+    if (tgt == TGT_LINUX_X64() || tgt == TGT_MACOS_X64() || tgt == TGT_WIN_X64()) {
+        codegenX64(ir, mem);
+    } else if (tgt == TGT_LINUX_X86() || tgt == TGT_WIN_X86()) {
+        codegenX32(ir, mem);
+    } else if (tgt == TGT_LINUX_A64() || tgt == TGT_MACOS_A64()) {
+        codegenA64(ir, mem);
+    } else if (tgt == TGT_LINUX_A32()) {
+        codegenA32(ir, mem);
+    } else if (tgt == TGT_RISCV64() || tgt == TGT_RISCV32()) {
+        codegenRiscv(ir, mem);
+    } else if (tgt == TGT_MBR()) {
+        codegenMBR(ir, mem);
+    }
+
+    emitBinaryFormat(ir, mem, out);
+    const outLen = ir[ST_OUT_LEN()];
+
+    let wrote: i64 = 0;
+    if (tgt == TGT_MBR()) {
+        wrote = fs.writeBytes(outPath, out, outLen as i64);
+    } else {
+        wrote = fs.writeExec(outPath, out, outLen as i64);
+    }
+    if (wrote < 0) {
+        print("error: failed to write output '");
+        print(outPath);
+        println("'");
+        os.exit(1);
+    }
+
+    print("Compiled -> ");
+    print(outPath);
+    print(" (");
+    print(outLen);
+    println(" bytes, native self-hosted)");
+}

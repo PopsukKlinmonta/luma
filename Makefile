@@ -86,7 +86,7 @@ endif
 
 OBJS := $(patsubst %.s,$(OBJ_DIR)/%.o,$(ASM_SRCS)) $(OBJ_DIR)/gen/version.o
 
-.PHONY: all clean test bench mbr-demo uefi-demo site site-deploy help docker-image FORCE
+.PHONY: all clean test bench mbr-demo uefi-demo dist-compilers site site-deploy help docker-image FORCE
 
 ifeq ($(HOST_OS),Darwin)
 
@@ -247,6 +247,9 @@ uefi-demo: $(TARGET)
 
 endif
 
+dist-compilers: $(TARGET)
+	@LUMA="$(CURDIR)/$(TARGET)" bash tools/build_dist_compilers.sh
+
 SITE_HOST ?= miyabidell
 SITE_DIR  ?= /var/www/luma
 
@@ -282,6 +285,7 @@ help:
 	@echo "  make bench     Benchmark compile speed and output binary size"
 	@echo "  make mbr-demo  Compile the 512-byte bootable MBR example"
 	@echo "  make uefi-demo Compile the PE32+ UEFI (.efi) example"
+	@echo "  make dist-compilers  Build all 10 native host compiler binaries in build/dist/"
 	@echo "  make site      Assemble the website into build/site/"
 	@echo "  make site-deploy  Build the site and upload it to the web server"
 	@echo "  make clean     Remove build artifacts"

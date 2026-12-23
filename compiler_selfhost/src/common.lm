@@ -1,0 +1,241 @@
+// compiler_selfhost/src/common.lm - Shared arena constants & byte/string helpers (100% portable 32/64-bit Luma)
+
+// Target IDs
+export function TGT_LINUX_X64(): i64  { return 0; }
+export function TGT_LINUX_A64(): i64  { return 1; }
+export function TGT_LINUX_A32(): i64  { return 2; }
+export function TGT_LINUX_X86(): i64  { return 3; }
+export function TGT_RISCV64(): i64    { return 4; }
+export function TGT_RISCV32(): i64    { return 5; }
+export function TGT_MACOS_A64(): i64  { return 6; }
+export function TGT_MACOS_X64(): i64  { return 7; }
+export function TGT_WIN_X64(): i64    { return 8; }
+export function TGT_WIN_X86(): i64    { return 9; }
+export function TGT_MBR(): i64        { return 10; }
+
+// Byte arena (mem: u8[65000]) regions
+export function MEM_SRC(): i64  { return 0; }
+export function MEM_CODE(): i64 { return 16384; }
+export function MEM_RO(): i64   { return 32768; }
+export function MEM_SCR(): i64  { return 40960; }
+
+// State header slots in ir[0..31]
+export function ST_SRC_LEN(): i64   { return 0; }
+export function ST_TOK_CNT(): i64   { return 1; }
+export function ST_TOK_POS(): i64   { return 2; }
+export function ST_AST_CNT(): i64   { return 3; }
+export function ST_FN_CNT(): i64    { return 4; }
+export function ST_SYM_CNT(): i64   { return 5; }
+export function ST_ERR_CNT(): i64   { return 6; }
+export function ST_CODE_LEN(): i64  { return 7; }
+export function ST_RO_LEN(): i64    { return 8; }
+export function ST_OUT_LEN(): i64   { return 9; }
+export function ST_PATCH_CNT(): i64 { return 10; }
+export function ST_TARGET(): i64    { return 11; }
+export function ST_IR_CNT(): i64    { return 12; }
+export function ST_LBL_CNT(): i64   { return 13; }
+export function ST_IN_UNSAFE(): i64 { return 14; }
+export function ST_CUR_FN(): i64    { return 15; }
+export function ST_LOOP_DEP(): i64  { return 16; }
+export function ST_MAIN_FN(): i64   { return 17; }
+export function ST_H_PINT(): i64    { return 18; }
+export function ST_H_PSTR(): i64    { return 19; }
+export function ST_H_PBOOL(): i64   { return 20; }
+export function ST_H_PNL(): i64     { return 21; }
+export function ST_H_DIVMOD(): i64  { return 22; }
+export function ST_RO_TRUE(): i64   { return 23; }
+export function ST_RO_FALSE(): i64  { return 24; }
+export function ST_BRK_LBL(): i64   { return 26; }
+export function ST_CNT_LBL(): i64   { return 27; }
+export function ST_COPY_DST(): i64  { return 28; }
+
+// Table base indices inside ir: i64[16384]
+export function TOK_BASE(): i64 { return 64; }     // 1024 * 4 = 4096
+export function AST_BASE(): i64 { return 4160; }   // 640 * 6  = 3840
+export function FN_BASE(): i64  { return 8000; }   // 128 * 6  = 768
+export function SYM_BASE(): i64 { return 8768; }   // 256 * 6  = 1536
+export function PAT_BASE(): i64 { return 10304; }  // 512 * 4  = 2048
+export function LBL_BASE(): i64 { return 12352; }  // 512 * 1  = 512
+export function IR_BASE(): i64  { return 12864; }  // 1150 * 3 = 3450
+
+// Patch kinds
+export function PAT_FN(): i64     { return 1; }
+export function PAT_LBL(): i64    { return 2; }
+export function PAT_RO(): i64     { return 3; }
+export function PAT_HELPER(): i64 { return 4; }
+export function PAT_IAT(): i64    { return 5; }
+
+// Helper IDs
+export function HLP_PINT(): i64   { return 0; }
+export function HLP_PSTR(): i64   { return 1; }
+export function HLP_PBOOL(): i64  { return 2; }
+export function HLP_PNL(): i64    { return 3; }
+export function HLP_DIVMOD(): i64 { return 4; }
+
+// Linear IR opcodes
+export function OP_FUNC(): i64       { return 1; }   // a=fnId, b=(nParams<<16)|nLocals
+export function OP_ENDFUNC(): i64    { return 2; }
+export function OP_PUSH_INT(): i64   { return 3; }   // a=val
+export function OP_PUSH_STR(): i64   { return 4; }   // a=roOff
+export function OP_LOAD(): i64       { return 5; }   // a=slot
+export function OP_STORE(): i64      { return 6; }   // a=slot
+export function OP_ADD(): i64        { return 7; }
+export function OP_SUB(): i64        { return 8; }
+export function OP_MUL(): i64        { return 9; }
+export function OP_DIV(): i64        { return 10; }
+export function OP_MOD(): i64        { return 11; }
+export function OP_AND(): i64        { return 12; }
+export function OP_OR(): i64         { return 13; }
+export function OP_XOR(): i64        { return 14; }
+export function OP_SHL(): i64        { return 15; }
+export function OP_SHR(): i64        { return 16; }
+export function OP_NEG(): i64        { return 17; }
+export function OP_NOT(): i64        { return 18; }
+export function OP_EQ(): i64         { return 19; }
+export function OP_NEQ(): i64        { return 20; }
+export function OP_LT(): i64         { return 21; }
+export function OP_LE(): i64         { return 22; }
+export function OP_GT(): i64         { return 23; }
+export function OP_GE(): i64         { return 24; }
+export function OP_LABEL(): i64      { return 25; }  // a=lblId
+export function OP_JMP(): i64        { return 26; }  // a=lblId
+export function OP_JZ(): i64         { return 27; }  // a=lblId
+export function OP_CALL(): i64       { return 28; }  // a=fnId, b=nArgs
+export function OP_RET(): i64        { return 29; }  // a=hasVal
+export function OP_POP(): i64        { return 30; }
+export function OP_PRINT_INT(): i64  { return 31; }
+export function OP_PRINT_STR(): i64  { return 32; }
+export function OP_PRINT_BOOL(): i64 { return 33; }
+export function OP_PRINT_NL(): i64   { return 34; }
+
+// Code emission helpers (into mem[MEM_CODE + codeLen])
+export function emit8(ir: i64[], mem: u8[], b: i64) {
+    const n = ir[ST_CODE_LEN()];
+    if (n < 16380) {
+        mem[MEM_CODE() + n] = (b & 255) as u8;
+        ir[ST_CODE_LEN()] = n + 1;
+    }
+}
+
+export function emit16(ir: i64[], mem: u8[], v: i64) {
+    emit8(ir, mem, v & 255);
+    emit8(ir, mem, (v >> 8) & 255);
+}
+
+export function emit32(ir: i64[], mem: u8[], v: i64) {
+    emit8(ir, mem, v & 255);
+    emit8(ir, mem, (v >> 8) & 255);
+    emit8(ir, mem, (v >> 16) & 255);
+    emit8(ir, mem, (v >> 24) & 255);
+}
+
+export function patchCode32(mem: u8[], off: i64, v: i64) {
+    const p = MEM_CODE() + off;
+    mem[p + 0] = (v & 255) as u8;
+    mem[p + 1] = ((v >> 8) & 255) as u8;
+    mem[p + 2] = ((v >> 16) & 255) as u8;
+    mem[p + 3] = ((v >> 24) & 255) as u8;
+}
+
+export function readCode32(mem: u8[], off: i64): i64 {
+    const p = MEM_CODE() + off;
+    const b0 = mem[p + 0] as i64;
+    const b1 = mem[p + 1] as i64;
+    const b2 = mem[p + 2] as i64;
+    const b3 = mem[p + 3] as i64;
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+}
+
+export function addPatch(ir: i64[], codeOff: i64, kind: i64, target: i64, extra: i64) {
+    const idx = ir[ST_PATCH_CNT()];
+    if (idx < 512) {
+        const b = PAT_BASE() + idx * 4;
+        ir[b + 0] = codeOff;
+        ir[b + 1] = kind;
+        ir[b + 2] = target;
+        ir[b + 3] = extra;
+        ir[ST_PATCH_CNT()] = idx + 1;
+    }
+}
+
+export function addRodataStr(ir: i64[], mem: u8[], s: str): i64 {
+    const off = ir[ST_RO_LEN()];
+    const sl = s.len() as i64;
+    for (let i: i64 = 0; i < sl; i = i + 1) {
+        mem[MEM_RO() + off + i] = s[i];
+    }
+    mem[MEM_RO() + off + sl] = 0;
+    ir[ST_RO_LEN()] = off + sl + 1;
+    return off;
+}
+
+// Output buffer write helpers (little-endian into out[])
+export function outPut16(out: u8[], off: i64, v: i64) {
+    out[off + 0] = (v & 255) as u8;
+    out[off + 1] = ((v >> 8) & 255) as u8;
+}
+
+export function outPut32(out: u8[], off: i64, v: i64) {
+    out[off + 0] = (v & 255) as u8;
+    out[off + 1] = ((v >> 8) & 255) as u8;
+    out[off + 2] = ((v >> 16) & 255) as u8;
+    out[off + 3] = ((v >> 24) & 255) as u8;
+}
+
+export function outPut32BE(out: u8[], off: i64, v: i64) {
+    out[off + 0] = ((v >> 24) & 255) as u8;
+    out[off + 1] = ((v >> 16) & 255) as u8;
+    out[off + 2] = ((v >> 8) & 255) as u8;
+    out[off + 3] = (v & 255) as u8;
+}
+
+export function outPut64(out: u8[], off: i64, lo: i64, hi: i64) {
+    outPut32(out, off, lo);
+    outPut32(out, off + 4, hi);
+}
+
+export function outPutStr(out: u8[], off: i64, s: str): i64 {
+    const sl = s.len() as i64;
+    for (let i: i64 = 0; i < sl; i = i + 1) {
+        out[off + i] = s[i];
+    }
+    return sl;
+}
+
+// Slice comparison helpers against source bytes in mem[MEM_SRC..]
+export function srcEqStr(mem: u8[], pos: i64, len: i64, s: str): bool {
+    if (len != (s.len() as i64)) { return false; }
+    for (let i: i64 = 0; i < len; i = i + 1) {
+        if (mem[MEM_SRC() + pos + i] != s[i]) { return false; }
+    }
+    return true;
+}
+
+export function srcEqSrc(mem: u8[], p1: i64, l1: i64, p2: i64, l2: i64): bool {
+    if (l1 != l2) { return false; }
+    for (let i: i64 = 0; i < l1; i = i + 1) {
+        if (mem[MEM_SRC() + p1 + i] != mem[MEM_SRC() + p2 + i]) { return false; }
+    }
+    return true;
+}
+
+export function emitIR(ir: i64[], op: i64, a: i64, b: i64) {
+    const n = ir[ST_IR_CNT()];
+    if (n < 1148) {
+        const p = IR_BASE() + n * 3;
+        ir[p + 0] = op;
+        ir[p + 1] = a;
+        ir[p + 2] = b;
+        ir[ST_IR_CNT()] = n + 1;
+    }
+}
+
+export function newLabel(ir: i64[]): i64 {
+    const id = ir[ST_LBL_CNT()];
+    ir[ST_LBL_CNT()] = id + 1;
+    return id;
+}
+
+export function alignUp(v: i64, a: i64): i64 {
+    return (v + a - 1) & (0 - a);
+}

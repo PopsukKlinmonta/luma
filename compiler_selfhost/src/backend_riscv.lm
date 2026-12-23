@@ -1,0 +1,328 @@
+// compiler_selfhost/src/backend_riscv.lm - Pure-Luma Direct RISC-V 64 (RV64IM) & RISC-V 32 (RV32IM) Backends
+import {
+    TGT_RISCV64,
+    ST_CODE_LEN, ST_PATCH_CNT, ST_TARGET, ST_IR_CNT, ST_MAIN_FN,
+    ST_H_PINT, ST_H_PSTR, ST_H_PBOOL, ST_H_PNL, ST_RO_TRUE, ST_RO_FALSE,
+    FN_BASE, PAT_BASE, LBL_BASE, IR_BASE,
+    PAT_FN, PAT_LBL, PAT_RO, PAT_HELPER,
+    HLP_PINT, HLP_PSTR, HLP_PBOOL, HLP_PNL,
+    OP_FUNC, OP_ENDFUNC, OP_PUSH_INT, OP_PUSH_STR, OP_LOAD, OP_STORE,
+    OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_AND, OP_OR, OP_XOR, OP_SHL, OP_SHR, OP_NEG, OP_NOT,
+    OP_EQ, OP_NEQ, OP_LT, OP_LE, OP_GT, OP_GE,
+    OP_LABEL, OP_JMP, OP_JZ, OP_CALL, OP_RET, OP_POP,
+    OP_PRINT_INT, OP_PRINT_STR, OP_PRINT_BOOL, OP_PRINT_NL,
+    emit32, patchCode32, readCode32, addPatch, addRodataStr, alignUp
+} from "./common.lm";
+
+// RISC-V registers: zero=0, ra=1, sp=2, t0=5, t1=6, t2=7, s0=8, a0=10, a1=11, a2=12, a7=17, t3=28, t4=29
+
+function rvR(ir: i64[], mem: u8[], f7f3: i64, regs: i64) {
+    const f7  = (f7f3 >> 8) & 127;
+    const f3  = f7f3 & 7;
+    const rs2 = (regs >> 10) & 31;
+    const rs1 = (regs >> 5) & 31;
+    const rd  = regs & 31;
+    emit32(ir, mem, (f7 << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | 0x33);
+}
+
+function rvI(ir: i64[], mem: u8[], hdr: i64, imm: i64) {
+    const op  = (hdr >> 20) & 127;
+    const f3  = (hdr >> 12) & 7;
+    const rd  = (hdr >> 5) & 31;
+    const rs1 = hdr & 31;
+    emit32(ir, mem, ((imm & 4095) << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op);
+}
+
+function rvS(ir: i64[], mem: u8[], hdr: i64, imm: i64) {
+    const f3  = (hdr >> 10) & 7;
+    const rs1 = (hdr >> 5) & 31;
+    const rs2 = hdr & 31;
+    const lo  = imm & 31;
+    const hi  = (imm >> 5) & 127;
+    emit32(ir, mem, (hi << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (lo << 7) | 0x23);
+}
+
+function rvAddi(ir: i64[], mem: u8[], rdrs1: i64, imm: i64) {
+    rvI(ir, mem, (0x13 << 20) | rdrs1, imm);
+}
+
+function rvLi(ir: i64[], mem: u8[], rd: i64, imm: i64) {
+    if (imm >= -2048 && imm <= 2047) {
+        rvAddi(ir, mem, rd << 5, imm);
+        return;
+    }
+    const hi = (imm + 0x800) & 0xFFFFF000;
+    const lo = imm - hi;
+    emit32(ir, mem, hi | (rd << 7) | 0x37);
+    rvAddi(ir, mem, (rd << 5) | rd, lo);
+}
+
+function rvAuipcRo(ir: i64[], mem: u8[], rd: i64, roOff: i64) {
+    const off = ir[ST_CODE_LEN()];
+    emit32(ir, mem, (rd << 7) | 0x17);
+    rvAddi(ir, mem, (rd << 5) | rd, 0);
+    addPatch(ir, off, PAT_RO(), roOff, 0);
+}
+
+function rvJalHelper(ir: i64[], mem: u8[], hid: i64) {
+    const off = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0x000000EF);
+    addPatch(ir, off, PAT_HELPER(), hid, 0);
+}
+
+function rvPatchJ(mem: u8[], insnOff: i64, destOff: i64) {
+    const w = readCode32(mem, insnOff);
+    const rd = (w >> 7) & 31;
+    const d = destOff - insnOff;
+    const b20   = (d >> 20) & 1;
+    const b101  = (d >> 1) & 1023;
+    const b11   = (d >> 11) & 1;
+    const b1912 = (d >> 12) & 255;
+    patchCode32(mem, insnOff, (b20 << 31) | (b101 << 21) | (b11 << 20) | (b1912 << 12) | (rd << 7) | 0x6F);
+}
+
+function rvPatchAuipc(mem: u8[], insnOff: i64, destOff: i64) {
+    const d = destOff - insnOff;
+    const hi = (d + 0x800) & 0xFFFFF000;
+    const lo = (d - hi) & 4095;
+    const w0 = readCode32(mem, insnOff);
+    const w1 = readCode32(mem, insnOff + 4);
+    patchCode32(mem, insnOff, w0 | hi);
+    patchCode32(mem, insnOff + 4, w1 | (lo << 20));
+}
+
+function rvPushA0(ir: i64[], mem: u8[], wsf3: i64) {
+    const ws = wsf3 >> 4;
+    const f3 = wsf3 & 7;
+    rvAddi(ir, mem, (2 << 5) | 2, 0 - ws);
+    rvS(ir, mem, (f3 << 10) | (2 << 5) | 10, 0);
+}
+
+function rvPopReg(ir: i64[], mem: u8[], rd: i64, wsf3: i64) {
+    const ws = wsf3 >> 4;
+    const f3 = wsf3 & 7;
+    rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (rd << 5) | 2, 0);
+    rvAddi(ir, mem, (2 << 5) | 2, ws);
+}
+
+function emitRvHelpers(ir: i64[], mem: u8[]) {
+    ir[ST_RO_TRUE()]  = addRodataStr(ir, mem, "true");
+    ir[ST_RO_FALSE()] = addRodataStr(ir, mem, "false");
+
+    // HLP_PNL
+    ir[ST_H_PNL()] = ir[ST_CODE_LEN()];
+    rvAddi(ir, mem, (2 << 5) | 2, -16);
+    rvAddi(ir, mem, 5 << 5, 10);
+    rvS(ir, mem, (2 << 5) | 5, 0);
+    rvAddi(ir, mem, 10 << 5, 1);
+    rvAddi(ir, mem, (11 << 5) | 2, 0);
+    rvAddi(ir, mem, 12 << 5, 1);
+    rvAddi(ir, mem, 17 << 5, 64);
+    emit32(ir, mem, 0x00000073);
+    rvAddi(ir, mem, (2 << 5) | 2, 16);
+    emit32(ir, mem, 0x00008067);
+
+    // HLP_PSTR(a0 = cstr)
+    ir[ST_H_PSTR()] = ir[ST_CODE_LEN()];
+    rvAddi(ir, mem, (11 << 5) | 10, 0);
+    rvAddi(ir, mem, 12 << 5, 0);
+    const sTop = ir[ST_CODE_LEN()];
+    rvR(ir, mem, 0, (12 << 10) | (11 << 5) | 5);
+    rvI(ir, mem, (0x03 << 20) | (4 << 12) | (6 << 5) | 5, 0);
+    emit32(ir, mem, (6 << 15) | (1 << 12) | (8 << 7) | 0x63);                 // bne t1, x0, +8
+    const sDone = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
+    rvAddi(ir, mem, (12 << 5) | 12, 1);
+    const sBk = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
+    rvPatchJ(mem, sBk, sTop); rvPatchJ(mem, sDone, ir[ST_CODE_LEN()]);
+    rvAddi(ir, mem, 10 << 5, 1);
+    rvAddi(ir, mem, 17 << 5, 64);
+    emit32(ir, mem, 0x00000073);
+    emit32(ir, mem, 0x00008067);
+
+    // HLP_PBOOL(a0 = b)
+    ir[ST_H_PBOOL()] = ir[ST_CODE_LEN()];
+    emit32(ir, mem, (10 << 15) | (1 << 12) | (8 << 7) | 0x63);                // bne a0, x0, +8
+    const bF = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
+    rvAuipcRo(ir, mem, 11, ir[ST_RO_TRUE()]);
+    rvAddi(ir, mem, 12 << 5, 4);
+    const bE = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
+    rvPatchJ(mem, bF, ir[ST_CODE_LEN()]);
+    rvAuipcRo(ir, mem, 11, ir[ST_RO_FALSE()]);
+    rvAddi(ir, mem, 12 << 5, 5);
+    rvPatchJ(mem, bE, ir[ST_CODE_LEN()]);
+    rvAddi(ir, mem, 10 << 5, 1);
+    rvAddi(ir, mem, 17 << 5, 64);
+    emit32(ir, mem, 0x00000073);
+    emit32(ir, mem, 0x00008067);
+
+    // HLP_PINT(a0 = signed int)
+    ir[ST_H_PINT()] = ir[ST_CODE_LEN()];
+    rvAddi(ir, mem, (2 << 5) | 2, -48);
+    rvAddi(ir, mem, (5 << 5) | 2, 47);
+    rvAddi(ir, mem, (6 << 5) | 5, 0);
+    rvAddi(ir, mem, 7 << 5, 0);
+    emit32(ir, mem, (10 << 15) | (5 << 12) | (12 << 7) | 0x63);               // bge a0, x0, +12
+    rvAddi(ir, mem, 7 << 5, 1);
+    rvR(ir, mem, 0x20 << 8, (10 << 10) | 10);                                 // sub a0, x0, a0
+    rvAddi(ir, mem, 28 << 5, 10);
+    const dTop = ir[ST_CODE_LEN()];
+    rvR(ir, mem, (1 << 8) | 7, (28 << 10) | (10 << 5) | 29);                  // remu t4, a0, t3
+    rvR(ir, mem, (1 << 8) | 5, (28 << 10) | (10 << 5) | 10);                  // divu a0, a0, t3
+    rvAddi(ir, mem, (29 << 5) | 29, 48);
+    rvAddi(ir, mem, (5 << 5) | 5, -1);
+    rvS(ir, mem, (5 << 5) | 29, 0);
+    emit32(ir, mem, (10 << 15) | (8 << 7) | 0x63);                            // beq a0, x0, +8
+    const dBk = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
+    rvPatchJ(mem, dBk, dTop);
+    emit32(ir, mem, (7 << 15) | (16 << 7) | 0x63);                            // beq t2, x0, +16
+    rvAddi(ir, mem, 29 << 5, 45);
+    rvAddi(ir, mem, (5 << 5) | 5, -1);
+    rvS(ir, mem, (5 << 5) | 29, 0);
+    rvAddi(ir, mem, (11 << 5) | 5, 0);
+    rvR(ir, mem, 0x20 << 8, (5 << 10) | (6 << 5) | 12);                       // sub a2, t1, t0
+    rvAddi(ir, mem, 10 << 5, 1);
+    rvAddi(ir, mem, 17 << 5, 64);
+    emit32(ir, mem, 0x00000073);
+    rvAddi(ir, mem, (2 << 5) | 2, 48);
+    emit32(ir, mem, 0x00008067);
+}
+
+export function codegenRiscv(ir: i64[], mem: u8[]) {
+    let ws: i64 = 4;
+    let f3: i64 = 2;
+    if (ir[ST_TARGET()] == TGT_RISCV64()) { ws = 8; f3 = 3; }
+    const wsf3 = (ws << 4) | f3;
+
+    ir[ST_CODE_LEN()] = 0;
+    ir[ST_PATCH_CNT()] = 0;
+
+    // _start: jal ra, main; li a0, 0; li a7, 94; ecall
+    const mc = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x000000EF);
+    addPatch(ir, mc, PAT_FN(), ir[ST_MAIN_FN()], 0);
+    rvAddi(ir, mem, 10 << 5, 0);
+    rvAddi(ir, mem, 17 << 5, 94);
+    emit32(ir, mem, 0x00000073);
+
+    const n = ir[ST_IR_CNT()];
+    for (let i: i64 = 0; i < n; i = i + 1) {
+        const p = IR_BASE() + i * 3;
+        const op = ir[p + 0];
+        const a  = ir[p + 1];
+        const b  = ir[p + 2];
+
+        if (op == OP_FUNC()) {
+            ir[FN_BASE() + a * 6 + 5] = ir[ST_CODE_LEN()];
+            const np = (b >> 16) & 65535;
+            const nl = b & 65535;
+            const frame = alignUp((nl + 2) * ws, 16);
+            rvAddi(ir, mem, (2 << 5) | 2, -16);
+            rvS(ir, mem, (f3 << 10) | (2 << 5) | 1, 16 - ws);
+            rvS(ir, mem, (f3 << 10) | (2 << 5) | 8, 16 - ws * 2);
+            rvAddi(ir, mem, (8 << 5) | 2, 0);
+            rvAddi(ir, mem, (2 << 5) | 2, 0 - frame);
+            for (let k: i64 = 0; k < np; k = k + 1) {
+                const srcOff = 16 + (np - 1 - k) * ws;
+                const dstOff = 0 - (k + 1) * ws;
+                rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (10 << 5) | 8, srcOff);
+                rvS(ir, mem, (f3 << 10) | (8 << 5) | 10, dstOff);
+            }
+        } else if (op == OP_PUSH_INT()) {
+            rvLi(ir, mem, 10, a); rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_PUSH_STR()) {
+            rvAuipcRo(ir, mem, 10, a); rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_LOAD()) {
+            rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (10 << 5) | 8, 0 - (a + 1) * ws);
+            rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_STORE()) {
+            rvPopReg(ir, mem, 10, wsf3);
+            rvS(ir, mem, (f3 << 10) | (8 << 5) | 10, 0 - (a + 1) * ws);
+        } else if (op == OP_POP()) {
+            rvAddi(ir, mem, (2 << 5) | 2, ws);
+        } else if (op == OP_NEG()) {
+            rvPopReg(ir, mem, 10, wsf3);
+            rvR(ir, mem, 0x20 << 8, (10 << 10) | 10);
+            rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_NOT()) {
+            rvPopReg(ir, mem, 10, wsf3);
+            rvI(ir, mem, (0x13 << 20) | (3 << 12) | (10 << 5) | 10, 1);
+            rvPushA0(ir, mem, wsf3);
+        } else if (op >= OP_ADD() && op <= OP_GE()) {
+            rvPopReg(ir, mem, 11, wsf3);
+            rvPopReg(ir, mem, 10, wsf3);
+            const r10_11 = (11 << 10) | (10 << 5) | 10;
+            const r11_10 = (10 << 10) | (11 << 5) | 10;
+            if (op == OP_ADD())      { rvR(ir, mem, 0, r10_11); }
+            else if (op == OP_SUB()) { rvR(ir, mem, 0x20 << 8, r10_11); }
+            else if (op == OP_MUL()) { rvR(ir, mem, 1 << 8, r10_11); }
+            else if (op == OP_DIV()) { rvR(ir, mem, (1 << 8) | 4, r10_11); }
+            else if (op == OP_MOD()) { rvR(ir, mem, (1 << 8) | 6, r10_11); }
+            else if (op == OP_AND()) { rvR(ir, mem, 7, r10_11); }
+            else if (op == OP_OR())  { rvR(ir, mem, 6, r10_11); }
+            else if (op == OP_XOR()) { rvR(ir, mem, 4, r10_11); }
+            else if (op == OP_SHL()) { rvR(ir, mem, 1, r10_11); }
+            else if (op == OP_SHR()) { rvR(ir, mem, (0x20 << 8) | 5, r10_11); }
+            else if (op == OP_EQ())  { rvR(ir, mem, 4, r10_11); rvI(ir, mem, (0x13 << 20) | (3 << 12) | (10 << 5) | 10, 1); }
+            else if (op == OP_NEQ()) { rvR(ir, mem, 4, r10_11); rvR(ir, mem, 3, (10 << 10) | 10); }
+            else if (op == OP_LT())  { rvR(ir, mem, 2, r10_11); }
+            else if (op == OP_GT())  { rvR(ir, mem, 2, r11_10); }
+            else if (op == OP_LE())  { rvR(ir, mem, 2, r11_10); rvI(ir, mem, (0x13 << 20) | (4 << 12) | (10 << 5) | 10, 1); }
+            else if (op == OP_GE())  { rvR(ir, mem, 2, r10_11); rvI(ir, mem, (0x13 << 20) | (4 << 12) | (10 << 5) | 10, 1); }
+            rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_LABEL()) {
+            ir[LBL_BASE() + a] = ir[ST_CODE_LEN()];
+        } else if (op == OP_JMP()) {
+            const po = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
+            addPatch(ir, po, PAT_LBL(), a, 0);
+        } else if (op == OP_JZ()) {
+            rvPopReg(ir, mem, 10, wsf3);
+            emit32(ir, mem, (10 << 15) | (1 << 12) | (8 << 7) | 0x63);
+            const po = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
+            addPatch(ir, po, PAT_LBL(), a, 0);
+        } else if (op == OP_CALL()) {
+            const po = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x000000EF);
+            addPatch(ir, po, PAT_FN(), a, 0);
+            if (b > 0) { rvAddi(ir, mem, (2 << 5) | 2, b * ws); }
+            rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_RET()) {
+            if (a != 0) { rvPopReg(ir, mem, 10, wsf3); }
+            else { rvAddi(ir, mem, 10 << 5, 0); }
+            rvAddi(ir, mem, (2 << 5) | 8, 0);
+            rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (1 << 5) | 2, 16 - ws);
+            rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (8 << 5) | 2, 16 - ws * 2);
+            rvAddi(ir, mem, (2 << 5) | 2, 16);
+            emit32(ir, mem, 0x00008067);
+        } else if (op == OP_PRINT_INT()) {
+            rvPopReg(ir, mem, 10, wsf3); rvJalHelper(ir, mem, HLP_PINT());
+        } else if (op == OP_PRINT_STR()) {
+            rvPopReg(ir, mem, 10, wsf3); rvJalHelper(ir, mem, HLP_PSTR());
+        } else if (op == OP_PRINT_BOOL()) {
+            rvPopReg(ir, mem, 10, wsf3); rvJalHelper(ir, mem, HLP_PBOOL());
+        } else if (op == OP_PRINT_NL()) {
+            rvJalHelper(ir, mem, HLP_PNL());
+        }
+    }
+
+    emitRvHelpers(ir, mem);
+
+    const codeLen = ir[ST_CODE_LEN()];
+    const pcnt = ir[ST_PATCH_CNT()];
+    for (let i: i64 = 0; i < pcnt; i = i + 1) {
+        const pb = PAT_BASE() + i * 4;
+        const coff = ir[pb + 0];
+        const kind = ir[pb + 1];
+        const targ = ir[pb + 2];
+        if (kind == PAT_RO()) {
+            rvPatchAuipc(mem, coff, codeLen + targ);
+        } else if (kind == PAT_LBL()) {
+            rvPatchJ(mem, coff, ir[LBL_BASE() + targ]);
+        } else if (kind == PAT_FN()) {
+            rvPatchJ(mem, coff, ir[FN_BASE() + targ * 6 + 5]);
+        } else if (kind == PAT_HELPER()) {
+            let dest = ir[ST_H_PNL()];
+            if (targ == HLP_PINT()) { dest = ir[ST_H_PINT()]; }
+            else if (targ == HLP_PSTR()) { dest = ir[ST_H_PSTR()]; }
+            else if (targ == HLP_PBOOL()) { dest = ir[ST_H_PBOOL()]; }
+            rvPatchJ(mem, coff, dest);
+        }
+    }
+}
