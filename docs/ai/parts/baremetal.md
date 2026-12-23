@@ -11,14 +11,19 @@
   qemu-system-x86_64 -drive format=raw,file=boot.bin
   ```
 
-## UEFI x86_64 Application (`--target uefi` or `@target("uefi")`)
-- Output format: Position-independent PE32+ `.efi` (`Subsystem = 10` EFI Application, `.text` RX + `.data` RW + `.reloc`).
-- Entry ABI: MS x64 ABI `efi_main(ImageHandle, SystemTable)`; bridges to Luma `main()` (`void` returns `EFI_SUCCESS`, integer return becomes `EFI_STATUS`).
-- Full x86_64 Luma support (functions, loops, arrays, slices, integer ops, `memRead`/`memWrite`, `inb`/`outb`, `asm`). `print`/`println` write UTF-8 converted to UTF-16LE via `SystemTable->ConOut->OutputString` (expanding `\n` to `\r\n`). Runtime traps print the error and unwind cleanly returning `EFI_ABORTED`.
-- Example build & QEMU + OVMF boot:
+## UEFI x86_64 & AArch64 Applications (`--target uefi`, `--target uefi-arm64` / `uefi-aarch64`)
+- Output format: Position-independent PE32+ `.efi` (`Machine = 0x8664` AMD64 or `0xAA64` ARM64, `Subsystem = 10` EFI Application, `.text` RX + `.data` RW + `.reloc`).
+- Entry ABI: MS x64 ABI (`uefi`) or AAPCS64 (`uefi-arm64`) `efi_main(ImageHandle, SystemTable)`; bridges to Luma `main()` (`void` returns `EFI_SUCCESS`, integer return becomes `EFI_STATUS`).
+- Full Luma support (functions, loops, arrays, slices, integer & float ops, strings, `memRead`/`memWrite`, inline `asm`, plus x86 `inb`/`outb` on `uefi`). `print`/`println` write UTF-8 converted to UTF-16LE via `SystemTable->ConOut->OutputString` (expanding `\n` to `\r\n`). Runtime traps and `panic("...")` print the error and unwind cleanly returning `EFI_ABORTED`.
+- Built-in `"uefi"` module (`import * as uefi from "uefi";` — UEFI targets only, `E0501` elsewhere):
+  - `uefi.arch(): str` (`"x86_64"` or `"aarch64"`), `uefi.vendor(): str` (UTF-8 decoded `SystemTable->FirmwareVendor`), `uefi.specMajor(): i64`, `uefi.specMinor(): i64`, `uefi.firmwareRev(): i64`, `uefi.memoryBytes(): i64` (total usable RAM via `BootServices->GetMemoryMap`), plus `unsafe { uefi.systemTable() }` and `unsafe { uefi.imageHandle() }`.
+- Example builds & QEMU boot (`tools/run_uefi_qemu.sh` auto-detects x86_64 vs AArch64 from the PE header):
   ```bash
   luma build --target uefi examples/uefi_hello/src/main.lm -o app.efi
   ./tools/run_uefi_qemu.sh app.efi
+
+  luma build --target uefi-arm64 examples/uefi_hello/src/main.lm -o app_arm64.efi
+  ./tools/run_uefi_qemu.sh app_arm64.efi
   ```
 
 ## Linux Kernel & Bare-Metal x86_64 (`--target linux-kernel`)

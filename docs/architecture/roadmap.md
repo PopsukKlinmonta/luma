@@ -125,9 +125,9 @@ function main() {
 | | LSP | VS Code live `luma check`, hover, completions, `luma fmt` & `luma test` | full LSP v0.8 |
 | | Readable errors | ✅ compile time and runtime (file:line:col; function name with `--release`) | — |
 | **Performance** | Single-core speed vs `gcc -O3` / Rust `-O3` | ✅ v0.2.2–v0.7.0: beats `gcc -O3` & Rust `-O3` with checks on | — |
-| **Targets** | Linux x86_64/ARM64/RISC-V 64 ELF64 & 32-bit x86/ARM32/RISC-V 32 ELF32, signed macOS ARM64/x86_64 Mach-O, Windows x86_64 PE32+ & 32-bit x86 PE32 (`.exe`), ARM Cortex-M Thumb-2 UF2 (`arm-cortex-m`/`pico`), UEFI PE32+, 16-bit MBR, `linux-kernel` `.o`, `.so` (`--lib`) | ✅ | — |
+| **Targets** | Linux x86_64/ARM64/RISC-V 64 ELF64 & 32-bit x86/ARM32/RISC-V 32 ELF32, signed macOS ARM64/x86_64 Mach-O, Windows x86_64 PE32+ & 32-bit x86 PE32 (`.exe`), ARM Cortex-M Thumb-2 UF2 (`arm-cortex-m`/`pico`), UEFI x86_64 & AArch64 PE32+ (`.efi`), 16-bit MBR, `linux-kernel` `.o`, `.so` (`--lib`) | ✅ | — |
 | **Native Hosts** | Pure-ASM host builds on Linux x86_64, macOS, & Windows x64 (`sys_win64.s`) + self-hosted compiler (`compiler_selfhost/`) for all 10 64-bit & 32-bit host platforms (`make dist-compilers`) | ✅ v0.7.0 | — |
-| | Xtensa, PowerPC, UEFI AArch64, more | ❌ | see section 4 |
+| | Xtensa, PowerPC, more | ❌ | see section 4 |
 
 ## 3. Milestones
 
@@ -154,7 +154,7 @@ flowchart LR
 | **v0.5.0 Dynamic collections, tooling & RISC-V 64** ✅ released | zero-libc dynamic heap allocator (`mmap`/`munmap`, `VirtualAlloc`/`VirtualFree`), owned `Vec<T>` & `StringBuilder` with deterministic zero-GC auto-drop, `str.split(delim): Vec<str>`, `fs.readLine(): str?`, `luma test` (`@test` / `test_*` isolated unit test runner + `assert()`), `luma fmt` (pure-ASM comment-preserving formatter with `--check`/`--stdout`/`--stdin`), declarative `[dependencies.native]` in `luma.toml`, native RISC-V 64 (`riscv64`, RV64IMFD static Linux ELF64) backend, x86 `inb`/`outb` hardware port I/O, and [`luma-vscode`](https://github.com/blueskychan-dev/luma-vscode) v0.5.0 (Format on Save + Run Tests) |
 | **v0.6.0 Map/Set, `--lib`, inline ASM & MCUs** ✅ released | zero-GC owned `Map<K, V>` and `Set<T>` with deterministic auto-drop, `str` ergonomics (`.trim()`, `.replace()`, `.toUpper()`, `.toLower()`), native shared library emission (`luma build --lib` -> `.so`), inline `unsafe { asm("..."); }` across x86_64/kernel/ARM64/RISC-V/Cortex-M, Windows WinSock2 (`ws2_32.dll` IAT for `"net"`), native RISC-V 32 (`riscv32`, RV32IM static ELF32), native ARM Cortex-M Thumb-2 + RP2040 UF2 (`arm-cortex-m` / `pico`, verified live on QEMU Cortex-M3 UART0), and [`luma-vscode`](https://github.com/blueskychan-dev/luma-vscode) v0.6.0 |
 | **v0.7.0 32-bit targets, Win64 host & all-platform native compilers** ✅ released | binary I/O (`fs.readBytes`, `fs.writeBytes`, `fs.writeExec`, `os.argStr`) + Windows >4 KB stack probes across all backends; native 32-bit x86 Linux (`linux-x86` ELF32, verified live on `qemu-i386`) and 32-bit Windows (`windows-x86` PE32 `.exe` with 32-bit `kernel32.dll` IAT); native 32-bit ARMv7-A Linux (`linux-arm32` ELF32 EABI5, verified live on `qemu-arm`); pure-ASM Windows x64 host shim (`compiler/common/sys_win64.s`, `-lkernel32` only, zero C/libc); self-hosted multi-target Luma compiler (`compiler_selfhost/`) cross-compiled via `make dist-compilers` into standalone native compiler binaries for all 10 64-bit & 32-bit Linux/macOS/Windows hosts (`build/dist/`, 128–347 KB each, verified live across all 6 QEMU/native architectures + cryptographic SHA-256 macOS signing); and [`luma-vscode`](https://github.com/blueskychan-dev/luma-vscode) v0.7.0 |
-| **v0.8 Concurrency, generics & LSP** | explicit threads/channels/atomics, user-defined generics, closures, remote package registry, full LSP server, Xtensa (ESP32), UEFI AArch64 |
+| **v0.8 Concurrency, generics & LSP** | explicit threads/channels/atomics, user-defined generics, closures, remote package registry, full LSP server, Xtensa (ESP32) |
 
 > [!WARNING]
 > Everything has to be written in x86_64 assembly. Floats (SSE codegen), generics for `Vec<T>`/`Result<T, E>`, ownership checking and an LSP server are each large pieces of assembly work. This roadmap covers many months of work, not days.
@@ -183,7 +183,7 @@ The compiler itself stays written in x86_64 assembly and runs natively on Linux 
 | LoongArch64 | 64 | ELF | later |
 | s390x | 64 | ELF | later |
 | UEFI x86_64 | 64 | PE32+ (`.efi`) | ✅ done |
-| UEFI AArch64 | 64 | PE32+ (`.efi`) | medium |
+| UEFI AArch64 | 64 | PE32+ (`.efi`, `uefi-arm64`) | ✅ done |
 | WebAssembly | 32 | `.wasm` | later |
 
 Needed first, in this order:

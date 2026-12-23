@@ -34,7 +34,8 @@ Because Luma emits machine code directly and includes only the runtime helpers a
 | `--target macos-arm64` | ARM64 (Apple Silicon) | Ad-hoc SHA-256 signed Mach-O 64-bit (~16.6 KB) | Working |
 | `--target macos-x86_64` | x86_64 (macOS) | Ad-hoc SHA-256 signed Mach-O 64-bit (~4.3 KB) | Working |
 | `--target mbr` | x86 16-bit Real Mode | 512-byte flat binary (`0x7C00`, `0xAA55`), print-only | Working (v0.1) |
-| `--target uefi` | x86_64 (AArch64 planned) | PE32+ `.efi` (MS x64 ABI, ~2 KB) | Working (x86_64) |
+| `--target uefi` | x86_64 | PE32+ `.efi` (MS x64 ABI, ~2.5 KB) | Working |
+| `--target uefi-arm64` | AArch64 (ARM64) | PE32+ `.efi` (AAPCS64, ~2.5 KB) | Working |
 | `--obj` / `--target obj` | x86_64 (Linux) | Relocatable ELF64 `.o` (`extern`/`export "C"`) | Working |
 | `--target linux-kernel` | x86_64 (ARM64 / RISC-V planned) | Freestanding relocatable ELF64 `.o` (`ud2` traps, zero syscalls) | Working (x86_64) |
 | `--target arm-cortex-m` | ARM Thumb-2 (RP2040 / Pi Pico) | Flat bin / ELF32 / UF2 | Planned |

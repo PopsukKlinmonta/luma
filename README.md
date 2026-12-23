@@ -34,7 +34,7 @@ function main() {
 - **Safe by default**: `const` is immutable and `let` is mutable (both memory-safe); integer overflow, division by zero and out-of-bounds indexing stop the program with a located error; raw memory and hardware access require explicit `unsafe`.
 - **Two CLI workflows**: run a file directly (`luma file.lm`) or use a Cargo-style project (`luma new`, `build`, `run`, `check`, `test`, `fmt`).
 - **Multi-core by default**: pure loops and recursions are parallelized automatically on multi-core hosts; opt out with `--single-core` or `@singleCore`.
-- **Small, freestanding output**: native Linux `x86_64`/`arm64`/`arm32`/`x86`/`riscv64`/`riscv32` ELF, signed macOS `arm64`/`x86_64` Mach-O, standalone Windows `windows-x86_64` PE32+ and `windows-x86` PE32 (`.exe` with `kernel32.dll` + `ws2_32.dll` IAT), native shared libraries (`--lib` -> `.so`), relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` UEFI PE32+ (`.efi`), ARM Cortex-M Thumb-2 UF2 firmware (`arm-cortex-m`/`pico`), 512-byte MBR boot sectors, and 10 native self-hosted host compiler binaries (`make dist-compilers` -> `build/dist/`) today; Xtensa and UEFI AArch64 are planned.
+- **Small, freestanding output**: native Linux `x86_64`/`arm64`/`arm32`/`x86`/`riscv64`/`riscv32` ELF, signed macOS `arm64`/`x86_64` Mach-O, standalone Windows `windows-x86_64` PE32+ and `windows-x86` PE32 (`.exe` with `kernel32.dll` + `ws2_32.dll` IAT), native shared libraries (`--lib` -> `.so`), relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` & `AArch64` UEFI PE32+ (`.efi`), ARM Cortex-M Thumb-2 UF2 firmware (`arm-cortex-m`/`pico`), 512-byte MBR boot sectors, and 10 native self-hosted host compiler binaries (`make dist-compilers` -> `build/dist/`) today; Xtensa is planned.
 - **Detailed diagnostics**: file, line, column, source highlight, cause, declaration site, enclosing function, and a suggested fix.
 
 ## Current Status (v0.7.0)
@@ -55,7 +55,7 @@ function main() {
 | Safety | `const` (immutable) and `let` (mutable), `readonly T[]` slices, `mut` param enforcement (`E0201`), `unsafe { }` / `unsafe const` / `unsafe let` / `unsafe function` gates; runtime checks for overflow (ON by default, opt-out via `--no-overflow-checks`), division by zero, shift range and array/`Vec`/string bounds; deterministic zero-GC auto-drop for heap allocations |
 | Builtins | `print`, `println` (ints, floats, bool, str), `toString(x)`, `strEq(a, b)`, `.len()`, `ok(v)`, `err(e)`, `assert(cond [, msg])`, `panic("msg")`, `memRead`/`memWrite` (8/16/32/64, `unsafe`), x86 `inb`/`outb` (`unsafe`), inline `asm("...")` (`unsafe`, x86_64/kernel/ARM64/RISC-V/Cortex-M), `addrOf(x)` & `fnPtr(f)` (`unsafe`) |
 | Errors | compile-time diagnostics `E0001`–`E0502` (including `E0404` non-exhaustive enum/`Result` `switch`); runtime errors, `assert`, and `panic("msg")` print to stderr and exit with 101 |
-| Targets | Linux `x86_64`, `linux-arm64`, `riscv64` (RV64IMFD) ELF64 & 32-bit `linux-x86` (i386), `linux-arm32` (ARMv7-A EABI5), `riscv32` (RV32IM) ELF32, signed macOS `macos-arm64` & `macos-x86_64` Mach-O, Windows `windows-x86_64` PE32+ & 32-bit `windows-x86` PE32 (`.exe` with `kernel32.dll` + optional `ws2_32.dll` IAT), native shared libraries (`--lib` -> `.so`), relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` UEFI PE32+ (`.efi`), ARM Cortex-M Thumb-2 UF2 firmware (`arm-cortex-m` / `pico`), 16-bit real-mode 512-byte MBR |
+| Targets | Linux `x86_64`, `linux-arm64`, `riscv64` (RV64IMFD) ELF64 & 32-bit `linux-x86` (i386), `linux-arm32` (ARMv7-A EABI5), `riscv32` (RV32IM) ELF32, signed macOS `macos-arm64` & `macos-x86_64` Mach-O, Windows `windows-x86_64` PE32+ & 32-bit `windows-x86` PE32 (`.exe` with `kernel32.dll` + optional `ws2_32.dll` IAT), native shared libraries (`--lib` -> `.so`), relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` & `AArch64` UEFI PE32+ (`.efi`, `uefi` / `uefi-arm64`), ARM Cortex-M Thumb-2 UF2 firmware (`arm-cortex-m` / `pico`), 16-bit real-mode 512-byte MBR |
 | Native Hosts | Pure-ASM compiler builds natively on Linux x86_64 (`sys.s`), macOS Intel/Apple Silicon (`sys_darwin.s`), and Windows x64 (`sys_win64.s`, `-lkernel32` only, zero C/libc); plus self-hosted compiler (`compiler_selfhost/`) cross-compiled via `make dist-compilers` into standalone native compiler binaries for all 10 64-bit & 32-bit hosts (`build/dist/`, 128–347 KB each) |
 | FFI & GUI | `extern "C" function` (up to 16 mixed int/float System V args in `rdi..r9` + `xmm0..xmm7` + stack, `xmm0` float return, `unsafe` gated), `export "C" function` (full `xmm0..xmm7` callback ABI + `STB_GLOBAL`), `luma build --lib` (`.so` shared libraries callable from C/Python/Rust), `addrOf(x)` & `fnPtr(f)` (`unsafe`), `.bss` relocations in `.o`, CLI linking (`-lSDL2 -lm --link helper.o`) and declarative `[dependencies.native]` in `luma.toml` |
 | Optimizer | register allocation (leaf + call-free non-leaf), constant folding/propagation, strength reduction, constant div/mod via multiply, tail-recursion & do-while fusion, persistent lock-free work-stealing pool for pure `for .. of` reductions, binary recursion, divide-and-conquer slice recursion, and multi-worker `net.tcpAccept` loops |
@@ -66,7 +66,7 @@ function main() {
 - `char`, returning fixed arrays, nested fixed arrays
 - Ownership/borrowing beyond slices, `mut` params, and `Vec`/`Map`/`Set`/`StringBuilder` auto-drop (see [docs/architecture/memory-safety.md](docs/architecture/memory-safety.md))
 - User-defined generics, closures, threads/channels/atomics API, remote package registry, full LSP server
-- Xtensa (ESP32), PowerPC, and UEFI AArch64 backends
+- Xtensa (ESP32) and PowerPC backends
 
 ## Performance
 
@@ -98,6 +98,7 @@ cd hello_app && ../build/luma run
 # Build the 512-byte MBR boot sector and UEFI .efi examples
 make mbr-demo
 make uefi-demo
+make uefi-arm64-demo
 
 # Build all 10 native host compiler binaries (64-bit & 32-bit Linux/macOS/Windows) into build/dist/
 make dist-compilers

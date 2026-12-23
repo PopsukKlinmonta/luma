@@ -25,25 +25,38 @@ Boot it in QEMU:
 qemu-system-x86_64 -drive format=raw,file=boot.bin
 ```
 
-## Building a Bootable x86_64 UEFI Application (`.efi`)
+## Building a Bootable UEFI Application (`.efi` — x86_64 & AArch64)
 
 ```ts
 @target("uefi")
 @singleCore
 
+import * as uefi from "uefi";
+
 function main() {
     println("Hello UEFI from Luma!");
+    print("Arch: "); println(uefi.arch());
+    print("Firmware: "); println(uefi.vendor());
+    print("UEFI: "); print(uefi.specMajor()); print("."); println(uefi.specMinor());
+    print("RAM: "); print(uefi.memoryBytes() / (1024 * 1024)); println(" MB");
     while (true) {}
 }
 ```
 
-Compile and boot in QEMU + OVMF:
+Compile and boot in QEMU (`tools/run_uefi_qemu.sh` auto-detects x86_64 vs AArch64 from the PE32+ header):
 ```bash
+# x86_64 UEFI (QEMU + OVMF)
 ./build/luma build --target uefi examples/uefi_hello/src/main.lm -o uefi_hello.efi
 ./tools/run_uefi_qemu.sh uefi_hello.efi
+
+# AArch64 UEFI (QEMU virt + EDK2/AAVMF)
+./build/luma build --target uefi-arm64 examples/uefi_hello/src/main.lm -o uefi_hello_arm64.efi
+./tools/run_uefi_qemu.sh uefi_hello_arm64.efi
 ```
 
-Unlike the print-only 16-bit MBR target, `--target uefi` runs full x86_64 Luma programs (functions, loops, arrays, slices, integer arithmetic, overflow/bounds checks, and `memRead`/`memWrite`). `print`/`println` write through `SystemTable->ConOut->OutputString` (converting UTF-8 to UTF-16LE and expanding `\n` to `\r\n`), and runtime traps print the error and return `EFI_ABORTED` cleanly.
+Unlike the print-only 16-bit MBR target, `--target uefi` and `--target uefi-arm64` (`uefi-aarch64`) run full Luma programs (functions, loops, arrays, slices, integer/float arithmetic, overflow/bounds checks, `panic`, and `memRead`/`memWrite`). `print`/`println` write through `SystemTable->ConOut->OutputString` (converting UTF-8 to UTF-16LE and expanding `\n` to `\r\n`), and runtime traps print the error and return `EFI_ABORTED` cleanly.
+
+The built-in `"uefi"` module exposes firmware and machine info on both x86_64 and AArch64 UEFI targets: `uefi.arch()`, `uefi.vendor()`, `uefi.specMajor()`, `uefi.specMinor()`, `uefi.firmwareRev()`, `uefi.memoryBytes()`, and (inside `unsafe { ... }`) `uefi.systemTable()` and `uefi.imageHandle()`.
 
 Or scaffold a project directly:
 ```bash
