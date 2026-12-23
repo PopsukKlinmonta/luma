@@ -59,7 +59,7 @@ ASM_SRCS := \
 
 OBJS := $(patsubst %.s,$(OBJ_DIR)/%.o,$(ASM_SRCS)) $(OBJ_DIR)/gen/version.o
 
-.PHONY: all clean test bench mbr-demo site site-deploy help docker-image FORCE
+.PHONY: all clean test bench mbr-demo uefi-demo site site-deploy help docker-image FORCE
 
 ifneq ($(HOST_OS)/$(HOST_ARCH),Linux/x86_64)
 
@@ -90,6 +90,9 @@ bench: docker-image
 
 mbr-demo: docker-image
 	@$(DOCKER_RUN) make TARGET=$(DOCKER_ELF) mbr-demo
+
+uefi-demo: docker-image
+	@$(DOCKER_RUN) make TARGET=$(DOCKER_ELF) uefi-demo
 
 else
 
@@ -133,6 +136,11 @@ mbr-demo: $(TARGET)
 	$(TARGET) build --target mbr examples/mbr_boot/src/main.lm -o $(BUILD_DIR)/mbr_boot.bin
 	@printf "MBR image: %s (%s bytes)\n" "$(BUILD_DIR)/mbr_boot.bin" "$$(stat -c%s $(BUILD_DIR)/mbr_boot.bin)"
 
+uefi-demo: $(TARGET)
+	@mkdir -p $(BUILD_DIR)
+	$(TARGET) build --target uefi examples/uefi_hello/src/main.lm -o $(BUILD_DIR)/uefi_hello.efi
+	@printf "UEFI image: %s (%s bytes)\n" "$(BUILD_DIR)/uefi_hello.efi" "$$(stat -c%s $(BUILD_DIR)/uefi_hello.efi)"
+
 endif
 
 SITE_HOST ?= miyabidell
@@ -169,6 +177,7 @@ help:
 	@echo "  make test      Run the test suite"
 	@echo "  make bench     Benchmark compile speed and output binary size"
 	@echo "  make mbr-demo  Compile the 512-byte bootable MBR example"
+	@echo "  make uefi-demo Compile the PE32+ UEFI (.efi) example"
 	@echo "  make site      Assemble the website into build/site/"
 	@echo "  make site-deploy  Build the site and upload it to the web server"
 	@echo "  make clean     Remove build artifacts"

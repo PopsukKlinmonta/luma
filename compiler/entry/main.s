@@ -223,7 +223,7 @@ _start:
     test eax, eax
     jnz .Lexit_fail
 
-    # Determine output file mode (0755 for ELF exec, 0644 for MBR/.o images)
+    # Determine output file mode (0755 for ELF exec, 0644 for MBR/UEFI/.o images)
     mov ecx, 0755
     cmp qword ptr [rip + g_target], TARGET_X86_64
     je .Lcb_write
@@ -679,8 +679,8 @@ do_run_mode:
     .ascii "Usage: luma new <name> [--template <template>]\n\n"
     .ascii "Create a project directory <name> with luma.toml and src/main.lm.\n\n"
     .ascii "Options:\n"
-    .ascii "    --template <template>    app (default), lib, mbr, kernel\n"
-    .asciz "                             uefi, embedded (created, but they do not build yet)\n"
+    .ascii "    --template <template>    app (default), lib, mbr, uefi, kernel\n"
+    .asciz "                             embedded (created, but does not build yet)\n"
 
 .Lhelp_build:
     .ascii "Usage: luma build [options] [FILE]\n\n"
@@ -689,7 +689,7 @@ do_run_mode:
     .ascii "    -o <path>          output file (default: a.out, a.o with --obj, or build/debug/)\n"
     .ascii "    --obj, -c          emit relocatable ELF64 .o for linking with C/system libraries\n"
     .ascii "    --release          smaller binary; runtime errors name the function, not the line\n"
-    .ascii "    --target <target>  x86_64 (default), obj, linux-kernel (.o), or mbr (512B boot sector)\n"
+    .ascii "    --target <target>  x86_64 (default), obj, linux-kernel (.o), uefi (.efi), or mbr (512B boot sector)\n"
     .ascii "    --single-core      do not run loops on several cores\n"
     .asciz "    -j 1               same as --single-core\n"
 
@@ -734,7 +734,7 @@ do_run_mode:
 .Lerr_open2:    .asciz "'\n  help / what you can do: verify the file path exists and is readable\n"
 .Lerr_wout:     .asciz "error: failed to write output binary file\n"
 .Lerr_oom:      .asciz "fatal: mmap arena allocation failed\n"
-.Lerr_run_nonhost: .asciz "error[E0501]: cannot directly execute non-host bare-metal target on Linux\n  caused by: target produces bare-metal machine code (e.g. 16-bit MBR) rather than a Linux ELF64 binary\n  help / what you can do: use 'luma build --target mbr -o boot.bin' and boot it with QEMU\n"
+.Lerr_run_nonhost: .asciz "error[E0501]: cannot directly execute non-host bare-metal target on Linux\n  caused by: target produces bare-metal/firmware machine code (e.g. MBR or UEFI .efi) rather than a Linux ELF64 binary\n  help / what you can do: use 'luma build --target mbr -o boot.bin' or '--target uefi -o app.efi' and boot it with QEMU\n"
 
 .Lb_ok1:        .asciz "Compiled -> "
 .Lb_ok2:        .asciz " ("

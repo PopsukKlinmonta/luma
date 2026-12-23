@@ -302,6 +302,14 @@
 .equ PATCH_HELPER,          3
 .equ PATCH_TRAP_MOD,        4    # call to the trap entry of module <target> (more than one file)
 .equ PATCH_EXTERN,          5    # ELF64 .o R_X86_64_PLT32 relocation to extern fn_idx
+.equ PATCH_DATA,            6    # UEFI .data section RIP-relative reference
+
+# --- UEFI .data Section Offsets (relative to .data start) ---
+.equ UEFI_DATA_IMGH,        0       # EFI_HANDLE ImageHandle
+.equ UEFI_DATA_SYSTAB,      8       # EFI_SYSTEM_TABLE *SystemTable
+.equ UEFI_DATA_CONOUT,      16      # EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut
+.equ UEFI_DATA_RSP,         24      # saved rsp inside efi_entry (for clean trap exit)
+.equ UEFI_DATA_SIZE,        64      # virtual size of .data section
 
 # --- Helper IDs & Bitmasks ---
 .equ HELPER_PRINT_STR,      0
@@ -314,6 +322,7 @@
 .equ HELPER_PRINT_BOOL,     7
 .equ HELPER_PRINT_U64,      8
 .equ HELPER_TRAP,           9
+.equ HELPER_UEFI_WRITE,     10
 
 .equ HBIT_PRINT_STR,        1
 .equ HBIT_PRINT_NL,         2
@@ -325,6 +334,7 @@
 .equ HBIT_PRINT_BOOL,       128
 .equ HBIT_PRINT_U64,        256
 .equ HBIT_TRAP,             512
+.equ HBIT_UEFI_WRITE,       1024
 
 # --- Runtime trap kinds (passed to the trap helper in esi) ---
 .equ TRAP_OVERFLOW,         1

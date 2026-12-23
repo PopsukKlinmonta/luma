@@ -9,12 +9,12 @@ Use this guide whenever writing, compiling, or debugging Luma (`.lm`) code.
   ```
 - **Project**: Use Cargo-style project mode:
   ```bash
-  luma new my_project [--template app|lib|mbr]
-  luma build [--release] [--target x86_64|mbr] [--single-core]
+  luma new my_project [--template app|lib|mbr|uefi]
+  luma build [--release] [--target x86_64|mbr|uefi] [--single-core]
   luma run
   luma check
   ```
-  The `uefi`, `kernel`, and `embedded` templates are scaffolds for planned targets and do not build yet.
+  The `kernel` and `embedded` templates are scaffolds for planned targets and do not build yet.
 
 ## 2. Writing Valid, Idiomatic Luma
 1. Always start bindings as immutable (`let x = 1;`). Only add `mut` (`let mut x = 1;`) when reassignment is actually needed.

@@ -124,7 +124,7 @@ fn main() {
 | | LSP | ❌ | v0.5 |
 | | Readable errors | ✅ compile time and runtime (file:line:col; function name with `--release`) | — |
 | **Performance** | Single-core speed vs `gcc -O3` / Rust `-O3` | ✅ v0.2.2: level with `gcc -O3`, ~10% faster than Rust `-O3`, checks on | — |
-| **Targets** | Linux x86_64 ELF, 16-bit MBR | ✅ | — |
+| **Targets** | Linux x86_64 ELF, x86_64 UEFI PE32+ (`.efi`), 16-bit MBR | ✅ | — |
 | | 32-bit x86, ARM, AArch64, RISC-V, PowerPC, more | ❌ | see section 4 |
 
 ## 3. Milestones
@@ -148,7 +148,7 @@ flowchart LR
 | **v0.3 Data & errors** | `f32`/`f64`, structs, enums with data, `match`, `T?` + `null` + narrowing, `Result`, `?`, `try/catch`, `panic("msg")` |
 | **v0.4 Strings, memory, I/O** | UTF-8 `str` slices, `String` builder, `parse`/`toString`/format, allocator + ownership rules, files, stdin, args, env, time |
 | **v0.5 Tooling & collections** | `luma test`, `luma fmt`, `Vec`/`Map`/`Set`, threads/channels/atomics, packages in `luma.toml`, LSP |
-| **v0.6 FFI & targets** | `extern "C"`, `export "C"`, `.so`/`.a`, inline asm, UEFI, ARM Cortex-M, RISC-V, Xtensa, Linux kernel module |
+| **v0.6 FFI & targets** | `extern "C"`, `export "C"`, `.so`/`.a`, inline asm, UEFI AArch64, ARM Cortex-M, RISC-V, Xtensa, Linux kernel module |
 
 > [!WARNING]
 > Everything has to be written in x86_64 assembly. Floats (SSE codegen), generics for `Vec<T>`/`Result<T, E>`, ownership checking and an LSP server are each large pieces of assembly work. This roadmap covers many months of work, not days.
@@ -170,7 +170,8 @@ The compiler itself stays written in x86_64 assembly and runs on x86_64 Linux. O
 | MIPS (32 / 64) | 32 / 64 | ELF | later |
 | LoongArch64 | 64 | ELF | later |
 | s390x | 64 | ELF | later |
-| UEFI x86_64 / AArch64 | 64 | PE32+ | medium |
+| UEFI x86_64 | 64 | PE32+ (`.efi`) | ✅ done |
+| UEFI AArch64 | 64 | PE32+ (`.efi`) | medium |
 | WebAssembly | 32 | `.wasm` | later |
 
 Needed first, in this order:

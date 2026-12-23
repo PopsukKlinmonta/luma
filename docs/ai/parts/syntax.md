@@ -98,7 +98,7 @@ for (let mut i = 0; i < 10; i += 2) { ... }
 ## Directives
 - `@luma("0.2.0")`: minimum compiler version (`E0502` if older).
 - `@singleCore`: disable automatic parallelization (`@single_core` still accepted).
-- `@target("x86_64")` (default) / `@target("obj")` / `@target("linux-kernel")` (freestanding `.o`) / `@target("mbr")` (print-only 512-byte boot sector).
+- `@target("x86_64")` (default) / `@target("obj")` / `@target("linux-kernel")` (freestanding `.o`) / `@target("uefi")` (x86_64 PE32+ `.efi` application) / `@target("mbr")` (print-only 512-byte boot sector).
 
 ## Builtins
 - `print(x)`, `println(x)`: integers, `bool`, `str`.
