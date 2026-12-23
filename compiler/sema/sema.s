@@ -3931,6 +3931,7 @@ sema_expr:
     cmp rax, TARGET_RISCV64;     je 1f
     cmp rax, TARGET_RISCV32;     je 1f
     cmp rax, TARGET_ARM_CM;      je 1f
+    cmp rax, TARGET_LINUX_ARM32; je 1f
     cmp rax, TARGET_XTENSA;      je 1f
     ret
 1:  mov edi, dword ptr [r12 + NODE_OFF_TOK]
@@ -4280,8 +4281,12 @@ sema_expr:
     cmp ebx, BUILTIN_FS_EXISTS;      je .Lsbf_exists
     cmp ebx, BUILTIN_FS_REMOVE;      je .Lsbf_remove
     cmp ebx, BUILTIN_FS_READ_LINE;   je .Lsbf_read_line
+    cmp ebx, BUILTIN_FS_READ_BYTES;  je .Lsbf_read_bytes
+    cmp ebx, BUILTIN_FS_WRITE_BYTES; je .Lsbf_write_bytes
+    cmp ebx, BUILTIN_FS_WRITE_EXEC;  je .Lsbf_write_bytes
     cmp ebx, BUILTIN_OS_ARGC;        je .Lsbo_argc
     cmp ebx, BUILTIN_OS_ARG;         je .Lsbo_arg
+    cmp ebx, BUILTIN_OS_ARG_STR;     je .Lsbo_arg_str
     cmp ebx, BUILTIN_OS_ENV;         je .Lsbo_env
     cmp ebx, BUILTIN_OS_NOW_MS;      je .Lsbo_now_ms
     cmp ebx, BUILTIN_OS_EXIT;        je .Lsbo_exit
@@ -4449,6 +4454,64 @@ sema_expr:
     mov qword ptr [r12 + NODE_OFF_D], rax
     cmp r13d, 0; jne .Lse_arity_err_bi
     mov eax, r15d
+    jmp .Lse_ret
+
+# fs.readBytes(path: str, buf: u8[]): i64
+.Lsbf_read_bytes:
+    call .Lsbf_check_hosted
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp r13d, 2; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    push rdi
+    call sema_expr
+    pop rdi
+    movzx ecx, al
+    cmp ecx, TY_MSLICE_BASE + TY_U8; je .Lsbf_rb_ok
+    cmp ecx, TY_ARRAY_BASE + TY_U8; je .Lsbf_rb_chk_mut
+    cmp ecx, TY_VEC_BASE + TY_U8; jne .Lsbn_tyerr
+.Lsbf_rb_chk_mut:
+    mov rax, rdi; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_IDENT; jne .Lsbn_tyerr
+    mov eax, dword ptr [rax + NODE_OFF_TOK]
+    shl rax, TOK_SHIFT; add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]; mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call find_var
+    cmp rax, -1; je .Lsbn_tyerr
+    shl rax, VAR_SHIFT; add rax, qword ptr [rip + g_vars]
+    test dword ptr [rax + VAR_OFF_FLAGS], FLAG_MUT; jnz .Lsbf_rb_ok
+    mov r9d, dword ptr [rax + VAR_OFF_DEF_TOK]; inc r9
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_immut_code]; lea rdx, [rip + .Le_immut_title]
+    lea rcx, [rip + .Le_immut_cause]; lea r8, [rip + .Le_immut_help]
+    push qword ptr [rip + g_cur_fn_tok]; call diag_report_tok; add rsp, 8
+.Lsbf_rb_ok:
+    mov eax, TY_I64
+    jmp .Lse_ret
+
+# fs.writeBytes(path: str, buf: readonly u8[], len: i64): i64
+# fs.writeExec(path: str, buf: readonly u8[], len: i64): i64
+.Lsbf_write_bytes:
+    call .Lsbf_check_hosted
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp r13d, 3; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_STR; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd r14, dword ptr [rax + NODE_OFF_NEXT]
+    mov rdi, r14; call sema_expr
+    movzx ecx, al
+    cmp ecx, TY_SLICE_BASE + TY_U8; je 1f
+    cmp ecx, TY_MSLICE_BASE + TY_U8; je 1f
+    cmp ecx, TY_ARRAY_BASE + TY_U8; je 1f
+    cmp ecx, TY_VEC_BASE + TY_U8; jne .Lsbn_tyerr
+1:  mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
+    mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr
+    mov eax, TY_I64
     jmp .Lse_ret
 
 # Vec<T>.new() / Vec.new()
@@ -4824,6 +4887,17 @@ sema_expr:
     mov rdi, r14; mov esi, TY_I64; call sema_coerce
     cmp eax, -1; je .Lsbf_tyerr_r15
     mov eax, r15d
+    jmp .Lse_ret
+
+# os.argStr(index: i64): str
+.Lsbo_arg_str:
+    call .Lsbf_check_hosted
+    mov qword ptr [rip + g_os_used], 1
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_STR
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14; mov esi, TY_I64; call sema_coerce
+    cmp eax, -1; je .Lsbn_tyerr_str
+    mov eax, TY_STR
     jmp .Lse_ret
 
 # os.env(name: str): str?
@@ -5843,6 +5917,9 @@ SEC_RELRO
 .Lbi_fs_tab:
     .quad .Lbi_fs_rf;        .long BUILTIN_FS_READ_FILE,   0
     .quad .Lbi_fs_wf;        .long BUILTIN_FS_WRITE_FILE,  0
+    .quad .Lbi_fs_rb;        .long BUILTIN_FS_READ_BYTES,  0
+    .quad .Lbi_fs_wb;        .long BUILTIN_FS_WRITE_BYTES, 0
+    .quad .Lbi_fs_we;        .long BUILTIN_FS_WRITE_EXEC,  0
     .quad .Lbi_fs_ex;        .long BUILTIN_FS_EXISTS,      0
     .quad .Lbi_fs_rm;        .long BUILTIN_FS_REMOVE,      0
     .quad .Lbi_fs_rl;        .long BUILTIN_FS_READ_LINE,   0
@@ -5850,6 +5927,7 @@ SEC_RELRO
 .Lbi_os_tab:
     .quad .Lbi_os_ac;        .long BUILTIN_OS_ARGC,        0
     .quad .Lbi_os_ag;        .long BUILTIN_OS_ARG,         0
+    .quad .Lbi_os_as;        .long BUILTIN_OS_ARG_STR,     0
     .quad .Lbi_os_ev;        .long BUILTIN_OS_ENV,         0
     .quad .Lbi_os_nm;        .long BUILTIN_OS_NOW_MS,      0
     .quad .Lbi_os_ex;        .long BUILTIN_OS_EXIT,        0
@@ -6061,6 +6139,9 @@ SEC_RODATA
 .Le_try_mix_title:   .asciz "mismatched error types inside 'try' block"
 .Le_try_mix_cause:   .asciz "all '?' expressions inside a single 'try' block must have the same error type E"
 .Lbi_fs_rf:          .asciz "readFile"
+.Lbi_fs_rb:          .asciz "readBytes"
+.Lbi_fs_wb:          .asciz "writeBytes"
+.Lbi_fs_we:          .asciz "writeExec"
 .Lbi_fs_wf:          .asciz "writeFile"
 .Lbi_fs_ex:          .asciz "exists"
 .Lbi_fs_rm:          .asciz "remove"
@@ -6085,6 +6166,7 @@ SEC_RODATA
 .Lbi_m_lower:        .asciz "toLower"
 .Lbi_os_ac:          .asciz "argc"
 .Lbi_os_ag:          .asciz "arg"
+.Lbi_os_as:          .asciz "argStr"
 .Lbi_os_ev:          .asciz "env"
 .Lbi_os_nm:          .asciz "nowMs"
 .Lbi_os_ex:          .asciz "exit"

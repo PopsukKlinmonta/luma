@@ -550,6 +550,7 @@
 .equ HELPER_STR_TRIM,       60
 .equ HELPER_STR_REPLACE,    61
 .equ HELPER_STR_CASE,       62
+.equ HELPER_FS_RAW_IO,      63
 
 .equ HBIT_PRINT_STR,        1
 .equ HBIT_PRINT_NL,         2
@@ -614,6 +615,9 @@
 .equ TARGET_MACOS_ARM64,    10   # macOS ARM64 (Apple Silicon) Mach-O 64-bit (ad-hoc signed)
 .equ TARGET_LINUX_ARM64,    11   # Linux ARM64 (AArch64) static ELF64
 .equ TARGET_WINDOWS_X64,    12   # Windows x86_64 Console PE32+ (.exe) with kernel32.dll IAT
+.equ TARGET_LINUX_X86,      13   # Linux x86 32-bit (i386) static ELF32
+.equ TARGET_WINDOWS_X86,    14   # Windows x86 32-bit (i386) Console PE32 (.exe) with kernel32.dll IAT
+.equ TARGET_LINUX_ARM32,    15   # Linux ARM 32-bit (ARMv7-A EABI) static ELF32
 
 # --- Builtin Function IDs (stored as negative or >= 0x10000 in NODE_OFF_SYM) ---
 .equ BUILTIN_PRINT,         0x10001
@@ -685,3 +689,7 @@
 .equ BUILTIN_STR_UPPER,     0x10043
 .equ BUILTIN_STR_LOWER,     0x10044
 .equ BUILTIN_ASM,           0x10045
+.equ BUILTIN_FS_READ_BYTES, 0x10046
+.equ BUILTIN_FS_WRITE_BYTES,0x10047
+.equ BUILTIN_FS_WRITE_EXEC, 0x10048
+.equ BUILTIN_OS_ARG_STR,    0x10049
