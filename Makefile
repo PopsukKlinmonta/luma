@@ -12,7 +12,6 @@ TARGET    ?= $(BUILD_DIR)/luma
 
 HOST_OS      := $(shell uname -s)
 HOST_ARCH    := $(shell uname -m)
-HOST_CC      := $(shell command -v cc 2>/dev/null || command -v clang 2>/dev/null || command -v gcc 2>/dev/null)
 HOST_CURDIR  := $(CURDIR)
 DOCKER_ENV   :=
 ifneq (,$(filter MINGW% MSYS% CYGWIN%,$(HOST_OS)))
@@ -61,46 +60,14 @@ OBJS := $(patsubst %.s,$(OBJ_DIR)/%.o,$(ASM_SRCS)) $(OBJ_DIR)/gen/version.o
 
 .PHONY: all clean test bench mbr-demo site site-deploy help docker-image FORCE
 
-ifeq ($(HOST_OS)/$(HOST_ARCH),Darwin/arm64)
-
-all: $(TARGET)
-
-$(TARGET): compiler/host/luma_fast_arm64.c compiler/host/luma_x86_64.h compiler/host/luma_tooling.h VERSION
-	@mkdir -p $(dir $@)
-	$(HOST_CC) -Oz -mcpu=native -flto -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -fmerge-all-constants -Wall -Wextra -Wl,-dead_strip -Wl,-x -o $@ compiler/host/luma_fast_arm64.c
-	@strip -x $@ 2>/dev/null || true
-	@printf "Built 100%% native ARM64+x86_64 compiler %s (%s bytes, luma %s, LTO + multi-core)\n" "$@" "$$(stat -f%z $@)" "$(LUMA_VERSION)"
-
-test: $(TARGET)
-	@LUMA="$(CURDIR)/$(TARGET)" bash tests/run_tests.sh
-
-bench: $(TARGET)
-	@LUMA="$(CURDIR)/$(TARGET)" bash bench/run_bench.sh
-
-mbr-demo: $(TARGET)
-	@mkdir -p $(BUILD_DIR)
-	$(TARGET) build --target mbr examples/mbr_boot/src/main.lm -o $(BUILD_DIR)/mbr_boot.bin
-	@printf "MBR image: %s (%s bytes)\n" "$(BUILD_DIR)/mbr_boot.bin" "$$(stat -f%z $(BUILD_DIR)/mbr_boot.bin)"
-
-else ifneq ($(HOST_OS)/$(HOST_ARCH),Linux/x86_64)
+ifneq ($(HOST_OS)/$(HOST_ARCH),Linux/x86_64)
 
 all: docker-image
 	@$(DOCKER_RUN) make TARGET=$(DOCKER_ELF)
-	@mkdir -p $(BUILD_DIR) $(OBJ_DIR)
-	@if [ -n "$(HOST_CC)" ] && [ -f compiler/host/host_elf_runner.c ]; then \
-		"$(HOST_CC)" -O2 -Wall -Wextra -DLUMA_DOCKER_IMAGE='"$(DOCKER_IMAGE)"' -c compiler/host/host_elf_runner.c -o $(OBJ_DIR)/host_elf_runner.o; \
-	fi
-	@if [ "$(HOST_OS)/$(HOST_ARCH)" = "Darwin/arm64" ] && [ -n "$(HOST_CC)" ] && [ -f compiler/host/luma_fast_arm64.c ]; then \
-		cp compiler/host/host_luma_wrapper.sh $(BUILD_DIR)/luma_wrapper.sh; \
-		chmod +x $(BUILD_DIR)/luma_wrapper.sh; \
-		"$(HOST_CC)" -O3 -mcpu=native -Wall -Wextra -o $(TARGET) compiler/host/luma_fast_arm64.c; \
-		strip $(TARGET) 2>/dev/null || true; \
-		printf "Built native direct ARM64 compiler %s (%s bytes)\n" "$(TARGET)" "$$(stat -f%z $(TARGET))"; \
-	else \
-		cp compiler/host/host_luma_wrapper.sh $(TARGET); \
-		chmod +x $(TARGET); \
-		printf "Created host wrapper %s -> %s (%s/%s via Docker linux/amd64)\n" "$(TARGET)" "$(DOCKER_ELF)" "$(HOST_OS)" "$(HOST_ARCH)"; \
-	fi
+	@mkdir -p $(BUILD_DIR)
+	@cp compiler/host/host_luma_wrapper.sh $(TARGET)
+	@chmod +x $(TARGET)
+	@printf "Created host wrapper %s -> %s (%s/%s via Docker linux/amd64)\n" "$(TARGET)" "$(DOCKER_ELF)" "$(HOST_OS)" "$(HOST_ARCH)"
 
 docker-image:
 	@command -v docker >/dev/null 2>&1 || { \
