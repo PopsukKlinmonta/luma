@@ -68,10 +68,18 @@ ASM_COMMON_SRCS := \
 
 ifeq ($(HOST_OS),Darwin)
 HOST_DARWIN := 1
+HOST_WIN64  := 0
 ASM_SRCS    := $(ASM_COMMON_SRCS) compiler/common/sys_darwin.s
 VER_RO_SEC  := .section __TEXT,__const
+else ifneq (,$(filter MINGW% MSYS% CYGWIN%,$(HOST_OS)))
+HOST_DARWIN := 0
+HOST_WIN64  := 1
+TARGET      := $(BUILD_DIR)/luma.exe
+ASM_SRCS    := $(ASM_COMMON_SRCS) compiler/common/sys_win64.s
+VER_RO_SEC  := .section .rdata
 else
 HOST_DARWIN := 0
+HOST_WIN64  := 0
 ASM_SRCS    := $(ASM_COMMON_SRCS) compiler/common/sys.s compiler/entry/multicore.s
 VER_RO_SEC  := .section .rodata
 endif
@@ -126,6 +134,36 @@ uefi-demo: $(TARGET)
 	@mkdir -p $(BUILD_DIR)
 	$(TARGET) build --target uefi examples/uefi_hello/src/main.lm -o $(BUILD_DIR)/uefi_hello.efi
 	@printf "UEFI image: %s (%s bytes)\n" "$(BUILD_DIR)/uefi_hello.efi" "$$(stat -f%z $(BUILD_DIR)/uefi_hello.efi)"
+
+else ifeq ($(HOST_WIN64),1)
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS)
+	@mkdir -p $(dir $@)
+	gcc -nostdlib -Wl,-e,mainCRTStartup -Wl,--gc-sections -o $@ $(OBJS) -lkernel32
+	@printf "Built %s (%s bytes, luma %s, pure ASM Windows x64 host)\n" "$@" "$$(stat -c%s $@)" "$(LUMA_VERSION)"
+
+$(GEN_DIR)/version.inc: VERSION Makefile
+	@mkdir -p $(dir $@)
+	@printf '.equ LUMA_VER_MAJOR, %s\n.equ LUMA_VER_MINOR, %s\n.equ LUMA_VER_PATCH, %s\n.equ LUMA_EDITION, %s\n.equ HOST_DARWIN, %s\n.equ HOST_WIN64, %s\n' \
+		"$(VER_MAJOR)" "$(VER_MINOR)" "$(VER_PATCH)" "$(LUMA_EDITION)" "$(HOST_DARWIN)" "$(HOST_WIN64)" > $@
+
+$(GEN_DIR)/version.s: FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s\n.global g_luma_version_str\ng_luma_version_str: .asciz "%s"\n.global g_luma_edition_str\ng_luma_edition_str: .asciz "%s"\n.global g_luma_commit_str\ng_luma_commit_str: .asciz "%s"\n.global g_luma_commit_full_str\ng_luma_commit_full_str: .asciz "%s"\n.global g_luma_build_date_str\ng_luma_build_date_str: .asciz "%s"\n' \
+		"$(VER_RO_SEC)" "$(LUMA_VERSION)" "$(LUMA_EDITION)" "$(LUMA_COMMIT)" "$(LUMA_COMMIT_FULL)" "$(LUMA_BUILD_DATE)" > $@.tmp
+	@cmp -s $@.tmp $@ && rm -f $@.tmp || mv -f $@.tmp $@
+
+FORCE:
+
+$(OBJ_DIR)/gen/version.o: $(GEN_DIR)/version.s
+	@mkdir -p $(dir $@)
+	$(AS) $(ASFLAGS) -o $@ $<
+
+$(OBJ_DIR)/%.o: %.s compiler/common/defs.inc $(GEN_DIR)/version.inc
+	@mkdir -p $(dir $@)
+	$(AS) $(ASFLAGS) -o $@ $<
 
 else ifneq ($(HOST_OS)/$(HOST_ARCH),Linux/x86_64)
 

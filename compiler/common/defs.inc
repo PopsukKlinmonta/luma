@@ -4,7 +4,10 @@
 # (LUMA_VER_MAJOR, LUMA_VER_MINOR, LUMA_VER_PATCH, LUMA_EDITION).
 .include "build/gen/version.inc"
 
-# Portable section directives (Linux ELF64 vs macOS x86_64 Mach-O)
+# Portable section directives (Linux ELF64 vs macOS x86_64 Mach-O vs Windows x64 COFF)
+.ifndef HOST_WIN64
+.equ HOST_WIN64, 0
+.endif
 .if HOST_DARWIN
 .macro SEC_TEXT
     .section __TEXT,__text,regular,pure_instructions
@@ -20,6 +23,22 @@
 .endm
 .macro SEC_BSS
     .section __DATA,__bss
+.endm
+.elseif HOST_WIN64
+.macro SEC_TEXT
+    .section .text
+.endm
+.macro SEC_RODATA
+    .section .rdata
+.endm
+.macro SEC_RELRO
+    .section .rdata
+.endm
+.macro SEC_DATA
+    .section .data
+.endm
+.macro SEC_BSS
+    .section .bss
 .endm
 .else
 .macro SEC_TEXT
