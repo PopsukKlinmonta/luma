@@ -1685,6 +1685,142 @@ if command -v qemu-aarch64 >/dev/null 2>&1; then
     fi
 fi
 
+# Extended fs (directories/stat/rename/listDir) & os (pid/sleepMs/cwd/chdir/exec/execOutput) across x86_64, ARM64, macOS, Windows PE32+
+cat > "$TMP/fs_os_ext.lm" <<'EOF'
+import * as fs from "fs";
+import * as os from "os";
+
+function main() {
+    const base = "/tmp/luma_test_fsos_ext_dir";
+    const _0 = fs.remove(base + "/renamed.txt");
+    const _1 = fs.remove(base + "/b.txt");
+    const _2 = fs.rmdir(base + "/sub");
+    const _3 = fs.rmdir(base);
+
+    try {
+        fs.mkdir(base)?;
+        fs.mkdir(base + "/sub")?;
+        println("isdir:" + fs.isDir(base).toString() + ":" + fs.isFile(base).toString());
+        fs.writeFile(base + "/a.txt", "hello world!")?;
+        fs.writeFile(base + "/b.txt", "second")?;
+        println("isfile:" + fs.isFile(base + "/a.txt").toString() + ":" + fs.isDir(base + "/a.txt").toString());
+        const sz = fs.fileSize(base + "/a.txt")?;
+        println("fsize:" + sz.toString());
+        fs.rename(base + "/a.txt", base + "/renamed.txt")?;
+        println("ren:" + fs.exists(base + "/a.txt").toString() + ":" + fs.exists(base + "/renamed.txt").toString());
+        const entries = fs.listDir(base);
+        let mask = 0;
+        for (const e of entries) {
+            if (e == "sub") { mask |= 1; }
+            if (e == "b.txt") { mask |= 2; }
+            if (e == "renamed.txt") { mask |= 4; }
+        }
+        println("list:" + entries.len().toString() + ":" + mask.toString());
+        const orig = os.cwd();
+        os.chdir(base)?;
+        println("cwd:" + os.cwd().endsWith("luma_test_fsos_ext_dir").toString());
+        os.chdir(orig)?;
+        fs.remove(base + "/renamed.txt")?;
+        fs.remove(base + "/b.txt")?;
+        fs.rmdir(base + "/sub")?;
+        fs.rmdir(base)?;
+        println("clean:" + (!fs.exists(base)).toString());
+    } catch (e) {
+        println("err:" + e.toString());
+    }
+    switch (fs.fileSize("/tmp/luma_no_such_size_987")) {
+        case ok(_): { println("bad"); }
+        case err(e): { println("nofile:" + (e > 0).toString()); }
+    }
+    println("pid:" + (os.pid() > 0).toString());
+    const t0 = os.nowMs();
+    os.sleepMs(20);
+    println("sleep:" + ((os.nowMs() - t0) >= 15).toString());
+    println("exec:" + os.exec("true").toString() + ":" + os.exec("exit 7").toString());
+    try {
+        const out = os.execOutput("printf '%s' \"$LUMA_EXEC_ENV\"")?;
+        println("cap:" + out);
+    } catch (e) {
+        println("caperr:" + e.toString());
+    }
+    switch (os.execOutput("exit 42")) {
+        case ok(_): { println("bad"); }
+        case err(rc): { println("caprc:" + rc.toString()); }
+    }
+}
+EOF
+FSE_EXP="$(printf 'isdir:true:false\nisfile:true:false\nfsize:12\nren:false:true\nlist:3:7\ncwd:true\nclean:true\nnofile:true\npid:true\nsleep:true\nexec:0:7\ncap:env_ok_99\ncaprc:42')"
+"$LUMA" build "$TMP/fs_os_ext.lm" -o "$TMP/fs_os_ext_x64" >/dev/null
+FSE_X64_OUT="$(LUMA_EXEC_ENV=env_ok_99 "$TMP/fs_os_ext_x64")"
+if [ "$FSE_X64_OUT" = "$FSE_EXP" ]; then
+    ok "extended fs (mkdir/rmdir/isDir/isFile/fileSize/rename/listDir) & os (pid/sleepMs/cwd/chdir/exec/execOutput) pass on x86_64"
+else
+    fail "extended fs & os x86_64 mismatch: out=[$FSE_X64_OUT]"
+fi
+
+if command -v qemu-aarch64 >/dev/null 2>&1; then
+    "$LUMA" build --target linux-arm64 "$TMP/fs_os_ext.lm" -o "$TMP/fs_os_ext_a64" >/dev/null
+    FSE_A64_OUT="$(LUMA_EXEC_ENV=env_ok_99 qemu-aarch64 "$TMP/fs_os_ext_a64")"
+    if [ "$FSE_A64_OUT" = "$FSE_EXP" ]; then
+        ok "extended fs & os modules pass identically on qemu-aarch64"
+    else
+        fail "extended fs & os arm64 mismatch: out=[$FSE_A64_OUT]"
+    fi
+fi
+
+"$LUMA" build --target macos-arm64 "$TMP/fs_os_ext.lm" -o "$TMP/fs_os_ext_mac_a64" >/dev/null
+"$LUMA" build --target macos-x86_64 "$TMP/fs_os_ext.lm" -o "$TMP/fs_os_ext_mac_x64" >/dev/null
+"$LUMA" build --target windows-x86_64 "$TMP/fs_os_ext.lm" -o "$TMP/fs_os_ext_win.exe" >/dev/null
+if python3 - "$TMP/fs_os_ext_win.exe" "$TMP/fs_os_ext_mac_a64" "$TMP/fs_os_ext_mac_x64" <<'PY'
+import struct, sys
+win_p, mac_a64, mac_x64 = sys.argv[1:4]
+assert struct.unpack_from("<II", open(mac_a64, "rb").read(8), 0) == (0xFEEDFACF, 0x0100000C)
+assert struct.unpack_from("<II", open(mac_x64, "rb").read(8), 0) == (0xFEEDFACF, 0x01000007)
+data = open(win_p, "rb").read()
+pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+opt = pe_off + 24
+opt_sz = struct.unpack_from("<H", data, pe_off + 20)[0]
+nsec = struct.unpack_from("<H", data, pe_off + 6)[0]
+imp_rva, _ = struct.unpack_from("<II", data, opt + 112 + 8)
+secs = []
+soff = opt + opt_sz
+for i in range(nsec):
+    vsz, va, rsz, ra = struct.unpack_from("<IIII", data, soff + 8)
+    secs.append((vsz, va, rsz, ra)); soff += 40
+def r2o(rva):
+    for vsz, va, rsz, ra in secs:
+        if va <= rva < va + max(vsz, rsz): return ra + (rva - va)
+    raise AssertionError(hex(rva))
+orig_ft, _, _, _, ft = struct.unpack_from("<IIIII", data, r2o(imp_rva))
+slots = {}
+i = 0
+while True:
+    iv = struct.unpack_from("<Q", data, r2o(orig_ft) + i * 8)[0]
+    if iv == 0: break
+    end = data.index(b"\0", r2o(iv) + 2)
+    slots[ft + i * 8] = data[r2o(iv) + 2:end].decode()
+    i += 1
+tva, tra, tvsz = secs[0][1], secs[0][3], secs[0][0]
+code = data[tra:tra + tvsz]
+called = set()
+for j in range(len(code) - 5):
+    if code[j] == 0xFF and code[j+1] == 0x15:
+        tgt = tva + j + 6 + struct.unpack_from("<i", code, j + 2)[0]
+        if tgt in slots: called.add(slots[tgt])
+need = {
+    "CreateDirectoryA", "RemoveDirectoryA", "MoveFileA", "FindFirstFileA", "FindNextFileA", "FindClose",
+    "GetCurrentProcessId", "Sleep", "GetCurrentDirectoryA", "SetCurrentDirectoryA",
+    "CreateProcessA", "WaitForSingleObject", "GetExitCodeProcess", "CreatePipe", "SetHandleInformation"
+}
+missing = need - called
+assert not missing, f"missing Win64 IAT calls: {sorted(missing)}"
+PY
+then
+    ok "extended fs & os cross-compile cleanly to macOS ARM64/x86_64 and Windows PE32+ (all 15 new kernel32 IAT calls verified)"
+else
+    fail "extended fs & os macOS/Windows cross-build verification failed"
+fi
+
 # Freestanding target rejects fs/os with E0501
 cat > "$TMP/fs_kern_fail.lm" <<'EOF'
 @target("linux-kernel")

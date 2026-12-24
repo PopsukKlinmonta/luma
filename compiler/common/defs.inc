@@ -483,20 +483,37 @@
 .equ WIN_IAT_GET_LAST_ERROR,12
 .equ WIN_IAT_VIRTUAL_ALLOC, 13
 .equ WIN_IAT_VIRTUAL_FREE,  14
-.equ WIN_IAT_K32_COUNT,     15
-# Slot 15 is NULL terminator for kernel32.dll IAT; slots 16..27 are ws2_32.dll (emitted when "net" is used)
-.equ WIN_IAT_WSA_STARTUP,   16
-.equ WIN_IAT_SOCKET,        17
-.equ WIN_IAT_BIND,          18
-.equ WIN_IAT_LISTEN,        19
-.equ WIN_IAT_ACCEPT,        20
-.equ WIN_IAT_CONNECT,       21
-.equ WIN_IAT_SEND,          22
-.equ WIN_IAT_RECV,          23
-.equ WIN_IAT_CLOSESOCKET,   24
-.equ WIN_IAT_SENDTO,        25
-.equ WIN_IAT_RECVFROM,      26
-.equ WIN_IAT_SETSOCKOPT,    27
+.equ WIN_IAT_K32_COUNT,     15   # base kernel32.dll count (used by 32-bit PE32)
+# Extended Win64 kernel32.dll imports (slots 15..29; slots 30..31 NULL)
+.equ WIN_IAT_CREATE_DIR_A,  15
+.equ WIN_IAT_REMOVE_DIR_A,  16
+.equ WIN_IAT_MOVE_FILE_A,   17
+.equ WIN_IAT_FIND_FIRST_A,  18
+.equ WIN_IAT_FIND_NEXT_A,   19
+.equ WIN_IAT_FIND_CLOSE,    20
+.equ WIN_IAT_GET_CUR_PID,   21
+.equ WIN_IAT_SLEEP,         22
+.equ WIN_IAT_GET_CUR_DIR_A, 23
+.equ WIN_IAT_SET_CUR_DIR_A, 24
+.equ WIN_IAT_CREATE_PROC_A, 25
+.equ WIN_IAT_WAIT_SINGLE,   26
+.equ WIN_IAT_GET_EXIT_CODE, 27
+.equ WIN_IAT_CREATE_PIPE,   28
+.equ WIN_IAT_SET_HANDLE_INF,29
+.equ WIN_IAT_K32_WIN64_CNT, 30
+# Slots 32..43 are ws2_32.dll (emitted when "net" is used; slot 44 NULL)
+.equ WIN_IAT_WSA_STARTUP,   32
+.equ WIN_IAT_SOCKET,        33
+.equ WIN_IAT_BIND,          34
+.equ WIN_IAT_LISTEN,        35
+.equ WIN_IAT_ACCEPT,        36
+.equ WIN_IAT_CONNECT,       37
+.equ WIN_IAT_SEND,          38
+.equ WIN_IAT_RECV,          39
+.equ WIN_IAT_CLOSESOCKET,   40
+.equ WIN_IAT_SENDTO,        41
+.equ WIN_IAT_RECVFROM,      42
+.equ WIN_IAT_SETSOCKOPT,    43
 .equ WIN_IAT_WS2_COUNT,     12
 
 # --- UEFI .data Section Offsets (relative to .data start) ---
@@ -585,6 +602,11 @@
 .equ HELPER_UEFI_SYS,       73
 .equ HELPER_UEFI_TIME,      74
 .equ HELPER_UEFI_BLT,       75
+.equ HELPER_FS_PATH_OP,     76
+.equ HELPER_FS_STAT_OP,     77
+.equ HELPER_FS_LIST_DIR,    78
+.equ HELPER_OS_MISC,        79
+.equ HELPER_OS_EXEC,        80
 .equ HBIT2_UEFI_VENDOR,     1
 .equ HBIT2_UEFI_MEM,        2
 .equ HBIT2_UEFI_CONCTL,     4
@@ -597,6 +619,11 @@
 .equ HBIT2_UEFI_SYS,        512
 .equ HBIT2_UEFI_TIME,       1024
 .equ HBIT2_UEFI_BLT,        2048
+.equ HBIT2_FS_PATH_OP,      4096
+.equ HBIT2_FS_STAT_OP,      8192
+.equ HBIT2_FS_LIST_DIR,     16384
+.equ HBIT2_OS_MISC,         32768
+.equ HBIT2_OS_EXEC,         65536
 
 .equ HBIT_PRINT_STR,        1
 .equ HBIT_PRINT_NL,         2
@@ -779,3 +806,16 @@
 .equ BUILTIN_UEFI_TIME_H,   0x1006E
 .equ BUILTIN_UEFI_TIME_MI,  0x1006F
 .equ BUILTIN_UEFI_TIME_S,   0x10070
+.equ BUILTIN_FS_MKDIR,      0x10071
+.equ BUILTIN_FS_RMDIR,      0x10072
+.equ BUILTIN_FS_IS_DIR,     0x10073
+.equ BUILTIN_FS_IS_FILE,    0x10074
+.equ BUILTIN_FS_FILE_SIZE,  0x10075
+.equ BUILTIN_FS_RENAME,     0x10076
+.equ BUILTIN_FS_LIST_DIR,   0x10077
+.equ BUILTIN_OS_PID,        0x10078
+.equ BUILTIN_OS_SLEEP_MS,   0x10079
+.equ BUILTIN_OS_CWD,        0x1007A
+.equ BUILTIN_OS_CHDIR,      0x1007B
+.equ BUILTIN_OS_EXEC,       0x1007C
+.equ BUILTIN_OS_EXEC_OUT,   0x1007D

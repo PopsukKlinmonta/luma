@@ -114,9 +114,9 @@ function main() {
 | | `unsafe` boundary | ✅ (`unsafe {}`, `unsafe const`/`let`, `unsafe function`, `asm`, `addrOf`, `fnPtr`, x86 `inb`/`outb`) | — |
 | | C / Rust FFI & native linking | ✅ v0.4.0–v0.6.0 (`xmm0..7`, `export "C"`, `luma build --lib` `.so`, `addrOf`, `fnPtr`, `-l`/`-L`/`--link`, `[dependencies.native]`) | Windows `.dll` in v0.7 |
 | **Std lib** | Zero-libc heap allocator, `Vec<T>`, `Map<K, V>`, `Set<T>`, `StringBuilder` | ✅ v0.5.0 / v0.6.0 (Linux/macOS/Windows) | — |
-| | Built-in `"fs"` module (`readFile`, `writeFile`, `readBytes`, `writeBytes`, `writeExec`, `exists`, `remove`, `readLine`) | ✅ v0.4.0–v0.7.0 (all hosted 64-bit & 32-bit targets) | dirs in v0.8 |
+| | Built-in `"fs"` module (`readFile`, `writeFile`, `readBytes`, `writeBytes`, `writeExec`, `exists`, `remove`, `readLine`, `mkdir`, `rmdir`, `isDir`, `isFile`, `fileSize`, `rename`, `listDir`) | ✅ v0.4.0–v0.8 (Linux/macOS/Windows) | — |
 | | Parse / format (`T.parse(s)`, `.toString()`, `toString(x)`) | ✅ v0.4.0 | format strings in v0.8 |
-| | Built-in `"os"` (`argc`, `arg`, `argStr`, `env`, `nowMs`, `exit`) & `"net"` modules (incl. Windows WinSock2 `ws2_32.dll`) | ✅ v0.4.0–v0.7.0 (Linux/macOS/Windows, 64 & 32-bit) | processes in v0.8 |
+| | Built-in `"os"` (`argc`, `arg`, `argStr`, `env`, `nowMs`, `exit`, `pid`, `sleepMs`, `cwd`, `chdir`, `exec`, `execOutput`) & `"net"` modules (incl. Windows WinSock2 `ws2_32.dll`) | ✅ v0.4.0–v0.8 (Linux/macOS/Windows) | — |
 | | Threads, channels, atomics | automatic parallel loops only | v0.8 |
 | **Tooling** | Modules / imports | ✅ v0.2.3: `export function`, `import { f as g } from "./file.lm";`, `"fs"`/`"os"`/`"net"` | — |
 | | Build system + VS Code extension | ✅ `luma new/build/run/check/test/fmt` + [`luma-vscode`](https://github.com/blueskychan-dev/luma-vscode) v0.7.0 | remote registry v0.8 |
