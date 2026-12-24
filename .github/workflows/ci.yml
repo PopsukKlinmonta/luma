@@ -37,7 +37,14 @@ jobs:
           readelf -d build/luma | grep -q "There is no dynamic section"
 
       - name: Run full test suite
-        run: make test
+        run: |
+          set -o pipefail
+          if ! make test 2>&1 | tee test.log; then
+            grep -E '\[FAIL\]|Summary:|AssertionError|Traceback' test.log | head -n 20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
 
       - name: Build all 12 standalone native host compilers
         run: make dist-compilers

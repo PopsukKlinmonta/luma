@@ -296,7 +296,7 @@ fi
 
 if command -v qemu-system-x86_64 >/dev/null 2>&1; then
     rm -f "$TMP/qemu_ser.txt"
-    timeout 2s qemu-system-x86_64 -display none -serial "file:$TMP/qemu_ser.txt" -drive "format=raw,file=$TMP/mbr.bin,if=ide" -boot c >/dev/null 2>&1 || true
+    timeout 8s qemu-system-x86_64 -display none -serial "file:$TMP/qemu_ser.txt" -drive "format=raw,file=$TMP/mbr.bin,if=ide" -boot c >/dev/null 2>&1 || true
     QEMU_OUT="$(cat "$TMP/qemu_ser.txt" 2>/dev/null || true)"
     if echo "$QEMU_OUT" | grep -q "LUMA_MBR_BOOT_OK"; then
         ok "QEMU x86_64 booted 512-byte MBR and printed LUMA_MBR_BOOT_OK"
@@ -516,7 +516,7 @@ run_uefi_qemu() {
         -drive "format=raw,file=fat:rw:$esp" \
         -net none >/dev/null 2>&1 &
     local qpid=$!
-    for _ in $(seq 1 100); do
+    for _ in $(seq 1 300); do
         if [ -f "$log" ] && grep -aqF "$wait_pat" "$log" 2>/dev/null; then
             break
         fi
@@ -689,6 +689,7 @@ AAVMF_VARS=""
 for pair in \
     "/usr/share/edk2/aarch64/QEMU_EFI.fd:/usr/share/edk2/aarch64/QEMU_VARS.fd" \
     "/usr/share/edk2/aarch64/QEMU_EFI-silent-pflash.raw:/usr/share/edk2/aarch64/vars-template-pflash.raw" \
+    "/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd:/usr/share/AAVMF/AAVMF_VARS.fd" \
     "/usr/share/AAVMF/AAVMF_CODE.fd:/usr/share/AAVMF/AAVMF_VARS.fd" \
     "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd:"; do
     c="${pair%%:*}"
@@ -708,9 +709,14 @@ run_uefi_arm64_qemu() {
     rm -rf "$esp" "$log"
     mkdir -p "$esp/EFI/BOOT"
     cp "$efi" "$esp/EFI/BOOT/BOOTAA64.EFI"
-    local pflash=(-drive "if=pflash,format=raw,readonly=on,file=$AAVMF_CODE")
-    if [ -n "$AAVMF_VARS" ]; then
-        pflash+=(-drive "if=pflash,format=raw,snapshot=on,file=$AAVMF_VARS")
+    local pflash=()
+    if [ "$(stat -c%s "$AAVMF_CODE")" -eq 67108864 ]; then
+        pflash=(-drive "if=pflash,format=raw,readonly=on,file=$AAVMF_CODE")
+        if [ -n "$AAVMF_VARS" ]; then
+            pflash+=(-drive "if=pflash,format=raw,snapshot=on,file=$AAVMF_VARS")
+        fi
+    else
+        pflash=(-bios "$AAVMF_CODE")
     fi
     qemu-system-aarch64 \
         -machine virt \
@@ -723,7 +729,7 @@ run_uefi_arm64_qemu() {
         -drive "format=raw,file=fat:rw:$esp" \
         -net none >/dev/null 2>&1 &
     local qpid=$!
-    for _ in $(seq 1 150); do
+    for _ in $(seq 1 300); do
         if [ -f "$log" ] && grep -aqF "$wait_pat" "$log" 2>/dev/null; then
             break
         fi
@@ -897,16 +903,19 @@ def run_one(arch, efi):
                 cmd.insert(1, "-enable-kvm")
         else:
             cmd = ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a57", "-m", "256M",
-                   "-nographic", "-monitor", "none", "-serial", "stdio",
-                   "-drive", f"if=pflash,format=raw,readonly=on,file={aavmf_c}"]
-            if aavmf_v:
-                cmd += ["-drive", f"if=pflash,format=raw,snapshot=on,file={aavmf_v}"]
+                   "-nographic", "-monitor", "none", "-serial", "stdio"]
+            if os.path.getsize(aavmf_c) == 67108864:
+                cmd += ["-drive", f"if=pflash,format=raw,readonly=on,file={aavmf_c}"]
+                if aavmf_v:
+                    cmd += ["-drive", f"if=pflash,format=raw,snapshot=on,file={aavmf_v}"]
+            else:
+                cmd += ["-bios", aavmf_c]
             cmd += ["-drive", f"format=raw,file=fat:rw:{esp}", "-net", "none"]
         mfd, sfd = pty.openpty()
         p = subprocess.Popen(cmd, stdin=sfd, stdout=sfd, stderr=subprocess.DEVNULL)
         os.close(sfd)
         buf, sent, t0 = b"", False, time.time()
-        while time.time() - t0 < 20:
+        while time.time() - t0 < 45:
             r, _, _ = select.select([mfd], [], [], 0.1)
             if r:
                 try:
@@ -1003,12 +1012,15 @@ def run_one(arch, parent_efi, child_efi):
                 cmd.insert(1, "-enable-kvm")
         else:
             cmd = ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a57", "-m", "256M",
-                   "-nographic", "-monitor", "none", "-serial", "stdio",
-                   "-drive", f"if=pflash,format=raw,readonly=on,file={aavmf_c}"]
-            if aavmf_v:
-                cmd += ["-drive", f"if=pflash,format=raw,snapshot=on,file={aavmf_v}"]
+                   "-nographic", "-monitor", "none", "-serial", "stdio"]
+            if os.path.getsize(aavmf_c) == 67108864:
+                cmd += ["-drive", f"if=pflash,format=raw,readonly=on,file={aavmf_c}"]
+                if aavmf_v:
+                    cmd += ["-drive", f"if=pflash,format=raw,snapshot=on,file={aavmf_v}"]
+            else:
+                cmd += ["-bios", aavmf_c]
             cmd += ["-drive", f"format=raw,file=fat:rw:{esp}", "-net", "none"]
-        res = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=25)
+        res = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45)
         txt = res.stdout.decode("latin1").replace("\r", "")
         assert res.returncode == 0, f"{arch} rc={res.returncode}"
         for pat in (
@@ -1128,12 +1140,15 @@ def run_one(arch, efi):
         else:
             cmd = ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a57", "-m", "256M",
                    "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
-                   "-device", "ramfb",
-                   "-drive", f"if=pflash,format=raw,readonly=on,file={aavmf_c}"]
-            if aavmf_v:
-                cmd += ["-drive", f"if=pflash,format=raw,snapshot=on,file={aavmf_v}"]
+                   "-device", "ramfb"]
+            if os.path.getsize(aavmf_c) == 67108864:
+                cmd += ["-drive", f"if=pflash,format=raw,readonly=on,file={aavmf_c}"]
+                if aavmf_v:
+                    cmd += ["-drive", f"if=pflash,format=raw,snapshot=on,file={aavmf_v}"]
+            else:
+                cmd += ["-bios", aavmf_c]
             cmd += ["-drive", f"format=raw,file=fat:rw:{esp}", "-net", "none"]
-        res = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=25)
+        res = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45)
         txt = res.stdout.decode("latin1").replace("\r", "")
         assert res.returncode == 0, f"{arch} rc={res.returncode} out={txt}"
         assert "EBS_FAIL" not in txt, f"{arch} exitBootServices failed"
@@ -2490,7 +2505,7 @@ check_uf2(sys.argv[3])
 check_uf2(sys.argv[4])
 PY
 if command -v qemu-system-arm >/dev/null 2>&1; then
-    timeout 1 qemu-system-arm -M lm3s6965evb -display none -serial file:"$TMP/cm_uart.txt" -kernel "$TMP/cm_test.bin" >/dev/null 2>&1 || true
+    timeout 5 qemu-system-arm -M lm3s6965evb -display none -serial file:"$TMP/cm_uart.txt" -kernel "$TMP/cm_test.bin" >/dev/null 2>&1 || true
     CM_EXP="$(printf 'CM_START\n55\n-42\n14\n2\n10\ntrue\nfalse\n!\nCM_OK')"
     CM_GOT="$(tr -d '\r' < "$TMP/cm_uart.txt" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}')"
     [ "$CM_GOT" = "$CM_EXP" ] || CM_OK=0

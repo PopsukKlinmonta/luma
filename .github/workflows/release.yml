@@ -56,7 +56,14 @@ jobs:
           readelf -d build/luma | grep -q "There is no dynamic section"
 
       - name: Run full test suite
-        run: make test
+        run: |
+          set -o pipefail
+          if ! make test 2>&1 | tee test.log; then
+            grep -E '\[FAIL\]|Summary:|AssertionError|Traceback' test.log | head -n 20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
 
       - name: Build all 12 standalone native host compilers
         run: |
@@ -116,9 +123,13 @@ jobs:
           path: dist
       - name: Test native macOS ARM64 compiler on real Apple Silicon
         run: |
+          set +e
           chmod +x dist/luma-macos-arm64
           file dist/luma-macos-arm64
-          ./dist/luma-macos-arm64 --version
+          codesign -dvv dist/luma-macos-arm64 2>&1 || true
+          VER_OUT="$(./dist/luma-macos-arm64 --version 2>&1)"; RC=$?
+          echo "version rc=$RC out=$VER_OUT"
+          if [ "$RC" -ne 0 ]; then echo "::error::macos-arm64 --version failed rc=$RC out=$VER_OUT"; exit 1; fi
           cat > hello.lm <<'EOF'
           struct Pair { a: i64; b: i64; }
           function main() {
@@ -128,12 +139,21 @@ jobs:
               println(p.a + p.b);
           }
           EOF
-          ./dist/luma-macos-arm64 build hello.lm -o hello_mac
-          OUT="$(./hello_mac)"
-          echo "$OUT"
-          test "$OUT" = "$(printf 'LUMA_MACOS_ARM64_OK\n40')"
-          OUT_DIRECT="$(./dist/luma-macos-arm64 hello.lm)"
-          test "$OUT_DIRECT" = "$(printf 'LUMA_MACOS_ARM64_OK\n40')"
+          BLD_OUT="$(./dist/luma-macos-arm64 build hello.lm -o hello_mac 2>&1)"; RC=$?
+          echo "build rc=$RC out=$BLD_OUT"
+          if [ "$RC" -ne 0 ]; then echo "::error::macos-arm64 build failed rc=$RC out=$BLD_OUT"; exit 1; fi
+          OUT="$(./hello_mac 2>&1)"; RC=$?
+          echo "exec rc=$RC out=$OUT"
+          if [ "$RC" -ne 0 ] || [ "$OUT" != "$(printf 'LUMA_MACOS_ARM64_OK\n40')" ]; then
+            echo "::error::macos-arm64 hello_mac failed rc=$RC out=$OUT"
+            exit 1
+          fi
+          OUT_DIRECT="$(./dist/luma-macos-arm64 hello.lm 2>&1)"; RC=$?
+          echo "direct rc=$RC out=$OUT_DIRECT"
+          if [ "$RC" -ne 0 ] || [ "$OUT_DIRECT" != "$(printf 'LUMA_MACOS_ARM64_OK\n40')" ]; then
+            echo "::error::macos-arm64 direct run failed rc=$RC out=$OUT_DIRECT"
+            exit 1
+          fi
 
   verify-windows:
     name: Smoke Test on Windows (x64 & x86 32-bit)
@@ -147,9 +167,14 @@ jobs:
       - name: Test native Windows x64 and x86 compilers on real Windows
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-          .\dist\luma-windows-x86_64.exe --version
-          .\dist\luma-windows-x86.exe --version
+          $ErrorActionPreference = "Continue"
+          function Fail([string]$msg) { Write-Host "::error::$msg"; exit 1 }
+          $v64 = (& .\dist\luma-windows-x86_64.exe --version 2>&1) -join " "
+          Write-Host "win64 --version rc=$LASTEXITCODE out=$v64"
+          if ($LASTEXITCODE -ne 0) { Fail "win64 --version rc=$LASTEXITCODE out=$v64" }
+          $v32 = (& .\dist\luma-windows-x86.exe --version 2>&1) -join " "
+          Write-Host "win32 --version rc=$LASTEXITCODE out=$v32"
+          if ($LASTEXITCODE -ne 0) { Fail "win32 --version rc=$LASTEXITCODE out=$v32" }
           @'
           struct Pair { a: i64; b: i64; }
           function main() {
@@ -160,18 +185,23 @@ jobs:
           }
           '@ | Set-Content -Encoding ASCII hello.lm
 
-          .\dist\luma-windows-x86_64.exe build hello.lm -o hello64.exe
-          $out64 = (.\hello64.exe) -join "`n"
-          Write-Host "Win64 output: $out64"
-          if ($out64 -ne "LUMA_WIN_OK`n40") { throw "Win64 output mismatch: $out64" }
+          $b64 = (& .\dist\luma-windows-x86_64.exe build hello.lm -o hello64.exe 2>&1) -join " "
+          Write-Host "win64 build rc=$LASTEXITCODE out=$b64"
+          if ($LASTEXITCODE -ne 0) { Fail "win64 build rc=$LASTEXITCODE out=$b64" }
+          $out64 = (& .\hello64.exe 2>&1) -join "`n"
+          Write-Host "win64 exec rc=$LASTEXITCODE out=$out64"
+          if ($LASTEXITCODE -ne 0 -or $out64 -ne "LUMA_WIN_OK`n40") { Fail "win64 exec rc=$LASTEXITCODE out=$out64" }
 
-          $outDirect = (.\dist\luma-windows-x86_64.exe hello.lm) -join "`n"
-          if ($outDirect -ne "LUMA_WIN_OK`n40") { throw "Win64 direct run mismatch: $outDirect" }
+          $outDirect = (& .\dist\luma-windows-x86_64.exe hello.lm 2>&1) -join "`n"
+          Write-Host "win64 direct rc=$LASTEXITCODE out=$outDirect"
+          if ($LASTEXITCODE -ne 0 -or $outDirect -ne "LUMA_WIN_OK`n40") { Fail "win64 direct rc=$LASTEXITCODE out=$outDirect" }
 
-          .\dist\luma-windows-x86.exe build hello.lm -o hello32.exe
-          $out32 = (.\hello32.exe) -join "`n"
-          Write-Host "Win32 output: $out32"
-          if ($out32 -ne "LUMA_WIN_OK`n40") { throw "Win32 output mismatch: $out32" }
+          $b32 = (& .\dist\luma-windows-x86.exe build hello.lm -o hello32.exe 2>&1) -join " "
+          Write-Host "win32 build rc=$LASTEXITCODE out=$b32"
+          if ($LASTEXITCODE -ne 0) { Fail "win32 build rc=$LASTEXITCODE out=$b32" }
+          $out32 = (& .\hello32.exe 2>&1) -join "`n"
+          Write-Host "win32 exec rc=$LASTEXITCODE out=$out32"
+          if ($LASTEXITCODE -ne 0 -or $out32 -ne "LUMA_WIN_OK`n40") { Fail "win32 exec rc=$LASTEXITCODE out=$out32" }
 
   release:
     name: Publish GitHub Release
