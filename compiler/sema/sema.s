@@ -3945,9 +3945,11 @@ sema_expr:
 
 .Lse_bi_x86_check:
     mov rax, qword ptr [rip + g_target]
-    cmp rax, TARGET_LINUX_ARM64; je 1f
-    cmp rax, TARGET_MACOS_ARM64; je 1f
-    cmp rax, TARGET_UEFI_ARM64;  je 1f
+    cmp rax, TARGET_LINUX_ARM64;   je 1f
+    cmp rax, TARGET_MACOS_ARM64;   je 1f
+    cmp rax, TARGET_UEFI_ARM64;    je 1f
+    cmp rax, TARGET_WINDOWS_ARM64; je 1f
+    cmp rax, TARGET_WINDOWS_ARM32; je 1f
     cmp rax, TARGET_RISCV64;     je 1f
     cmp rax, TARGET_RISCV32;     je 1f
     cmp rax, TARGET_ARM_CM;      je 1f

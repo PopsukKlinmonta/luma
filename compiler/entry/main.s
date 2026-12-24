@@ -265,6 +265,10 @@ luma_entry:
     je .Lcb_write
     cmp rax, TARGET_WINDOWS_X64
     je .Lcb_write
+    cmp rax, TARGET_WINDOWS_ARM64
+    je .Lcb_write
+    cmp rax, TARGET_WINDOWS_ARM32
+    je .Lcb_write
     cmp rax, TARGET_LINUX_X86
     je .Lcb_write
     cmp rax, TARGET_WINDOWS_X86

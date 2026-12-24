@@ -40,6 +40,7 @@ SEC_TEXT
 # --- Low-level ARM64 instruction emitters ---
 
 # a64_emit32(edi=insn)
+.global a64_emit32
 a64_emit32:
     mov rax, qword ptr [rip + g_code_len]
     mov rcx, qword ptr [rip + g_code_buf]
@@ -49,6 +50,7 @@ a64_emit32:
     ret
 
 # a64_add_rodata(rdi=ptr, rsi=len) -> rax (offset in g_rodata_buf, NUL-terminated)
+.global a64_add_rodata
 a64_add_rodata:
     push rbx
     push r12
@@ -71,6 +73,7 @@ a64_add_rodata:
     ret
 
 # a64_patch_b26(edi=insn_off, esi=target_off): patch B or BL imm26
+.global a64_patch_b26
 a64_patch_b26:
     mov rax, qword ptr [rip + g_code_buf]
     mov ecx, esi
@@ -84,6 +87,7 @@ a64_patch_b26:
     ret
 
 # a64_patch_b19(edi=insn_off, esi=target_off): patch B.cond / CBZ / CBNZ imm19
+.global a64_patch_b19
 a64_patch_b19:
     mov rax, qword ptr [rip + g_code_buf]
     mov ecx, esi
@@ -98,6 +102,7 @@ a64_patch_b19:
     ret
 
 # a64_emit_b_ph() -> eax = insn_off of `b .`
+.global a64_emit_b_ph
 a64_emit_b_ph:
     mov rax, qword ptr [rip + g_code_len]
     push rax
@@ -107,6 +112,7 @@ a64_emit_b_ph:
     ret
 
 # a64_emit_bcond_ph(edi=cond 0..15) -> eax = insn_off of `b.cond .`
+.global a64_emit_bcond_ph
 a64_emit_bcond_ph:
     mov rax, qword ptr [rip + g_code_len]
     push rax
@@ -117,6 +123,7 @@ a64_emit_bcond_ph:
     ret
 
 # a64_emit_cbz_ph(edi=reg) -> eax = insn_off of `cbz xreg, .`
+.global a64_emit_cbz_ph
 a64_emit_cbz_ph:
     mov rax, qword ptr [rip + g_code_len]
     push rax
@@ -127,6 +134,7 @@ a64_emit_cbz_ph:
     ret
 
 # a64_emit_cbnz_ph(edi=reg) -> eax = insn_off of `cbnz xreg, .`
+.global a64_emit_cbnz_ph
 a64_emit_cbnz_ph:
     mov rax, qword ptr [rip + g_code_len]
     push rax
@@ -137,6 +145,7 @@ a64_emit_cbnz_ph:
     ret
 
 # a64_emit_bl_helper(edi=helper_id, esi=helper_bit)
+.global a64_emit_bl_helper
 a64_emit_bl_helper:
     mov eax, edi
     bts qword ptr [rip + g_used_helpers], rax
@@ -169,6 +178,7 @@ a64_emit_bl_helper2:
     ret
 
 # a64_emit_adr_rodata(edi=rd, esi=ro_off): emits `adr x<rd>, <rodata>` (patched at end)
+.global a64_emit_adr_rodata
 a64_emit_adr_rodata:
     push rsi
     mov r8, qword ptr [rip + g_code_len]
@@ -203,6 +213,7 @@ a64_pop:
     jmp a64_emit32
 
 # a64_mov_imm64(edi=rd, rsi=val): load arbitrary 64-bit immediate into x<rd>
+.global a64_mov_imm64
 a64_mov_imm64:
     push rbx
     push r12
@@ -328,6 +339,7 @@ a64_emit_pack_sa:
     ret
 
 # a64_emit_net_pro(): save x29,x30,x19..x22 + reserve 32B scratch at [sp]
+.global a64_emit_net_pro
 a64_emit_net_pro:
     mov edi, 0xA9BD7BFD; call a64_emit32    # stp x29, x30, [sp, #-48]!
     mov edi, 0xA90153F3; call a64_emit32    # stp x19, x20, [sp, #16]
@@ -336,6 +348,7 @@ a64_emit_net_pro:
     ret
 
 # a64_emit_net_epi(): release 32B scratch, restore x19..x22,x29,x30, ret
+.global a64_emit_net_epi
 a64_emit_net_epi:
     mov edi, 0x910083FF; call a64_emit32    # add sp, sp, #32
     mov edi, 0xA9425BF5; call a64_emit32    # ldp x21, x22, [sp, #32]
@@ -1189,7 +1202,9 @@ arm64_codegen:
     cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
     je .La64_uefi_entry
 
-    # If os.argc/arg/env is used, reserve [bss+0x60000..0x61000) and capture argc/argv/envp
+    # If os.argc/arg/env is used (on POSIX), reserve [bss+0x60000..0x61000) and capture argc/argv/envp
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    je .La64_skip_os_save
     cmp qword ptr [rip + g_os_used], 0
     je .La64_skip_os_save
     mov qword ptr [rip + g_bss_size], 0x61000
@@ -1232,9 +1247,15 @@ arm64_codegen:
     jne 1f
     mov edi, 0xD2800000                     # movz x0, #0
     call a64_emit32
-1:  mov edi, 93                             # Linux SYS_exit_group / SYS_exit
+1:  cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    je .La64_win_exit
+    mov edi, 93                             # Linux SYS_exit_group / SYS_exit
     mov esi, 1                              # macOS SYS_exit
     call a64_emit_syscall
+    jmp .La64_emit_fns
+.La64_win_exit:
+    mov edi, WIN_IAT_EXIT_PROCESS
+    call a64_emit_win_call
     jmp .La64_emit_fns
 
 .La64_uefi_entry:
@@ -1311,6 +1332,7 @@ arm64_codegen:
     cmp edx, PATCH_EXTERN;   je .La64_p_extern
     cmp edx, PATCH_DATA;     je .La64_p_bss
     cmp edx, PATCH_BSS;      je .La64_p_bss
+    cmp edx, PATCH_IAT;      je .La64_p_iat
     jmp .La64_p_next
 
 .La64_p_fn:
@@ -1376,9 +1398,28 @@ arm64_codegen:
     mov rax, -1
     jmp .La64_ret
 
+.La64_p_iat:
+    # Patch `adrp x16, idata_page` for Windows ARM64 PE32+ (.idata RVA = data_rva + data_vsize)
+    mov rax, r15
+    add rax, qword ptr [rip + g_rodata_len]
+    add rax, 0xFFF
+    and rax, -0x1000
+    add rax, 0x1000                         # data_rva
+    mov r9, qword ptr [rip + g_bss_size]
+    add r9, 64 + 0xFFF
+    and r9, -0x1000
+    cmp r9, 0x1000
+    jae 1f
+    mov r9d, 0x1000
+1:  add rax, r9                             # idata_rva
+    lea r9, [rcx + 0x1000]                  # pc_rva
+    jmp .La64_pb_enc
+
 .La64_p_bss:
     # Patch `adrp xd, page_delta` to the 4 KiB-aligned RW .data/.bss base address
     cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
+    je .La64_pb_uefi
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
     je .La64_pb_uefi
     cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
     je .La64_pb_mac
@@ -1588,6 +1629,24 @@ a64_emit_fn:
     call a64_emit32
     jmp .Laf_params
 .Laf_sub_big:
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    jne .Laf_sub_big_plain
+    # Windows ARM64 >4 KiB stack guard probe loop: step down 4096 bytes at a time
+    mov edi, 9
+    mov rsi, r9
+    call a64_mov_imm64
+    mov r14, qword ptr [rip + g_code_len]
+    mov edi, 0xF140053F; call a64_emit32    # cmp x9, #4096
+    mov edi, 9; call a64_emit_bcond_ph; mov r15, rax # b.ls final
+    mov edi, 0xD14007FF; call a64_emit32    # sub sp, sp, #4096
+    mov edi, 0xF90003FF; call a64_emit32    # str xzr, [sp]
+    mov edi, 0xD1400529; call a64_emit32    # sub x9, x9, #4096
+    call a64_emit_b_ph; mov edi, eax; mov esi, r14d; call a64_patch_b26
+    mov edi, r15d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, 0xCB2963FF; call a64_emit32    # sub sp, sp, x9
+    mov edi, 0xF90003FF; call a64_emit32    # str xzr, [sp]
+    jmp .Laf_params
+.Laf_sub_big_plain:
     mov edi, 9
     mov rsi, r9
     call a64_mov_imm64
@@ -5370,10 +5429,12 @@ a64_emit_uefi_epilogue:
     mov edi, 0xA8C67BFD; call a64_emit32    # ldp x29, x30, [sp], #96
     mov edi, 0xD65F03C0; jmp a64_emit32     # ret
 
-# a64_emit_stdout_write(): emit write(1, x1, x2) or UEFI ConOut write
+# a64_emit_stdout_write(): emit write(1, x1, x2), Windows WriteFile, or UEFI ConOut write
 a64_emit_stdout_write:
     cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
     je 1f
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    je 2f
     mov edi, 0xD2800020; call a64_emit32    # mov x0, #1 (stdout)
     mov edi, 64; mov esi, 4; jmp a64_emit_syscall
 1:  mov edi, 0xF81F0FFE; call a64_emit32    # str x30, [sp, #-16]!
@@ -5381,15 +5442,24 @@ a64_emit_stdout_write:
     mov esi, HBIT_UEFI_WRITE
     call a64_emit_bl_helper                 # bl __rt_uefi_write(x1=ptr, x2=len)
     mov edi, 0xF84107FE; jmp a64_emit32     # ldr x30, [sp], #16
+2:  mov edi, -11
+    jmp a64_emit_win_write_fd
 
-# a64_emit_stderr_abort(): emit write(2, x1, x2) + exit(101), or UEFI print + return EFI_ABORTED
+# a64_emit_stderr_abort(): emit write(2, x1, x2) + exit(101), Windows, or UEFI abort
 a64_emit_stderr_abort:
     cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
     je 1f
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    je 2f
     mov edi, 0xD2800040; call a64_emit32    # mov x0, #2 (stderr)
     mov edi, 64; mov esi, 4; call a64_emit_syscall
     mov edi, 0xD2800CA0; call a64_emit32    # mov x0, #101
     mov edi, 94; mov esi, 1; jmp a64_emit_syscall
+2:  mov edi, -12
+    call a64_emit_win_write_fd
+    mov edi, 0xD2800CA0; call a64_emit32    # mov x0, #101
+    mov edi, WIN_IAT_EXIT_PROCESS
+    jmp a64_emit_win_call
 1:  push rbx
     mov edi, HELPER_UEFI_WRITE
     mov esi, HBIT_UEFI_WRITE
@@ -7543,7 +7613,12 @@ a64_emit_str_helpers:
     bt rbx, HELPER_I64_TO_STR; jc 1f
     bt rbx, HELPER_U64_TO_STR; jc 1f
     bt rbx, HELPER_F64_TO_STR;   jc 1f
-    bt rbx, HELPER_FS_READ_FILE; jnc 2f
+    bt rbx, HELPER_FS_READ_FILE; jc 1f
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    jne 2f
+    bt rbx, HELPER_OS_ARG; jc 1f
+    bt rbx, HELPER_OS_ENV; jc 1f
+    jmp 2f
 1:  bts rbx, HELPER_STR_ALLOC
 2:  bt rbx, HELPER_STR_SLICE;    jc 3f
     bt rbx, HELPER_STR_ENDS;     jc 3f
@@ -8148,6 +8223,13 @@ a64_emit_str_helpers:
     add rsp, 72
 
 .Lash_end:
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    jne .Lafo_posix_fsos
+    mov rdi, rbx
+    mov rsi, r12
+    call a64_win_emit_fs_os_helpers
+    jmp .Lavh_grow
+.Lafo_posix_fsos:
     # --- ARM64 "fs" & "os" Runtime Helpers (Linux ARM64 & macOS ARM64) ---
     # HELPER_FS_READ_FILE(x0=path, x1=out_res) -> x0=out_res (Result<str, i64>)
     bt rbx, HELPER_FS_READ_FILE
@@ -8517,6 +8599,8 @@ a64_emit_str_helpers:
     mov edi, 0x8A2A0136; call a64_emit32    # bic x22, x9, x10 (mapped_bytes)
     cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
     je .Lavh_grow_uefi
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    je .Lavh_grow_win
     # mmap(NULL, x22, 3, MAP_ANON, -1, 0)
     mov edi, 0xD2800000; call a64_emit32    # x0 = 0
     mov edi, 0xAA1603E1; call a64_emit32    # x1 = mapped_bytes
@@ -8529,6 +8613,14 @@ a64_emit_str_helpers:
     mov edi, 0x92800004; call a64_emit32    # x4 = -1
     mov edi, 0xD2800005; call a64_emit32    # x5 = 0
     mov edi, 222; mov esi, 197; call a64_emit_syscall
+    jmp .Lavh_grow_have_buf
+.Lavh_grow_win:
+    # Windows ARM64: VirtualAlloc(NULL, x22, MEM_COMMIT|MEM_RESERVE=0x3000, PAGE_READWRITE=4)
+    mov edi, 0xD2800000; call a64_emit32    # x0 = NULL
+    mov edi, 0xAA1603E1; call a64_emit32    # x1 = mapped_bytes
+    mov edi, 0xD2860002; call a64_emit32    # x2 = 0x3000
+    mov edi, 0xD2800083; call a64_emit32    # x3 = 4
+    mov edi, WIN_IAT_VIRTUAL_ALLOC; call a64_emit_win_call
     jmp .Lavh_grow_have_buf
 .Lavh_grow_uefi:
     # UEFI AArch64: BootServices->AllocatePool(EfiLoaderData=2, mapped_bytes, &buf) + zero-fill
@@ -8567,8 +8659,15 @@ a64_emit_str_helpers:
     mov edi, 0xD10042A0; call a64_emit32    # sub x0, x21, #16 (old_raw)
     cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
     je .Lavh_grow_free_uefi
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    je .Lavh_grow_free_win
     mov edi, 0xF9400001; call a64_emit32    # ldr x1, [x0, #0] (old_mapped)
     mov edi, 215; mov esi, 73; call a64_emit_syscall
+    jmp .Lavh_grow_free_done
+.Lavh_grow_free_win:
+    mov edi, 0xD2800001; call a64_emit32    # x1 = 0
+    mov edi, 0xD2900002; call a64_emit32    # x2 = 0x8000 (MEM_RELEASE)
+    mov edi, WIN_IAT_VIRTUAL_FREE; call a64_emit_win_call
     jmp .Lavh_grow_free_done
 .Lavh_grow_free_uefi:
     mov edi, 0xF9402708; call a64_emit32    # ldr x8, [x24, #0x48] (FreePool)
@@ -8601,8 +8700,17 @@ a64_emit_str_helpers:
     mov edi, 0xD1004120; call a64_emit32    # sub x0, x9, #16
     cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
     je .Lavh_free_uefi
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    je .Lavh_free_win
     mov edi, 0xF9400001; call a64_emit32    # ldr x1, [x0, #0]
     mov edi, 215; mov esi, 73; call a64_emit_syscall
+    jmp .Lavh_free_done
+.Lavh_free_win:
+    mov edi, 0xA9BF7BFD; call a64_emit32    # stp x29, x30, [sp, #-16]!
+    mov edi, 0xD2800001; call a64_emit32    # x1 = 0
+    mov edi, 0xD2900002; call a64_emit32    # x2 = 0x8000
+    mov edi, WIN_IAT_VIRTUAL_FREE; call a64_emit_win_call
+    mov edi, 0xA8C17BFD; call a64_emit32    # ldp x29, x30, [sp], #16
     jmp .Lavh_free_done
 .Lavh_free_uefi:
     mov edi, 0xA9BF7BFD; call a64_emit32    # stp x29, x30, [sp, #-16]!
@@ -8998,6 +9106,12 @@ a64_emit_str_helpers:
 .Lavh_rl:
     bt rbx, HELPER_FS_READ_LINE
     jnc .Lavh_cln
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    jne .Lavh_rl_posix
+    mov rdi, r12
+    call a64_win_emit_fs_read_line
+    jmp .Lavh_cln
+.Lavh_rl_posix:
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_FS_READ_LINE * 8], rax
     mov edi, 0xA9BF7BFD; call a64_emit32
@@ -9663,6 +9777,12 @@ a64_emit_str_helpers:
 .Lafo_fs_raw:
     bt rbx, HELPER_FS_RAW_IO
     jnc .Lafo_done
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    jne .Lafo_raw_posix
+    mov rdi, r12
+    call a64_win_emit_fs_raw_io
+    jmp .Lafo_done
+.Lafo_raw_posix:
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_FS_RAW_IO * 8], rax
     call a64_emit_net_pro
@@ -9748,6 +9868,11 @@ a64_emit_str_helpers:
     call a64_emit_net_epi
 
 .Lafo_done:
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    jne .Lafo_ext_posix
+    call a64_win_emit_ext_fs_os
+    jmp 5f
+.Lafo_ext_posix:
     test qword ptr [rip + g_used_helpers2], HBIT2_FS_PATH_OP
     jz 1f
     call a64_emit_fs_path_op
@@ -10373,6 +10498,7 @@ a64_emit_map_hash:
     ret
 
 # a64_emit_memcpy_x0_x1_x2(): emits byte copy [x1..x1+x2] -> [x0..x0+x2], advancing x0, x1
+.global a64_emit_memcpy_x0_x1_x2
 a64_emit_memcpy_x0_x1_x2:
     push rbx
     mov edi, 2; call a64_emit_cbz_ph

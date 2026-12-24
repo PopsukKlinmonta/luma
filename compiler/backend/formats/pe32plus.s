@@ -274,7 +274,11 @@ pe32plus_win64_emit:
     mov dword ptr [r12 + 0x40], 0x00004550  # "PE\0\0"
 
     # --- COFF File Header (20 bytes at 0x44) ---
-    mov word ptr  [r12 + 0x44], 0x8664      # AMD64
+    mov eax, 0x8664                         # AMD64
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    jne 1f
+    mov eax, 0xAA64                         # ARM64 (AArch64)
+1:  mov word ptr  [r12 + 0x44], ax
     mov word ptr  [r12 + 0x46], 4           # 4 sections: .text, .data, .idata, .reloc
     mov word ptr  [r12 + 0x54], 240         # SizeOfOptionalHeader (PE32+)
     mov word ptr  [r12 + 0x56], 0x0022      # EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE

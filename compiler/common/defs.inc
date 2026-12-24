@@ -692,6 +692,8 @@
 .equ TARGET_WINDOWS_X86,    14   # Windows x86 32-bit (i386) Console PE32 (.exe) with kernel32.dll IAT
 .equ TARGET_LINUX_ARM32,    15   # Linux ARM 32-bit (ARMv7-A EABI) static ELF32
 .equ TARGET_UEFI_ARM64,     16   # UEFI AArch64 (ARM64) PE32+ (.efi)
+.equ TARGET_WINDOWS_ARM64,  17   # Windows ARM64 (AArch64) Console PE32+ (.exe) with kernel32.dll IAT
+.equ TARGET_WINDOWS_ARM32,  18   # Windows ARM32 (ARMNT Thumb-2) Console PE32 (.exe) with kernel32.dll IAT
 
 # --- Builtin Function IDs (stored as negative or >= 0x10000 in NODE_OFF_SYM) ---
 .equ BUILTIN_PRINT,         0x10001
