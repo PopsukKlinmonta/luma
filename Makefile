@@ -12,15 +12,6 @@ TARGET    ?= $(BUILD_DIR)/luma
 
 HOST_OS      := $(shell uname -s)
 HOST_ARCH    := $(shell uname -m)
-HOST_CURDIR  := $(CURDIR)
-DOCKER_ENV   :=
-ifneq (,$(filter MINGW% MSYS% CYGWIN%,$(HOST_OS)))
-HOST_CURDIR  := $(shell cygpath -w "$(CURDIR)" 2>/dev/null || echo "$(CURDIR)")
-DOCKER_ENV   := MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
-endif
-DOCKER_IMAGE := luma-toolchain:amd64
-DOCKER_ELF   := $(BUILD_DIR)/luma.elf
-DOCKER_RUN   := $(DOCKER_ENV) docker run --rm --platform linux/amd64 -v "$(HOST_CURDIR):/work" -w /work $(DOCKER_IMAGE)
 
 # VERSION is the single source of truth for the compiler version.
 LUMA_VERSION := $(strip $(shell cat VERSION))
@@ -88,7 +79,7 @@ endif
 
 OBJS := $(patsubst %.s,$(OBJ_DIR)/%.o,$(ASM_SRCS)) $(OBJ_DIR)/gen/version.o
 
-.PHONY: all clean test bench mbr-demo uefi-demo uefi-arm64-demo dist-compilers site site-deploy help docker-image FORCE
+.PHONY: all clean test bench mbr-demo uefi-demo uefi-arm64-demo dist-compilers site site-deploy help FORCE
 
 ifeq ($(HOST_OS),Darwin)
 
@@ -174,39 +165,13 @@ $(OBJ_DIR)/%.o: %.s compiler/common/defs.inc $(GEN_DIR)/version.inc
 
 else ifneq ($(HOST_OS)/$(HOST_ARCH),Linux/x86_64)
 
-all: docker-image
-	@$(DOCKER_RUN) make TARGET=$(DOCKER_ELF)
-	@mkdir -p $(BUILD_DIR)
-	@cp compiler/host/host_luma_wrapper.sh $(TARGET)
-	@chmod +x $(TARGET)
-	@printf "Created host wrapper %s -> %s (%s/%s via Docker linux/amd64)\n" "$(TARGET)" "$(DOCKER_ELF)" "$(HOST_OS)" "$(HOST_ARCH)"
-
-docker-image:
-	@command -v docker >/dev/null 2>&1 || { \
-		echo "error: Luma is a Linux x86_64 assembly compiler; Docker is required on $(HOST_OS)/$(HOST_ARCH)." >&2; \
-		exit 1; \
-	}
-	@docker info >/dev/null 2>&1 || { \
-		echo "error: Docker daemon is not running. Start Docker Desktop and retry." >&2; \
-		exit 1; \
-	}
-	@docker image inspect $(DOCKER_IMAGE) >/dev/null 2>&1 || \
-		docker build --platform linux/amd64 -t $(DOCKER_IMAGE) .
-
-test: docker-image
-	@$(DOCKER_RUN) make TARGET=$(DOCKER_ELF) test
-
-bench: docker-image
-	@$(DOCKER_RUN) make TARGET=$(DOCKER_ELF) bench
-
-mbr-demo: docker-image
-	@$(DOCKER_RUN) make TARGET=$(DOCKER_ELF) mbr-demo
-
-uefi-demo: docker-image
-	@$(DOCKER_RUN) make TARGET=$(DOCKER_ELF) uefi-demo
-
-uefi-arm64-demo: docker-image
-	@$(DOCKER_RUN) make TARGET=$(DOCKER_ELF) uefi-arm64-demo
+all:
+	@echo "Host $(HOST_OS)/$(HOST_ARCH): use the native standalone compiler binary for your platform" >&2
+	@echo "  build/dist/luma-<os>-<arch> (built via 'make dist-compilers' — zero C, zero libc, zero Docker)." >&2
+	@echo "Supported native host binaries (12):" >&2
+	@echo "  linux-x86_64, linux-arm64, linux-arm32, linux-x86, linux-riscv64, linux-riscv32," >&2
+	@echo "  macos-arm64, macos-x86_64, windows-x86_64.exe, windows-x86.exe, windows-arm64.exe, windows-arm32.exe" >&2
+	@exit 1
 
 else
 
@@ -301,7 +266,7 @@ help:
 	@echo "  make mbr-demo  Compile the 512-byte bootable MBR example"
 	@echo "  make uefi-demo Compile the PE32+ UEFI x86_64 (.efi) example"
 	@echo "  make uefi-arm64-demo Compile the PE32+ UEFI AArch64 (.efi) example"
-	@echo "  make dist-compilers  Build all 10 native host compiler binaries in build/dist/"
+	@echo "  make dist-compilers  Build all 12 native host compiler binaries in build/dist/"
 	@echo "  make site      Assemble the website into build/site/"
 	@echo "  make site-deploy  Build the site and upload it to the web server"
 	@echo "  make clean     Remove build artifacts"
