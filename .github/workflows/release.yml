@@ -216,6 +216,7 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.build.outputs.tag }}
           VER: ${{ needs.build.outputs.version }}
         run: |
@@ -260,11 +261,11 @@ jobs:
           Verify integrity against \`SHA256SUMS.txt\`.
           EOF
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "Luma ${TAG}" --notes-file notes.md
-            gh release upload "$TAG" release_assets/* --clobber
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GH_REPO" --title "Luma ${TAG}" --notes-file notes.md
+            gh release upload "$TAG" --repo "$GH_REPO" release_assets/* --clobber
           else
-            gh release create "$TAG" release_assets/* \
+            gh release create "$TAG" --repo "$GH_REPO" release_assets/* \
               --title "Luma ${TAG}" \
               --notes-file notes.md
           fi
