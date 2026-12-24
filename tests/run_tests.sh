@@ -932,9 +932,11 @@ def run_one(arch, efi):
                 last_send = time.time()
             if p.poll() is not None:
                 break
-        if p.poll() is None:
+        try:
+            rc = p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
             p.kill()
-        rc = p.wait()
+            rc = p.wait()
         os.close(mfd)
         txt = ansi_re.sub("", buf.decode("latin1").replace("\r", ""))
         assert rc == 0, f"{arch} did not power off cleanly: rc={rc} out={txt[-300:]!r}"
