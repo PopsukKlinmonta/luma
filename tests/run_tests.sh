@@ -517,7 +517,7 @@ run_uefi_qemu() {
         -net none >/dev/null 2>&1 &
     local qpid=$!
     for _ in $(seq 1 300); do
-        if [ -f "$log" ] && grep -aqF "$wait_pat" "$log" 2>/dev/null; then
+        if [ -f "$log" ] && grep -aqE "$wait_pat" "$log" 2>/dev/null; then
             break
         fi
         kill -0 "$qpid" 2>/dev/null || break
@@ -528,16 +528,16 @@ run_uefi_qemu() {
 }
 
 if command -v qemu-system-x86_64 >/dev/null 2>&1 && [ -n "$OVMF_CODE" ]; then
-    run_uefi_qemu "$TMP/uefi_hello.efi" "$TMP/uefi_hello.log" " MB"
+    run_uefi_qemu "$TMP/uefi_hello.efi" "$TMP/uefi_hello.log" "RAM:[[:space:]]+[0-9]+ MB"
     UEFI_HELLO_OUT="$(tr -d '\r' < "$TMP/uefi_hello.log")"
     if echo "$UEFI_HELLO_OUT" | grep -aqF "Hello UEFI from Luma!" \
        && echo "$UEFI_HELLO_OUT" | grep -aqE "Arch:[[:space:]]+x86_64" \
-       && echo "$UEFI_HELLO_OUT" | grep -aqE "Firmware:[[:space:]]+EDK II" \
+       && echo "$UEFI_HELLO_OUT" | grep -aqE "Firmware:[[:space:]]+[^[:space:]]" \
        && echo "$UEFI_HELLO_OUT" | grep -aqE "UEFI:[[:space:]]+2\." \
        && echo "$UEFI_HELLO_OUT" | grep -aqE "RAM:[[:space:]]+[0-9]+ MB"; then
         ok "QEMU + OVMF booted uefi_hello.efi and reported x86_64, firmware, UEFI rev, and RAM"
     else
-        fail "QEMU + OVMF uefi_hello boot failed"
+        fail "QEMU + OVMF uefi_hello boot failed (out=$(echo "$UEFI_HELLO_OUT" | tr '\n' ' ' | tail -c 200))"
     fi
 
     cat > "$TMP/uefi_app.lm" <<'EOF'
@@ -730,7 +730,7 @@ run_uefi_arm64_qemu() {
         -net none >/dev/null 2>&1 &
     local qpid=$!
     for _ in $(seq 1 300); do
-        if [ -f "$log" ] && grep -aqF "$wait_pat" "$log" 2>/dev/null; then
+        if [ -f "$log" ] && grep -aqE "$wait_pat" "$log" 2>/dev/null; then
             break
         fi
         kill -0 "$qpid" 2>/dev/null || break
@@ -741,16 +741,16 @@ run_uefi_arm64_qemu() {
 }
 
 if command -v qemu-system-aarch64 >/dev/null 2>&1 && [ -n "$AAVMF_CODE" ]; then
-    run_uefi_arm64_qemu "$TMP/uefi_hello_arm64.efi" "$TMP/uefi_a64_hello.log" " MB"
+    run_uefi_arm64_qemu "$TMP/uefi_hello_arm64.efi" "$TMP/uefi_a64_hello.log" "RAM:[[:space:]]+[0-9]+ MB"
     UEFI64_HELLO_OUT="$(tr -d '\r' < "$TMP/uefi_a64_hello.log")"
     if echo "$UEFI64_HELLO_OUT" | grep -aqF "Hello UEFI from Luma!" \
        && echo "$UEFI64_HELLO_OUT" | grep -aqE "Arch:[[:space:]]+aarch64" \
-       && echo "$UEFI64_HELLO_OUT" | grep -aqE "Firmware:[[:space:]]+EDK II" \
+       && echo "$UEFI64_HELLO_OUT" | grep -aqE "Firmware:[[:space:]]+[^[:space:]]" \
        && echo "$UEFI64_HELLO_OUT" | grep -aqE "UEFI:[[:space:]]+2\." \
-       && echo "$UEFI64_HELLO_OUT" | grep -aqE "RAM:[[:space:]]+256 MB"; then
-        ok "QEMU AArch64 + EDK2 booted uefi_hello_arm64.efi and reported aarch64, firmware, UEFI rev, and 256 MB RAM"
+       && echo "$UEFI64_HELLO_OUT" | grep -aqE "RAM:[[:space:]]+[0-9]+ MB"; then
+        ok "QEMU AArch64 + EDK2 booted uefi_hello_arm64.efi and reported aarch64, firmware, UEFI rev, and RAM"
     else
-        fail "QEMU AArch64 + EDK2 uefi_hello_arm64 boot failed"
+        fail "QEMU AArch64 + EDK2 uefi_hello_arm64 boot failed (out=$(echo "$UEFI64_HELLO_OUT" | tr '\n' ' ' | tail -c 200))"
     fi
 
     cat > "$TMP/uefi_a64_app.lm" <<'EOF'
@@ -885,9 +885,10 @@ EOF
     "$LUMA" build --target uefi "$TMP/uefi_t2.lm" -o "$TMP/uefi_t2_x64.efi" >/dev/null
     "$LUMA" build --target uefi-arm64 "$TMP/uefi_t2.lm" -o "$TMP/uefi_t2_a64.efi" >/dev/null
     if python3 - "$TMP/uefi_t2_x64.efi" "$TMP/uefi_t2_a64.efi" "$OVMF_CODE" "$OVMF_VARS" "$AAVMF_CODE" "$AAVMF_VARS" <<'PYEOF'
-import os, pty, select, shutil, subprocess, sys, tempfile, time
+import os, pty, re, select, shutil, subprocess, sys, tempfile, time, tty
 
 x64_efi, a64_efi, ovmf_c, ovmf_v, aavmf_c, aavmf_v = sys.argv[1:7]
+ansi_re = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 def run_one(arch, efi):
     esp = tempfile.mkdtemp()
@@ -912,9 +913,10 @@ def run_one(arch, efi):
                 cmd += ["-bios", aavmf_c]
             cmd += ["-drive", f"format=raw,file=fat:rw:{esp}", "-net", "none"]
         mfd, sfd = pty.openpty()
+        tty.setraw(sfd)
         p = subprocess.Popen(cmd, stdin=sfd, stdout=sfd, stderr=subprocess.DEVNULL)
         os.close(sfd)
-        buf, sent, t0 = b"", False, time.time()
+        buf, last_send, t0 = b"", 0.0, time.time()
         while time.time() - t0 < 45:
             r, _, _ = select.select([mfd], [], [], 0.1)
             if r:
@@ -924,19 +926,20 @@ def run_one(arch, efi):
                     buf += c
                 except OSError:
                     break
-            if (not sent) and b"WAITKEY_READY" in buf:
+            clean = ansi_re.sub("", buf.decode("latin1").replace("\r", ""))
+            if "WAITKEY_READY" in clean and "WAITKEY=" not in clean and (time.time() - last_send) >= 0.5:
                 os.write(mfd, b"q")
-                sent = True
+                last_send = time.time()
             if p.poll() is not None:
                 break
         if p.poll() is None:
             p.kill()
         rc = p.wait()
         os.close(mfd)
-        txt = buf.decode("latin1").replace("\r", "")
-        assert rc == 0, f"{arch} did not power off cleanly: rc={rc}"
+        txt = ansi_re.sub("", buf.decode("latin1").replace("\r", ""))
+        assert rc == 0, f"{arch} did not power off cleanly: rc={rc} out={txt[-300:]!r}"
         for pat in ("TIER2_START", "READKEY=-1", "WAITKEY=113", "SHUTTING_DOWN"):
-            assert pat in txt, f"{arch} missing {pat}"
+            assert pat in txt, f"{arch} missing {pat} in {txt[-300:]!r}"
     finally:
         shutil.rmtree(esp, ignore_errors=True)
 

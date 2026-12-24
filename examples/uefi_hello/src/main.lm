@@ -6,17 +6,6 @@ import * as uefi from "uefi";
 // UEFI PE32+ (.efi) application example (works on both --target uefi and --target uefi-arm64)
 function main() {
     println("Hello UEFI from Luma!");
-    print("Arch: ");
-    println(uefi.arch());
-    print("Firmware: ");
-    println(uefi.vendor());
-    print("UEFI: ");
-    print(uefi.specMajor());
-    print(".");
-    println(uefi.specMinor());
-    print("RAM: ");
-    print(uefi.memoryBytes() / (1024 * 1024));
-    println(" MB");
     print("Arch:     ");
     println(uefi.arch());
     print("Firmware: ");
