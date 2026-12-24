@@ -255,6 +255,8 @@ site:
 site-deploy: site
 	rsync -a --delete $(SITE_OUT)/ $(SITE_HOST):$(SITE_DIR)/
 
+$(OBJ_DIR)/compiler/backend/arm64/codegen.o: compiler/backend/arm64/opt_emit.inc
+
 clean:
 	rm -rf $(BUILD_DIR) tests/.tmp
 
