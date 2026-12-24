@@ -194,138 +194,159 @@ function sha256Range(out: u8[], srcOff: i64, srcLen: i64, dstOff: i64) {
     }
 }
 
-// --- Mach-O 64 (macOS ARM64 with ad-hoc SHA-256 CodeDirectory & macOS x86_64) + __DATA RW ---
+// --- Mach-O 64 (macOS ARM64 & x86_64, full dyld load commands + 4KB SHA-256 CodeDirectory) ---
 function emitMachO64(ir: i64[], mem: u8[], out: u8[]) {
     const isArm = ir[ST_TARGET()] == TGT_MACOS_A64();
     const cl = ir[ST_CODE_LEN()];
     const rl = ir[ST_RO_LEN()];
-    const codeOff: i64 = 0x200;
-    const codeLimit = alignUp(codeOff + cl + rl, 16);
-
+    const codeOff: i64 = 0x2C0;                                               // 32B hdr + 672B (12 cmds) = 704B
     let pageSz: i64 = 4096;
-    let pageShift: i64 = 12;
-    if (isArm) { pageSz = 16384; pageShift = 14; }
-
-    let nCodeSlots: i64 = (codeLimit + pageSz - 1) / pageSz;
-    if (nCodeSlots < 1) { nCodeSlots = 1; }
-    const identLen: i64 = 5;                                                  // "luma\0"
+    if (isArm) { pageSz = 16384; }
+    const textSize = alignUp(codeOff + cl + rl, pageSz);
+    const sigOff = textSize + 16;                                             // 4B empty strtab + 12B pad
+    const nCodeSlots = (sigOff + 4095) / 4096;
     const cdHdrSz: i64 = 88;
+    const identLen: i64 = 5;                                                  // "luma\0"
     const cdLen = cdHdrSz + identLen + nCodeSlots * 32;
-    const csLen = 20 + cdLen;                                                 // SuperBlob(12) + Index(8) + CD
-
-    let totalFile = codeLimit;
-    if (isArm) { totalFile = codeLimit + csLen; }
-    const segVmSz = alignUp(totalFile, pageSz);
+    const csLen = 20 + cdLen;
+    const leSize = 16 + csLen;
+    const leVmSz = alignUp(leSize, pageSz);
+    const totalFile = textSize + leSize;
     zeroOut(out, totalFile);
 
-    // mach_header_64 (32 bytes)
+    // mach_header_64 (32 bytes at 0x00)
     outPut32(out, 0, 0xFEEDFACF);
     if (isArm) { outPut32(out, 4, 0x0100000C); outPut32(out, 8, 0); }         // CPU_TYPE_ARM64
     else { outPut32(out, 4, 0x01000007); outPut32(out, 8, 3); }               // CPU_TYPE_X86_64
     outPut32(out, 12, 2);                                                     // MH_EXECUTE
-    // Load commands: __PAGEZERO(72) + __TEXT(152) + __DATA(72) + LC_MAIN(24) + DYLD(32) + DYLIB(56) [+ CS(16)]
-    // Total headers = 32 + 408 + 16 = 456 <= 0x200 (512)!
-    let ncmds: i64 = 6;
-    let sizeofcmds: i64 = 72 + 152 + 72 + 24 + 32 + 56;
-    if (isArm) { ncmds = 7; sizeofcmds = sizeofcmds + 16; }
-    outPut32(out, 16, ncmds);
-    outPut32(out, 20, sizeofcmds);
+    outPut32(out, 16, 12);                                                    // 12 load commands
+    outPut32(out, 20, 672);                                                   // sizeofcmds
     outPut32(out, 24, 0x200085);                                              // NOUNDEFS|DYLDLINK|TWOLEVEL|PIE
 
-    // LC_SEGMENT_64 __PAGEZERO (72B at 32)
+    // 1. LC_SEGMENT_64 __PAGEZERO (72B)
     let p: i64 = 32;
     outPut32(out, p + 0, 0x19); outPut32(out, p + 4, 72);
     outPutStr(out, p + 8, "__PAGEZERO");
     outPut64(out, p + 32, 0, 1);                                              // vmsize = 4 GiB
     p = p + 72;
 
-    // LC_SEGMENT_64 __TEXT + __text section (152B)
+    // 2. LC_SEGMENT_64 __TEXT + __text section (152B)
     outPut32(out, p + 0, 0x19); outPut32(out, p + 4, 152);
     outPutStr(out, p + 8, "__TEXT");
     outPut64(out, p + 24, 0, 1);                                              // vmaddr = 0x100000000
-    outPut64(out, p + 32, segVmSz, 0);
+    outPut64(out, p + 32, textSize, 0);
     outPut64(out, p + 40, 0, 0);
-    outPut64(out, p + 48, totalFile, 0);
+    outPut64(out, p + 48, textSize, 0);
     outPut32(out, p + 56, 5); outPut32(out, p + 60, 5);                       // RX
     outPut32(out, p + 64, 1);                                                 // nsects = 1
     outPutStr(out, p + 72, "__text");
     outPutStr(out, p + 88, "__TEXT");
-    outPut64(out, p + 104, codeOff, 1);                                       // addr = 0x100000200
-    outPut64(out, p + 112, cl + rl, 0);
+    outPut64(out, p + 104, codeOff, 1);
+    outPut64(out, p + 112, cl, 0);
     outPut32(out, p + 120, codeOff);
-    outPut32(out, p + 124, 2);
+    if (isArm) { outPut32(out, p + 124, 2); } else { outPut32(out, p + 124, 4); }
     outPut32(out, p + 136, 0x80000400);
     p = p + 152;
 
-    // LC_SEGMENT_64 __DATA zero-fill RW segment (72B, vmaddr = 0x100000000 + segVmSz)
+    // 3. LC_SEGMENT_64 __DATA zero-fill RW segment (72B)
     outPut32(out, p + 0, 0x19); outPut32(out, p + 4, 72);
     outPutStr(out, p + 8, "__DATA");
-    outPut64(out, p + 24, segVmSz, 1);                                        // vmaddr = 0x100000000 + segVmSz
-    outPut64(out, p + 32, pageSz, 0);                                         // vmsize = 1 page
-    outPut64(out, p + 40, 0, 0);                                              // fileoff = 0
-    outPut64(out, p + 48, 0, 0);                                              // filesize = 0 (zero-fill)
+    outPut64(out, p + 24, textSize, 1);                                       // vmaddr = 0x100000000 + textSize
+    outPut64(out, p + 32, pageSz, 0);
+    outPut64(out, p + 40, 0, 0);
+    outPut64(out, p + 48, 0, 0);
     outPut32(out, p + 56, 3); outPut32(out, p + 60, 3);                       // RW
-    outPut32(out, p + 64, 0);                                                 // nsects = 0
     p = p + 72;
 
-    // LC_MAIN (24B)
-    outPut32(out, p + 0, 0x80000028); outPut32(out, p + 4, 24);
-    outPut64(out, p + 8, codeOff, 0);
+    // 4. LC_SEGMENT_64 __LINKEDIT (72B)
+    outPut32(out, p + 0, 0x19); outPut32(out, p + 4, 72);
+    outPutStr(out, p + 8, "__LINKEDIT");
+    outPut64(out, p + 24, textSize + pageSz, 1);                              // vmaddr after __DATA
+    outPut64(out, p + 32, leVmSz, 0);
+    outPut64(out, p + 40, textSize, 0);                                       // fileoff = textSize
+    outPut64(out, p + 48, leSize, 0);                                         // filesize = leSize
+    outPut32(out, p + 56, 1); outPut32(out, p + 60, 1);                       // R
+    p = p + 72;
+
+    // 5. LC_DYLD_INFO_ONLY (48B)
+    outPut32(out, p + 0, 0x80000022); outPut32(out, p + 4, 48);
+    p = p + 48;
+
+    // 6. LC_SYMTAB (24B)
+    outPut32(out, p + 0, 0x02); outPut32(out, p + 4, 24);
+    outPut32(out, p + 8, textSize); outPut32(out, p + 16, textSize); outPut32(out, p + 20, 4);
     p = p + 24;
 
-    // LC_LOAD_DYLINKER (32B)
+    // 7. LC_DYSYMTAB (80B)
+    outPut32(out, p + 0, 0x0B); outPut32(out, p + 4, 80);
+    p = p + 80;
+
+    // 8. LC_LOAD_DYLINKER (32B)
     outPut32(out, p + 0, 0x0E); outPut32(out, p + 4, 32);
     outPut32(out, p + 8, 12);
     outPutStr(out, p + 12, "/usr/lib/dyld");
     p = p + 32;
 
-    // LC_LOAD_DYLIB (56B)
+    // 9. LC_BUILD_VERSION (24B: macOS 11.0 / SDK 14.0)
+    outPut32(out, p + 0, 0x32); outPut32(out, p + 4, 24);
+    outPut32(out, p + 8, 1);
+    outPut32(out, p + 12, 0x000B0000);
+    outPut32(out, p + 16, 0x000E0000);
+    p = p + 24;
+
+    // 10. LC_MAIN (24B)
+    outPut32(out, p + 0, 0x80000028); outPut32(out, p + 4, 24);
+    outPut64(out, p + 8, codeOff, 0);
+    p = p + 24;
+
+    // 11. LC_LOAD_DYLIB (56B)
     outPut32(out, p + 0, 0x0C); outPut32(out, p + 4, 56);
     outPut32(out, p + 8, 24);
-    outPut32(out, p + 16, 0x051F0000); outPut32(out, p + 20, 0x00010000);
+    outPut32(out, p + 12, 2);
+    outPut32(out, p + 16, 1356 << 16); outPut32(out, p + 20, 65536);
     outPutStr(out, p + 24, "/usr/lib/libSystem.B.dylib");
     p = p + 56;
 
-    // LC_CODE_SIGNATURE (16B on ARM64)
-    if (isArm) {
-        outPut32(out, p + 0, 0x1D); outPut32(out, p + 4, 16);
-        outPut32(out, p + 8, codeLimit);
-        outPut32(out, p + 12, csLen);
-    }
+    // 12. LC_CODE_SIGNATURE (16B)
+    outPut32(out, p + 0, 0x1D); outPut32(out, p + 4, 16);
+    outPut32(out, p + 8, sigOff);
+    outPut32(out, p + 12, csLen);
 
     ir[ST_COPY_DST()] = codeOff;
     copyCodeAndRo(ir, mem, out);
 
-    // Build ad-hoc SHA-256 CodeDirectory on ARM64
-    if (isArm) {
-        const sb = codeLimit;
-        outPut32BE(out, sb + 0, 0xFADE0CC0);
-        outPut32BE(out, sb + 4, csLen);
-        outPut32BE(out, sb + 8, 1);
-        outPut32BE(out, sb + 12, 0);
-        outPut32BE(out, sb + 16, 20);
+    // Build ad-hoc SHA-256 CodeDirectory (4096B pages)
+    const sb = sigOff;
+    outPut32BE(out, sb + 0, 0xFADE0CC0);
+    outPut32BE(out, sb + 4, csLen);
+    outPut32BE(out, sb + 8, 1);
+    outPut32BE(out, sb + 12, 0);
+    outPut32BE(out, sb + 16, 20);
 
-        const cd = sb + 20;
-        outPut32BE(out, cd + 0, 0xFADE0C02);
-        outPut32BE(out, cd + 4, cdLen);
-        outPut32BE(out, cd + 8, 0x00020400);
-        outPut32BE(out, cd + 12, 0x00020002);
-        outPut32BE(out, cd + 16, cdHdrSz + identLen);
-        outPut32BE(out, cd + 20, cdHdrSz);
-        outPut32BE(out, cd + 24, 0);
-        outPut32BE(out, cd + 28, nCodeSlots);
-        outPut32BE(out, cd + 32, codeLimit);
-        out[cd + 36] = 32;
-        out[cd + 37] = 2;
-        out[cd + 38] = 0;
-        out[cd + 39] = pageShift as u8;
-        outPutStr(out, cd + cdHdrSz, "luma");
-        for (let s: i64 = 0; s < nCodeSlots; s = s + 1) {
-            const pOff = s * pageSz;
-            let pLen = codeLimit - pOff;
-            if (pLen > pageSz) { pLen = pageSz; }
-            sha256Range(out, pOff, pLen, cd + cdHdrSz + identLen + s * 32);
-        }
+    const cd = sb + 20;
+    outPut32BE(out, cd + 0, 0xFADE0C02);
+    outPut32BE(out, cd + 4, cdLen);
+    outPut32BE(out, cd + 8, 0x00020400);
+    outPut32BE(out, cd + 12, 0x00020002);
+    outPut32BE(out, cd + 16, cdHdrSz + identLen);
+    outPut32BE(out, cd + 20, cdHdrSz);
+    outPut32BE(out, cd + 24, 0);
+    outPut32BE(out, cd + 28, nCodeSlots);
+    outPut32BE(out, cd + 32, sigOff);
+    out[cd + 36] = 32;
+    out[cd + 37] = 2;
+    out[cd + 38] = 0;
+    out[cd + 39] = 12;                                                        // 1 << 12 = 4096B pages
+    outPut32BE(out, cd + 72, 0);
+    outPut32BE(out, cd + 76, textSize);                                       // execSegLimit = textSize
+    outPut32BE(out, cd + 80, 0);
+    outPut32BE(out, cd + 84, 1);                                              // execSegFlags = CS_EXECSEG_MAIN_BINARY
+    outPutStr(out, cd + cdHdrSz, "luma");
+    for (let s: i64 = 0; s < nCodeSlots; s = s + 1) {
+        const pOff = s * 4096;
+        let pLen = sigOff - pOff;
+        if (pLen > 4096) { pLen = 4096; }
+        sha256Range(out, pOff, pLen, cd + cdHdrSz + identLen + s * 32);
     }
 
     ir[ST_OUT_LEN()] = totalFile;
@@ -364,7 +385,7 @@ function emitWindowsPE(ir: i64[], mem: u8[], out: u8[]) {
     outPut16(out, 0x46, 2);                                                   // .text, .idata
     if (is64) {
         outPut16(out, 0x54, 240);                                             // PE32+ opt hdr
-        outPut16(out, 0x56, 0x0022);                                          // EXEC|LARGE_ADDR
+        outPut16(out, 0x56, 0x0023);                                          // RELOCS_STRIPPED|EXEC|LARGE_ADDR
     } else {
         outPut16(out, 0x54, 224);                                             // PE32 opt hdr
         outPut16(out, 0x56, 0x0103);                                          // RELOCS_STRIPPED|EXEC|32BIT
@@ -384,7 +405,7 @@ function emitWindowsPE(ir: i64[], mem: u8[], out: u8[]) {
         outPut32(out, 0x90, idataRva + 4096);                                 // SizeOfImage
         outPut32(out, 0x94, 512);                                             // SizeOfHeaders
         outPut16(out, 0x9C, 3);                                               // WINDOWS_CUI
-        outPut16(out, 0x9E, 0x8160);
+        outPut16(out, 0x9E, 0x8100);                                          // NX_COMPAT|TERMINAL_SERVER_AWARE (no .reloc)
         outPut64(out, 0xA0, 0x400000, 0); outPut64(out, 0xA8, 0x10000, 0);    // 4 MiB stack reserve
         outPut64(out, 0xB0, 0x100000, 0); outPut64(out, 0xB8, 0x1000, 0);
         outPut32(out, 0xC4, 16);

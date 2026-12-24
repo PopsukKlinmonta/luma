@@ -559,7 +559,7 @@ export function codegenA64(ir: i64[], mem: u8[]) {
     const codeLen = ir[ST_CODE_LEN()];
     const roLen = ir[ST_RO_LEN()];
     let textVA: i64 = 0x400000 + 176;                                         // Linux ARM64 ELF64
-    if (tgt == TGT_MACOS_A64()) { textVA = 0x200; }                           // low 32b offset within __TEXT
+    if (tgt == TGT_MACOS_A64()) { textVA = 0x2C0; }                           // low 32b offset within __TEXT
     else if (tgt == TGT_WIN_A64()) { textVA = 0x1000; }
     let tv = codeLen + roLen;
     if (tv == 0) { tv = 1; }

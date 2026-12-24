@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    name: Build, Pure-ASM Audit & 12-Platform Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain and QEMU emulators
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils make gcc python3 \
+            qemu-user qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64
+
+      - name: Verify zero C/H sources in compiler/
+        run: |
+          CH="$(find compiler/ -type f \( -name '*.c' -o -name '*.h' \))"
+          if [ -n "$CH" ]; then
+            echo "error: C/H files found in compiler/: $CH" >&2
+            exit 1
+          fi
+          echo "OK: 0 .c/.h files in compiler/"
+
+      - name: Build pure-ASM compiler and verify zero-libc static binary
+        run: |
+          make clean && make
+          ./build/luma -vV
+          readelf -d build/luma | grep -q "There is no dynamic section"
+
+      - name: Run full test suite
+        run: make test
+
+      - name: Build all 12 standalone native host compilers
+        run: make dist-compilers

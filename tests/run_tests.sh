@@ -2809,13 +2809,17 @@ assert r2.returncode == 0 and "STAGE2_OK" in r2.stdout
 r3 = subprocess.run([st3], capture_output=True, text=True)
 assert r3.returncode == 0 and r3.stdout == "STAGE3_OK\n100\n"
 
-# Cross-build macOS ARM64 (verify SHA-256), windows-arm64 (0xAA64), windows-arm32 (0x01C4) from self-hosted binary
+# Cross-build macOS ARM64 (verify full 4KB SHA-256 CodeDirectory + __LINKEDIT), windows-arm64 (0xAA64), windows-arm32 (0x01C4)
 ma = os.path.join(tmp, "sh_ma")
 subprocess.run([sh, "build", "--target", "macos-arm64", src, "-o", ma], check=True, stdout=subprocess.DEVNULL)
 raw = open(ma, "rb").read()
-cs = raw.index(b"\xfa\xde\x0c\xc0"); cd = cs + 20
-h_off = struct.unpack_from(">I", raw, cd + 16)[0]
-assert raw[cd+h_off:cd+h_off+32] == hashlib.sha256(raw[:min(16384, cs)]).digest()
+assert b"__LINKEDIT" in raw
+cs = raw.rindex(b"\xfa\xde\x0c\xc0"); cd = cs + 20
+h_off, _, _, n_slots, code_limit = struct.unpack_from(">IIIII", raw, cd + 16)
+p_sz = 1 << raw[cd + 39]
+for s in range(n_slots):
+    po = s * p_sz
+    assert raw[cd + h_off + s*32 : cd + h_off + (s+1)*32] == hashlib.sha256(raw[po : po + min(p_sz, code_limit - po)]).digest()
 
 for tgt, mach in [("windows-arm64", 0xAA64), ("windows-arm32", 0x01C4)]:
     pe_out = os.path.join(tmp, f"sh_{tgt}.exe")

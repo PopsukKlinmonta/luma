@@ -1,0 +1,240 @@
+name: Release Native Compilers
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.8.0; defaults to v<VERSION>)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build & Test All 12 Native Compilers
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag & version
+        id: meta
+        run: |
+          VER="$(tr -d '[:space:]' < VERSION)"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.tag }}" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v${VER}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Release tag: ${TAG} (VERSION=${VER})"
+
+      - name: Install toolchain and QEMU emulators
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils make gcc python3 \
+            qemu-user qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64
+
+      - name: Build pure-ASM compiler & verify zero-libc
+        run: |
+          CH="$(find compiler/ -type f \( -name '*.c' -o -name '*.h' \))"
+          test -z "$CH"
+          make clean && make
+          ./build/luma -vV
+          readelf -d build/luma | grep -q "There is no dynamic section"
+
+      - name: Run full test suite
+        run: make test
+
+      - name: Build all 12 standalone native host compilers
+        run: |
+          make dist-compilers
+          mkdir -p release_assets
+          cp build/luma release_assets/luma-linux-x86_64-full
+          cp build/dist/* release_assets/
+          chmod +x release_assets/luma-linux-* release_assets/luma-macos-*
+          (cd release_assets && sha256sum luma-* > SHA256SUMS.txt)
+          ls -lh release_assets/
+          cat release_assets/SHA256SUMS.txt
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: luma-release-assets
+          path: release_assets/
+          if-no-files-found: error
+
+  verify-linux:
+    name: Smoke Test on Linux x86_64
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: luma-release-assets
+          path: dist
+      - name: Test Linux x86_64 compilers
+        run: |
+          chmod +x dist/luma-linux-x86_64-full dist/luma-linux-x86_64
+          ./dist/luma-linux-x86_64-full --version
+          ./dist/luma-linux-x86_64 --version
+          cat > hello.lm <<'EOF'
+          struct Pair { a: i64; b: i64; }
+          function main() {
+              let xs = [30, 10, 20];
+              let p = Pair { a: xs[1], b: xs[0] };
+              println("LUMA_LINUX_OK");
+              println(p.a + p.b);
+          }
+          EOF
+          OUT1="$(./dist/luma-linux-x86_64-full hello.lm)"
+          OUT2="$(./dist/luma-linux-x86_64 hello.lm)"
+          echo "$OUT1"
+          test "$OUT1" = "$(printf 'LUMA_LINUX_OK\n40')"
+          test "$OUT2" = "$(printf 'LUMA_LINUX_OK\n40')"
+
+  verify-macos:
+    name: Smoke Test on Apple Silicon macOS (ARM64)
+    needs: build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: luma-release-assets
+          path: dist
+      - name: Test native macOS ARM64 compiler on real Apple Silicon
+        run: |
+          chmod +x dist/luma-macos-arm64
+          file dist/luma-macos-arm64
+          ./dist/luma-macos-arm64 --version
+          cat > hello.lm <<'EOF'
+          struct Pair { a: i64; b: i64; }
+          function main() {
+              let xs = [30, 10, 20];
+              let p = Pair { a: xs[1], b: xs[0] };
+              println("LUMA_MACOS_ARM64_OK");
+              println(p.a + p.b);
+          }
+          EOF
+          ./dist/luma-macos-arm64 build hello.lm -o hello_mac
+          OUT="$(./hello_mac)"
+          echo "$OUT"
+          test "$OUT" = "$(printf 'LUMA_MACOS_ARM64_OK\n40')"
+          OUT_DIRECT="$(./dist/luma-macos-arm64 hello.lm)"
+          test "$OUT_DIRECT" = "$(printf 'LUMA_MACOS_ARM64_OK\n40')"
+
+  verify-windows:
+    name: Smoke Test on Windows (x64 & x86 32-bit)
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: luma-release-assets
+          path: dist
+      - name: Test native Windows x64 and x86 compilers on real Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\dist\luma-windows-x86_64.exe --version
+          .\dist\luma-windows-x86.exe --version
+          @'
+          struct Pair { a: i64; b: i64; }
+          function main() {
+              let xs = [30, 10, 20];
+              let p = Pair { a: xs[1], b: xs[0] };
+              println("LUMA_WIN_OK");
+              println(p.a + p.b);
+          }
+          '@ | Set-Content -Encoding ASCII hello.lm
+
+          .\dist\luma-windows-x86_64.exe build hello.lm -o hello64.exe
+          $out64 = (.\hello64.exe) -join "`n"
+          Write-Host "Win64 output: $out64"
+          if ($out64 -ne "LUMA_WIN_OK`n40") { throw "Win64 output mismatch: $out64" }
+
+          $outDirect = (.\dist\luma-windows-x86_64.exe hello.lm) -join "`n"
+          if ($outDirect -ne "LUMA_WIN_OK`n40") { throw "Win64 direct run mismatch: $outDirect" }
+
+          .\dist\luma-windows-x86.exe build hello.lm -o hello32.exe
+          $out32 = (.\hello32.exe) -join "`n"
+          Write-Host "Win32 output: $out32"
+          if ($out32 -ne "LUMA_WIN_OK`n40") { throw "Win32 output mismatch: $out32" }
+
+  release:
+    name: Publish GitHub Release
+    needs: [build, verify-linux, verify-macos, verify-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: luma-release-assets
+          path: release_assets
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VER: ${{ needs.build.outputs.version }}
+        run: |
+          cat > notes.md <<EOF
+          ## Luma ${TAG} — Standalone Zero-Dependency Native Compilers
+
+          Every binary in this release is a single standalone native executable with **zero C, zero libc, zero Docker, and zero Rosetta** dependencies.
+
+          ### Download for Your Platform
+
+          | Platform | Architecture | Binary | Notes |
+          | :--- | :--- | :--- | :--- |
+          | **Linux** | x86_64 (full optimizing pure-ASM) | \`luma-linux-x86_64-full\` | Full compiler: \`luma test\`, \`luma fmt\`, auto-MT, FFI, \`Vec\`/\`Map\`/\`Set\`, UEFI, Cortex-M |
+          | **Linux** | x86_64 (standalone self-hosted) | \`luma-linux-x86_64\` | Direct run, \`new\`, \`build\`, cross-compiles to all 13 targets |
+          | **Linux** | ARM64 (AArch64) | \`luma-linux-arm64\` | Native AArch64 ELF64 |
+          | **Linux** | ARM32 (ARMv7-A) | \`luma-linux-arm32\` | Native ARM32 EABI5 ELF32 |
+          | **Linux** | x86 (32-bit i386) | \`luma-linux-x86\` | Native 32-bit ELF32 |
+          | **Linux** | RISC-V 64 (RV64IM) | \`luma-linux-riscv64\` | Native RV64 ELF64 |
+          | **Linux** | RISC-V 32 (RV32IM) | \`luma-linux-riscv32\` | Native RV32 ELF32 |
+          | **macOS** | Apple Silicon (ARM64) | \`luma-macos-arm64\` | Ad-hoc SHA-256 signed Mach-O, verified live on Apple Silicon |
+          | **macOS** | Intel (x86_64) | \`luma-macos-x86_64\` | Native Mach-O x86_64 |
+          | **Windows** | 64-bit (x86_64) | \`luma-windows-x86_64.exe\` | PE32+ \`.exe\`, verified live on Windows |
+          | **Windows** | 32-bit (x86) | \`luma-windows-x86.exe\` | PE32 \`.exe\`, verified live on Windows |
+          | **Windows** | ARM64 (\`0xAA64\`) | \`luma-windows-arm64.exe\` | Native PE32+ ARM64 \`.exe\` |
+          | **Windows** | ARM32 (\`0x01C4\` Thumb-2) | \`luma-windows-arm32.exe\` | Native PE32 ARMNT Thumb-2 \`.exe\` |
+
+          ### Quick Start
+
+          **macOS / Linux:**
+          \`\`\`bash
+          chmod +x luma-<os>-<arch>
+          ./luma-<os>-<arch> --version
+          ./luma-<os>-<arch> hello.lm
+          \`\`\`
+
+          **Windows (PowerShell):**
+          \`\`\`powershell
+          .\luma-windows-x86_64.exe --version
+          .\luma-windows-x86_64.exe hello.lm
+          \`\`\`
+
+          Verify integrity against \`SHA256SUMS.txt\`.
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Luma ${TAG}" --notes-file notes.md
+            gh release upload "$TAG" release_assets/* --clobber
+          else
+            gh release create "$TAG" release_assets/* \
+              --title "Luma ${TAG}" \
+              --notes-file notes.md
+          fi

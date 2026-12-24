@@ -330,21 +330,12 @@ export function calcBssRelCode(tgt: i64, codeLen: i64, roLen: i64): i64 {
         return alignUp(tv, 4096) + 0x180;
     }
     if (tgt == TGT_MACOS_A64() || tgt == TGT_MACOS_X64()) {
-        const isArm = tgt == TGT_MACOS_A64();
-        const codeOff: i64 = 0x200;
-        const codeLimit = alignUp(codeOff + codeLen + roLen, 16);
+        const codeOff: i64 = 0x2C0;
         let pageSz: i64 = 4096;
-        if (isArm) { pageSz = 16384; }
-        let totalFile = codeLimit;
-        if (isArm) {
-            let nSlots = (codeLimit + pageSz - 1) / pageSz;
-            if (nSlots < 1) { nSlots = 1; }
-            const csLen = 20 + 88 + 5 + nSlots * 32;
-            totalFile = codeLimit + csLen;
-        }
-        const segVmSz = alignUp(totalFile, pageSz);
-        // __DATA starts at __TEXT.vmaddr + segVmSz; code starts at __TEXT.vmaddr + 0x200
-        return segVmSz - codeOff;
+        if (tgt == TGT_MACOS_A64()) { pageSz = 16384; }
+        const textSize = alignUp(codeOff + codeLen + roLen, pageSz);
+        // __DATA starts at __TEXT.vmaddr + textSize; code starts at __TEXT.vmaddr + 0x2C0
+        return textSize - codeOff;
     }
     if (tgt == TGT_LINUX_X64() || tgt == TGT_LINUX_A64() || tgt == TGT_RISCV64()) {
         // ELF64: 64B ehdr + 2*56B phdr = 176B header; RW .bss PT_LOAD at alignUp(176 + codeLen + roLen, 4096)
