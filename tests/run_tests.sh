@@ -2623,13 +2623,125 @@ else
     fail "windows-x86 PE32 or sys_win64.s check failed"
 fi
 
-# v0.7.0: Self-hosted Luma compiler cross-compiled to all 10 native host platforms + LIVE bootstrap
+# v0.8.0: Windows ARM64 (PE32+ 0xAA64) and Windows ARM32 (PE32 0x01C4 Thumb-2 + live qemu-arm)
+WINARM_OK=1
+cat > "$TMP/winarm_full.lm" <<'EOF'
+import * as fs from "fs";
+import * as os from "os";
+function fib(n: i64): i64 {
+    if (n <= 1) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+function sort4(xs: i64[]) {
+    for (const i of 1..xs.len()) {
+        const k = xs[i];
+        let j = i - 1;
+        while (j >= 0 && xs[j] > k) { xs[j + 1] = xs[j]; j -= 1; }
+        xs[j + 1] = k;
+    }
+}
+function main() {
+    let big: u8[8192] = [0; 8192];
+    big[8191] = 17;
+    let a = [40, 10, 30, 20];
+    sort4(a);
+    const ans = (fib(10) + a[0] + (big[8191] as i64) + (100 / 4)) & 255;
+    // 55 + 10 + 17 + 25 = 107
+    if (os.argc() > 999) {
+        fs.mkdir("unused");
+        const _ = fs.writeExec("unused", big, 16);
+        const _2 = os.exec("echo hi");
+    }
+    os.exit(ans);
+}
+EOF
+"$LUMA" build --target windows-arm64 "$TMP/winarm_full.lm" -o "$TMP/winarm64.exe" >/dev/null || WINARM_OK=0
+"$LUMA" build --target windows-arm32 "$TMP/winarm_full.lm" -o "$TMP/winarm32.exe" >/dev/null || WINARM_OK=0
+python3 - "$TMP/winarm64.exe" "$TMP/winarm32.exe" "$TMP/winarm32_live.elf" <<'PY' || WINARM_OK=0
+import struct, sys
+
+# Verify Windows ARM64 PE32+ (0xAA64)
+pe64 = open(sys.argv[1], "rb").read()
+assert pe64[:2] == b"MZ" and pe64[0x40:0x44] == b"PE\0\0"
+assert struct.unpack_from("<H", pe64, 0x44)[0] == 0xAA64
+assert struct.unpack_from("<H", pe64, 0x58)[0] == 0x020B
+assert struct.unpack_from("<Q", pe64, 0xA0)[0] >= 0x400000
+for sym in [b"kernel32.dll\0", b"ExitProcess\0", b"CreateFileA\0", b"CreateDirectoryA\0", b"SetCurrentDirectoryA\0", b"CreateProcessA\0"]:
+    assert sym in pe64, f"win-arm64 missing {sym}"
+
+# Verify Windows ARM32 PE32 (0x01C4 ARMNT Thumb-2) + build ELF32 wrapper for live qemu-arm exec
+pe32 = open(sys.argv[2], "rb").read()
+assert pe32[:2] == b"MZ" and pe32[0x40:0x44] == b"PE\0\0"
+assert struct.unpack_from("<H", pe32, 0x44)[0] == 0x01C4
+assert struct.unpack_from("<H", pe32, 0x58)[0] == 0x010B
+assert struct.unpack_from("<I", pe32, 0xA0)[0] >= 0x400000
+for sym in [b"kernel32.dll\0", b"ExitProcess\0", b"CreateFileA\0", b"CreateDirectoryA\0", b"SetCurrentDirectoryA\0", b"CreateProcessA\0"]:
+    assert sym in pe32, f"win-arm32 missing {sym}"
+
+# Wrap .text + fake ExitProcess + GetCommandLineA stubs in ELF32 ARM Thumb for live qemu-arm execution
+nsec = struct.unpack_from("<H", pe32, 0x46)[0]
+sh_off = 0x138
+secs = {}
+for i in range(nsec):
+    s = sh_off + i * 40
+    name = pe32[s:s+8].rstrip(b"\0").decode()
+    secs[name] = struct.unpack_from("<IIII", pe32, s + 8)
+t_vsz, t_rva, t_rsz, t_ptr = secs[".text"]
+i_vsz, i_rva, i_rsz, i_ptr = secs[".idata"]
+d_vsz, d_rva, d_rsz, d_ptr = secs[".data"]
+base = 0x00400000
+end_rva = max(t_rva + t_rsz, d_rva + max(d_vsz, d_rsz), i_rva + max(i_vsz, i_rsz)) + 0x1000
+img = bytearray(end_rva)
+img[t_rva : t_rva + t_rsz] = pe32[t_ptr : t_ptr + t_rsz]
+# Stub 0 (ExitProcess): mov.w r7, #248; svc #0
+s0 = i_rva + 0x600
+img[s0 : s0 + 8] = struct.pack("<HHHH", 0xF04F, 0x07F8, 0xDF00, 0xBF00)
+# Stub 1 (GetCommandLineA -> returns ptr to "p\0"): movw r0, lo; movt r0, hi; bx lr
+s1 = i_rva + 0x620
+cmd_va = base + i_rva + 0x640
+img[i_rva + 0x640 : i_rva + 0x642] = b"p\0"
+lo, hi = cmd_va & 0xFFFF, (cmd_va >> 16) & 0xFFFF
+img[s1 : s1 + 12] = struct.pack("<HHHHHH",
+    0xF240 | (((lo >> 11) & 1) << 10) | ((lo >> 12) & 15), (((lo >> 8) & 7) << 12) | (lo & 255),
+    0xF2C0 | (((hi >> 11) & 1) << 10) | ((hi >> 12) & 15), (((hi >> 8) & 7) << 12) | (hi & 255),
+    0x4770, 0xBF00)
+struct.pack_into("<I", img, i_rva + 0 * 4, (base + s0) | 1)
+struct.pack_into("<I", img, i_rva + 9 * 4, (base + s1) | 1)
+ehdr = struct.pack("<4sBBBB8xHHIIIIIHHHHHH",
+    b"\x7fELF", 1, 1, 1, 0, 2, 40, 1, (base + t_rva) | 1, 52, 0, 0x05000000, 52, 32, 1, 0, 0, 0)
+phdr = struct.pack("<IIIIIIII", 1, 0, base, base, len(img), len(img), 7, 4096)
+img[0:52] = ehdr
+img[52:84] = phdr
+open(sys.argv[3], "wb").write(img)
+PY
+if command -v qemu-arm >/dev/null 2>&1; then
+    chmod +x "$TMP/winarm32_live.elf"
+    WARC=0; qemu-arm "$TMP/winarm32_live.elf" >/dev/null 2>&1 || WARC=$?
+    [ "$WARC" -eq 107 ] || WINARM_OK=0
+fi
+if [ "$WINARM_OK" -eq 1 ]; then
+    ok "windows-arm64 (PE32+ 0xAA64) and windows-arm32 (PE32 0x01C4 Thumb-2, live qemu-arm exit 107) verified"
+else
+    fail "windows-arm64 / windows-arm32 verification failed"
+fi
+
+# v0.8.0: Self-hosted Luma compiler cross-compiled to all 12 native host platforms + LIVE bootstrap + Stage-2
 SH_OK=1
 LUMA="$LUMA" DIST="$TMP/dist" bash tools/build_dist_compilers.sh >/dev/null || SH_OK=0
-python3 - "$TMP/dist" "$TMP" <<'PY' || SH_OK=0
+python3 - "$TMP/dist" "$TMP" "$ROOT" <<'PY' || SH_OK=0
 import subprocess, os, sys, struct, hashlib
-dist, tmp = sys.argv[1], sys.argv[2]
+dist, tmp, root = sys.argv[1], sys.argv[2], sys.argv[3]
 prog = """
+struct Pair { a: i64; b: i64; }
+function sort(xs: i64[]) {
+    const n = xs.len();
+    for (let i = 1; i < n; i++) {
+        const k = xs[i];
+        let j = i - 1;
+        while (j >= 0 && xs[j] > k) { xs[j + 1] = xs[j]; j = j - 1; }
+        xs[j + 1] = k;
+    }
+}
 function fib(n: i64): i64 {
     if (n <= 1) { return n; }
     return fib(n - 1) + fib(n - 2);
@@ -2637,15 +2749,17 @@ function fib(n: i64): i64 {
 function main() {
     println("boot_ok");
     println(fib(10));
-    let s = 0;
-    for (const i of 1..=5) { s += i; }
-    println(s);
+    let arr = [30, 10, 40, 20];
+    sort(arr);
+    let p = Pair { a: arr[0], b: arr[3] };
+    println(p.a + p.b);
     println(true);
 }
 """
 src = os.path.join(tmp, "sh_app.lm"); open(src, "w").write(prog)
 bad = os.path.join(tmp, "sh_bad.lm"); open(bad, "w").write("function main() { const x = 1; x = 2; }\n")
-exp = "boot_ok\n55\n15\ntrue\n"
+oob = os.path.join(tmp, "sh_oob.lm"); open(oob, "w").write("function main() { let a = [1, 2]; let i = 5; println(a[i]); }\n")
+exp = "boot_ok\n55\n50\ntrue\n"
 for fname, emu, label in [
     ("luma-linux-x86_64", None, "linux-x86_64"),
     ("luma-linux-arm64",  "qemu-aarch64", "linux-arm64"),
@@ -2668,27 +2782,62 @@ for fname, emu, label in [
     assert rb.returncode == 0
     rr = subprocess.run(([emu, out_app] if emu else [out_app]), capture_output=True, text=True)
     assert rr.returncode == 0 and rr.stdout == exp, f"{label}: got {rr.stdout!r}"
+    out_oob = os.path.join(tmp, f"sh_oob_{label}")
+    subprocess.run(pfx + ["build", oob, "-o", out_oob], check=True, stdout=subprocess.DEVNULL)
+    roob = subprocess.run(([emu, out_oob] if emu else [out_oob]), capture_output=True)
+    assert roob.returncode == 101, f"{label} oob rc={roob.returncode}"
 
-# Cross-build macOS ARM64 (verify SHA-256 CodeDirectory), macOS x64, Windows x64/x86, MBR from self-hosted binary
+# Direct run + luma new + cross-builds + Stage-2 bootstrap via luma-linux-x86_64
 sh = os.path.join(dist, "luma-linux-x86_64")
+dr = subprocess.run([sh, src], cwd=tmp, capture_output=True, text=True)
+assert dr.returncode == 0 and dr.stdout == exp
+pnew = os.path.join(tmp, "sh_proj")
+if os.path.exists(pnew):
+    import shutil; shutil.rmtree(pnew)
+subprocess.run([sh, "new", "sh_proj"], cwd=tmp, check=True, stdout=subprocess.DEVNULL)
+rproj = subprocess.run([sh, "run"], cwd=pnew, capture_output=True, text=True)
+assert rproj.returncode == 0 and "Hello from sh_proj!" in rproj.stdout
+
+# Stage-1 -> Stage-2 (stage2_minic.lm) -> Stage-3 native execution!
+st2 = os.path.join(tmp, "luma_stage2")
+st3_src = os.path.join(tmp, "stage3.lm")
+st3 = os.path.join(tmp, "luma_stage3")
+open(st3_src, "w").write('function main() { println("STAGE3_OK"); println(6 * 7 + 58); }\n')
+subprocess.run([sh, "build", os.path.join(root, "tests/selfhost/stage2_minic.lm"), "-o", st2], check=True, stdout=subprocess.DEVNULL)
+r2 = subprocess.run([st2, st3_src, st3], capture_output=True, text=True)
+assert r2.returncode == 0 and "STAGE2_OK" in r2.stdout
+r3 = subprocess.run([st3], capture_output=True, text=True)
+assert r3.returncode == 0 and r3.stdout == "STAGE3_OK\n100\n"
+
+# Cross-build macOS ARM64 (verify SHA-256), windows-arm64 (0xAA64), windows-arm32 (0x01C4) from self-hosted binary
 ma = os.path.join(tmp, "sh_ma")
 subprocess.run([sh, "build", "--target", "macos-arm64", src, "-o", ma], check=True, stdout=subprocess.DEVNULL)
 raw = open(ma, "rb").read()
 cs = raw.index(b"\xfa\xde\x0c\xc0"); cd = cs + 20
 h_off = struct.unpack_from(">I", raw, cd + 16)[0]
 assert raw[cd+h_off:cd+h_off+32] == hashlib.sha256(raw[:min(16384, cs)]).digest()
+
+for tgt, mach in [("windows-arm64", 0xAA64), ("windows-arm32", 0x01C4)]:
+    pe_out = os.path.join(tmp, f"sh_{tgt}.exe")
+    subprocess.run([sh, "build", "--target", tgt, src, "-o", pe_out], check=True, stdout=subprocess.DEVNULL)
+    b = open(pe_out, "rb").read()
+    assert b[:2] == b"MZ" and struct.unpack_from("<H", b, 0x44)[0] == mach
+
+# Verify all 6 non-Linux prebuilt native host compiler binaries in build/dist/
 for fname, chk in [
     ("luma-macos-arm64", lambda b: struct.unpack_from("<II", b, 0) == (0xFEEDFACF, 0x0100000C) and b"\xfa\xde\x0c\xc0" in b),
     ("luma-macos-x86_64", lambda b: struct.unpack_from("<II", b, 0) == (0xFEEDFACF, 0x01000007)),
     ("luma-windows-x86_64.exe", lambda b: b[:2]==b"MZ" and struct.unpack_from("<H", b, 0x44)[0]==0x8664),
     ("luma-windows-x86.exe", lambda b: b[:2]==b"MZ" and struct.unpack_from("<H", b, 0x44)[0]==0x014C),
+    ("luma-windows-arm64.exe", lambda b: b[:2]==b"MZ" and struct.unpack_from("<H", b, 0x44)[0]==0xAA64),
+    ("luma-windows-arm32.exe", lambda b: b[:2]==b"MZ" and struct.unpack_from("<H", b, 0x44)[0]==0x01C4),
 ]:
-    assert chk(open(os.path.join(dist, fname), "rb").read())
+    assert chk(open(os.path.join(dist, fname), "rb").read()), f"host binary check failed: {fname}"
 PY
 if [ "$SH_OK" -eq 1 ]; then
-    ok "self-hosted Luma compiler cross-compiles to all 10 native host binaries and bootstraps live across all 6 architectures + macOS SHA-256 + Windows PE32+/PE32"
+    ok "self-hosted Luma compiler builds all 12 native host binaries, runs direct/new/arrays/structs/traps live across 6 Linux archs, verifies macOS SHA-256 + 4 Windows PEs, and completes Stage-2 -> Stage-3 bootstrap"
 else
-    fail "self-hosted compiler 10-platform dist/bootstrap verification failed"
+    fail "self-hosted compiler 12-platform dist/bootstrap verification failed"
 fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="

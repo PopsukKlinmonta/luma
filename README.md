@@ -1,6 +1,6 @@
 # luma ![WIP](https://img.shields.io/badge/status-WIP-yellow)
 
-> **Work In Progress** — Luma is in early development (`v0.7.0`, edition `2026`). Syntax, compiler internals, and backends will change. Many features described in the design docs are not implemented yet; see [Current Status](#current-status-v070) and the [roadmap](docs/architecture/roadmap.md).
+> **Work In Progress** — Luma is in early development (`v0.8.0`, edition `2026`). Syntax, compiler internals, and backends will change. Many features described in the design docs are not implemented yet; see [Current Status](#current-status-v080) and the [roadmap](docs/architecture/roadmap.md).
 
 Empowering humans and machines to build small, fast, and clear software.
 
@@ -34,10 +34,10 @@ function main() {
 - **Safe by default**: `const` is immutable and `let` is mutable (both memory-safe); integer overflow, division by zero and out-of-bounds indexing stop the program with a located error; raw memory and hardware access require explicit `unsafe`.
 - **Two CLI workflows**: run a file directly (`luma file.lm`) or use a Cargo-style project (`luma new`, `build`, `run`, `check`, `test`, `fmt`).
 - **Multi-core by default**: pure loops and recursions are parallelized automatically on multi-core hosts; opt out with `--single-core` or `@singleCore`.
-- **Small, freestanding output**: native Linux `x86_64`/`arm64`/`arm32`/`x86`/`riscv64`/`riscv32` ELF, signed macOS `arm64`/`x86_64` Mach-O, standalone Windows `windows-x86_64` PE32+ and `windows-x86` PE32 (`.exe` with `kernel32.dll` + `ws2_32.dll` IAT), native shared libraries (`--lib` -> `.so`), relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` & `AArch64` UEFI PE32+ (`.efi`), ARM Cortex-M Thumb-2 UF2 firmware (`arm-cortex-m`/`pico`), 512-byte MBR boot sectors, and 10 native self-hosted host compiler binaries (`make dist-compilers` -> `build/dist/`) today; Xtensa is planned.
+- **Small, freestanding output**: native Linux `x86_64`/`arm64`/`arm32`/`x86`/`riscv64`/`riscv32` ELF, signed macOS `arm64`/`x86_64` Mach-O, standalone Windows `windows-x86_64`/`windows-arm64` PE32+ and `windows-x86`/`windows-arm32` (ARMNT Thumb-2) PE32 (`.exe` with `kernel32.dll` + `ws2_32.dll` IAT), native shared libraries (`--lib` -> `.so`), relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` & `AArch64` UEFI PE32+ (`.efi` with full `"uefi"` GOP/FS/Memory/Timer/ACPI runtime), ARM Cortex-M Thumb-2 UF2 firmware (`arm-cortex-m`/`pico`), 512-byte MBR boot sectors, and 12 standalone zero-dependency native self-hosted host compiler binaries (`make dist-compilers` -> `build/dist/`, zero C/libc/Docker/Rosetta) today; Xtensa is planned.
 - **Detailed diagnostics**: file, line, column, source highlight, cause, declaration site, enclosing function, and a suggested fix.
 
-## Current Status (v0.7.0)
+## Current Status (v0.8.0)
 
 ### Working
 
@@ -50,16 +50,16 @@ function main() {
 | Structs & Enums | `struct Name { field: Type, ... }`, `@packed struct`, out-of-order struct literals, chained `.field` reads & compound mutations, mutable struct parameters (`function f(mut p: Point)` — enforced mutable at call site), unit & tagged-union `enum Name { A, B(T0, T1) }`, value copy semantics, aggregate parameters & `sret` return values |
 | Optionals & Results | explicit `T?` + `null` (no implicit null), narrowing in `if`/`else`/`while`/`&&`/`\|\|` and early-exit guards (`return`/`break`/`continue`/`panic`), short-circuit `??`, built-in `Result<T, E>` with `ok(v)` / `err(e)`, exhaustive `switch` (`case ok(v):` / `case err(e):`), postfix `?` propagation, zero-cost `try { ... } catch (e) { ... }` (no exceptions/unwinding), `assert(cond [, msg])`, `panic("msg")` |
 | Functions | `function` (`fn` alias accepted), typed params (6 argument registers, a slice uses 2, `mut` params by mutable ref) and scalar/struct/enum/optional/Result/`Vec`/`Map`/`Set`/`StringBuilder` return types, recursion, `unsafe function`, `@test` unit tests, implicit `main` for top-level scripts |
-| Modules | one module per file, `export function`, `import { a, b as c } from "./file.lm";`, namespace `import * as ns from ...;`, built-in zero-libc `"fs"` (`readFile`, `writeFile`, `readBytes`, `writeBytes`, `writeExec`, `exists`, `remove`, `readLine`, `mkdir`, `rmdir`, `isDir`, `isFile`, `fileSize`, `rename`, `listDir`), `"os"` (`argc`, `arg`, `argStr`, `env`, `nowMs`, `exit`, `pid`, `sleepMs`, `cwd`, `chdir`, `exec`, `execOutput`), and `"net"` (`tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `close`, `udpBind`, `udpSendTo`, `udpRecv` — Linux, macOS, & Windows WinSock2 `ws2_32.dll`) |
+| Modules | one module per file, `export function`, `import { a, b as c } from "./file.lm";`, namespace `import * as ns from ...;`, built-in zero-libc `"fs"` (`readFile`, `writeFile`, `readBytes`, `writeBytes`, `writeExec`, `exists`, `remove`, `readLine`, `mkdir`, `rmdir`, `isDir`, `isFile`, `fileSize`, `rename`, `listDir`), `"os"` (`argc`, `arg`, `argStr`, `env`, `nowMs`, `exit`, `pid`, `sleepMs`, `cwd`, `chdir`, `exec`, `execOutput`), `"net"` (`tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `close`, `udpBind`, `udpSendTo`, `udpRecv` — Linux, macOS, & Windows WinSock2 `ws2_32.dll`), and freestanding `"uefi"` (console, key input, GOP framebuffer, file/volume I/O, memory map, ACPI/SMBIOS, ExitBootServices, timers, power/reset) |
 | Control flow | `if / else if / else`, `switch` (scalars, bools, exhaustive enum & `Result` payload destructuring with `E0404`), `try { ... } catch (e) { ... }`, `while`, C-style `for`, `for (const i of a..b)` and `a..=b`, `for (const v of xs)` (arrays, slices, `Vec<T>`), `break`, `continue`, `return` |
 | Safety | `const` (immutable) and `let` (mutable), `readonly T[]` slices, `mut` param enforcement (`E0201`), `unsafe { }` / `unsafe const` / `unsafe let` / `unsafe function` gates; runtime checks for overflow (ON by default, opt-out via `--no-overflow-checks`), division by zero, shift range and array/`Vec`/string bounds; deterministic zero-GC auto-drop for heap allocations |
 | Builtins | `print`, `println` (ints, floats, bool, str), `toString(x)`, `strEq(a, b)`, `.len()`, `ok(v)`, `err(e)`, `assert(cond [, msg])`, `panic("msg")`, `memRead`/`memWrite` (8/16/32/64, `unsafe`), x86 `inb`/`outb` (`unsafe`), inline `asm("...")` (`unsafe`, x86_64/kernel/ARM64/RISC-V/Cortex-M), `addrOf(x)` & `fnPtr(f)` (`unsafe`) |
 | Errors | compile-time diagnostics `E0001`–`E0502` (including `E0404` non-exhaustive enum/`Result` `switch`); runtime errors, `assert`, and `panic("msg")` print to stderr and exit with 101 |
-| Targets | Linux `x86_64`, `linux-arm64`, `riscv64` (RV64IMFD) ELF64 & 32-bit `linux-x86` (i386), `linux-arm32` (ARMv7-A EABI5), `riscv32` (RV32IM) ELF32, signed macOS `macos-arm64` & `macos-x86_64` Mach-O, Windows `windows-x86_64` PE32+ & 32-bit `windows-x86` PE32 (`.exe` with `kernel32.dll` + optional `ws2_32.dll` IAT), native shared libraries (`--lib` -> `.so`), relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` & `AArch64` UEFI PE32+ (`.efi`, `uefi` / `uefi-arm64`), ARM Cortex-M Thumb-2 UF2 firmware (`arm-cortex-m` / `pico`), 16-bit real-mode 512-byte MBR |
-| Native Hosts | Pure-ASM compiler builds natively on Linux x86_64 (`sys.s`), macOS Intel/Apple Silicon (`sys_darwin.s`), and Windows x64 (`sys_win64.s`, `-lkernel32` only, zero C/libc); plus self-hosted compiler (`compiler_selfhost/`) cross-compiled via `make dist-compilers` into standalone native compiler binaries for all 10 64-bit & 32-bit hosts (`build/dist/`, 128–347 KB each) |
+| Targets | Linux `x86_64`, `linux-arm64`, `riscv64` (RV64IMFD) ELF64 & 32-bit `linux-x86` (i386), `linux-arm32` (ARMv7-A EABI5), `riscv32` (RV32IM) ELF32, signed macOS `macos-arm64` & `macos-x86_64` Mach-O, Windows `windows-x86_64` & `windows-arm64` (`0xAA64`) PE32+ & 32-bit `windows-x86` & `windows-arm32` (ARMNT `0x01C4` Thumb-2) PE32 (`.exe` with `kernel32.dll` + optional `ws2_32.dll` IAT), native shared libraries (`--lib` -> `.so`), relocatable ELF64 `.o` (`--obj` / `--target linux-kernel`), `x86_64` & `AArch64` UEFI PE32+ (`.efi`, `uefi` / `uefi-arm64`), ARM Cortex-M Thumb-2 UF2 firmware (`arm-cortex-m` / `pico`), 16-bit real-mode 512-byte MBR |
+| Native Hosts | Pure-ASM compiler builds natively on Linux x86_64 (`sys.s`), macOS (`sys_darwin.s`), and Windows x64 (`sys_win64.s`, `-lkernel32` only, zero C/libc); plus self-hosted compiler (`compiler_selfhost/`) cross-compiled via `make dist-compilers` into 12 standalone zero-dependency native host compiler binaries (`build/dist/`: Linux x86_64/ARM64/ARM32/x86/RISC-V 64/32, macOS ARM64/x86_64, Windows x64/x86/ARM64/ARM32 — zero C, zero libc, zero Docker, zero Rosetta) |
 | FFI & GUI | `extern "C" function` (up to 16 mixed int/float System V args in `rdi..r9` + `xmm0..xmm7` + stack, `xmm0` float return, `unsafe` gated), `export "C" function` (full `xmm0..xmm7` callback ABI + `STB_GLOBAL`), `luma build --lib` (`.so` shared libraries callable from C/Python/Rust), `addrOf(x)` & `fnPtr(f)` (`unsafe`), `.bss` relocations in `.o`, CLI linking (`-lSDL2 -lm --link helper.o`) and declarative `[dependencies.native]` in `luma.toml` |
 | Optimizer | register allocation (leaf + call-free non-leaf), constant folding/propagation, strength reduction, constant div/mod via multiply, tail-recursion & do-while fusion, persistent lock-free work-stealing pool for pure `for .. of` reductions, binary recursion, divide-and-conquer slice recursion, and multi-worker `net.tcpAccept` loops |
-| Tooling | `luma new/build/run/check`, `luma test` (`@test`/`test_*` isolated unit test runner), `luma fmt` (pure-ASM comment-preserving formatter with `--check`/`--stdout`/`--stdin`), `luma.toml` (`edition`, `luma_version`, `[dependencies.native]`), `@luma("x.y.z")`; [VS Code extension (`luma-vscode`)](https://github.com/blueskychan-dev/luma-vscode) v0.7.0 with Format on Save, Run Tests & Build Shared Library; version comes from [VERSION](VERSION) |
+| Tooling | `luma new/build/run/check`, `luma test` (`@test`/`test_*` isolated unit test runner), `luma fmt` (pure-ASM comment-preserving formatter with `--check`/`--stdout`/`--stdin`), `luma.toml` (`edition`, `luma_version`, `[dependencies.native]`), `@luma("x.y.z")`; [VS Code extension (`luma-vscode`)](https://github.com/blueskychan-dev/luma-vscode) v0.8.0 with Format on Save, Run Tests & Build Shared Library; version comes from [VERSION](VERSION) |
 
 ### Not implemented yet
 
@@ -100,7 +100,7 @@ make mbr-demo
 make uefi-demo
 make uefi-arm64-demo
 
-# Build all 10 native host compiler binaries (64-bit & 32-bit Linux/macOS/Windows) into build/dist/
+# Build all 12 native host compiler binaries (64-bit & 32-bit Linux/macOS/Windows) into build/dist/
 make dist-compilers
 
 # Run tests and benchmarks
@@ -110,8 +110,8 @@ make bench
 
 ## Layout
 
-- `compiler/` — pure-ASM compiler implementation (frontend, sema, diagnostics, optimizer, 14+ target backends, Linux/macOS/Win64 host shims, CLI).
-- `compiler_selfhost/` — self-hosted Luma compiler cross-compiled into native host binaries for all 10 platforms (`make dist-compilers`).
+- `compiler/` — pure-ASM compiler implementation (frontend, sema, diagnostics, optimizer, 18+ target backends, Linux/macOS/Win64 host shims, CLI).
+- `compiler_selfhost/` — standalone self-hosted Luma compiler cross-compiled into zero-dependency native host binaries for all 12 platforms (`make dist-compilers`).
 - `std/` — placeholders for the planned standard library (`core`, `sync`, `ffi`, `targets`).
 - `docs/` — `human/` (guides, website, playground), `ai/` (LLM reference), `architecture/` (design).
 - `templates/` — templates for `luma new` (`app`, `lib`, `mbr`, `uefi`, `kernel`, `embedded`). All 6 templates build today.

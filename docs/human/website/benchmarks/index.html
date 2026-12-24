@@ -34,7 +34,7 @@
   <main id="main" class="wrap">
     <div class="page-head">
       <h1>Benchmarks &amp; safety checks</h1>
-      <p class="lede">Luma 0.7.0 measured against C (GCC 16.2), Rust (1.99.1), Go (1.27.4) and Python (3.14.10) on an AMD Ryzen 9 5950X (16 cores / 32 threads, Linux x86_64). Every benchmark verifies identical output across all languages.</p>
+      <p class="lede">Luma 0.8.0 measured against C (GCC 16.2), Rust (1.99.1), Go (1.27.4) and Python (3.14.10) on an AMD Ryzen 9 5950X (16 cores / 32 threads, Linux x86_64). Every benchmark verifies identical output across all languages.</p>
     </div>
 
     <div class="with-toc">
@@ -177,7 +177,7 @@
             </tbody>
           </table>
         </div>
-        <p class="note"><strong>Honest status for v0.7.0:</strong> Luma ships a zero-libc dynamic heap allocator (<code>mmap</code>/<code>munmap</code> on Linux/macOS, <code>VirtualAlloc</code>/<code>VirtualFree</code> on Windows) backing owned <code>Vec&lt;T&gt;</code>, <code>Map&lt;K, V&gt;</code>, <code>Set&lt;T&gt;</code>, and <code>StringBuilder</code> values with deterministic scope-exit auto-drop (zero GC, zero leaks), alongside stack-allocated fixed arrays, value-semantic structs/enums/optionals/<code>Result</code>, mutable <code>mut</code> reference parameters, and non-escaping slice views (<code>T[]</code> / <code>readonly T[]</code>). A full borrow checker remains planned for 0.8.</p>
+        <p class="note"><strong>Honest status for v0.8.0:</strong> Luma ships a zero-libc dynamic heap allocator (<code>mmap</code>/<code>munmap</code> on Linux/macOS, <code>VirtualAlloc</code>/<code>VirtualFree</code> on Windows) backing owned <code>Vec&lt;T&gt;</code>, <code>Map&lt;K, V&gt;</code>, <code>Set&lt;T&gt;</code>, and <code>StringBuilder</code> values with deterministic scope-exit auto-drop (zero GC, zero leaks), alongside stack-allocated fixed arrays, value-semantic structs/enums/optionals/<code>Result</code>, mutable <code>mut</code> reference parameters, and non-escaping slice views (<code>T[]</code> / <code>readonly T[]</code>). A full borrow checker remains planned for 0.9.</p>
 
         <h2 id="http"><a class="anchor" href="#http">HTTP/1.1 &amp; socket loopback</a></h2>
         <p>Minimal HTTP/1.1 servers returning the same 95-byte <code>200 OK</code> response (<code>Connection: close</code>) over loopback <code>127.0.0.1</code>, driven by a C <code>pthread</code> load generator (5,000 requests at 1 connection and 5,000 requests at 8 concurrent connections, verifying every body). Peak RSS is read from <code>/proc/&lt;pid&gt;/status</code> (<code>VmHWM</code>) after load.</p>

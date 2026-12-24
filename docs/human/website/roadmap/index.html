@@ -34,7 +34,7 @@
   <main id="main" class="wrap">
     <div class="page-head">
       <h1>Roadmap</h1>
-      <p class="lede">Luma is at version 0.6.0. This page is the honest version of where it stands: what works, what's next, and the order it's coming in.</p>
+      <p class="lede">Luma is at version 0.8.0. This page is the honest version of where it stands: what works, what's next, and the order it's coming in.</p>
     </div>
 
     <div class="with-toc">
@@ -64,16 +64,16 @@
               <tr><td>Built-in zero-libc <code>"net"</code> TCP/UDP/HTTP module and <code>strEq(a, b)</code></td><td class="status-yes">Done</td></tr>
               <tr><td>Automatic parallelism for pure loops and recursion</td><td class="status-yes">Done</td></tr>
               <tr><td><code>luma new</code>, <code>build</code>, <code>run</code>, <code>check</code>, <code>test</code>, <code>fmt</code></td><td class="status-yes">Done</td></tr>
-              <tr><td>Linux x86_64/ARM64/RISC-V 64 ELF64 &amp; 32-bit x86/ARM32/RISC-V 32 ELF32, signed macOS ARM64/x86_64 Mach-O, Windows x86_64 PE32+ &amp; 32-bit x86 PE32 (<code>.exe</code>), ARM Cortex-M Thumb-2 UF2 (<code>pico</code>), UEFI PE32+, 512-byte MBR, C FFI / <code>linux-kernel</code> <code>.o</code> &amp; <code>.so</code> (<code>--lib</code>)</td><td class="status-yes">Done</td></tr>
-              <tr><td>Native pure-ASM compiler hosts on Linux x86_64, macOS, &amp; Windows x64 (<code>sys_win64.s</code>) + self-hosted multi-target compiler (<code>make dist-compilers</code> -&gt; all 10 64-bit &amp; 32-bit host binaries)</td><td class="status-yes">Done</td></tr>
+              <tr><td>Linux x86_64/ARM64/RISC-V 64 ELF64 &amp; 32-bit x86/ARM32/RISC-V 32 ELF32, signed macOS ARM64/x86_64 Mach-O, Windows x86_64/ARM64 (<code>0xAA64</code>) PE32+ &amp; 32-bit x86/ARM32 (<code>0x01C4</code> Thumb-2) PE32 (<code>.exe</code>), ARM Cortex-M Thumb-2 UF2 (<code>pico</code>), UEFI x86_64 &amp; AArch64 PE32+ (<code>.efi</code> + <code>"uefi"</code> runtime), 512-byte MBR, C FFI / <code>linux-kernel</code> <code>.o</code> &amp; <code>.so</code> (<code>--lib</code>)</td><td class="status-yes">Done</td></tr>
+              <tr><td>Native pure-ASM compiler hosts on Linux x86_64, macOS, &amp; Windows x64 (<code>sys_win64.s</code>) + upgraded self-hosted multi-target compiler (<code>make dist-compilers</code> -&gt; all 12 zero-dep 64-bit &amp; 32-bit host binaries, Stage-2 verified)</td><td class="status-yes">Done</td></tr>
               <tr><td>Native <code>f32</code>/<code>f64</code> floats, <code>struct</code> (C-ABI + <code>@packed</code> + <code>mut</code> params), tagged-union <code>enum</code>, exhaustive <code>switch</code></td><td class="status-yes">Done</td></tr>
               <tr><td>Optional values (<code>T?</code>) with narrowing, <code>??</code>, <code>Result&lt;T, E&gt;</code>, <code>?</code>, <code>try</code>/<code>catch</code>, <code>assert</code>, <code>panic</code></td><td class="status-yes">Done</td></tr>
               <tr><td>UTF-8 strings (<code>len</code>, <code>==</code>, <code>+</code>, <code>s[i]</code>, <code>slice</code>, <code>split</code>, <code>trim</code>, <code>replace</code>, <code>toUpper</code>/<code>toLower</code>, <code>indexOf</code>, <code>toString</code>, <code>T.parse</code>) &amp; <code>StringBuilder</code></td><td class="status-yes">Done</td></tr>
               <tr><td>Zero-libc heap allocator, owned <code>Vec&lt;T&gt;</code>, <code>Map&lt;K, V&gt;</code>, <code>Set&lt;T&gt;</code> &amp; <code>StringBuilder</code> with deterministic zero-GC auto-drop</td><td class="status-yes">Done</td></tr>
-              <tr><td>Zero-libc <code>"fs"</code> (incl. <code>readBytes</code>/<code>writeBytes</code>/<code>writeExec</code>), <code>"os"</code> (incl. <code>argStr</code>), &amp; <code>"net"</code> (POSIX + Windows WinSock2 <code>ws2_32.dll</code>) on Linux, macOS, and Windows</td><td class="status-yes">Done</td></tr>
-              <tr><td>C/Rust FFI (<code>xmm0..7</code> floats, <code>export "C"</code>, <code>--lib</code> <code>.so</code>, <code>addrOf</code>, <code>fnPtr</code>, <code>-l</code>/<code>-L</code>, <code>[dependencies.native]</code>), inline <code>asm()</code>, x86 <code>inb</code>/<code>outb</code> &amp; <a href="https://github.com/blueskychan-dev/luma-vscode">VS Code extension</a> v0.7.0</td><td class="status-yes">Done</td></tr>
-              <tr><td>User-defined generics, closures, threads/channels/atomics, remote packages, full LSP server</td><td class="status-no">0.8</td></tr>
-              <tr><td>Xtensa (ESP32), PowerPC, UEFI AArch64</td><td class="status-no">0.8</td></tr>
+              <tr><td>Zero-libc <code>"fs"</code> (incl. <code>readBytes</code>/<code>writeBytes</code>/<code>writeExec</code>/<code>mkdir</code>/<code>rmdir</code>/<code>listDir</code>/<code>rename</code>/<code>fileSize</code>), <code>"os"</code> (incl. <code>argStr</code>/<code>pid</code>/<code>sleepMs</code>/<code>cwd</code>/<code>chdir</code>/<code>exec</code>/<code>execOutput</code>), <code>"net"</code> (POSIX + Windows WinSock2 <code>ws2_32.dll</code>), &amp; <code>"uefi"</code> runtime</td><td class="status-yes">Done</td></tr>
+              <tr><td>C/Rust FFI (<code>xmm0..7</code> floats, <code>export "C"</code>, <code>--lib</code> <code>.so</code>, <code>addrOf</code>, <code>fnPtr</code>, <code>-l</code>/<code>-L</code>, <code>[dependencies.native]</code>), inline <code>asm()</code>, x86 <code>inb</code>/<code>outb</code> &amp; <a href="https://github.com/blueskychan-dev/luma-vscode">VS Code extension</a> v0.8.0</td><td class="status-yes">Done</td></tr>
+              <tr><td>User-defined generics, closures, threads/channels/atomics, remote packages, full LSP server</td><td class="status-no">0.9</td></tr>
+              <tr><td>Xtensa (ESP32), PowerPC</td><td class="status-no">0.9</td></tr>
             </tbody>
           </table>
         </div>
@@ -95,13 +95,16 @@
         <h3 id="v0-7">0.7.0 (shipped): 32-bit backends, native Win64 host &amp; all-platform self-hosted compilers</h3>
         <p><strong>Shipped in 0.7.0:</strong> binary I/O (<code>fs.readBytes</code>, <code>fs.writeBytes</code>, <code>fs.writeExec</code>, <code>os.argStr</code>) and Windows &gt;4 KB stack probes across all backends; native 32-bit x86 Linux (<code>linux-x86</code> ELF32, verified live on <code>qemu-i386</code>) and 32-bit Windows (<code>windows-x86</code> PE32 <code>.exe</code> with 32-bit <code>kernel32.dll</code> IAT); native 32-bit ARMv7-A Linux (<code>linux-arm32</code> ELF32 EABI5, verified live on <code>qemu-arm</code>); native pure-ASM Windows x64 host shim (<code>sys_win64.s</code>, linking only <code>-lkernel32</code>, zero C/libc); self-hosted multi-target Luma compiler (<code>compiler_selfhost/</code>) cross-compiled via <code>make dist-compilers</code> into standalone native compiler binaries for all 10 64-bit &amp; 32-bit Linux, macOS, and Windows hosts (128–347 KB each, verified live on all 6 native/QEMU architectures + cryptographic SHA-256 macOS signing); and <a href="https://github.com/blueskychan-dev/luma-vscode"><code>luma-vscode</code></a> v0.7.0.</p>
 
-        <h3 id="v0-8">0.8: Concurrency, generics &amp; LSP</h3>
-        <p>Explicit threads, channels and atomics, user-defined generics, closures, remote package registry, full LSP server, Xtensa (ESP32), and UEFI AArch64.</p>
+        <h3 id="v0-8">0.8.0 (shipped): Windows ARM64/ARM32, UEFI runtime, extended fs/os &amp; 12 zero-dep native hosts</h3>
+        <p><strong>Shipped in 0.8.0:</strong> native Windows ARM64 (<code>windows-arm64</code> PE32+ <code>0xAA64</code>, 30 <code>kernel32.dll</code> imports, &gt;4 KB stack guard probe) and Windows ARM32 (<code>windows-arm32</code> PE32 <code>0x01C4</code> ARMNT 100% Thumb-2, hardware <code>sdiv</code>/<code>mls</code>, verified live on <code>qemu-arm</code>); full <code>"uefi"</code> runtime &amp; bootloader APIs for <code>uefi</code> x86_64 and <code>uefi-arm64</code> (GOP framebuffer, FS/volume I/O, memory map, ACPI/SMBIOS, ExitBootServices, timers); extended <code>"fs"</code> (<code>mkdir</code>, <code>rmdir</code>, <code>isDir</code>, <code>isFile</code>, <code>fileSize</code>, <code>rename</code>, <code>listDir</code>) and <code>"os"</code> (<code>pid</code>, <code>sleepMs</code>, <code>cwd</code>, <code>chdir</code>, <code>exec</code>, <code>execOutput</code>); upgraded self-hosted compiler (<code>compiler_selfhost/</code>) with direct <code>luma &lt;file.lm&gt;</code>, <code>luma run</code>, <code>luma new</code>, <code>luma build</code> (<code>luma.toml</code>), multi-file builds, bounds-checked arrays/slices, structs, <code>switch</code>, <code>as</code> casts, strings, <code>windows-arm64</code>/<code>windows-arm32</code> codegen, Stage-2 -&gt; Stage-3 bootstrap verification, and all <strong>12</strong> standalone zero-dependency native host binaries in <code>build/dist/</code> (Docker wrapper removed); and <a href="https://github.com/blueskychan-dev/luma-vscode"><code>luma-vscode</code></a> v0.8.0.</p>
+
+        <h3 id="v0-9">0.9: Concurrency, generics &amp; LSP</h3>
+        <p>Explicit threads, channels and atomics, user-defined generics, closures, remote package registry, full LSP server, and Xtensa (ESP32).</p>
 
         <p class="note">Every one of these is written in x86_64 assembly. Generics, a full borrow checker, and an LSP server are each substantial engineering efforts at that level.</p>
 
-        <h2 id="preview"><a class="anchor" href="#preview">Data, collections &amp; error syntax (live in 0.7.0)</a></h2>
-        <p>Every line of this example compiles and runs today on x86_64, ARM64, and RISC-V 64 (and builds for macOS and Windows) in Luma 0.7.0.</p>
+        <h2 id="preview"><a class="anchor" href="#preview">Data, collections &amp; error syntax (live in 0.8.0)</a></h2>
+        <p>Every line of this example compiles and runs today on x86_64, ARM64, and RISC-V 64 (and builds for macOS and Windows x64/ARM64) in Luma 0.8.0.</p>
 <pre><code class="lang-luma">struct Point { x: f64, y: f64 }
 
 enum Shape {

@@ -93,7 +93,7 @@ function main() {
 
 `try { } catch (e) { }` is only syntax on top of `Result`. There are no hidden exceptions, no stack unwinding and no runtime cost, so it still works for kernels and microcontrollers.
 
-## 2. Status (as of v0.7.0)
+## 2. Status (as of v0.8.0)
 
 | Area | Item | Today | Planned |
 | :--- | :--- | :--- | :--- |
@@ -119,14 +119,14 @@ function main() {
 | | Built-in `"os"` (`argc`, `arg`, `argStr`, `env`, `nowMs`, `exit`, `pid`, `sleepMs`, `cwd`, `chdir`, `exec`, `execOutput`) & `"net"` modules (incl. Windows WinSock2 `ws2_32.dll`) | ✅ v0.4.0–v0.8 (Linux/macOS/Windows) | — |
 | | Threads, channels, atomics | automatic parallel loops only | v0.8 |
 | **Tooling** | Modules / imports | ✅ v0.2.3: `export function`, `import { f as g } from "./file.lm";`, `"fs"`/`"os"`/`"net"` | — |
-| | Build system + VS Code extension | ✅ `luma new/build/run/check/test/fmt` + [`luma-vscode`](https://github.com/blueskychan-dev/luma-vscode) v0.7.0 | remote registry v0.8 |
+| | Build system + VS Code extension | ✅ `luma new/build/run/check/test/fmt` + [`luma-vscode`](https://github.com/blueskychan-dev/luma-vscode) v0.8.0 | remote registry v0.9 |
 | | Formatter (`luma fmt`) | ✅ v0.5.0 (`--check`, `--stdout`, `--stdin`, Format on Save in VS Code) | — |
 | | Test runner (`luma test`) | ✅ v0.5.0 (`@test` / `test_*`, isolated per-test execution, `assert()`) | — |
 | | LSP | VS Code live `luma check`, hover, completions, `luma fmt` & `luma test` | full LSP v0.8 |
 | | Readable errors | ✅ compile time and runtime (file:line:col; function name with `--release`) | — |
-| **Performance** | Single-core speed vs `gcc -O3` / Rust `-O3` | ✅ v0.2.2–v0.7.0: beats `gcc -O3` & Rust `-O3` with checks on | — |
-| **Targets** | Linux x86_64/ARM64/RISC-V 64 ELF64 & 32-bit x86/ARM32/RISC-V 32 ELF32, signed macOS ARM64/x86_64 Mach-O, Windows x86_64 PE32+ & 32-bit x86 PE32 (`.exe`), ARM Cortex-M Thumb-2 UF2 (`arm-cortex-m`/`pico`), UEFI x86_64 & AArch64 PE32+ (`.efi`), 16-bit MBR, `linux-kernel` `.o`, `.so` (`--lib`) | ✅ | — |
-| **Native Hosts** | Pure-ASM host builds on Linux x86_64, macOS, & Windows x64 (`sys_win64.s`) + self-hosted compiler (`compiler_selfhost/`) for all 10 64-bit & 32-bit host platforms (`make dist-compilers`) | ✅ v0.7.0 | — |
+| **Performance** | Single-core speed vs `gcc -O3` / Rust `-O3` | ✅ v0.2.2–v0.8.0: beats `gcc -O3` & Rust `-O3` with checks on | — |
+| **Targets** | Linux x86_64/ARM64/RISC-V 64 ELF64 & 32-bit x86/ARM32/RISC-V 32 ELF32, signed macOS ARM64/x86_64 Mach-O, Windows x86_64 & ARM64 (`0xAA64`) PE32+ & 32-bit x86 & ARM32 (`0x01C4` Thumb-2) PE32 (`.exe`), ARM Cortex-M Thumb-2 UF2 (`arm-cortex-m`/`pico`), UEFI x86_64 & AArch64 PE32+ (`.efi` + `"uefi"` runtime), 16-bit MBR, `linux-kernel` `.o`, `.so` (`--lib`) | ✅ | — |
+| **Native Hosts** | Pure-ASM host builds on Linux x86_64, macOS, & Windows x64 (`sys_win64.s`) + upgraded self-hosted compiler (`compiler_selfhost/`) for all 12 64-bit & 32-bit host platforms (`make dist-compilers`, zero C/libc/Docker/Rosetta) | ✅ v0.8.0 | — |
 | | Xtensa, PowerPC, more | ❌ | see section 4 |
 
 ## 3. Milestones
@@ -138,8 +138,9 @@ flowchart LR
     B --> C["v0.4 Strings, Windows, fs/os, FFI & VS Code (done)"]
     C --> D["v0.5 Vec, StringBuilder, fmt, test & RISC-V 64 (done)"]
     D --> E["v0.6 Map/Set, --lib, Inline ASM & MCUs (done)"]
-    E --> F["v0.7 32-bit Targets, Win64 Host & Self-Hosted All-Platform Compilers (done)"]
-    F --> G["v0.8 Concurrency, Generics & LSP"]
+    E --> F["v0.7 32-bit Targets, Win64 Host & Self-Hosted Compilers (done)"]
+    F --> G["v0.8 Windows ARM64/ARM32, UEFI Runtime, Extended fs/os & 12 Zero-Dep Native Hosts (done)"]
+    G --> H["v0.9 Concurrency, Generics & LSP"]
 ```
 
 | Version | Scope |
@@ -154,14 +155,15 @@ flowchart LR
 | **v0.5.0 Dynamic collections, tooling & RISC-V 64** ✅ released | zero-libc dynamic heap allocator (`mmap`/`munmap`, `VirtualAlloc`/`VirtualFree`), owned `Vec<T>` & `StringBuilder` with deterministic zero-GC auto-drop, `str.split(delim): Vec<str>`, `fs.readLine(): str?`, `luma test` (`@test` / `test_*` isolated unit test runner + `assert()`), `luma fmt` (pure-ASM comment-preserving formatter with `--check`/`--stdout`/`--stdin`), declarative `[dependencies.native]` in `luma.toml`, native RISC-V 64 (`riscv64`, RV64IMFD static Linux ELF64) backend, x86 `inb`/`outb` hardware port I/O, and [`luma-vscode`](https://github.com/blueskychan-dev/luma-vscode) v0.5.0 (Format on Save + Run Tests) |
 | **v0.6.0 Map/Set, `--lib`, inline ASM & MCUs** ✅ released | zero-GC owned `Map<K, V>` and `Set<T>` with deterministic auto-drop, `str` ergonomics (`.trim()`, `.replace()`, `.toUpper()`, `.toLower()`), native shared library emission (`luma build --lib` -> `.so`), inline `unsafe { asm("..."); }` across x86_64/kernel/ARM64/RISC-V/Cortex-M, Windows WinSock2 (`ws2_32.dll` IAT for `"net"`), native RISC-V 32 (`riscv32`, RV32IM static ELF32), native ARM Cortex-M Thumb-2 + RP2040 UF2 (`arm-cortex-m` / `pico`, verified live on QEMU Cortex-M3 UART0), and [`luma-vscode`](https://github.com/blueskychan-dev/luma-vscode) v0.6.0 |
 | **v0.7.0 32-bit targets, Win64 host & all-platform native compilers** ✅ released | binary I/O (`fs.readBytes`, `fs.writeBytes`, `fs.writeExec`, `os.argStr`) + Windows >4 KB stack probes across all backends; native 32-bit x86 Linux (`linux-x86` ELF32, verified live on `qemu-i386`) and 32-bit Windows (`windows-x86` PE32 `.exe` with 32-bit `kernel32.dll` IAT); native 32-bit ARMv7-A Linux (`linux-arm32` ELF32 EABI5, verified live on `qemu-arm`); pure-ASM Windows x64 host shim (`compiler/common/sys_win64.s`, `-lkernel32` only, zero C/libc); self-hosted multi-target Luma compiler (`compiler_selfhost/`) cross-compiled via `make dist-compilers` into standalone native compiler binaries for all 10 64-bit & 32-bit Linux/macOS/Windows hosts (`build/dist/`, 128–347 KB each, verified live across all 6 QEMU/native architectures + cryptographic SHA-256 macOS signing); and [`luma-vscode`](https://github.com/blueskychan-dev/luma-vscode) v0.7.0 |
-| **v0.8 Concurrency, generics & LSP** | explicit threads/channels/atomics, user-defined generics, closures, remote package registry, full LSP server, Xtensa (ESP32) |
+| **v0.8.0 Windows ARM64/ARM32, UEFI runtime, extended `fs`/`os` & 12 zero-dep native hosts** ✅ released | native Windows ARM64 (`windows-arm64`, PE32+ `0xAA64`, 30 `kernel32.dll` imports, >4 KB stack guard probe) and Windows ARM32 (`windows-arm32`, PE32 `0x01C4` ARMNT 100% Thumb-2, hardware `sdiv`/`mls`, verified live on `qemu-arm`); full `"uefi"` bootloader/runtime APIs for `uefi` x86_64 and `uefi-arm64` (console, GOP framebuffer, FS/volume I/O, memory map, ACPI/SMBIOS, ExitBootServices, timers); extended `"fs"` (`mkdir`, `rmdir`, `isDir`, `isFile`, `fileSize`, `rename`, `listDir`) and `"os"` (`pid`, `sleepMs`, `cwd`, `chdir`, `exec`, `execOutput`); upgraded self-hosted compiler (`compiler_selfhost/`) with 56 KB/64 KB buffers, direct `luma <file.lm>` / `luma run` / `luma new` / `luma build` (`luma.toml`), multi-file builds, bounds-checked arrays/slices, structs, `switch`, `as` casts, strings, `windows-arm64`/`windows-arm32` codegen, Stage-2 -> Stage-3 native bootstrap verification, and all **12** standalone zero-dependency native host binaries (`build/dist/`, zero C/libc/Docker/Rosetta); Docker wrapper removed; and [`luma-vscode`](https://github.com/blueskychan-dev/luma-vscode) v0.8.0 |
+| **v0.9 Concurrency, generics & LSP** | explicit threads/channels/atomics, user-defined generics, closures, remote package registry, full LSP server, Xtensa (ESP32) |
 
 > [!WARNING]
 > Everything has to be written in x86_64 assembly. Floats (SSE codegen), generics for `Vec<T>`/`Result<T, E>`, ownership checking and an LSP server are each large pieces of assembly work. This roadmap covers many months of work, not days.
 
 ## 4. Target architectures
 
-The compiler itself stays written in x86_64 assembly and runs natively on Linux x86_64 and macOS (Intel and Apple Silicon via Rosetta 2, calling `libSystem` directly from ASM). Other architectures are output targets: the front end, type checker and safety checks are shared, and each target gets its own instruction encoder, calling convention and binary format writer. The goal is to support as many architectures as possible.
+The full optimizing compiler stays written in x86_64 assembly (`build/luma`) and builds natively on Linux x86_64, macOS, and Windows x64, while `compiler_selfhost/` cross-compiles directly into **12** standalone zero-dependency native host compilers (`build/dist/`, zero C/libc/Docker/Rosetta) covering Linux (x86_64, ARM64, ARM32, x86, RISC-V 64/32), macOS (Apple Silicon ARM64, Intel x86_64), and Windows (x64, x86, ARM64, ARM32). Other architectures are output targets: the front end, type checker and safety checks are shared, and each target gets its own instruction encoder, calling convention and binary format writer.
 
 | Target | Word size | Output | Priority |
 | :--- | :--- | :--- | :--- |
@@ -170,6 +172,8 @@ The compiler itself stays written in x86_64 assembly and runs natively on Linux 
 | AArch64 (ARM64) Linux | 64 | ELF64 (`linux-arm64`) | ✅ done |
 | macOS ARM64 & x86_64 | 64 | Signed Mach-O 64-bit | ✅ done |
 | Windows x86_64 | 64 | PE32+ Console (`.exe`, `kernel32.dll` + `ws2_32.dll` IAT) | ✅ done |
+| Windows ARM64 (`windows-arm64`) | 64 | PE32+ Console (`0xAA64`, `.exe`, `kernel32.dll` IAT) | ✅ done |
+| Windows ARM32 (`windows-arm32` / `armnt`) | 32 | PE32 Console (`0x01C4`, 100% Thumb-2 `.exe`, `kernel32.dll` IAT) | ✅ done |
 | x86 16-bit real mode | 16 | 512-byte MBR | ✅ done |
 | x86 32-bit Linux (`linux-x86` / `i386`) | 32 | ELF32 (`EM_386=3`) | ✅ done |
 | Windows x86 32-bit (`windows-x86` / `win32`) | 32 | PE32 Console (`.exe`, 32-bit `kernel32.dll` IAT) | ✅ done |
