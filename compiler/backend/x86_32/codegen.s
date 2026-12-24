@@ -1387,6 +1387,7 @@ x32_emit_expr:
     cmp ebx, BUILTIN_FS_EXISTS;      je .Lx32c_fs_exists
     cmp ebx, BUILTIN_FS_REMOVE;      je .Lx32c_fs_remove
     cmp ebx, BUILTIN_FS_MKDIR;       je .Lx32c_fs_mkdir
+    cmp ebx, BUILTIN_OS_CHDIR;       je .Lx32c_os_chdir
     cmp ebx, BUILTIN_OS_ARGC;        je .Lx32c_os_argc
     cmp ebx, BUILTIN_OS_ARG_STR;     je .Lx32c_os_arg_str
     cmp ebx, BUILTIN_OS_EXIT;        je .Lx32c_os_exit
@@ -1610,6 +1611,17 @@ x32_emit_expr:
     mov edi, 0x50; call x32_u8
     mov edi, dword ptr [r12 + NODE_OFF_D]; call x32_lea_var
     mov edi, 0x89; call x32_u8; mov edi, 0xC2; call x32_u8 # edx = out_res
+    mov edi, 1; xor esi, esi; call x32_emit_mov_imm        # ecx = 0 (mkdir)
+    mov edi, 0x58; call x32_u8                             # eax = path
+    mov edi, HELPER_FS_PATH_OP; call x32_emit_call_helper
+    jmp .Lx32e_ret
+
+.Lx32c_os_chdir:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call x32_emit_expr
+    mov edi, 0x50; call x32_u8
+    mov edi, dword ptr [r12 + NODE_OFF_D]; call x32_lea_var
+    mov edi, 0x89; call x32_u8; mov edi, 0xC2; call x32_u8 # edx = out_res
+    mov edi, 1; mov esi, 3; call x32_emit_mov_imm          # ecx = 3 (chdir)
     mov edi, 0x58; call x32_u8                             # eax = path
     mov edi, HELPER_FS_PATH_OP; call x32_emit_call_helper
     jmp .Lx32e_ret
@@ -2207,7 +2219,7 @@ x32_emit_runtime_helpers:
     mov edi, 0x89; call x32_u8; mov edi, 0xF0; call x32_u8 # eax = out_res
     mov edi, 0x5E; call x32_u8; mov edi, 0x5B; call x32_u8; mov edi, 0xC3; call x32_u8
 
-    # --- HELPER_FS_PATH_OP(eax=path, edx=out_res) -> mkdir ---
+    # --- HELPER_FS_PATH_OP(eax=path, edx=out_res, ecx=op: 0=mkdir, 3=chdir) ---
 .Lx32h_fspath:
     test qword ptr [rip + g_used_helpers2], HBIT2_FS_PATH_OP; jz .Lx32h_osexec
     mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_FS_PATH_OP * 8], rax
@@ -2215,15 +2227,30 @@ x32_emit_runtime_helpers:
     mov edi, 0x89; call x32_u8; mov edi, 0xD6; call x32_u8 # esi = out_res
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_X86; je 1f
     mov edi, 0x89; call x32_u8; mov edi, 0xC3; call x32_u8 # ebx = path
+    mov edi, 0x85; call x32_u8; mov edi, 0xC9; call x32_u8 # test ecx, ecx
+    mov edi, 0x85; call x32_emit_jcc_ph; push rax          # jnz chdir
     mov edi, 1; mov esi, 0755; call x32_emit_mov_imm       # ecx = 0755
     xor edi, edi; mov esi, 39; call x32_emit_mov_imm       # SYS_mkdir = 39
+    call x32_emit_jmp_ph; push rax
+    pop rcx; pop rdi; push rcx
+    mov rsi, qword ptr [rip + g_code_len]; call x32_patch_rel32
+    xor edi, edi; mov esi, 12; call x32_emit_mov_imm       # SYS_chdir = 12
+    pop rdi; mov rsi, qword ptr [rip + g_code_len]; call x32_patch_rel32
     mov edi, 0xCD; call x32_u8; mov edi, 0x80; call x32_u8
     mov edi, 0x85; call x32_u8; mov edi, 0xC0; call x32_u8
     mov edi, 0x0F; call x32_u8; mov edi, 0x98; call x32_u8; mov edi, 0xC0; call x32_u8
     jmp 2f
-1:  mov edi, 0x6A; call x32_u8; xor edi, edi; call x32_u8  # NULL
+1:  mov edi, 0x85; call x32_u8; mov edi, 0xC9; call x32_u8 # test ecx, ecx
+    mov edi, 0x85; call x32_emit_jcc_ph; push rax
+    mov edi, 0x6A; call x32_u8; xor edi, edi; call x32_u8  # NULL
     mov edi, 0x50; call x32_u8                             # path
     mov edi, WIN_IAT_CREATE_DIR_A; call x32_emit_call_iat
+    call x32_emit_jmp_ph; push rax
+    pop rcx; pop rdi; push rcx
+    mov rsi, qword ptr [rip + g_code_len]; call x32_patch_rel32
+    mov edi, 0x50; call x32_u8                             # path
+    mov edi, WIN_IAT_SET_CUR_DIR_A; call x32_emit_call_iat
+    pop rdi; mov rsi, qword ptr [rip + g_code_len]; call x32_patch_rel32
     mov edi, 0x85; call x32_u8; mov edi, 0xC0; call x32_u8
     mov edi, 0x0F; call x32_u8; mov edi, 0x94; call x32_u8; mov edi, 0xC0; call x32_u8
 2:  mov edi, 0x0F; call x32_u8; mov edi, 0xB6; call x32_u8; mov edi, 0xC0; call x32_u8

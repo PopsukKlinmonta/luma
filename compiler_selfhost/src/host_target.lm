@@ -1,6 +1,6 @@
 // Default target ID for this native compiler binary (overridden by `make dist-compilers` per host)
-// 0=x86_64, 1=linux-arm64, 2=linux-arm32, 3=linux-x86, 4=riscv64, 5=riscv32,
-// 6=macos-arm64, 7=macos-x86_64, 8=windows-x86_64, 9=windows-x86
+// 0=linux-x86_64, 1=linux-arm64, 2=linux-arm32, 3=linux-x86, 4=riscv64, 5=riscv32,
+// 6=macos-arm64, 7=macos-x86_64, 8=windows-x86_64, 9=windows-x86, 10=windows-arm64, 11=windows-arm32
 export function hostDefaultTarget(): i64 {
     return 0;
 }

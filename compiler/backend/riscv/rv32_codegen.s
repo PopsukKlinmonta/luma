@@ -1381,6 +1381,7 @@ r32_emit_expr:
     cmp ebx, BUILTIN_FS_EXISTS;      je .Lr32c_fs_exists
     cmp ebx, BUILTIN_FS_REMOVE;      je .Lr32c_fs_remove
     cmp ebx, BUILTIN_FS_MKDIR;       je .Lr32c_fs_mkdir
+    cmp ebx, BUILTIN_OS_CHDIR;       je .Lr32c_os_chdir
     cmp ebx, BUILTIN_OS_ARGC;        je .Lr32c_os_argc
     cmp ebx, BUILTIN_OS_ARG_STR;     je .Lr32c_os_arg_str
     cmp ebx, BUILTIN_OS_EXIT;        je .Lr32c_os_exit
@@ -1571,6 +1572,13 @@ r32_emit_expr:
 .Lr32c_fs_mkdir:
     mov rdi, qword ptr [r12 + NODE_OFF_A]; call r32_emit_expr
     mov edi, dword ptr [r12 + NODE_OFF_D]; mov esi, R32_A1; call r32_lea_var
+    mov edi, 0x13; xor esi, esi; mov edx, R32_A2; xor ecx, ecx; xor r8d, r8d; call r32_i
+    mov edi, HELPER_FS_PATH_OP; call r32_emit_call_helper; jmp .Lr32e_ret
+
+.Lr32c_os_chdir:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call r32_emit_expr
+    mov edi, dword ptr [r12 + NODE_OFF_D]; mov esi, R32_A1; call r32_lea_var
+    mov edi, 0x13; xor esi, esi; mov edx, R32_A2; xor ecx, ecx; mov r8d, 3; call r32_i
     mov edi, HELPER_FS_PATH_OP; call r32_emit_call_helper; jmp .Lr32e_ret
 
 .Lr32c_addr_of:
@@ -1981,10 +1989,13 @@ r32_emit_runtime_helpers:
     test qword ptr [rip + g_used_helpers2], HBIT2_FS_PATH_OP; jz .Lr32h_osexec
     mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_FS_PATH_OP * 8], rax
     mov edi, 0x13; xor esi, esi; mov edx, R32_T0; mov ecx, R32_A1; xor r8d, r8d; call r32_i
+    mov edi, 1; mov esi, R32_A2; xor edx, edx; mov ecx, 24; call r32_emit_b_short
     mov edi, 0x13; xor esi, esi; mov edx, R32_A1; mov ecx, R32_A0; xor r8d, r8d; call r32_i
     mov edi, 0x13; xor esi, esi; mov edx, R32_A0; xor ecx, ecx; mov r8d, -100; call r32_i
     mov edi, 0x13; xor esi, esi; mov edx, R32_A2; xor ecx, ecx; mov r8d, 0755; call r32_i
     mov edi, 0x13; xor esi, esi; mov edx, R32_A7; xor ecx, ecx; mov r8d, 34; call r32_i
+    xor edi, edi; xor esi, esi; xor edx, edx; mov ecx, 8; call r32_emit_b_short
+    mov edi, 0x13; xor esi, esi; mov edx, R32_A7; xor ecx, ecx; mov r8d, 49; call r32_i
     mov edi, 0x00000073; call r32_emit32
     mov edi, 0x13; mov esi, 2; mov edx, R32_A0; mov ecx, R32_A0; xor r8d, r8d; call r32_i
     mov edi, 0x23; mov esi, 2; mov edx, R32_T0; mov ecx, R32_A0; xor r8d, r8d; call r32_s

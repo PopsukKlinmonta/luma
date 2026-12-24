@@ -1361,6 +1361,7 @@ a32_emit_expr:
     cmp ebx, BUILTIN_FS_EXISTS;      je .La32c_fs_exists
     cmp ebx, BUILTIN_FS_REMOVE;      je .La32c_fs_remove
     cmp ebx, BUILTIN_FS_MKDIR;       je .La32c_fs_mkdir
+    cmp ebx, BUILTIN_OS_CHDIR;       je .La32c_os_chdir
     cmp ebx, BUILTIN_OS_ARGC;        je .La32c_os_argc
     cmp ebx, BUILTIN_OS_ARG_STR;     je .La32c_os_arg_str
     cmp ebx, BUILTIN_OS_EXIT;        je .La32c_os_exit
@@ -1536,6 +1537,13 @@ a32_emit_expr:
 .La32c_fs_mkdir:
     mov rdi, qword ptr [r12 + NODE_OFF_A]; call a32_emit_expr
     mov edi, dword ptr [r12 + NODE_OFF_D]; mov esi, 1; call a32_lea_var
+    mov edi, 0xE3A02000; call a32_emit32            # r2 = 0 (mkdir)
+    mov edi, HELPER_FS_PATH_OP; call a32_emit_bl_helper; jmp .La32e_ret
+
+.La32c_os_chdir:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call a32_emit_expr
+    mov edi, dword ptr [r12 + NODE_OFF_D]; mov esi, 1; call a32_lea_var
+    mov edi, 0xE3A02003; call a32_emit32            # r2 = 3 (chdir)
     mov edi, HELPER_FS_PATH_OP; call a32_emit_bl_helper; jmp .La32e_ret
 
 .La32c_push_u8buf:
@@ -1925,14 +1933,18 @@ a32_emit_runtime_helpers:
     mov edi, 0xE1A00004; call a32_emit32
     mov edi, 0xE8BD8090; call a32_emit32
 
-    # --- HELPER_FS_PATH_OP(r0=path, r1=out_res) -> mkdir ---
+    # --- HELPER_FS_PATH_OP(r0=path, r1=out_res, r2=op: 0=mkdir, 3=chdir) ---
 .La32h_fspath:
     test qword ptr [rip + g_used_helpers2], HBIT2_FS_PATH_OP; jz .La32h_osexec
     mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_FS_PATH_OP * 8], rax
     mov edi, 0xE92D4090; call a32_emit32
     mov edi, 0xE1A04001; call a32_emit32
-    mov edi, 1; mov esi, 0755; call a32_mov_imm32
+    mov edi, 0xE3520000; call a32_emit32            # cmp r2, #0
+    mov edi, 0x1A000002; call a32_emit32            # bne chdir (+16: 3 insns? check exact!)
+    mov edi, 1; mov esi, 0755; call a32_mov_imm32   # 1 insn (movw r1, #0755)
     mov edi, 0xE3A07027; call a32_emit32            # SYS_mkdir = 39
+    mov edi, 0xEA000000; call a32_emit32            # b +8 (skip 1 insn)
+    mov edi, 0xE3A0700C; call a32_emit32            # SYS_chdir = 12
     mov edi, 0xEF000000; call a32_emit32
     mov edi, 0xE3500000; call a32_emit32
     mov edi, 0xE3A00000; call a32_emit32

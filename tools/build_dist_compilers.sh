@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-compile the self-hosted Luma compiler into native host binaries for all 10 platforms.
+# Cross-compile the self-hosted Luma compiler into standalone zero-dep native host binaries for all 12 platforms.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,6 +26,8 @@ PLATFORMS=(
     "macos-x86_64|7|macos-x86_64|luma-macos-x86_64"
     "windows-x86_64|8|windows-x86_64|luma-windows-x86_64.exe"
     "windows-x86|9|windows-x86|luma-windows-x86.exe"
+    "windows-arm64|10|windows-arm64|luma-windows-arm64.exe"
+    "windows-arm32|11|windows-arm32|luma-windows-arm32.exe"
 )
 
 for entry in "${PLATFORMS[@]}"; do
@@ -42,5 +44,5 @@ EOF
     "$LUMA" build --target "$tgt" "$ROOT/compiler_selfhost/src/main.lm" -o "$DIST/$outname"
 done
 
-echo "All 10 native host compiler binaries built in $DIST:"
+echo "All 12 native host compiler binaries built in $DIST:"
 ls -lh "$DIST"

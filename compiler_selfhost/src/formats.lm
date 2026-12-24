@@ -1,8 +1,9 @@
 // compiler_selfhost/src/formats.lm - Direct Binary Format Emitters (ELF64, ELF32, Mach-O 64 + SHA-256, PE32+, PE32, MBR)
 import {
     TGT_LINUX_X64, TGT_LINUX_A64, TGT_LINUX_A32, TGT_LINUX_X86, TGT_RISCV64, TGT_RISCV32,
-    TGT_MACOS_A64, TGT_MACOS_X64, TGT_WIN_X64, TGT_WIN_X86, TGT_MBR,
-    MEM_CODE, MEM_RO, MEM_SCR,
+    TGT_MACOS_A64, TGT_MACOS_X64, TGT_WIN_X64, TGT_WIN_X86, TGT_WIN_A64, TGT_WIN_A32, TGT_MBR,
+    isTargetWin,
+    MEM_CODE, MEM_RO,
     ST_CODE_LEN, ST_RO_LEN, ST_OUT_LEN, ST_TARGET, ST_COPY_DST,
     outPut16, outPut32, outPut32BE, outPut64, outPutStr, alignUp
 } from "./common.lm";
@@ -19,12 +20,12 @@ function copyCodeAndRo(ir: i64[], mem: u8[], out: u8[]) {
     for (let i: i64 = 0; i < rl; i = i + 1) { out[dstOff + cl + i] = mem[MEM_RO() + i]; }
 }
 
-// --- ELF64 (Linux x86_64, ARM64, RISC-V 64) ---
+// --- ELF64 (Linux x86_64, ARM64, RISC-V 64) with RX text + RW zero-fill .bss ---
 function emitELF64(ir: i64[], mem: u8[], out: u8[]) {
     const tgt = ir[ST_TARGET()];
     const cl = ir[ST_CODE_LEN()];
     const rl = ir[ST_RO_LEN()];
-    const hdr: i64 = 120;
+    const hdr: i64 = 176;                                                     // 64B ehdr + 2*56B phdrs
     const total = hdr + cl + rl;
     zeroOut(out, hdr);
 
@@ -32,39 +33,50 @@ function emitELF64(ir: i64[], mem: u8[], out: u8[]) {
     let vaddr: i64 = 0x400000;
     if (tgt == TGT_LINUX_A64()) { mach = 183; }
     else if (tgt == TGT_RISCV64()) { mach = 243; vaddr = 0x10000; }
+    const bssVA = vaddr + alignUp(total, 4096);
 
     out[0] = 0x7F; out[1] = 69; out[2] = 76; out[3] = 70;
     out[4] = 2; out[5] = 1; out[6] = 1; out[7] = 0;
     outPut16(out, 16, 2);                                                     // ET_EXEC
-    outPut16(out, 18, mach as i64);
+    outPut16(out, 18, mach);
     outPut32(out, 20, 1);
-    outPut64(out, 24, (vaddr + hdr) as i64, 0);                               // e_entry
+    outPut64(out, 24, vaddr + hdr, 0);                                        // e_entry
     outPut64(out, 32, 64, 0);                                                 // e_phoff
     outPut16(out, 52, 64);                                                    // e_ehsize
     outPut16(out, 54, 56);                                                    // e_phentsize
-    outPut16(out, 56, 1);                                                     // e_phnum
+    outPut16(out, 56, 2);                                                     // e_phnum = 2
 
-    // PT_LOAD (56 bytes at offset 64)
+    // PT_LOAD #0: RX code + rodata (56 bytes at offset 64)
     outPut32(out, 64 + 0, 1);                                                 // PT_LOAD
     outPut32(out, 64 + 4, 5);                                                 // PF_R | PF_X
     outPut64(out, 64 + 8, 0, 0);
-    outPut64(out, 64 + 16, vaddr as i64, 0);
-    outPut64(out, 64 + 24, vaddr as i64, 0);
-    outPut64(out, 64 + 32, total as i64, 0);
-    outPut64(out, 64 + 40, total as i64, 0);
+    outPut64(out, 64 + 16, vaddr, 0);
+    outPut64(out, 64 + 24, vaddr, 0);
+    outPut64(out, 64 + 32, total, 0);
+    outPut64(out, 64 + 40, total, 0);
     outPut64(out, 64 + 48, 4096, 0);
+
+    // PT_LOAD #1: RW zero-fill .bss (56 bytes at offset 120)
+    outPut32(out, 120 + 0, 1);                                                // PT_LOAD
+    outPut32(out, 120 + 4, 6);                                                // PF_R | PF_W
+    outPut64(out, 120 + 8, 0, 0);                                             // p_offset = 0 (aligned mod 4096)
+    outPut64(out, 120 + 16, bssVA, 0);
+    outPut64(out, 120 + 24, bssVA, 0);
+    outPut64(out, 120 + 32, 0, 0);                                            // p_filesz = 0
+    outPut64(out, 120 + 40, 4096, 0);                                         // p_memsz = 4096
+    outPut64(out, 120 + 48, 4096, 0);
 
     ir[ST_COPY_DST()] = hdr;
     copyCodeAndRo(ir, mem, out);
     ir[ST_OUT_LEN()] = total;
 }
 
-// --- ELF32 (Linux x86 i386, ARM32 EABI5, RISC-V 32) ---
+// --- ELF32 (Linux x86 i386, ARM32 EABI5, RISC-V 32) with RX text + RW .bss ---
 function emitELF32(ir: i64[], mem: u8[], out: u8[]) {
     const tgt = ir[ST_TARGET()];
     const cl = ir[ST_CODE_LEN()];
     const rl = ir[ST_RO_LEN()];
-    const hdr: i64 = 84;
+    const hdr: i64 = 116;                                                     // 52B ehdr + 2*32B phdrs
     const total = hdr + cl + rl;
     zeroOut(out, hdr);
 
@@ -73,28 +85,39 @@ function emitELF32(ir: i64[], mem: u8[], out: u8[]) {
     let vaddr: i64 = 0x08048000;
     if (tgt == TGT_LINUX_A32()) { mach = 40; flags = 0x05000000; vaddr = 0x10000; }
     else if (tgt == TGT_RISCV32()) { mach = 243; vaddr = 0x10000; }
+    const bssVA = vaddr + alignUp(total, 4096);
 
     out[0] = 0x7F; out[1] = 69; out[2] = 76; out[3] = 70;
     out[4] = 1; out[5] = 1; out[6] = 1; out[7] = 0;
     outPut16(out, 16, 2);
-    outPut16(out, 18, mach as i64);
+    outPut16(out, 18, mach);
     outPut32(out, 20, 1);
-    outPut32(out, 24, (vaddr + hdr) as i64);                                  // e_entry
+    outPut32(out, 24, vaddr + hdr);                                           // e_entry
     outPut32(out, 28, 52);                                                    // e_phoff
-    outPut32(out, 36, flags as i64);                                          // e_flags
+    outPut32(out, 36, flags);                                                 // e_flags
     outPut16(out, 40, 52);                                                    // e_ehsize
     outPut16(out, 42, 32);                                                    // e_phentsize
-    outPut16(out, 44, 1);                                                     // e_phnum
+    outPut16(out, 44, 2);                                                     // e_phnum = 2
 
-    // Elf32_Phdr (32 bytes at offset 52)
+    // Elf32_Phdr #0: RX code + rodata (32 bytes at offset 52)
     outPut32(out, 52 + 0, 1);
     outPut32(out, 52 + 4, 0);
-    outPut32(out, 52 + 8, vaddr as i64);
-    outPut32(out, 52 + 12, vaddr as i64);
-    outPut32(out, 52 + 16, total as i64);
-    outPut32(out, 52 + 20, total as i64);
+    outPut32(out, 52 + 8, vaddr);
+    outPut32(out, 52 + 12, vaddr);
+    outPut32(out, 52 + 16, total);
+    outPut32(out, 52 + 20, total);
     outPut32(out, 52 + 24, 5);
     outPut32(out, 52 + 28, 4096);
+
+    // Elf32_Phdr #1: RW zero-fill .bss (32 bytes at offset 84)
+    outPut32(out, 84 + 0, 1);
+    outPut32(out, 84 + 4, 0);
+    outPut32(out, 84 + 8, bssVA);
+    outPut32(out, 84 + 12, bssVA);
+    outPut32(out, 84 + 16, 0);
+    outPut32(out, 84 + 20, 4096);
+    outPut32(out, 84 + 24, 6);
+    outPut32(out, 84 + 28, 4096);
 
     ir[ST_COPY_DST()] = hdr;
     copyCodeAndRo(ir, mem, out);
@@ -171,7 +194,7 @@ function sha256Range(out: u8[], srcOff: i64, srcLen: i64, dstOff: i64) {
     }
 }
 
-// --- Mach-O 64 (macOS ARM64 with ad-hoc SHA-256 CodeDirectory & macOS x86_64) ---
+// --- Mach-O 64 (macOS ARM64 with ad-hoc SHA-256 CodeDirectory & macOS x86_64) + __DATA RW ---
 function emitMachO64(ir: i64[], mem: u8[], out: u8[]) {
     const isArm = ir[ST_TARGET()] == TGT_MACOS_A64();
     const cl = ir[ST_CODE_LEN()];
@@ -200,42 +223,54 @@ function emitMachO64(ir: i64[], mem: u8[], out: u8[]) {
     if (isArm) { outPut32(out, 4, 0x0100000C); outPut32(out, 8, 0); }         // CPU_TYPE_ARM64
     else { outPut32(out, 4, 0x01000007); outPut32(out, 8, 3); }               // CPU_TYPE_X86_64
     outPut32(out, 12, 2);                                                     // MH_EXECUTE
-    let ncmds: i64 = 5;
-    let sizeofcmds: i64 = 72 + 152 + 24 + 32 + 56;
-    if (isArm) { ncmds = 6; sizeofcmds = sizeofcmds + 16; }
-    outPut32(out, 16, ncmds as i64);
-    outPut32(out, 20, sizeofcmds as i64);
+    // Load commands: __PAGEZERO(72) + __TEXT(152) + __DATA(72) + LC_MAIN(24) + DYLD(32) + DYLIB(56) [+ CS(16)]
+    // Total headers = 32 + 408 + 16 = 456 <= 0x200 (512)!
+    let ncmds: i64 = 6;
+    let sizeofcmds: i64 = 72 + 152 + 72 + 24 + 32 + 56;
+    if (isArm) { ncmds = 7; sizeofcmds = sizeofcmds + 16; }
+    outPut32(out, 16, ncmds);
+    outPut32(out, 20, sizeofcmds);
     outPut32(out, 24, 0x200085);                                              // NOUNDEFS|DYLDLINK|TWOLEVEL|PIE
 
     // LC_SEGMENT_64 __PAGEZERO (72B at 32)
     let p: i64 = 32;
     outPut32(out, p + 0, 0x19); outPut32(out, p + 4, 72);
     outPutStr(out, p + 8, "__PAGEZERO");
-    outPut64(out, p + 32, 0, 1);                                              // vmsize = 4 GiB (0x100000000)
+    outPut64(out, p + 32, 0, 1);                                              // vmsize = 4 GiB
     p = p + 72;
 
     // LC_SEGMENT_64 __TEXT + __text section (152B)
     outPut32(out, p + 0, 0x19); outPut32(out, p + 4, 152);
     outPutStr(out, p + 8, "__TEXT");
     outPut64(out, p + 24, 0, 1);                                              // vmaddr = 0x100000000
-    outPut64(out, p + 32, segVmSz as i64, 0);
+    outPut64(out, p + 32, segVmSz, 0);
     outPut64(out, p + 40, 0, 0);
-    outPut64(out, p + 48, totalFile as i64, 0);
+    outPut64(out, p + 48, totalFile, 0);
     outPut32(out, p + 56, 5); outPut32(out, p + 60, 5);                       // RX
     outPut32(out, p + 64, 1);                                                 // nsects = 1
-    // section_64 __text (80B at p+72)
     outPutStr(out, p + 72, "__text");
     outPutStr(out, p + 88, "__TEXT");
-    outPut64(out, p + 104, codeOff as i64, 1);                                // addr = 0x100000200
-    outPut64(out, p + 112, (cl + rl) as i64, 0);
-    outPut32(out, p + 120, codeOff as i64);
+    outPut64(out, p + 104, codeOff, 1);                                       // addr = 0x100000200
+    outPut64(out, p + 112, cl + rl, 0);
+    outPut32(out, p + 120, codeOff);
     outPut32(out, p + 124, 2);
-    outPut32(out, p + 136, 0x80000400);                                       // PURE_INSTRUCTIONS|SOME_INSTRUCTIONS
+    outPut32(out, p + 136, 0x80000400);
     p = p + 152;
+
+    // LC_SEGMENT_64 __DATA zero-fill RW segment (72B, vmaddr = 0x100000000 + segVmSz)
+    outPut32(out, p + 0, 0x19); outPut32(out, p + 4, 72);
+    outPutStr(out, p + 8, "__DATA");
+    outPut64(out, p + 24, segVmSz, 1);                                        // vmaddr = 0x100000000 + segVmSz
+    outPut64(out, p + 32, pageSz, 0);                                         // vmsize = 1 page
+    outPut64(out, p + 40, 0, 0);                                              // fileoff = 0
+    outPut64(out, p + 48, 0, 0);                                              // filesize = 0 (zero-fill)
+    outPut32(out, p + 56, 3); outPut32(out, p + 60, 3);                       // RW
+    outPut32(out, p + 64, 0);                                                 // nsects = 0
+    p = p + 72;
 
     // LC_MAIN (24B)
     outPut32(out, p + 0, 0x80000028); outPut32(out, p + 4, 24);
-    outPut64(out, p + 8, codeOff as i64, 0);
+    outPut64(out, p + 8, codeOff, 0);
     p = p + 24;
 
     // LC_LOAD_DYLINKER (32B)
@@ -254,8 +289,8 @@ function emitMachO64(ir: i64[], mem: u8[], out: u8[]) {
     // LC_CODE_SIGNATURE (16B on ARM64)
     if (isArm) {
         outPut32(out, p + 0, 0x1D); outPut32(out, p + 4, 16);
-        outPut32(out, p + 8, codeLimit as i64);
-        outPut32(out, p + 12, csLen as i64);
+        outPut32(out, p + 8, codeLimit);
+        outPut32(out, p + 12, csLen);
     }
 
     ir[ST_COPY_DST()] = codeOff;
@@ -264,24 +299,24 @@ function emitMachO64(ir: i64[], mem: u8[], out: u8[]) {
     // Build ad-hoc SHA-256 CodeDirectory on ARM64
     if (isArm) {
         const sb = codeLimit;
-        outPut32BE(out, sb + 0, 0xFADE0CC0);                                  // CSMAGIC_EMBEDDED_SIGNATURE
-        outPut32BE(out, sb + 4, csLen as i64);
-        outPut32BE(out, sb + 8, 1);                                           // count = 1
-        outPut32BE(out, sb + 12, 0);                                          // CSSLOT_CODEDIRECTORY
-        outPut32BE(out, sb + 16, 20);                                         // offset = 20
+        outPut32BE(out, sb + 0, 0xFADE0CC0);
+        outPut32BE(out, sb + 4, csLen);
+        outPut32BE(out, sb + 8, 1);
+        outPut32BE(out, sb + 12, 0);
+        outPut32BE(out, sb + 16, 20);
 
         const cd = sb + 20;
-        outPut32BE(out, cd + 0, 0xFADE0C02);                                  // CSMAGIC_CODEDIRECTORY
-        outPut32BE(out, cd + 4, cdLen as i64);
-        outPut32BE(out, cd + 8, 0x00020400);                                  // version 2.4
-        outPut32BE(out, cd + 12, 0x00020002);                                 // ADHOC | LINKER_SIGNED
-        outPut32BE(out, cd + 16, (cdHdrSz + identLen) as i64);                // hashOffset
-        outPut32BE(out, cd + 20, cdHdrSz as i64);                             // identOffset
-        outPut32BE(out, cd + 24, 0);                                          // nSpecialSlots
-        outPut32BE(out, cd + 28, nCodeSlots as i64);                          // nCodeSlots
-        outPut32BE(out, cd + 32, codeLimit as i64);                           // codeLimit
-        out[cd + 36] = 32;                                                    // hashSize = SHA-256
-        out[cd + 37] = 2;                                                     // hashType = SHA-256
+        outPut32BE(out, cd + 0, 0xFADE0C02);
+        outPut32BE(out, cd + 4, cdLen);
+        outPut32BE(out, cd + 8, 0x00020400);
+        outPut32BE(out, cd + 12, 0x00020002);
+        outPut32BE(out, cd + 16, cdHdrSz + identLen);
+        outPut32BE(out, cd + 20, cdHdrSz);
+        outPut32BE(out, cd + 24, 0);
+        outPut32BE(out, cd + 28, nCodeSlots);
+        outPut32BE(out, cd + 32, codeLimit);
+        out[cd + 36] = 32;
+        out[cd + 37] = 2;
         out[cd + 38] = 0;
         out[cd + 39] = pageShift as u8;
         outPutStr(out, cd + cdHdrSz, "luma");
@@ -296,9 +331,14 @@ function emitMachO64(ir: i64[], mem: u8[], out: u8[]) {
     ir[ST_OUT_LEN()] = totalFile;
 }
 
-// --- Windows PE32+ (x86_64) & PE32 (x86 32-bit) Console .exe (kernel32.dll IAT) ---
+// --- Windows PE32+ (x86_64 & ARM64) and PE32 (x86 & ARM32 ARMNT) Console .exe ---
+// 7 kernel32.dll IAT slots: 0=ExitProcess, 1=GetStdHandle, 2=WriteFile,
+// 3=CreateFileA, 4=ReadFile, 5=CloseHandle, 6=GetCommandLineA
+// Writable BSS scratch at .idata + 0x180 (128 bytes)
 function emitWindowsPE(ir: i64[], mem: u8[], out: u8[]) {
-    const is64 = ir[ST_TARGET()] == TGT_WIN_X64();
+    const tgt = ir[ST_TARGET()];
+    const is64 = tgt == TGT_WIN_X64() || tgt == TGT_WIN_A64();
+    const isArm = tgt == TGT_WIN_A64() || tgt == TGT_WIN_A32();
     const cl = ir[ST_CODE_LEN()];
     const rl = ir[ST_RO_LEN()];
     let textVSize = cl + rl;
@@ -315,14 +355,17 @@ function emitWindowsPE(ir: i64[], mem: u8[], out: u8[]) {
     outPut32(out, 0x40, 0x00004550);
 
     // COFF File Header (20B at 0x44)
+    let mach: i64 = 0x8664;
+    if (tgt == TGT_WIN_A64()) { mach = 0xAA64; }                              // IMAGE_FILE_MACHINE_ARM64
+    else if (tgt == TGT_WIN_X86()) { mach = 0x014C; }                         // IMAGE_FILE_MACHINE_I386
+    else if (tgt == TGT_WIN_A32()) { mach = 0x01C4; }                         // IMAGE_FILE_MACHINE_ARMNT
+
+    outPut16(out, 0x44, mach);
+    outPut16(out, 0x46, 2);                                                   // .text, .idata
     if (is64) {
-        outPut16(out, 0x44, 0x8664);                                          // AMD64
-        outPut16(out, 0x46, 2);                                               // .text, .idata
         outPut16(out, 0x54, 240);                                             // PE32+ opt hdr
-        outPut16(out, 0x56, 0x0022);
+        outPut16(out, 0x56, 0x0022);                                          // EXEC|LARGE_ADDR
     } else {
-        outPut16(out, 0x44, 0x014C);                                          // I386
-        outPut16(out, 0x46, 2);
         outPut16(out, 0x54, 224);                                             // PE32 opt hdr
         outPut16(out, 0x56, 0x0103);                                          // RELOCS_STRIPPED|EXEC|32BIT
     }
@@ -330,81 +373,101 @@ function emitWindowsPE(ir: i64[], mem: u8[], out: u8[]) {
     // Optional Header at 0x58
     if (is64) {
         outPut16(out, 0x58, 0x020B);
-        outPut32(out, 0x5C, textRaw as i64);
+        outPut32(out, 0x5C, textRaw);
         outPut32(out, 0x60, 512);
         outPut32(out, 0x68, 4096);                                            // EntryPoint
         outPut32(out, 0x6C, 4096);                                            // BaseOfCode
         outPut64(out, 0x70, 0x40000000, 1);                                   // ImageBase 0x140000000
         outPut32(out, 0x78, 4096); outPut32(out, 0x7C, 512);
         outPut16(out, 0x80, 6); outPut16(out, 0x88, 6);
-        outPut32(out, 0x90, (idataRva + 4096) as i64);                        // SizeOfImage
+        if (isArm) { outPut16(out, 0x82, 2); outPut16(out, 0x8A, 2); }        // OS/Subsys 6.2 for ARM64
+        outPut32(out, 0x90, idataRva + 4096);                                 // SizeOfImage
         outPut32(out, 0x94, 512);                                             // SizeOfHeaders
         outPut16(out, 0x9C, 3);                                               // WINDOWS_CUI
         outPut16(out, 0x9E, 0x8160);
-        outPut64(out, 0xA0, 0x100000, 0); outPut64(out, 0xA8, 0x10000, 0);
+        outPut64(out, 0xA0, 0x400000, 0); outPut64(out, 0xA8, 0x10000, 0);    // 4 MiB stack reserve
         outPut64(out, 0xB0, 0x100000, 0); outPut64(out, 0xB8, 0x1000, 0);
         outPut32(out, 0xC4, 16);
         // DataDirectory[1] Import Table (at 0xD0) & [12] IAT (at 0x128)
-        outPut32(out, 0xD0, (idataRva + 0x80) as i64); outPut32(out, 0xD4, 40);
-        outPut32(out, 0x128, idataRva as i64);         outPut32(out, 0x12C, 32);
+        outPut32(out, 0xD0, idataRva + 0x80); outPut32(out, 0xD4, 40);
+        outPut32(out, 0x128, idataRva);       outPut32(out, 0x12C, 64);       // 8 * 8B = 64B
     } else {
         outPut16(out, 0x58, 0x010B);
-        outPut32(out, 0x5C, textRaw as i64);
+        outPut32(out, 0x5C, textRaw);
         outPut32(out, 0x60, 512);
         outPut32(out, 0x68, 4096);
         outPut32(out, 0x6C, 4096);
-        outPut32(out, 0x70, idataRva as i64);
+        outPut32(out, 0x70, idataRva);
         outPut32(out, 0x74, 0x00400000);                                      // ImageBase
         outPut32(out, 0x78, 4096); outPut32(out, 0x7C, 512);
-        outPut16(out, 0x80, 5); outPut16(out, 0x82, 1);
-        outPut16(out, 0x88, 5); outPut16(out, 0x8A, 1);
-        outPut32(out, 0x90, (idataRva + 4096) as i64);
+        if (isArm) {
+            outPut16(out, 0x80, 6); outPut16(out, 0x82, 2);                   // OS 6.2 for ARMNT
+            outPut16(out, 0x88, 6); outPut16(out, 0x8A, 2);
+        } else {
+            outPut16(out, 0x80, 5); outPut16(out, 0x82, 1);
+            outPut16(out, 0x88, 5); outPut16(out, 0x8A, 1);
+        }
+        outPut32(out, 0x90, idataRva + 4096);
         outPut32(out, 0x94, 512);
         outPut16(out, 0x9C, 3);
         outPut16(out, 0x9E, 0x0100);
-        outPut32(out, 0xA0, 0x100000); outPut32(out, 0xA4, 0x10000);
+        outPut32(out, 0xA0, 0x400000); outPut32(out, 0xA4, 0x10000);          // 4 MiB stack reserve
         outPut32(out, 0xA8, 0x100000); outPut32(out, 0xAC, 0x1000);
         outPut32(out, 0xB4, 16);
-        outPut32(out, 0xC0, (idataRva + 0x80) as i64); outPut32(out, 0xC4, 40);
-        outPut32(out, 0x118, idataRva as i64);         outPut32(out, 0x11C, 16);
+        outPut32(out, 0xC0, idataRva + 0x80); outPut32(out, 0xC4, 40);
+        outPut32(out, 0x118, idataRva);       outPut32(out, 0x11C, 32);       // 8 * 4B = 32B
     }
 
     // Section headers (.text, .idata)
     let sh: i64 = 0x138;
     if (is64) { sh = 0x148; }
     outPutStr(out, sh + 0, ".text");
-    outPut32(out, sh + 8, textVSize as i64);
+    outPut32(out, sh + 8, textVSize);
     outPut32(out, sh + 12, 4096);
-    outPut32(out, sh + 16, textRaw as i64);
+    outPut32(out, sh + 16, textRaw);
     outPut32(out, sh + 20, 512);
     outPut32(out, sh + 36, 0x60000020);
 
     outPutStr(out, sh + 40, ".idata");
-    outPut32(out, sh + 48, 0x140);
-    outPut32(out, sh + 52, idataRva as i64);
+    outPut32(out, sh + 48, 0x200);
+    outPut32(out, sh + 52, idataRva);
     outPut32(out, sh + 56, 512);
-    outPut32(out, sh + 60, idataRawOff as i64);
+    outPut32(out, sh + 60, idataRawOff);
     outPut32(out, sh + 76, 0xC0000040);
 
-    // Populate .idata: IAT (+0x00), ILT (+0x40), IDT (+0x80), DLL (+0xB0), Hint/Names (+0xC0)
+    // Populate .idata: IAT (+0x00), ILT (+0x40), IDT (+0x80), DLL (+0xB0), Hint/Names (+0xC0..+0x15F)
     const id = idataRawOff;
-    outPut32(out, id + 0x80 + 0,  (idataRva + 0x40) as i64);                  // OriginalFirstThunk
-    outPut32(out, id + 0x80 + 12, (idataRva + 0xB0) as i64);                  // Name
-    outPut32(out, id + 0x80 + 16, idataRva as i64);                           // FirstThunk (IAT)
+    outPut32(out, id + 0x80 + 0,  idataRva + 0x40);                           // OriginalFirstThunk
+    outPut32(out, id + 0x80 + 12, idataRva + 0xB0);                           // Name
+    outPut32(out, id + 0x80 + 16, idataRva);                                  // FirstThunk (IAT)
     outPutStr(out, id + 0xB0, "kernel32.dll");
 
-    // 3 Hint/Name entries at +0xC0, +0xD0, +0xE4
-    outPutStr(out, id + 0xC2, "ExitProcess");
-    outPutStr(out, id + 0xD2, "GetStdHandle");
-    outPutStr(out, id + 0xE6, "WriteFile");
+    // 7 Hint/Name entries (2-byte aligned)
+    outPutStr(out, id + 0xC2,  "ExitProcess");     // +0xC0 (14B -> 0xCE -> 0xD0)
+    outPutStr(out, id + 0xD2,  "GetStdHandle");    // +0xD0 (15B -> 0xDF -> 0xE0)
+    outPutStr(out, id + 0xE2,  "WriteFile");       // +0xE0 (12B -> 0xEC -> 0xF0)
+    outPutStr(out, id + 0xF2,  "CreateFileA");     // +0xF0 (14B -> 0xFE -> 0x100)
+    outPutStr(out, id + 0x102, "ReadFile");        // +0x100 (11B -> 0x10B -> 0x110)
+    outPutStr(out, id + 0x112, "CloseHandle");     // +0x110 (14B -> 0x11E -> 0x120)
+    outPutStr(out, id + 0x122, "GetCommandLineA"); // +0x120 (18B -> 0x132 -> 0x134)
+
     let ts: i64 = 4;
     if (is64) { ts = 8; }
-    outPut32(out, id + 0x00 + 0 * ts, (idataRva + 0xC0) as i64);
-    outPut32(out, id + 0x00 + 1 * ts, (idataRva + 0xD0) as i64);
-    outPut32(out, id + 0x00 + 2 * ts, (idataRva + 0xE4) as i64);
-    outPut32(out, id + 0x40 + 0 * ts, (idataRva + 0xC0) as i64);
-    outPut32(out, id + 0x40 + 1 * ts, (idataRva + 0xD0) as i64);
-    outPut32(out, id + 0x40 + 2 * ts, (idataRva + 0xE4) as i64);
+    outPut32(out, id + 0x00 + 0 * ts, idataRva + 0xC0);
+    outPut32(out, id + 0x00 + 1 * ts, idataRva + 0xD0);
+    outPut32(out, id + 0x00 + 2 * ts, idataRva + 0xE0);
+    outPut32(out, id + 0x00 + 3 * ts, idataRva + 0xF0);
+    outPut32(out, id + 0x00 + 4 * ts, idataRva + 0x100);
+    outPut32(out, id + 0x00 + 5 * ts, idataRva + 0x110);
+    outPut32(out, id + 0x00 + 6 * ts, idataRva + 0x120);
+
+    outPut32(out, id + 0x40 + 0 * ts, idataRva + 0xC0);
+    outPut32(out, id + 0x40 + 1 * ts, idataRva + 0xD0);
+    outPut32(out, id + 0x40 + 2 * ts, idataRva + 0xE0);
+    outPut32(out, id + 0x40 + 3 * ts, idataRva + 0xF0);
+    outPut32(out, id + 0x40 + 4 * ts, idataRva + 0x100);
+    outPut32(out, id + 0x40 + 5 * ts, idataRva + 0x110);
+    outPut32(out, id + 0x40 + 6 * ts, idataRva + 0x120);
 
     ir[ST_COPY_DST()] = 512;
     copyCodeAndRo(ir, mem, out);
@@ -429,7 +492,7 @@ export function emitBinaryFormat(ir: i64[], mem: u8[], out: u8[]) {
         emitELF32(ir, mem, out);
     } else if (tgt == TGT_MACOS_A64() || tgt == TGT_MACOS_X64()) {
         emitMachO64(ir, mem, out);
-    } else if (tgt == TGT_WIN_X64() || tgt == TGT_WIN_X86()) {
+    } else if (isTargetWin(tgt)) {
         emitWindowsPE(ir, mem, out);
     } else if (tgt == TGT_MBR()) {
         emitMBR(ir, mem, out);

@@ -1,0 +1,203 @@
+// tests/selfhost/stage2_minic.lm - Standalone Luma-to-ELF64 Compiler compiled by Stage-1 self-hosted Luma
+import * as fs from "fs";
+import * as os from "os";
+
+function put16(b: u8[], off: i64, v: i64) {
+    b[off + 0] = (v & 255) as u8;
+    b[off + 1] = ((v >> 8) & 255) as u8;
+}
+
+function put32(b: u8[], off: i64, v: i64) {
+    b[off + 0] = (v & 255) as u8;
+    b[off + 1] = ((v >> 8) & 255) as u8;
+    b[off + 2] = ((v >> 16) & 255) as u8;
+    b[off + 3] = ((v >> 24) & 255) as u8;
+}
+
+function emit8(code: u8[], st: i64[], b: i64) {
+    const n = st[0];
+    code[n] = (b & 255) as u8;
+    st[0] = n + 1;
+}
+
+function emit32(code: u8[], st: i64[], v: i64) {
+    emit8(code, st, v & 255);
+    emit8(code, st, (v >> 8) & 255);
+    emit8(code, st, (v >> 16) & 255);
+    emit8(code, st, (v >> 24) & 255);
+}
+
+// Parse a decimal integer starting at src[pos..n) and update st[1]=newPos
+function parseNum(src: u8[], st: i64[], n: i64): i64 {
+    let i = st[1];
+    while (i < n && ((src[i] as i64) == 32 || (src[i] as i64) == 9)) { i = i + 1; }
+    let v: i64 = 0;
+    while (i < n && (src[i] as i64) >= 48 && (src[i] as i64) <= 57) {
+        v = v * 10 + ((src[i] as i64) - 48);
+        i = i + 1;
+    }
+    st[1] = i;
+    return v;
+}
+
+// Evaluate simple `a + b * c` constant/runtime expression in println(...)
+function evalExpr(src: u8[], st: i64[], n: i64): i64 {
+    let lhs = parseNum(src, st, n);
+    let i = st[1];
+    while (i < n) {
+        while (i < n && ((src[i] as i64) == 32 || (src[i] as i64) == 9)) { i = i + 1; }
+        if (i >= n) { break; }
+        const c = src[i] as i64;
+        if (c == 43) {
+            st[1] = i + 1;
+            lhs = lhs + parseNum(src, st, n);
+            i = st[1];
+        } else if (c == 45) {
+            st[1] = i + 1;
+            lhs = lhs - parseNum(src, st, n);
+            i = st[1];
+        } else if (c == 42) {
+            st[1] = i + 1;
+            lhs = lhs * parseNum(src, st, n);
+            i = st[1];
+        } else {
+            break;
+        }
+    }
+    st[1] = i;
+    return lhs;
+}
+
+// Format signed integer into ro[roOff..] + '\n', return new roOff
+function appendIntLine(ro: u8[], roOff: i64, valIn: i64): i64 {
+    let v = valIn;
+    let p = roOff;
+    if (v < 0) {
+        ro[p] = 45 as u8;
+        p = p + 1;
+        v = 0 - v;
+    }
+    let digs: u8[24] = [0; 24];
+    let dc: i64 = 0;
+    if (v == 0) {
+        digs[0] = 48 as u8;
+        dc = 1;
+    } else {
+        while (v > 0) {
+            digs[dc] = (48 + (v % 10)) as u8;
+            dc = dc + 1;
+            v = v / 10;
+        }
+    }
+    let k = dc - 1;
+    while (k >= 0) {
+        ro[p] = digs[k];
+        p = p + 1;
+        k = k - 1;
+    }
+    ro[p] = 10 as u8;
+    return p + 1;
+}
+
+function main() {
+    if (os.argc() < 3) {
+        println("usage: stage2_minic <in.lm> <out.elf>");
+        os.exit(1);
+    }
+    const inPath = os.argStr(1);
+    const outPath = os.argStr(2);
+
+    let src: u8[4096] = [0; 4096];
+    let code: u8[4096] = [0; 4096];
+    let ro: u8[4096] = [0; 4096];
+    let out: u8[8192] = [0; 8192];
+    let st: i64[4] = [0; 4]; // st[0]=codeLen, st[1]=srcPos, st[2]=roLen
+
+    const n = fs.readBytes(inPath, src);
+    if (n < 0) {
+        println("stage2 error: cannot read input");
+        os.exit(1);
+    }
+
+    // Parse every `println("...")` or `println(expr)` statement and build stdout payload
+    let i: i64 = 0;
+    while (i + 7 < n) {
+        if ((src[i] as i64) == 112 && (src[i + 1] as i64) == 114 && (src[i + 2] as i64) == 105 &&
+            (src[i + 3] as i64) == 110 && (src[i + 4] as i64) == 116 && (src[i + 5] as i64) == 108 &&
+            (src[i + 6] as i64) == 110 && (src[i + 7] as i64) == 40) {
+            i = i + 8;
+            while (i < n && (src[i] as i64) == 32) { i = i + 1; }
+            if (i < n && (src[i] as i64) == 34) {
+                i = i + 1;
+                let rp = st[2];
+                while (i < n && (src[i] as i64) != 34) {
+                    ro[rp] = src[i];
+                    rp = rp + 1;
+                    i = i + 1;
+                }
+                ro[rp] = 10 as u8;
+                st[2] = rp + 1;
+                if (i < n) { i = i + 1; }
+            } else {
+                st[1] = i;
+                const val = evalExpr(src, st, n);
+                st[2] = appendIntLine(ro, st[2], val);
+                i = st[1];
+            }
+        } else {
+            i = i + 1;
+        }
+    }
+
+    // Emit native Linux x86_64 machine code: write(1, ro, roLen); exit_group(0)
+    const roLen = st[2];
+    // lea rsi, [rip + disp32] (7B)
+    emit8(code, st, 0x48); emit8(code, st, 0x8D); emit8(code, st, 0x35);
+    const ripPatch = st[0];
+    emit32(code, st, 0);
+    // mov edi, 1; mov edx, roLen; mov eax, 1; syscall
+    emit8(code, st, 0xBF); emit32(code, st, 1);
+    emit8(code, st, 0xBA); emit32(code, st, roLen);
+    emit8(code, st, 0xB8); emit32(code, st, 1);
+    emit8(code, st, 0x0F); emit8(code, st, 0x05);
+    // xor edi, edi; mov eax, 231; syscall
+    emit8(code, st, 0x31); emit8(code, st, 0xFF);
+    emit8(code, st, 0xB8); emit32(code, st, 231);
+    emit8(code, st, 0x0F); emit8(code, st, 0x05);
+
+    const codeLen = st[0];
+    const disp = codeLen - (ripPatch + 4);
+    put32(code, ripPatch, disp);
+
+    // Emit valid static 64-bit Linux ELF64 (120B header + code + ro)
+    const hdr: i64 = 120;
+    const total = hdr + codeLen + roLen;
+    const vaddr: i64 = 0x400000;
+    out[0] = 0x7F as u8; out[1] = 69 as u8; out[2] = 76 as u8; out[3] = 70 as u8;
+    out[4] = 2 as u8; out[5] = 1 as u8; out[6] = 1 as u8;
+    put16(out, 16, 2);
+    put16(out, 18, 62);
+    put32(out, 20, 1);
+    put32(out, 24, vaddr + hdr);
+    put32(out, 32, 64);
+    put16(out, 52, 64);
+    put16(out, 54, 56);
+    put16(out, 56, 1);
+    put32(out, 64 + 0, 1);
+    put32(out, 64 + 4, 5);
+    put32(out, 64 + 16, vaddr);
+    put32(out, 64 + 24, vaddr);
+    put32(out, 64 + 32, total);
+    put32(out, 64 + 40, total);
+    put32(out, 64 + 48, 4096);
+
+    for (let k: i64 = 0; k < codeLen; k = k + 1) { out[hdr + k] = code[k]; }
+    for (let k: i64 = 0; k < roLen; k = k + 1) { out[hdr + codeLen + k] = ro[k]; }
+
+    const w = fs.writeExec(outPath, out, total);
+    if (w < 0) {
+        println("stage2 error: cannot write output");
+        os.exit(1);
+    }
+    println("STAGE2_OK");
+}

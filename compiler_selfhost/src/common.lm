@@ -1,6 +1,6 @@
-// compiler_selfhost/src/common.lm - Shared arena constants & byte/string helpers (100% portable 32/64-bit Luma)
+// compiler_selfhost/src/common.lm - Shared arena constants & helpers (portable 32/64-bit Luma)
 
-// Target IDs
+// Target IDs (12 host targets + 16-bit MBR)
 export function TGT_LINUX_X64(): i64  { return 0; }
 export function TGT_LINUX_A64(): i64  { return 1; }
 export function TGT_LINUX_A32(): i64  { return 2; }
@@ -11,52 +11,91 @@ export function TGT_MACOS_A64(): i64  { return 6; }
 export function TGT_MACOS_X64(): i64  { return 7; }
 export function TGT_WIN_X64(): i64    { return 8; }
 export function TGT_WIN_X86(): i64    { return 9; }
-export function TGT_MBR(): i64        { return 10; }
+export function TGT_WIN_A64(): i64    { return 10; }
+export function TGT_WIN_A32(): i64    { return 11; }
+export function TGT_MBR(): i64        { return 12; }
 
-// Byte arena (mem: u8[65000]) regions
+export function isTarget64(tgt: i64): bool {
+    return tgt == TGT_LINUX_X64() || tgt == TGT_LINUX_A64() || tgt == TGT_RISCV64() ||
+           tgt == TGT_MACOS_A64() || tgt == TGT_MACOS_X64() || tgt == TGT_WIN_X64() ||
+           tgt == TGT_WIN_A64();
+}
+
+export function isTargetWin(tgt: i64): bool {
+    return tgt == TGT_WIN_X64() || tgt == TGT_WIN_X86() || tgt == TGT_WIN_A64() || tgt == TGT_WIN_A32();
+}
+
+// Byte arena (mem: u8[65535]) regions:
+// Phase 1 (frontend): MEM_SRC = 0..57343 (56 KB source), MEM_RO = 57344..65534 (8 KB rodata)
+// Phase 2 (backend):  MEM_CODE = 0..57343 (56 KB machine code, reuses MEM_SRC after frontend finishes)
 export function MEM_SRC(): i64  { return 0; }
-export function MEM_CODE(): i64 { return 16384; }
-export function MEM_RO(): i64   { return 32768; }
-export function MEM_SCR(): i64  { return 40960; }
+export function MEM_CODE(): i64 { return 0; }
+export function MEM_RO(): i64   { return 57344; }
+export function SRC_MAX(): i64  { return 57340; }
+export function CODE_MAX(): i64 { return 57340; }
+export function RO_MAX(): i64   { return 8184; }
 
-// State header slots in ir[0..31]
-export function ST_SRC_LEN(): i64   { return 0; }
-export function ST_TOK_CNT(): i64   { return 1; }
-export function ST_TOK_POS(): i64   { return 2; }
-export function ST_AST_CNT(): i64   { return 3; }
-export function ST_FN_CNT(): i64    { return 4; }
-export function ST_SYM_CNT(): i64   { return 5; }
-export function ST_ERR_CNT(): i64   { return 6; }
-export function ST_CODE_LEN(): i64  { return 7; }
-export function ST_RO_LEN(): i64    { return 8; }
-export function ST_OUT_LEN(): i64   { return 9; }
-export function ST_PATCH_CNT(): i64 { return 10; }
-export function ST_TARGET(): i64    { return 11; }
-export function ST_IR_CNT(): i64    { return 12; }
-export function ST_LBL_CNT(): i64   { return 13; }
-export function ST_IN_UNSAFE(): i64 { return 14; }
-export function ST_CUR_FN(): i64    { return 15; }
-export function ST_LOOP_DEP(): i64  { return 16; }
-export function ST_MAIN_FN(): i64   { return 17; }
-export function ST_H_PINT(): i64    { return 18; }
-export function ST_H_PSTR(): i64    { return 19; }
-export function ST_H_PBOOL(): i64   { return 20; }
-export function ST_H_PNL(): i64     { return 21; }
-export function ST_H_DIVMOD(): i64  { return 22; }
-export function ST_RO_TRUE(): i64   { return 23; }
-export function ST_RO_FALSE(): i64  { return 24; }
-export function ST_BRK_LBL(): i64   { return 26; }
-export function ST_CNT_LBL(): i64   { return 27; }
-export function ST_COPY_DST(): i64  { return 28; }
+// State header slots in ir[0..63]
+export function ST_SRC_LEN(): i64    { return 0; }
+export function ST_TOK_CNT(): i64    { return 1; }
+export function ST_TOK_POS(): i64    { return 2; }
+export function ST_AST_CNT(): i64    { return 3; }
+export function ST_FN_CNT(): i64     { return 4; }
+export function ST_SYM_CNT(): i64    { return 5; }
+export function ST_ERR_CNT(): i64    { return 6; }
+export function ST_CODE_LEN(): i64   { return 7; }
+export function ST_RO_LEN(): i64     { return 8; }
+export function ST_OUT_LEN(): i64    { return 9; }
+export function ST_PATCH_CNT(): i64  { return 10; }
+export function ST_TARGET(): i64     { return 11; }
+export function ST_IR_CNT(): i64     { return 12; }
+export function ST_LBL_CNT(): i64    { return 13; }
+export function ST_IN_UNSAFE(): i64  { return 14; }
+export function ST_CUR_FN(): i64     { return 15; }
+export function ST_LOOP_DEP(): i64   { return 16; }
+export function ST_MAIN_FN(): i64    { return 17; }
+export function ST_H_PINT(): i64     { return 18; }
+export function ST_H_PSTR(): i64     { return 19; }
+export function ST_H_PBOOL(): i64    { return 20; }
+export function ST_H_PNL(): i64      { return 21; }
+export function ST_H_DIVMOD(): i64   { return 22; }
+export function ST_RO_TRUE(): i64    { return 23; }
+export function ST_RO_FALSE(): i64   { return 24; }
+export function ST_BRK_LBL(): i64    { return 26; }
+export function ST_CNT_LBL(): i64    { return 27; }
+export function ST_COPY_DST(): i64   { return 28; }
+export function ST_STRUCT_CNT(): i64 { return 29; }
+export function ST_FIELD_CNT(): i64  { return 30; }
+export function ST_SLOT_NEXT(): i64  { return 31; }
+export function ST_H_TRAP(): i64     { return 32; }
+export function ST_H_STRLEN(): i64   { return 33; }
+export function ST_H_STREQ(): i64    { return 34; }
+export function ST_H_EXIT(): i64     { return 35; }
+export function ST_H_FS_READ(): i64  { return 36; }
+export function ST_H_FS_WRITE(): i64 { return 37; }
+export function ST_H_ARG_STR(): i64  { return 38; }
+export function ST_RO_TRAP(): i64    { return 39; }
+export function ST_RO_EMPTY(): i64   { return 40; }
+export function ST_NEED_EXTRA(): i64 { return 41; } // bit0=fs, bit1=argv, bit2=str
 
-// Table base indices inside ir: i64[16384]
-export function TOK_BASE(): i64 { return 64; }     // 1024 * 4 = 4096
-export function AST_BASE(): i64 { return 4160; }   // 640 * 6  = 3840
-export function FN_BASE(): i64  { return 8000; }   // 128 * 6  = 768
-export function SYM_BASE(): i64 { return 8768; }   // 256 * 6  = 1536
-export function PAT_BASE(): i64 { return 10304; }  // 512 * 4  = 2048
-export function LBL_BASE(): i64 { return 12352; }  // 512 * 1  = 512
-export function IR_BASE(): i64  { return 12864; }  // 1150 * 3 = 3450
+// Table base indices inside ir: i64[65535]
+export function TOK_BASE(): i64    { return 64; }     // 6144 * 4 = 24576 -> 24640
+export function FN_BASE(): i64     { return 24640; }  // 384 * 6  = 2304  -> 26944
+export function SYM_BASE(): i64    { return 26944; }  // 384 * 8  = 3072  -> 30016
+export function STRUCT_BASE(): i64 { return 30016; }  // 64 * 4   = 256   -> 30272
+export function FIELD_BASE(): i64  { return 30272; }  // 256 * 4  = 1024  -> 31296
+export function PAT_BASE(): i64    { return 31296; }  // 2048 * 4 = 8192  -> 39488
+export function LBL_BASE(): i64    { return 39488; }  // 2048 * 1 = 2048  -> 41536
+export function IR_BASE(): i64     { return 41536; }  // 7990 * 3 = 23970 -> 65506
+
+export function TOK_MAX(): i64     { return 6140; }
+export function FN_MAX(): i64      { return 380; }
+export function SYM_MAX(): i64     { return 380; }
+export function STRUCT_MAX(): i64  { return 60; }
+export function FIELD_MAX(): i64   { return 250; }
+export function PAT_MAX(): i64     { return 2044; }
+export function LBL_MAX(): i64     { return 2044; }
+export function IR_MAX(): i64      { return 7988; }
 
 // Patch kinds
 export function PAT_FN(): i64     { return 1; }
@@ -64,16 +103,24 @@ export function PAT_LBL(): i64    { return 2; }
 export function PAT_RO(): i64     { return 3; }
 export function PAT_HELPER(): i64 { return 4; }
 export function PAT_IAT(): i64    { return 5; }
+export function PAT_BSS(): i64    { return 6; }
 
 // Helper IDs
-export function HLP_PINT(): i64   { return 0; }
-export function HLP_PSTR(): i64   { return 1; }
-export function HLP_PBOOL(): i64  { return 2; }
-export function HLP_PNL(): i64    { return 3; }
-export function HLP_DIVMOD(): i64 { return 4; }
+export function HLP_PINT(): i64     { return 0; }
+export function HLP_PSTR(): i64     { return 1; }
+export function HLP_PBOOL(): i64    { return 2; }
+export function HLP_PNL(): i64      { return 3; }
+export function HLP_DIVMOD(): i64   { return 4; }
+export function HLP_TRAP(): i64     { return 5; }
+export function HLP_STRLEN(): i64   { return 6; }
+export function HLP_STREQ(): i64    { return 7; }
+export function HLP_EXIT(): i64     { return 8; }
+export function HLP_FS_READ(): i64  { return 9; }
+export function HLP_FS_WRITE(): i64 { return 10; }
+export function HLP_ARG_STR(): i64  { return 11; }
 
 // Linear IR opcodes
-export function OP_FUNC(): i64       { return 1; }   // a=fnId, b=(nParams<<16)|nLocals
+export function OP_FUNC(): i64       { return 1; }   // a=fnId, b=(nParamWords<<16)|nSlots
 export function OP_ENDFUNC(): i64    { return 2; }
 export function OP_PUSH_INT(): i64   { return 3; }   // a=val
 export function OP_PUSH_STR(): i64   { return 4; }   // a=roOff
@@ -100,18 +147,32 @@ export function OP_GE(): i64         { return 24; }
 export function OP_LABEL(): i64      { return 25; }  // a=lblId
 export function OP_JMP(): i64        { return 26; }  // a=lblId
 export function OP_JZ(): i64         { return 27; }  // a=lblId
-export function OP_CALL(): i64       { return 28; }  // a=fnId, b=nArgs
+export function OP_CALL(): i64       { return 28; }  // a=fnId, b=nArgWords
 export function OP_RET(): i64        { return 29; }  // a=hasVal
 export function OP_POP(): i64        { return 30; }
 export function OP_PRINT_INT(): i64  { return 31; }
 export function OP_PRINT_STR(): i64  { return 32; }
 export function OP_PRINT_BOOL(): i64 { return 33; }
 export function OP_PRINT_NL(): i64   { return 34; }
+export function OP_BITNOT(): i64     { return 35; }
+export function OP_CAST(): i64       { return 36; }  // a=1 u8, a=2 u32, a=3 i32
+export function OP_LEA_SLOT(): i64   { return 37; }  // a=endSlot -> pushes &local[endSlot]
+export function OP_IDX_LOAD(): i64   { return 38; }  // a=0 word, a=1 byte; pops idx, len, ptr
+export function OP_IDX_STORE(): i64  { return 39; }  // a=0 word, a=1 byte; pops val, idx, len, ptr
+export function OP_STR_LEN(): i64    { return 40; }  // pops cstr -> pushes len
+export function OP_STR_IDX(): i64    { return 41; }  // pops idx, cstr -> bounds check -> pushes byte
+export function OP_STR_EQ(): i64     { return 42; }  // a=0 eq, a=1 neq; pops s2, s1 -> pushes bool
+export function OP_OS_EXIT(): i64    { return 43; }  // pops exitCode
+export function OP_OS_ARGC(): i64    { return 44; }  // pushes argc
+export function OP_OS_ARG_STR(): i64 { return 45; }  // pops idx -> pushes cstr
+export function OP_FS_READ(): i64    { return 46; }  // pops bufLen, bufPtr, path -> pushes nread
+export function OP_FS_WRITE(): i64   { return 47; }  // a=0 0644, a=1 0755; pops wlen, bufLen, bufPtr, path -> pushes nwritten
+export function OP_TRAP(): i64       { return 48; }
 
 // Code emission helpers (into mem[MEM_CODE + codeLen])
 export function emit8(ir: i64[], mem: u8[], b: i64) {
     const n = ir[ST_CODE_LEN()];
-    if (n < 16380) {
+    if (n < CODE_MAX()) {
         mem[MEM_CODE() + n] = (b & 255) as u8;
         ir[ST_CODE_LEN()] = n + 1;
     }
@@ -148,7 +209,7 @@ export function readCode32(mem: u8[], off: i64): i64 {
 
 export function addPatch(ir: i64[], codeOff: i64, kind: i64, target: i64, extra: i64) {
     const idx = ir[ST_PATCH_CNT()];
-    if (idx < 512) {
+    if (idx < PAT_MAX()) {
         const b = PAT_BASE() + idx * 4;
         ir[b + 0] = codeOff;
         ir[b + 1] = kind;
@@ -161,6 +222,7 @@ export function addPatch(ir: i64[], codeOff: i64, kind: i64, target: i64, extra:
 export function addRodataStr(ir: i64[], mem: u8[], s: str): i64 {
     const off = ir[ST_RO_LEN()];
     const sl = s.len() as i64;
+    if (off + sl + 1 >= RO_MAX()) { return 0; }
     for (let i: i64 = 0; i < sl; i = i + 1) {
         mem[MEM_RO() + off + i] = s[i];
     }
@@ -221,7 +283,7 @@ export function srcEqSrc(mem: u8[], p1: i64, l1: i64, p2: i64, l2: i64): bool {
 
 export function emitIR(ir: i64[], op: i64, a: i64, b: i64) {
     const n = ir[ST_IR_CNT()];
-    if (n < 1148) {
+    if (n < IR_MAX()) {
         const p = IR_BASE() + n * 3;
         ir[p + 0] = op;
         ir[p + 1] = a;
@@ -232,10 +294,64 @@ export function emitIR(ir: i64[], op: i64, a: i64, b: i64) {
 
 export function newLabel(ir: i64[]): i64 {
     const id = ir[ST_LBL_CNT()];
-    ir[ST_LBL_CNT()] = id + 1;
+    if (id < LBL_MAX()) {
+        ir[ST_LBL_CNT()] = id + 1;
+    }
     return id;
 }
 
 export function alignUp(v: i64, a: i64): i64 {
     return (v + a - 1) & (0 - a);
+}
+
+export function getHelperOff(ir: i64[], hid: i64): i64 {
+    if (hid == HLP_PINT())     { return ir[ST_H_PINT()]; }
+    if (hid == HLP_PSTR())     { return ir[ST_H_PSTR()]; }
+    if (hid == HLP_PBOOL())    { return ir[ST_H_PBOOL()]; }
+    if (hid == HLP_PNL())      { return ir[ST_H_PNL()]; }
+    if (hid == HLP_DIVMOD())   { return ir[ST_H_DIVMOD()]; }
+    if (hid == HLP_TRAP())     { return ir[ST_H_TRAP()]; }
+    if (hid == HLP_STRLEN())   { return ir[ST_H_STRLEN()]; }
+    if (hid == HLP_STREQ())    { return ir[ST_H_STREQ()]; }
+    if (hid == HLP_EXIT())     { return ir[ST_H_EXIT()]; }
+    if (hid == HLP_FS_READ())  { return ir[ST_H_FS_READ()]; }
+    if (hid == HLP_FS_WRITE()) { return ir[ST_H_FS_WRITE()]; }
+    if (hid == HLP_ARG_STR())  { return ir[ST_H_ARG_STR()]; }
+    return ir[ST_H_PNL()];
+}
+
+// Compute byte delta from code start (offset 0) to writable BSS globals (argc/argv/scratch)
+// Must match formats.lm layout 100% across all 12 targets!
+export function calcBssRelCode(tgt: i64, codeLen: i64, roLen: i64): i64 {
+    if (isTargetWin(tgt)) {
+        let tv = codeLen + roLen;
+        if (tv == 0) { tv = 1; }
+        // Windows .idata starts at alignUp(tv, 4096) relative to .text; writable scratch at .idata + 0x180
+        return alignUp(tv, 4096) + 0x180;
+    }
+    if (tgt == TGT_MACOS_A64() || tgt == TGT_MACOS_X64()) {
+        const isArm = tgt == TGT_MACOS_A64();
+        const codeOff: i64 = 0x200;
+        const codeLimit = alignUp(codeOff + codeLen + roLen, 16);
+        let pageSz: i64 = 4096;
+        if (isArm) { pageSz = 16384; }
+        let totalFile = codeLimit;
+        if (isArm) {
+            let nSlots = (codeLimit + pageSz - 1) / pageSz;
+            if (nSlots < 1) { nSlots = 1; }
+            const csLen = 20 + 88 + 5 + nSlots * 32;
+            totalFile = codeLimit + csLen;
+        }
+        const segVmSz = alignUp(totalFile, pageSz);
+        // __DATA starts at __TEXT.vmaddr + segVmSz; code starts at __TEXT.vmaddr + 0x200
+        return segVmSz - codeOff;
+    }
+    if (tgt == TGT_LINUX_X64() || tgt == TGT_LINUX_A64() || tgt == TGT_RISCV64()) {
+        // ELF64: 64B ehdr + 2*56B phdr = 176B header; RW .bss PT_LOAD at alignUp(176 + codeLen + roLen, 4096)
+        const hdr: i64 = 176;
+        return alignUp(hdr + codeLen + roLen, 4096) - hdr;
+    }
+    // ELF32: 52B ehdr + 2*32B phdr = 116B header; RW .bss PT_LOAD at alignUp(116 + codeLen + roLen, 4096)
+    const hdr32: i64 = 116;
+    return alignUp(hdr32 + codeLen + roLen, 4096) - hdr32;
 }

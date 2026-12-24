@@ -2308,6 +2308,7 @@ rv_emit_expr:
     cmp ebx, BUILTIN_FS_EXISTS;      je .Lrvc_fs_exists
     cmp ebx, BUILTIN_FS_REMOVE;      je .Lrvc_fs_remove
     cmp ebx, BUILTIN_FS_MKDIR;       je .Lrvc_fs_mkdir
+    cmp ebx, BUILTIN_OS_CHDIR;       je .Lrvc_os_chdir
     cmp ebx, BUILTIN_OS_EXIT;     je .Lrvc_os_exit
     cmp ebx, BUILTIN_OS_ARGC;     je .Lrvc_os_argc
     cmp ebx, BUILTIN_OS_ARG_STR;  je .Lrvc_os_arg_str
@@ -2494,6 +2495,13 @@ rv_emit_expr:
 .Lrvc_fs_mkdir:
     mov rdi, qword ptr [r12 + NODE_OFF_A]; call rv_emit_expr
     mov edi, dword ptr [r12 + NODE_OFF_D]; mov esi, RV_A1; call rv_lea_var
+    mov edi, 0x13; xor esi, esi; mov edx, RV_A2; xor ecx, ecx; xor r8d, r8d; call rv_i
+    mov edi, HELPER_FS_PATH_OP; call rv_emit_call_helper; jmp .Lrve_ret
+
+.Lrvc_os_chdir:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call rv_emit_expr
+    mov edi, dword ptr [r12 + NODE_OFF_D]; mov esi, RV_A1; call rv_lea_var
+    mov edi, 0x13; xor esi, esi; mov edx, RV_A2; xor ecx, ecx; mov r8d, 3; call rv_i
     mov edi, HELPER_FS_PATH_OP; call rv_emit_call_helper; jmp .Lrve_ret
 .Lrvc_os_argc:
     mov edi, HELPER_OS_ARGC; call rv_emit_call_helper; jmp .Lrve_ret
@@ -3376,10 +3384,13 @@ rv_emit_runtime_helpers:
     test qword ptr [rip + g_used_helpers2], HBIT2_FS_PATH_OP; jz .Lrvh_osexec
     mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_FS_PATH_OP * 8], rax
     mov edi, 0x13; xor esi, esi; mov edx, RV_T0; mov ecx, RV_A1; xor r8d, r8d; call rv_i
+    mov edi, 1; mov esi, RV_A2; xor edx, edx; mov ecx, 24; call rv_emit_b_short # bne a2, x0, +24
     mov edi, 0x13; xor esi, esi; mov edx, RV_A1; mov ecx, RV_A0; xor r8d, r8d; call rv_i
     mov edi, 0x13; xor esi, esi; mov edx, RV_A0; xor ecx, ecx; mov r8d, -100; call rv_i
     mov edi, 0x13; xor esi, esi; mov edx, RV_A2; xor ecx, ecx; mov r8d, 0755; call rv_i
     mov edi, 0x13; xor esi, esi; mov edx, RV_A7; xor ecx, ecx; mov r8d, 34; call rv_i # mkdirat
+    xor edi, edi; xor esi, esi; xor edx, edx; mov ecx, 8; call rv_emit_b_short # beq x0, x0, +8
+    mov edi, 0x13; xor esi, esi; mov edx, RV_A7; xor ecx, ecx; mov r8d, 49; call rv_i # chdir
     mov edi, 0x00000073; call rv_emit32
     mov edi, 0x13; mov esi, 2; mov edx, RV_A0; mov ecx, RV_A0; xor r8d, r8d; call rv_i
     mov edi, 0x23; mov esi, 3; mov edx, RV_T0; mov ecx, RV_A0; xor r8d, r8d; call rv_s

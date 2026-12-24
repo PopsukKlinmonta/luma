@@ -1399,6 +1399,7 @@ wa32_emit_expr:
     cmp ebx, BUILTIN_FS_EXISTS;      je .Lwc_fs_exists
     cmp ebx, BUILTIN_FS_REMOVE;      je .Lwc_fs_remove
     cmp ebx, BUILTIN_FS_MKDIR;       je .Lwc_fs_mkdir
+    cmp ebx, BUILTIN_OS_CHDIR;       je .Lwc_os_chdir
     cmp ebx, BUILTIN_OS_ARGC;        je .Lwc_os_argc
     cmp ebx, BUILTIN_OS_ARG_STR;     je .Lwc_os_arg_str
     cmp ebx, BUILTIN_OS_EXIT;        je .Lwc_os_exit
@@ -1552,6 +1553,13 @@ wa32_emit_expr:
 .Lwc_fs_mkdir:
     mov rdi, qword ptr [r12 + NODE_OFF_A]; call wa32_emit_expr
     mov edi, dword ptr [r12 + NODE_OFF_D]; mov esi, 1; call wa32_lea_var
+    mov edi, 2; xor esi, esi; call wa32_movw        # r2 = 0 (mkdir)
+    mov edi, HELPER_FS_PATH_OP; call wa32_emit_bl_helper; jmp .Lwe_ret
+
+.Lwc_os_chdir:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call wa32_emit_expr
+    mov edi, dword ptr [r12 + NODE_OFF_D]; mov esi, 1; call wa32_lea_var
+    mov edi, 2; mov esi, 3; call wa32_movw          # r2 = 3 (chdir)
     mov edi, HELPER_FS_PATH_OP; call wa32_emit_bl_helper; jmp .Lwe_ret
 
 .Lwc_push_u8buf:
@@ -2064,8 +2072,15 @@ wa32_emit_runtime_helpers:
     mov qword ptr [r12 + HELPER_FS_PATH_OP * 8], rax
     mov edi, 0xE92D; mov esi, 0x4010; call wa32_t2
     mov edi, 4; mov esi, 1; call wa32_mov_rr        # r4 = out_res
+    mov edi, 0xF1B2; mov esi, 0x0F00; call wa32_t2  # cmp.w r2, #0
+    mov edi, W_NE; call wa32_emit_b_ph; push rax    # bne.w chdir
     mov edi, 1; xor esi, esi; call wa32_movw        # NULL security attrs
     mov edi, WIN_IAT_CREATE_DIR_A; call wa32_call_iat
+    mov edi, W_AL; call wa32_emit_b_ph; push rax
+    pop rcx; pop rdi; push rcx
+    mov rsi, qword ptr [rip + g_code_len]; call wa32_patch_b
+    mov edi, WIN_IAT_SET_CUR_DIR_A; call wa32_call_iat
+    pop rdi; mov rsi, qword ptr [rip + g_code_len]; call wa32_patch_b
     mov edi, 0xF1B0; mov esi, 0x0F00; call wa32_t2
     mov edi, W_EQ; call wa32_emit_b_ph; mov r13, rax
     xor edi, edi; xor esi, esi; call wa32_movw

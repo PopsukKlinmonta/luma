@@ -1,15 +1,17 @@
-// compiler_selfhost/src/main.lm - Native Self-Hosted Luma Compiler (All 10 Host Architectures)
+// compiler_selfhost/src/main.lm - Native Self-Hosted Luma Compiler (All 12 Host Platforms, 13 Targets)
 import * as fs from "fs";
 import * as os from "os";
 import { hostDefaultTarget, hostTargetName } from "./host_target.lm";
 import {
     TGT_LINUX_X64, TGT_LINUX_A64, TGT_LINUX_A32, TGT_LINUX_X86, TGT_RISCV64, TGT_RISCV32,
-    TGT_MACOS_A64, TGT_MACOS_X64, TGT_WIN_X64, TGT_WIN_X86, TGT_MBR,
+    TGT_MACOS_A64, TGT_MACOS_X64, TGT_WIN_X64, TGT_WIN_X86, TGT_WIN_A64, TGT_WIN_A32, TGT_MBR,
+    isTargetWin, MEM_SRC, SRC_MAX,
     ST_SRC_LEN, ST_OUT_LEN, ST_TARGET, ST_MAIN_FN
 } from "./common.lm";
 import { compileFrontend } from "./frontend.lm";
 import { codegenX64, codegenX32, codegenMBR } from "./backend_x86.lm";
 import { codegenA64, codegenA32 } from "./backend_arm.lm";
+import { codegenWA32 } from "./backend_win_arm32.lm";
 import { codegenRiscv } from "./backend_riscv.lm";
 import { emitBinaryFormat } from "./formats.lm";
 
@@ -18,26 +20,128 @@ function parseTarget(name: str): i64 {
     if (name == "linux-arm64" || name == "aarch64") { return TGT_LINUX_A64(); }
     if (name == "linux-arm32" || name == "arm32" || name == "armv7") { return TGT_LINUX_A32(); }
     if (name == "linux-x86" || name == "x86" || name == "i386") { return TGT_LINUX_X86(); }
-    if (name == "riscv64") { return TGT_RISCV64(); }
-    if (name == "riscv32") { return TGT_RISCV32(); }
+    if (name == "riscv64" || name == "linux-riscv64") { return TGT_RISCV64(); }
+    if (name == "riscv32" || name == "linux-riscv32") { return TGT_RISCV32(); }
     if (name == "macos-arm64") { return TGT_MACOS_A64(); }
     if (name == "macos-x86_64") { return TGT_MACOS_X64(); }
     if (name == "windows-x86_64" || name == "win64") { return TGT_WIN_X64(); }
     if (name == "windows-x86" || name == "win32" || name == "windows-i386") { return TGT_WIN_X86(); }
+    if (name == "windows-arm64" || name == "win-arm64") { return TGT_WIN_A64(); }
+    if (name == "windows-arm32" || name == "win-arm32" || name == "windows-armnt") { return TGT_WIN_A32(); }
     if (name == "mbr") { return TGT_MBR(); }
     return -1;
 }
 
+function endsWithLm(s: str): bool {
+    const n = s.len() as i64;
+    if (n < 3) { return false; }
+    return (s[n - 3] as i64) == 46 && (s[n - 2] as i64) == 108 && (s[n - 1] as i64) == 109;
+}
+
+function writeStrToBuf(buf: u8[], off: i64, s: str): i64 {
+    const n = s.len() as i64;
+    for (let i: i64 = 0; i < n; i = i + 1) {
+        buf[off + i] = s[i];
+    }
+    return off + n;
+}
+
+function writeTemplateProject(projName: str) {
+    let tmp: u8[2048] = [0; 2048];
+    fs.mkdir("src");
+
+    // luma.toml
+    let p: i64 = 0;
+    p = writeStrToBuf(tmp, p, "[package]\nname = \"");
+    p = writeStrToBuf(tmp, p, projName);
+    p = writeStrToBuf(tmp, p, "\"\nversion = \"0.1.0\"\nedition = \"2026\"\nluma_version = \"0.8.0\"\n\n[build]\ntarget = \"");
+    p = writeStrToBuf(tmp, p, hostTargetName());
+    p = writeStrToBuf(tmp, p, "\"\n");
+    fs.writeBytes("luma.toml", tmp, p);
+
+    // src/main.lm
+    p = 0;
+    p = writeStrToBuf(tmp, p, "function main() {\n    println(\"Hello from ");
+    p = writeStrToBuf(tmp, p, projName);
+    p = writeStrToBuf(tmp, p, "!\");\n}\n");
+    fs.writeBytes("src/main.lm", tmp, p);
+}
+
+// Parse `target = "..."` from luma.toml bytes in buf[0..n) -> target ID or -1
+function parseTomlTarget(buf: u8[], n: i64): i64 {
+    let i: i64 = 0;
+    while (i + 7 < n) {
+        if ((buf[i] as i64) == 116 && (buf[i + 1] as i64) == 97 && (buf[i + 2] as i64) == 114 &&
+            (buf[i + 3] as i64) == 103 && (buf[i + 4] as i64) == 101 && (buf[i + 5] as i64) == 116) {
+            let j = i + 6;
+            while (j < n && ((buf[j] as i64) == 32 || (buf[j] as i64) == 61)) { j = j + 1; }
+            if (j < n && (buf[j] as i64) == 34) {
+                j = j + 1;
+                const st = j;
+                while (j < n && (buf[j] as i64) != 34) { j = j + 1; }
+                const l = j - st;
+                if (bufEqStr(buf, st, l, "x86_64") || bufEqStr(buf, st, l, "linux-x86_64")) { return TGT_LINUX_X64(); }
+                if (bufEqStr(buf, st, l, "linux-arm64") || bufEqStr(buf, st, l, "aarch64")) { return TGT_LINUX_A64(); }
+                if (bufEqStr(buf, st, l, "linux-arm32") || bufEqStr(buf, st, l, "arm32")) { return TGT_LINUX_A32(); }
+                if (bufEqStr(buf, st, l, "linux-x86") || bufEqStr(buf, st, l, "x86")) { return TGT_LINUX_X86(); }
+                if (bufEqStr(buf, st, l, "riscv64") || bufEqStr(buf, st, l, "linux-riscv64")) { return TGT_RISCV64(); }
+                if (bufEqStr(buf, st, l, "riscv32") || bufEqStr(buf, st, l, "linux-riscv32")) { return TGT_RISCV32(); }
+                if (bufEqStr(buf, st, l, "macos-arm64")) { return TGT_MACOS_A64(); }
+                if (bufEqStr(buf, st, l, "macos-x86_64")) { return TGT_MACOS_X64(); }
+                if (bufEqStr(buf, st, l, "windows-x86_64") || bufEqStr(buf, st, l, "win64")) { return TGT_WIN_X64(); }
+                if (bufEqStr(buf, st, l, "windows-x86") || bufEqStr(buf, st, l, "win32")) { return TGT_WIN_X86(); }
+                if (bufEqStr(buf, st, l, "windows-arm64")) { return TGT_WIN_A64(); }
+                if (bufEqStr(buf, st, l, "windows-arm32")) { return TGT_WIN_A32(); }
+                if (bufEqStr(buf, st, l, "mbr")) { return TGT_MBR(); }
+            }
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+function bufEqStr(buf: u8[], pos: i64, len: i64, s: str): bool {
+    if (len != (s.len() as i64)) { return false; }
+    for (let i: i64 = 0; i < len; i = i + 1) {
+        if (buf[pos + i] != s[i]) { return false; }
+    }
+    return true;
+}
+
+function appendFileToSrc(path: str, mem: u8[], scratch: u8[], curLen: i64): i64 {
+    const nread = fs.readBytes(path, scratch) as i64;
+    if (nread < 0) {
+        print("error: could not read file '");
+        print(path);
+        println("'");
+        return -1;
+    }
+    if (curLen + nread + 2 > SRC_MAX()) {
+        println("error: combined source exceeds 56 KB self-hosted buffer");
+        return -1;
+    }
+    for (let i: i64 = 0; i < nread; i = i + 1) {
+        mem[MEM_SRC() + curLen + i] = scratch[i];
+    }
+    mem[MEM_SRC() + curLen + nread] = 10;
+    return curLen + nread + 1;
+}
+
 function printHelp() {
-    print("luma 0.7.0 (native self-hosted, host: ");
+    print("luma 0.8.0 (native self-hosted, host: ");
     print(hostTargetName());
     println(")");
     println("Usage:");
-    println("  luma --version");
-    println("  luma check <file.lm>");
-    println("  luma build [--target <target>] <file.lm> [-o <out>]");
+    println("  luma <file.lm>                                 Compile and run directly");
+    println("  luma run [file.lm ...]                         Compile and run script or project");
+    println("  luma new <project-name>                        Create a new Luma project");
+    println("  luma init                                      Initialize project in current dir");
+    println("  luma check [file.lm ...]                       Type & memory-safety check");
+    println("  luma build [--target T] [file.lm ...] [-o out] Compile to native binary");
+    println("  luma --version                                 Print compiler version");
     println("Targets: x86_64, linux-arm64, linux-arm32, linux-x86, riscv64, riscv32,");
-    println("         macos-arm64, macos-x86_64, windows-x86_64, windows-x86, mbr");
+    println("         macos-arm64, macos-x86_64, windows-x86_64, windows-x86,");
+    println("         windows-arm64, windows-arm32, mbr");
 }
 
 function main() {
@@ -49,7 +153,7 @@ function main() {
 
     const cmd = os.argStr(1);
     if (cmd == "--version" || cmd == "-V" || cmd == "version") {
-        print("luma 0.7.0 (");
+        print("luma 0.8.0 (");
         print(hostTargetName());
         println(", native self-hosted)");
         os.exit(0);
@@ -58,21 +162,46 @@ function main() {
         printHelp();
         os.exit(0);
     }
+    if (cmd == "init") {
+        writeTemplateProject("luma_app");
+        println("Initialized Luma project in current directory (luma.toml, src/main.lm)");
+        os.exit(0);
+    }
+    if (cmd == "new") {
+        if (argc < 3) {
+            println("error: missing project name (usage: luma new <name>)");
+            os.exit(1);
+        }
+        const pname = os.argStr(2);
+        fs.mkdir(pname);
+        os.chdir(pname);
+        writeTemplateProject(pname);
+        print("Created Luma project '");
+        print(pname);
+        println("' (luma.toml, src/main.lm)");
+        os.exit(0);
+    }
 
-    let mode: i64 = 0; // 1 = check, 2 = build
+    let mode: i64 = 0; // 1 = check, 2 = build, 3 = run
     let argStart: i64 = 2;
     if (cmd == "check") { mode = 1; }
     else if (cmd == "build") { mode = 2; }
-    else {
+    else if (cmd == "run") { mode = 3; }
+    else if (endsWithLm(cmd)) {
+        mode = 3;
+        argStart = 1;
+    } else {
         print("error: unknown command '");
         print(cmd);
-        println("'");
+        println("' (run 'luma --help')");
         os.exit(1);
     }
 
     let tgt = hostDefaultTarget();
-    let inPath = "";
-    let outPath = "a.out";
+    let tgtExplicit = false;
+    let outPath = "";
+    let fileArgIdx: i64[16] = [0; 16];
+    let fileCnt: i64 = 0;
     let i = argStart;
     while (i < argc) {
         const a = os.argStr(i);
@@ -86,36 +215,58 @@ function main() {
                 os.exit(1);
             }
             tgt = parsed;
+            tgtExplicit = true;
         } else if (a == "-o" && i + 1 < argc) {
             i = i + 1;
             outPath = os.argStr(i);
+        } else if (a == "--release" || a == "--single-core" || a == "--no-overflow-checks") {
+            // Accepted for CLI compatibility with full pure-ASM compiler
         } else {
-            inPath = a;
+            if (fileCnt < 16) {
+                fileArgIdx[fileCnt] = i;
+                fileCnt = fileCnt + 1;
+            }
         }
         i = i + 1;
     }
 
-    if (inPath.len() == 0) {
-        println("error: missing input .lm file");
-        os.exit(1);
+    let ir: i64[65535] = [0; 65535];
+    let mem: u8[65535] = [0; 65535];
+    let out: u8[65535] = [0; 65535];
+
+    let totalSrc: i64 = 0;
+    if (fileCnt == 0) {
+        // Cargo-style project discovery via luma.toml / src/main.lm
+        if (fs.exists("luma.toml") && !tgtExplicit && mode != 3) {
+            const tn = fs.readBytes("luma.toml", out) as i64;
+            if (tn > 0) {
+                const tt = parseTomlTarget(out, tn);
+                if (tt >= 0) { tgt = tt; }
+            }
+        }
+        if (fs.exists("src/lib.lm")) {
+            totalSrc = appendFileToSrc("src/lib.lm", mem, out, totalSrc);
+            if (totalSrc < 0) { os.exit(1); }
+        }
+        if (!fs.exists("src/main.lm")) {
+            println("error: missing input .lm file (and no src/main.lm found)");
+            os.exit(1);
+        }
+        totalSrc = appendFileToSrc("src/main.lm", mem, out, totalSrc);
+        if (totalSrc < 0) { os.exit(1); }
+    } else {
+        for (let f: i64 = 0; f < fileCnt; f = f + 1) {
+            const fpath = os.argStr(fileArgIdx[f]);
+            totalSrc = appendFileToSrc(fpath, mem, out, totalSrc);
+            if (totalSrc < 0) { os.exit(1); }
+        }
     }
 
-    let ir: i64[16384] = [0; 16384];
-    let mem: u8[60000] = [0; 60000];
-    let out: u8[32768] = [0; 32768];
+    if (mode == 3) {
+        tgt = hostDefaultTarget();
+    }
 
-    const nread = fs.readBytes(inPath, mem) as i64;
-    if (nread < 0) {
-        print("error: could not read file '");
-        print(inPath);
-        println("'");
-        os.exit(1);
-    }
-    if (nread > 16380) {
-        println("error: input file exceeds 16 KB self-hosted buffer");
-        os.exit(1);
-    }
-    ir[ST_SRC_LEN()] = nread;
+    ir[ST_SRC_LEN()] = totalSrc;
     ir[ST_TARGET()] = tgt;
 
     const errs = compileFrontend(ir, mem);
@@ -124,9 +275,7 @@ function main() {
     }
 
     if (mode == 1) {
-        print("OK: ");
-        print(inPath);
-        println(" passed type & safety checks");
+        println("OK: passed type & memory-safety checks");
         os.exit(0);
     }
 
@@ -140,10 +289,12 @@ function main() {
         codegenX64(ir, mem);
     } else if (tgt == TGT_LINUX_X86() || tgt == TGT_WIN_X86()) {
         codegenX32(ir, mem);
-    } else if (tgt == TGT_LINUX_A64() || tgt == TGT_MACOS_A64()) {
+    } else if (tgt == TGT_LINUX_A64() || tgt == TGT_MACOS_A64() || tgt == TGT_WIN_A64()) {
         codegenA64(ir, mem);
     } else if (tgt == TGT_LINUX_A32()) {
         codegenA32(ir, mem);
+    } else if (tgt == TGT_WIN_A32()) {
+        codegenWA32(ir, mem);
     } else if (tgt == TGT_RISCV64() || tgt == TGT_RISCV32()) {
         codegenRiscv(ir, mem);
     } else if (tgt == TGT_MBR()) {
@@ -153,11 +304,35 @@ function main() {
     emitBinaryFormat(ir, mem, out);
     const outLen = ir[ST_OUT_LEN()];
 
+    if (mode == 3) {
+        // Direct compile-and-run: write temp executable, exec, clean up, exit with child code
+        let tmpBin = ".luma_tmp_run";
+        let runCmd = "./.luma_tmp_run";
+        if (isTargetWin(tgt)) {
+            tmpBin = ".luma_tmp_run.exe";
+            runCmd = ".luma_tmp_run.exe";
+        }
+        const rw = fs.writeExec(tmpBin, out, outLen);
+        if (rw < 0) {
+            println("error: failed to write temporary executable");
+            os.exit(1);
+        }
+        const rc = os.exec(runCmd) as i64;
+        fs.remove(tmpBin);
+        os.exit(rc);
+    }
+
+    if (outPath.len() == 0) {
+        if (tgt == TGT_MBR()) { outPath = "boot.bin"; }
+        else if (isTargetWin(tgt)) { outPath = "a.exe"; }
+        else { outPath = "a.out"; }
+    }
+
     let wrote: i64 = 0;
     if (tgt == TGT_MBR()) {
-        wrote = fs.writeBytes(outPath, out, outLen as i64);
+        wrote = fs.writeBytes(outPath, out, outLen);
     } else {
-        wrote = fs.writeExec(outPath, out, outLen as i64);
+        wrote = fs.writeExec(outPath, out, outLen);
     }
     if (wrote < 0) {
         print("error: failed to write output '");
