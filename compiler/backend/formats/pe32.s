@@ -1,9 +1,11 @@
-# compiler/backend/formats/pe32.s - Direct Windows 32-bit x86 PE32 (.exe) Emitter
-# Produces a standalone Windows i386 Console PE32 executable (IMAGE_FILE_MACHINE_I386 = 0x014C):
-#   - Fixed ImageBase = 0x00400000 (RELOCS_STRIPPED, compatible with 32-bit Windows & 64-bit WoW64)
+# compiler/backend/formats/pe32.s - Direct Windows 32-bit x86 & ARM32 (ARMNT) PE32 (.exe) Emitter
+# Produces a standalone Windows 32-bit Console PE32 executable:
+#   - TARGET_WINDOWS_X86:   IMAGE_FILE_MACHINE_I386  (0x014C)
+#   - TARGET_WINDOWS_ARM32: IMAGE_FILE_MACHINE_ARMNT (0x01C4, Thumb-2)
+#   - Fixed ImageBase = 0x00400000 (RELOCS_STRIPPED)
 #   - Section 0 (.text):  RVA 0x1000, RX — machine code (g_code_buf) + rodata (g_rodata_buf)
 #   - Section 1 (.data):  RVA data_rva, RW — zero-initialized runtime/CLI state (.bss)
-#   - Section 2 (.idata): RVA idata_rva, RW — 32-bit IAT + ILT + IDT + kernel32.dll Hint/Names
+#   - Section 2 (.idata): RVA idata_rva, RW — 32-bit IAT + ILT + IDT + 30 kernel32.dll Hint/Names
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
@@ -13,14 +15,14 @@
 .equ PE32_IMAGE_BASE,     0x00400000
 .equ PE32_TEXT_RVA,       0x1000
 .equ PE32_DATA_RAW_SIZE,  0x200
-.equ PE32_IDATA_RAW_SIZE, 0x400
+.equ PE32_IDATA_RAW_SIZE, 0x600
 
 # .idata internal layout (32-bit thunks: 4 bytes per slot)
-.equ PE32_IAT_OFF,        0x000   # 16 * 4 = 64B (slots 0..14 kernel32, slot 15 NULL)
-.equ PE32_ILT_OFF,        0x040   # 16 * 4 = 64B (mirrors IAT)
-.equ PE32_IDT_OFF,        0x080   # 2 * 20 = 40B (kernel32.dll + NULL)
-.equ PE32_DLL_OFF,        0x0B0   # "kernel32.dll\0"
-.equ PE32_HNT_OFF,        0x0C0   # Hint/Name entries (~260B -> fits well inside 0x400)
+.equ PE32_IAT_OFF,        0x000   # 32 * 4 = 128B (slots 0..29 kernel32, slots 30..31 NULL)
+.equ PE32_ILT_OFF,        0x080   # 32 * 4 = 128B (mirrors IAT)
+.equ PE32_IDT_OFF,        0x100   # 2 * 20 = 40B (kernel32.dll + NULL)
+.equ PE32_DLL_OFF,        0x130   # "kernel32.dll\0"
+.equ PE32_HNT_OFF,        0x140   # Hint/Name entries (~520B -> fits inside 0x600)
 
 SEC_TEXT
 
@@ -88,7 +90,11 @@ pe32_win32_emit:
     mov dword ptr [r12 + 0x40], 0x00004550      # "PE\0\0"
 
     # --- COFF File Header (20 bytes at 0x44) ---
-    mov word ptr  [r12 + 0x44], 0x014C          # Machine = IMAGE_FILE_MACHINE_I386
+    mov eax, 0x014C                             # Machine = IMAGE_FILE_MACHINE_I386
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM32
+    jne 3f
+    mov eax, 0x01C4                             # Machine = IMAGE_FILE_MACHINE_ARMNT (Thumb-2)
+3:  mov word ptr  [r12 + 0x44], ax
     mov word ptr  [r12 + 0x46], 3               # NumberOfSections = 3 (.text, .data, .idata)
     mov word ptr  [r12 + 0x54], 224             # SizeOfOptionalHeader = 0xE0 (PE32)
     mov word ptr  [r12 + 0x56], 0x0103          # RELOCS_STRIPPED | EXECUTABLE_IMAGE | 32BIT_MACHINE
@@ -106,10 +112,16 @@ pe32_win32_emit:
     mov dword ptr [r12 + 0x74], PE32_IMAGE_BASE # ImageBase = 0x00400000
     mov dword ptr [r12 + 0x78], PE32_SECT_ALIGN # SectionAlignment = 0x1000
     mov dword ptr [r12 + 0x7C], PE32_FILE_ALIGN # FileAlignment = 0x200
-    mov word ptr  [r12 + 0x80], 5               # MajorOperatingSystemVersion = 5 (WinXP..Win11)
-    mov word ptr  [r12 + 0x82], 1               # MinorOperatingSystemVersion = 1
-    mov word ptr  [r12 + 0x88], 5               # MajorSubsystemVersion = 5
-    mov word ptr  [r12 + 0x8A], 1               # MinorSubsystemVersion = 1
+    mov ax, 5
+    mov cx, 1
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM32
+    jne 4f
+    mov ax, 6                                   # Windows RT / 10 ARMNT = 6.2
+    mov cx, 2
+4:  mov word ptr  [r12 + 0x80], ax              # MajorOperatingSystemVersion
+    mov word ptr  [r12 + 0x82], cx              # MinorOperatingSystemVersion
+    mov word ptr  [r12 + 0x88], ax              # MajorSubsystemVersion
+    mov word ptr  [r12 + 0x8A], cx              # MinorSubsystemVersion
     mov dword ptr [r12 + 0x90], r11d            # SizeOfImage
     mov dword ptr [r12 + 0x94], PE32_HDR_SIZE   # SizeOfHeaders = 0x200
     mov word ptr  [r12 + 0x9C], 3               # Subsystem = IMAGE_SUBSYSTEM_WINDOWS_CUI
@@ -127,7 +139,7 @@ pe32_win32_emit:
     mov dword ptr [r12 + 0xC4], 40              # 2 descriptors (kernel32 + NULL)
     # DataDirectory[12] (IAT) at 0xB8 + 12*8 = 0x118
     mov dword ptr [r12 + 0x118], eax            # idata_rva + 0
-    mov dword ptr [r12 + 0x11C], 64             # 16 * 4 bytes
+    mov dword ptr [r12 + 0x11C], 124            # 31 * 4 bytes (30 kernel32 + NULL)
 
     # --- Section Header 0: .text (at 0x138) ---
     mov byte ptr  [r12 + 0x138 + 0], 46         # '.'
@@ -191,7 +203,7 @@ pe32_win32_emit:
     xor r10d, r10d
     mov r11d, PE32_HNT_OFF
 .Lp32_imp_loop:
-    cmp r10d, WIN_IAT_K32_COUNT
+    cmp r10d, WIN_IAT_K32_WIN64_CNT
     jae .Lp32_imp_done
     lea eax, [r8d + r11d]                       # RVA of IMAGE_IMPORT_BY_NAME
     mov dword ptr [rbx + PE32_IAT_OFF + r10 * 4], eax
@@ -257,9 +269,28 @@ SEC_RODATA
 .Lp32_fn_12:    .asciz "GetLastError"
 .Lp32_fn_13:    .asciz "VirtualAlloc"
 .Lp32_fn_14:    .asciz "VirtualFree"
+.Lp32_fn_15:    .asciz "CreateDirectoryA"
+.Lp32_fn_16:    .asciz "RemoveDirectoryA"
+.Lp32_fn_17:    .asciz "MoveFileA"
+.Lp32_fn_18:    .asciz "FindFirstFileA"
+.Lp32_fn_19:    .asciz "FindNextFileA"
+.Lp32_fn_20:    .asciz "FindClose"
+.Lp32_fn_21:    .asciz "GetCurrentProcessId"
+.Lp32_fn_22:    .asciz "Sleep"
+.Lp32_fn_23:    .asciz "GetCurrentDirectoryA"
+.Lp32_fn_24:    .asciz "SetCurrentDirectoryA"
+.Lp32_fn_25:    .asciz "CreateProcessA"
+.Lp32_fn_26:    .asciz "WaitForSingleObject"
+.Lp32_fn_27:    .asciz "GetExitCodeProcess"
+.Lp32_fn_28:    .asciz "CreatePipe"
+.Lp32_fn_29:    .asciz "SetHandleInformation"
 .p2align 3
 .Lp32_k32_names:
     .quad .Lp32_fn_0, .Lp32_fn_1, .Lp32_fn_2, .Lp32_fn_3
     .quad .Lp32_fn_4, .Lp32_fn_5, .Lp32_fn_6, .Lp32_fn_7
     .quad .Lp32_fn_8, .Lp32_fn_9, .Lp32_fn_10, .Lp32_fn_11
-    .quad .Lp32_fn_12, .Lp32_fn_13, .Lp32_fn_14
+    .quad .Lp32_fn_12, .Lp32_fn_13, .Lp32_fn_14, .Lp32_fn_15
+    .quad .Lp32_fn_16, .Lp32_fn_17, .Lp32_fn_18, .Lp32_fn_19
+    .quad .Lp32_fn_20, .Lp32_fn_21, .Lp32_fn_22, .Lp32_fn_23
+    .quad .Lp32_fn_24, .Lp32_fn_25, .Lp32_fn_26, .Lp32_fn_27
+    .quad .Lp32_fn_28, .Lp32_fn_29

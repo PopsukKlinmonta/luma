@@ -30,6 +30,9 @@ target_parse_slice:
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_win64];    call slice_eq_cstr; test eax, eax; jnz .Lret_win_x64
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_win_a64];  call slice_eq_cstr; test eax, eax; jnz .Lret_win_a64
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_wina64];   call slice_eq_cstr; test eax, eax; jnz .Lret_win_a64
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_win_a32];  call slice_eq_cstr; test eax, eax; jnz .Lret_win_a32
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_wina32];   call slice_eq_cstr; test eax, eax; jnz .Lret_win_a32
+    mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_win_armnt];call slice_eq_cstr; test eax, eax; jnz .Lret_win_a32
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_lin_x86];  call slice_eq_cstr; test eax, eax; jnz .Lret_lin_x86
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_x86];      call slice_eq_cstr; test eax, eax; jnz .Lret_lin_x86
     mov rdi, rbx; mov rsi, r12; lea rdx, [rip + .Lt_i386];     call slice_eq_cstr; test eax, eax; jnz .Lret_lin_x86
@@ -60,6 +63,7 @@ target_parse_slice:
 .Lret_lin_arm:mov eax, TARGET_LINUX_ARM64;jmp .Ltp_done
 .Lret_win_x64:mov eax, TARGET_WINDOWS_X64;jmp .Ltp_done
 .Lret_win_a64:mov eax, TARGET_WINDOWS_ARM64;jmp .Ltp_done
+.Lret_win_a32:mov eax, TARGET_WINDOWS_ARM32;jmp .Ltp_done
 .Lret_lin_x86:mov eax, TARGET_LINUX_X86;  jmp .Ltp_done
 .Lret_win_x86:mov eax, TARGET_WINDOWS_X86;jmp .Ltp_done
 .Lret_lin_a32:mov eax, TARGET_LINUX_ARM32
@@ -106,6 +110,8 @@ backend_emit_for_target:
     je .Lbe_win_x64
     cmp eax, TARGET_WINDOWS_ARM64
     je .Lbe_win_a64
+    cmp eax, TARGET_WINDOWS_ARM32
+    je .Lbe_win_a32
     cmp eax, TARGET_LINUX_X86
     je .Lbe_lin_x86
     cmp eax, TARGET_WINDOWS_X86
@@ -200,6 +206,13 @@ backend_emit_for_target:
     call pe32plus_win64_emit
     ret
 
+.Lbe_win_a32:
+    call win_arm32_codegen
+    test rax, rax
+    jnz .Lbe_err
+    call pe32_win32_emit
+    ret
+
 .Lbe_lin_x86:
     call x86_32_codegen
     test rax, rax
@@ -270,6 +283,9 @@ SEC_RODATA
 .Lt_win64:  .asciz "win64"
 .Lt_win_a64:.asciz "windows-arm64"
 .Lt_wina64: .asciz "win-arm64"
+.Lt_win_a32:.asciz "windows-arm32"
+.Lt_wina32: .asciz "win-arm32"
+.Lt_win_armnt:.asciz "windows-armnt"
 .Lt_lin_x86:.asciz "linux-x86"
 .Lt_x86:    .asciz "x86"
 .Lt_i386:   .asciz "i386"
