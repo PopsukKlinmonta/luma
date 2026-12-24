@@ -126,7 +126,7 @@ pe32_win32_emit:
     mov dword ptr [r12 + 0x94], PE32_HDR_SIZE   # SizeOfHeaders = 0x200
     mov word ptr  [r12 + 0x9C], 3               # Subsystem = IMAGE_SUBSYSTEM_WINDOWS_CUI
     mov word ptr  [r12 + 0x9E], 0x0100          # DllCharacteristics = NX_COMPAT
-    mov dword ptr [r12 + 0xA0], 0x100000        # SizeOfStackReserve = 1 MiB
+    mov dword ptr [r12 + 0xA0], 0x400000        # SizeOfStackReserve = 4 MiB
     mov dword ptr [r12 + 0xA4], 0x10000         # SizeOfStackCommit  = 64 KiB
     mov dword ptr [r12 + 0xA8], 0x100000        # SizeOfHeapReserve  = 1 MiB
     mov dword ptr [r12 + 0xAC], 0x1000          # SizeOfHeapCommit   = 4 KiB

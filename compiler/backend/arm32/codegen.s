@@ -150,9 +150,13 @@ a32_patch_b:
 a32_emit_bl_helper:
     push rbx
     mov ebx, edi
+    cmp ebx, 64; jae 1f
     mov rax, 1; mov ecx, ebx; shl rax, cl
     or qword ptr [rip + g_used_helpers], rax
-    mov rdi, qword ptr [rip + g_code_len]
+    jmp 2f
+1:  mov ecx, ebx; sub ecx, 64; mov rax, 1; shl rax, cl
+    or qword ptr [rip + g_used_helpers2], rax
+2:  mov rdi, qword ptr [rip + g_code_len]
     push rdi
     mov edi, 0xEB000000; call a32_emit32
     pop rdi
@@ -450,6 +454,7 @@ arm32_codegen:
     mov qword ptr [rip + g_rodata_len], 0
     mov qword ptr [rip + g_patch_count], 0
     mov qword ptr [rip + g_used_helpers], 0
+    mov qword ptr [rip + g_used_helpers2], 0
     mov qword ptr [rip + g_bss_size], 0
     mov qword ptr [rip + a32_loop_depth], 0
     mov qword ptr [rip + a32_brk_cnt], 0
@@ -1353,9 +1358,13 @@ a32_emit_expr:
     cmp ebx, BUILTIN_FS_READ_BYTES;  je .La32c_fs_read_bytes
     cmp ebx, BUILTIN_FS_WRITE_BYTES; je .La32c_fs_write_bytes
     cmp ebx, BUILTIN_FS_WRITE_EXEC;  je .La32c_fs_write_exec
+    cmp ebx, BUILTIN_FS_EXISTS;      je .La32c_fs_exists
+    cmp ebx, BUILTIN_FS_REMOVE;      je .La32c_fs_remove
+    cmp ebx, BUILTIN_FS_MKDIR;       je .La32c_fs_mkdir
     cmp ebx, BUILTIN_OS_ARGC;        je .La32c_os_argc
     cmp ebx, BUILTIN_OS_ARG_STR;     je .La32c_os_arg_str
     cmp ebx, BUILTIN_OS_EXIT;        je .La32c_os_exit
+    cmp ebx, BUILTIN_OS_EXEC;        je .La32c_os_exec
 
     # User function call: push args right-to-left on stack
     mov r14, rbx; shl r14, FN_SHIFT; add r14, qword ptr [rip + g_fns]
@@ -1510,6 +1519,24 @@ a32_emit_expr:
     mov edi, 0xE3A070F8; call a32_emit32            # mov r7, #248
     mov edi, 0xEF000000; call a32_emit32            # svc #0
     jmp .La32e_ret
+
+.La32c_os_exec:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call a32_emit_expr
+    mov edi, HELPER_OS_EXEC; call a32_emit_bl_helper; jmp .La32e_ret
+
+.La32c_fs_exists:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call a32_emit_expr
+    mov edi, HELPER_FS_EXISTS; call a32_emit_bl_helper; jmp .La32e_ret
+
+.La32c_fs_remove:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call a32_emit_expr
+    mov edi, dword ptr [r12 + NODE_OFF_D]; mov esi, 1; call a32_lea_var
+    mov edi, HELPER_FS_REMOVE; call a32_emit_bl_helper; jmp .La32e_ret
+
+.La32c_fs_mkdir:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call a32_emit_expr
+    mov edi, dword ptr [r12 + NODE_OFF_D]; mov esi, 1; call a32_lea_var
+    mov edi, HELPER_FS_PATH_OP; call a32_emit_bl_helper; jmp .La32e_ret
 
 .La32c_push_u8buf:
     push rbx; push r12
@@ -1782,7 +1809,7 @@ a32_emit_runtime_helpers:
 
     # --- HELPER_FS_RAW_IO(r0=path, r1=ptr, r2=len, r3=mode) -> r0 ---
 .La32h_fs_raw:
-    bt rbx, HELPER_FS_RAW_IO; jnc .La32h_done
+    bt rbx, HELPER_FS_RAW_IO; jnc .La32h_fsex
     mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_FS_RAW_IO * 8], rax
     # push {r4, r5, r6, r7, r8, lr} (0xE92D41F0)
     mov edi, 0xE92D41F0; call a32_emit32
@@ -1870,6 +1897,96 @@ a32_emit_runtime_helpers:
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call a32_patch_b       # [5]
     mov edi, 0xE8BD81F0; call a32_emit32            # pop {r4, r5, r6, r7, r8, pc}
 
+    # --- HELPER_FS_EXISTS(r0=path) -> r0=0/1 ---
+.La32h_fsex:
+    bt rbx, HELPER_FS_EXISTS; jnc .La32h_fsrm
+    mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_FS_EXISTS * 8], rax
+    mov edi, 0xE92D4080; call a32_emit32            # push {r7, lr}
+    mov edi, 0xE3A01000; call a32_emit32            # r1 = 0 (F_OK)
+    mov edi, 0xE3A07021; call a32_emit32            # SYS_access = 33
+    mov edi, 0xEF000000; call a32_emit32
+    mov edi, 0xE3500000; call a32_emit32
+    mov edi, 0xE3A00000; call a32_emit32
+    mov edi, 0x03A00001; call a32_emit32            # moveq r0, #1
+    mov edi, 0xE8BD8080; call a32_emit32            # pop {r7, pc}
+
+    # --- HELPER_FS_REMOVE(r0=path, r1=out_res) -> r0=out_res ---
+.La32h_fsrm:
+    bt rbx, HELPER_FS_REMOVE; jnc .La32h_fspath
+    mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_FS_REMOVE * 8], rax
+    mov edi, 0xE92D4090; call a32_emit32            # push {r4, r7, lr}
+    mov edi, 0xE1A04001; call a32_emit32            # r4 = out_res
+    mov edi, 0xE3A0700A; call a32_emit32            # SYS_unlink = 10
+    mov edi, 0xEF000000; call a32_emit32
+    mov edi, 0xE3500000; call a32_emit32
+    mov edi, 0xE3A00000; call a32_emit32
+    mov edi, 0xB3A00001; call a32_emit32            # movlt r0, #1
+    mov edi, 0xE5840000; call a32_emit32            # str r0, [r4]
+    mov edi, 0xE1A00004; call a32_emit32
+    mov edi, 0xE8BD8090; call a32_emit32
+
+    # --- HELPER_FS_PATH_OP(r0=path, r1=out_res) -> mkdir ---
+.La32h_fspath:
+    test qword ptr [rip + g_used_helpers2], HBIT2_FS_PATH_OP; jz .La32h_osexec
+    mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_FS_PATH_OP * 8], rax
+    mov edi, 0xE92D4090; call a32_emit32
+    mov edi, 0xE1A04001; call a32_emit32
+    mov edi, 1; mov esi, 0755; call a32_mov_imm32
+    mov edi, 0xE3A07027; call a32_emit32            # SYS_mkdir = 39
+    mov edi, 0xEF000000; call a32_emit32
+    mov edi, 0xE3500000; call a32_emit32
+    mov edi, 0xE3A00000; call a32_emit32
+    mov edi, 0xB3A00001; call a32_emit32
+    mov edi, 0xE5840000; call a32_emit32
+    mov edi, 0xE1A00004; call a32_emit32
+    mov edi, 0xE8BD8090; call a32_emit32
+
+    # --- HELPER_OS_EXEC(r0=cmd) -> r0=exit_code ---
+.La32h_osexec:
+    test qword ptr [rip + g_used_helpers2], HBIT2_OS_EXEC; jz .La32h_done
+    mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_OS_EXEC * 8], rax
+    mov edi, 0xE92D4090; call a32_emit32            # push {r4, r7, lr}
+    mov edi, 0xE1A04000; call a32_emit32            # r4 = cmd
+    mov edi, 0xE3A07002; call a32_emit32            # SYS_fork = 2
+    mov edi, 0xEF000000; call a32_emit32
+    mov edi, 0xE3500000; call a32_emit32
+    mov edi, CC_LT; call a32_emit_b_ph; push rax    # [1] err
+    mov edi, CC_NE; call a32_emit_b_ph; push rax    # [2] parent
+    # child: argv on stack = {"/bin/sh", "-c", cmd, NULL}
+    mov edi, 0xE24DD010; call a32_emit32            # sub sp, sp, #16
+    lea rdi, [rip + .La32_s_sh]; mov esi, 7; call a32_add_rodata
+    xor edi, edi; mov esi, PATCH_RODATA; mov edx, eax; call a32_mov_abs
+    mov edi, 0xE58D0000; call a32_emit32            # [sp+0] = "/bin/sh"
+    lea rdi, [rip + .La32_s_dashc]; mov esi, 2; call a32_add_rodata
+    mov edi, 1; mov esi, PATCH_RODATA; mov edx, eax; call a32_mov_abs
+    mov edi, 0xE58D1004; call a32_emit32            # [sp+4] = "-c"
+    mov edi, 0xE58D4008; call a32_emit32            # [sp+8] = cmd
+    mov edi, 0xE3A02000; call a32_emit32            # r2 = 0
+    mov edi, 0xE58D200C; call a32_emit32            # [sp+12] = NULL
+    mov edi, 0xE1A0100D; call a32_emit32            # r1 = sp (argv)
+    mov edi, 0xE3A0700B; call a32_emit32            # SYS_execve = 11
+    mov edi, 0xEF000000; call a32_emit32
+    mov edi, 0xE3A0007F; call a32_emit32            # exit(127)
+    mov edi, 0xE3A070F8; call a32_emit32
+    mov edi, 0xEF000000; call a32_emit32
+    # parent:
+    pop rdi; mov rsi, qword ptr [rip + g_code_len]; call a32_patch_b # [2]
+    mov edi, 0xE24DD008; call a32_emit32            # sub sp, sp, #8
+    mov edi, 0xE1A0100D; call a32_emit32            # r1 = sp (&status)
+    mov edi, 0xE3A02000; call a32_emit32
+    mov edi, 0xE3A03000; call a32_emit32
+    mov edi, 0xE3A07072; call a32_emit32            # SYS_wait4 = 114
+    mov edi, 0xEF000000; call a32_emit32
+    mov edi, 0xE59D0000; call a32_emit32            # r0 = status
+    mov edi, 0xE28DD008; call a32_emit32
+    mov edi, 0xE1A00420; call a32_emit32            # lsr r0, r0, #8
+    mov edi, 0xE20000FF; call a32_emit32            # and r0, r0, #0xFF
+    mov edi, CC_AL; call a32_emit_b_ph; mov r15, rax
+    pop rdi; mov rsi, qword ptr [rip + g_code_len]; call a32_patch_b # [1]
+    mov edi, 0xE3E00000; call a32_emit32            # mov r0, #-1
+    mov edi, r15d; mov rsi, qword ptr [rip + g_code_len]; call a32_patch_b
+    mov edi, 0xE8BD8090; call a32_emit32
+
 .La32h_done:
     pop r15; pop r14; pop r13; pop r12; pop rbx
     leave; ret
@@ -1879,6 +1996,8 @@ SEC_RODATA
 .La32_s_true:   .asciz "true"
 .La32_s_false:  .asciz "false"
 .La32_s_empty:  .asciz ""
+.La32_s_sh:     .asciz "/bin/sh"
+.La32_s_dashc:  .asciz "-c"
 .La32_s_trap:   .asciz "runtime error\n"
 .La32_s_nop:    .asciz "nop"
 .La32_s_wfi:    .asciz "wfi"

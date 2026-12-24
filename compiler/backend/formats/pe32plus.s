@@ -114,8 +114,9 @@ pe32plus_emit:
     mov dword ptr [r12 + 0x94], PE_HDR_SIZE # SizeOfHeaders = 0x200
     mov word ptr  [r12 + 0x9C], 10          # Subsystem = IMAGE_SUBSYSTEM_EFI_APPLICATION
     mov word ptr  [r12 + 0x9E], 0x0140      # DllCharacteristics = DYNAMIC_BASE | NX_COMPAT
+    mov rax, 0x400000
+    mov qword ptr [r12 + 0xA0], rax         # SizeOfStackReserve = 4 MiB
     mov rax, 0x100000
-    mov qword ptr [r12 + 0xA0], rax         # SizeOfStackReserve = 1 MiB
     mov qword ptr [r12 + 0xB0], rax         # SizeOfHeapReserve  = 1 MiB
     mov qword ptr [r12 + 0xA8], 0x10000     # SizeOfStackCommit  = 64 KiB
     mov qword ptr [r12 + 0xB8], 0x1000      # SizeOfHeapCommit   = 4 KiB
@@ -301,8 +302,9 @@ pe32plus_win64_emit:
     mov dword ptr [r12 + 0x94], PE_HDR_SIZE # SizeOfHeaders = 0x200
     mov word ptr  [r12 + 0x9C], 3           # Subsystem = IMAGE_SUBSYSTEM_WINDOWS_CUI
     mov word ptr  [r12 + 0x9E], 0x8160      # HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT | TERMINAL_SERVER_AWARE
+    mov rax, 0x400000
+    mov qword ptr [r12 + 0xA0], rax         # SizeOfStackReserve = 4 MiB
     mov rax, 0x100000
-    mov qword ptr [r12 + 0xA0], rax         # SizeOfStackReserve = 1 MiB
     mov qword ptr [r12 + 0xB0], rax         # SizeOfHeapReserve  = 1 MiB
     mov qword ptr [r12 + 0xA8], 0x10000     # SizeOfStackCommit  = 64 KiB
     mov qword ptr [r12 + 0xB8], 0x1000      # SizeOfHeapCommit   = 4 KiB
