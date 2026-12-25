@@ -59,12 +59,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup MSYS2 MinGW-w64 (binutils + make + gcc for -nostdlib linking)
+      - name: Setup MSYS2 UCRT64 (binutils + make + gcc for -nostdlib linking)
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: false
-          install: make mingw-w64-x86_64-binutils mingw-w64-x86_64-gcc
+          install: make mingw-w64-ucrt-x86_64-binutils mingw-w64-ucrt-x86_64-gcc
 
       - name: Build full pure-ASM Windows x64 compiler (zero libc)
         shell: msys2 {0}

@@ -111,6 +111,13 @@ def run_cmd(cmd, cwd=None, timeout=30):
     return proc.returncode, proc.stdout, proc.stderr
 
 
+def fail_msg(msg: str):
+    print(msg, flush=True)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        one_line = " | ".join(line.strip() for line in msg.splitlines() if line.strip())
+        print(f"::error::{one_line}", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Compile and run Luma examples with the full compiler.")
     default_luma = os.path.join(ROOT, "build", "luma.exe" if IS_WIN else "luma")
@@ -121,14 +128,14 @@ def main():
 
     luma = os.path.abspath(args.luma)
     if not os.path.isfile(luma):
-        print(f"[FAIL] compiler not found: {luma}", file=sys.stderr)
+        fail_msg(f"[FAIL] compiler not found: {luma}")
         sys.exit(1)
 
     rc, out, err = run_cmd([luma, "--version"])
     if rc != 0:
-        print(f"[FAIL] --version rc={rc} err={err.decode(errors='replace')}", file=sys.stderr)
+        fail_msg(f"[FAIL] --version rc={rc} err={err.decode(errors='replace')}")
         sys.exit(1)
-    print(f"Compiler: {norm_lines(out).strip()} ({platform.system()} {platform.machine()})")
+    print(f"Compiler: {norm_lines(out).strip()} ({platform.system()} {platform.machine()})", flush=True)
 
     passed = 0
     failed = 0
@@ -142,7 +149,7 @@ def main():
             # 1. luma check
             rc, co, ce = run_cmd([luma, "check", src])
             if rc != 0:
-                print(f"[FAIL] check {rel_path}: rc={rc}\n{norm_lines(ce)}")
+                fail_msg(f"[FAIL] check {rel_path}: rc={rc} stdout={norm_lines(co)!r} stderr={norm_lines(ce)!r}")
                 failed += 1
                 continue
 
@@ -153,18 +160,16 @@ def main():
             build_cmd += [src, "-o", out_bin]
             rc, bo, be = run_cmd(build_cmd)
             if rc != 0:
-                print(f"[FAIL] build {rel_path}: rc={rc}\n{norm_lines(be)}")
+                fail_msg(f"[FAIL] build {rel_path}: rc={rc} stdout={norm_lines(bo)!r} stderr={norm_lines(be)!r}")
                 failed += 1
                 continue
 
             rc, ro, re_ = run_cmd([out_bin], cwd=tmpdir)
             got = norm_lines(ro)
             if rc != 0 or got != expected:
-                print(
-                    f"[FAIL] run {rel_path}: rc={rc}\n"
-                    f"  expected: {expected!r}\n"
-                    f"  got:      {got!r}\n"
-                    f"  stderr:   {norm_lines(re_)!r}"
+                fail_msg(
+                    f"[FAIL] run {rel_path}: rc={rc:#x} ({rc}) "
+                    f"expected={expected!r} got={got!r} stderr={norm_lines(re_)!r}"
                 )
                 failed += 1
                 continue
@@ -174,17 +179,15 @@ def main():
                 rc, do, de = run_cmd([luma, src], cwd=tmpdir)
                 dgot = norm_lines(do)
                 if rc != 0 or dgot != expected:
-                    print(
-                        f"[FAIL] direct {rel_path}: rc={rc}\n"
-                        f"  expected: {expected!r}\n"
-                        f"  got:      {dgot!r}\n"
-                        f"  stderr:   {norm_lines(de)!r}"
+                    fail_msg(
+                        f"[FAIL] direct {rel_path}: rc={rc:#x} ({rc}) "
+                        f"expected={expected!r} got={dgot!r} stderr={norm_lines(de)!r}"
                     )
                     failed += 1
                     continue
 
             size = os.path.getsize(out_bin)
-            print(f"[PASS] {rel_path} ({size} bytes)")
+            print(f"[PASS] {rel_path} ({size} bytes)", flush=True)
             passed += 1
 
         # 4. Build-verify interactive & bare-metal examples
@@ -199,18 +202,18 @@ def main():
             cmd += [src, "-o", out_bin]
             rc, bo, be = run_cmd(cmd)
             if rc != 0 or not os.path.isfile(out_bin):
-                print(f"[FAIL] build-only {rel_path} (target={t or 'host'}): rc={rc}\n{norm_lines(be)}")
+                fail_msg(f"[FAIL] build-only {rel_path} (target={t or 'host'}): rc={rc} stderr={norm_lines(be)!r}")
                 failed += 1
                 continue
             size = os.path.getsize(out_bin)
             if target == "mbr" and size != 512:
-                print(f"[FAIL] MBR size expected 512, got {size}")
+                fail_msg(f"[FAIL] MBR size expected 512, got {size}")
                 failed += 1
                 continue
-            print(f"[PASS] build {rel_path} (target={t or 'host'}, {size} bytes)")
+            print(f"[PASS] build {rel_path} (target={t or 'host'}, {size} bytes)", flush=True)
             passed += 1
 
-    print(f"\nExamples summary: {passed} passed, {failed} failed")
+    print(f"\nExamples summary: {passed} passed, {failed} failed", flush=True)
     sys.exit(0 if failed == 0 else 1)
 
 
