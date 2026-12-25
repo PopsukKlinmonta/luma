@@ -1,0 +1,60 @@
+// Self-contained HTTP/1.1 loopback test (Linux, macOS, Windows).
+// Exercises net.tcpListen, tcpConnect, tcpAccept, send, recv, close, and HTTP response formatting.
+// Run directly: ./build/luma examples/scripts/net_http_loopback.lm
+
+import * as net from "net";
+
+function httpReply(status: str, contentType: str, body: str): str {
+    return "HTTP/1.1 " + status + "\r\n" +
+        "Content-Type: " + contentType + "\r\n" +
+        "Content-Length: " + body.len().toString() + "\r\n" +
+        "Connection: close\r\n\r\n" +
+        body;
+}
+
+function indexHtml(count: i64): str {
+    return "<!doctype html><html><head><meta charset='utf-8'><title>Luma</title></head>" +
+        "<body><h1>Luma Counter</h1><div id='n'>" + count.toString() + "</div></body></html>";
+}
+
+function main() {
+    const port: i64 = 18765;
+    const srv = net.tcpListen("127.0.0.1", port);
+    if (srv < 0) {
+        println("bind_failed");
+        return;
+    }
+
+    let count: i64 = 0;
+
+    // Request 1: GET /api/inc -> "1"
+    const c1 = net.tcpConnect("127.0.0.1", port);
+    const s1 = net.tcpAccept(srv);
+    net.send(c1, "GET /api/inc HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    const req1 = net.recv(s1, 4096);
+    if (req1.startsWith("GET /api/inc ")) {
+        count += 1;
+        net.send(s1, httpReply("200 OK", "text/plain", count.toString()));
+    }
+    const resp1 = net.recv(c1, 4096);
+    net.close(s1);
+    net.close(c1);
+
+    // Request 2: GET / -> HTML page with count = 1
+    const c2 = net.tcpConnect("127.0.0.1", port);
+    const s2 = net.tcpAccept(srv);
+    net.send(c2, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    const req2 = net.recv(s2, 4096);
+    if (req2.startsWith("GET / ")) {
+        net.send(s2, httpReply("200 OK", "text/html; charset=utf-8", indexHtml(count)));
+    }
+    const resp2 = net.recv(c2, 4096);
+    net.close(s2);
+    net.close(c2);
+
+    net.close(srv);
+
+    println("inc_ok=" + (resp1.startsWith("HTTP/1.1 200 OK\r\n") && resp1.endsWith("\r\n\r\n1")).toString());
+    println("html_ok=" + (resp2.startsWith("HTTP/1.1 200 OK\r\n") && resp2.contains("<div id='n'>1</div>")).toString());
+    println("count=" + count.toString());
+}

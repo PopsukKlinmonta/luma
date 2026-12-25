@@ -1,0 +1,60 @@
+// Cross-platform filesystem and OS APIs (Linux, macOS, Windows).
+// Run directly: ./build/luma examples/scripts/fs_os_demo.lm
+
+import * as fs from "fs";
+import * as os from "os";
+
+function main() {
+    const pid = os.pid();
+    const base = "luma_ex_fs_" + pid.toString();
+
+    const _0 = fs.remove(base + "/renamed.txt");
+    const _1 = fs.remove(base + "/b.txt");
+    const _2 = fs.rmdir(base + "/sub");
+    const _3 = fs.rmdir(base);
+
+    try {
+        fs.mkdir(base)?;
+        fs.mkdir(base + "/sub")?;
+        println("isdir=" + fs.isDir(base).toString());
+
+        fs.writeFile(base + "/a.txt", "hello luma fs")?;
+        fs.writeFile(base + "/b.txt", "second")?;
+        const content = fs.readFile(base + "/a.txt")?;
+        const sz = fs.fileSize(base + "/a.txt")?;
+        println("read=" + content + " size=" + sz.toString());
+
+        fs.rename(base + "/a.txt", base + "/renamed.txt")?;
+        const entries = fs.listDir(base);
+        let mask: i64 = 0;
+        for (const e of entries) {
+            if (e == "sub") { mask |= 1; }
+            if (e == "b.txt") { mask |= 2; }
+            if (e == "renamed.txt") { mask |= 4; }
+        }
+        println("list=" + entries.len().toString() + ":" + mask.toString());
+
+        fs.remove(base + "/renamed.txt")?;
+        fs.remove(base + "/b.txt")?;
+        fs.rmdir(base + "/sub")?;
+        fs.rmdir(base)?;
+        println("cleaned=" + (!fs.exists(base)).toString());
+    } catch (e) {
+        println("fs_err=" + e.toString());
+    }
+
+    println("pid_ok=" + (pid > 0).toString());
+    println("cwd_ok=" + (os.cwd().len() > 0).toString());
+    const t0 = os.nowMs();
+    os.sleepMs(10);
+    println("sleep_ok=" + ((os.nowMs() - t0) >= 5).toString());
+
+    const rc = os.exec("exit 0");
+    println("exec_rc=" + rc.toString());
+    try {
+        const out = os.execOutput("echo LUMA_EXEC_OK")?;
+        println("exec_out=" + out.trim());
+    } catch (e) {
+        println("exec_err=" + e.toString());
+    }
+}

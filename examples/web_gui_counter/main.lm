@@ -1,0 +1,75 @@
+// Interactive Desktop Counter GUI via local HTTP + chromeless browser window.
+// Build on Windows: luma build examples/web_gui_counter/main.lm -o counter.exe
+// Run directly:     luma examples/web_gui_counter/main.lm
+
+import * as net from "net";
+import * as os from "os";
+
+function httpReply(status: str, contentType: str, body: str): str {
+    return "HTTP/1.1 " + status + "\r\n" +
+        "Content-Type: " + contentType + "\r\n" +
+        "Content-Length: " + body.len().toString() + "\r\n" +
+        "Connection: close\r\n\r\n" +
+        body;
+}
+
+function indexHtml(count: i64): str {
+    return "<!doctype html><html><head><meta charset='utf-8'><title>Luma GUI</title>" +
+        "<style>" +
+        "body{font-family:Segoe UI,sans-serif;background:#111827;color:#f9fafb;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}" +
+        ".card{background:#1f2937;padding:28px 36px;border-radius:12px;text-align:center;box-shadow:0 10px 25px rgba(0,0,0,.4)}" +
+        "h1{margin:0 0 8px;font-size:20px}#n{font-size:52px;font-weight:700;color:#6ee7b7;margin:12px 0}" +
+        "button{margin:6px;padding:10px 18px;border:0;border-radius:8px;font-weight:600;cursor:pointer;background:#6ee7b7;color:#111827}" +
+        "button.quit{background:#fca5a5}" +
+        "</style></head><body><div class='card'>" +
+        "<h1>Luma Desktop GUI</h1>" +
+        "<div id='n'>" + count.toString() + "</div>" +
+        "<button onclick=\"hit('/api/inc')\">+1</button>" +
+        "<button onclick=\"hit('/api/dec')\">-1</button>" +
+        "<button class='quit' onclick=\"quit()\">Quit</button>" +
+        "<script>" +
+        "async function hit(p){const r=await fetch(p);document.getElementById('n').textContent=await r.text();}" +
+        "async function quit(){await fetch('/api/quit');window.close();}" +
+        "</script></div></body></html>";
+}
+
+function main() {
+    const srv = net.tcpListen("127.0.0.1", 8765);
+    if (srv < 0) {
+        println("Failed to bind 127.0.0.1:8765");
+        return;
+    }
+
+    println("Luma GUI listening on http://127.0.0.1:8765");
+    // Opens a chromeless app window on Windows via Edge; on Linux/macOS open http://127.0.0.1:8765
+    os.exec("start \"\" msedge --app=http://127.0.0.1:8765 --window-size=420,340");
+
+    let count: i64 = 0;
+    let running = true;
+
+    while (running) {
+        const cli = net.tcpAccept(srv);
+        if (cli >= 0) {
+            const req = net.recv(cli, 4096);
+
+            if (req.startsWith("GET /api/inc ")) {
+                count += 1;
+                net.send(cli, httpReply("200 OK", "text/plain", count.toString()));
+            } else if (req.startsWith("GET /api/dec ")) {
+                count -= 1;
+                net.send(cli, httpReply("200 OK", "text/plain", count.toString()));
+            } else if (req.startsWith("GET /api/quit ")) {
+                net.send(cli, httpReply("200 OK", "text/plain", "bye"));
+                running = false;
+            } else if (req.startsWith("GET /favicon.ico ")) {
+                net.send(cli, httpReply("204 No Content", "text/plain", ""));
+            } else {
+                net.send(cli, httpReply("200 OK", "text/html; charset=utf-8", indexHtml(count)));
+            }
+
+            net.close(cli);
+        }
+    }
+
+    net.close(srv);
+}

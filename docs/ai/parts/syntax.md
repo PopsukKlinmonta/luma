@@ -190,7 +190,7 @@ for (let i = 0; i < 10; i += 2) { ... }
 - `@target("x86_64")` (default) / `@target("linux-arm64")` / `@target("linux-arm32")` (`arm32`/`armv7`) / `@target("linux-x86")` (`x86`/`i386`) / `@target("riscv64")` / `@target("riscv32")` / `@target("arm-cortex-m")` (`pico`) / `@target("macos-arm64")` / `@target("macos-x86_64")` / `@target("windows-x86_64")` / `@target("windows-x86")` (`win32`) / `@target("obj")` / `@target("linux-kernel")` / `@target("uefi")` / `@target("mbr")`.
 
 ## Builtins
-- `print(x)`, `println(x)`: integers, `f32`/`f64`, `bool`, `str`.
+- `print(x)` (no trailing newline), `println(x)` (with `\n`): integers, `f32`/`f64`, `bool`, `str`. String escapes supported: `\n`, `\r`, `\t`, `\0`, `\"`, `\\`, `\'`, `\b`, `\f`, `\v`, `\e`, and `\xNN` (2-digit hex byte).
 - `toString(x)` / `x.toString()`: converts integers, `f32`/`f64`, `bool`, `StringBuilder`, or `str` to `str`.
 - `T.parse(s)` (`i8`..`u64`): parses decimal integer string to `Result<T, str>` (checks sign, digits, and type bounds).
 - `strEq(a, b)` (or `a == b` / `a != b`): compares two `str` values by content (`bool`).

@@ -7,8 +7,8 @@ on:
     branches: [main]
 
 jobs:
-  build-and-test:
-    name: Build, Pure-ASM Audit & 12-Platform Tests
+  linux-x86_64:
+    name: Linux x86_64 (Full Compiler, 185+ Tests & Examples)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -30,7 +30,7 @@ jobs:
           fi
           echo "OK: 0 .c/.h files in compiler/"
 
-      - name: Build pure-ASM compiler and verify zero-libc static binary
+      - name: Build full pure-ASM compiler and verify zero-libc static binary
         run: |
           make clean && make
           ./build/luma -vV
@@ -46,5 +46,57 @@ jobs:
             exit 1
           fi
 
+      - name: Compile and run all examples with full Linux compiler
+        run: python3 tools/run_examples.py --luma ./build/luma
+
       - name: Build all 12 standalone native host compilers
         run: make dist-compilers
+
+  windows-x86_64:
+    name: Windows x86_64 (Full Compiler & Live Examples)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 MinGW-w64 (binutils + make + gcc for -nostdlib linking)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: make mingw-w64-x86_64-binutils mingw-w64-x86_64-gcc
+
+      - name: Build full pure-ASM Windows x64 compiler (zero libc)
+        shell: msys2 {0}
+        run: |
+          make clean && make
+          ./build/luma.exe -vV
+
+      - name: Compile and run all examples on real Windows
+        shell: pwsh
+        run: |
+          python tools/run_examples.py --luma .\build\luma.exe
+
+  macos-x86_64:
+    name: macOS (Full Compiler & Live Apple Silicon / x86_64 Examples)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure Rosetta 2 is available on Apple Silicon runner
+        run: |
+          if [ "$(uname -m)" = "arm64" ]; then
+            arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+
+      - name: Build full pure-ASM macOS compiler
+        run: |
+          make clean && make
+          ./build/luma -vV
+
+      - name: Compile and run all examples on real macOS (native ARM64 default)
+        run: python3 tools/run_examples.py --luma ./build/luma
+
+      - name: Compile and run all examples targeting macOS x86_64
+        run: python3 tools/run_examples.py --luma ./build/luma --target macos-x86_64 --skip-direct

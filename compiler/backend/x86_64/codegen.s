@@ -8263,7 +8263,7 @@ x86_64_codegen:
     jmp .Lcg_nh_cl
 .Lcg_nh_rv_win:
     lea rdi, [rip + .Lwin_rv_start]; mov esi, .Lwin_rv_end - .Lwin_rv_start; call emit_bytes
-    lea edi, [r13 + .Lwrv_p_bss - .Lwin_rv_start + 3]; mov esi, PATCH_BSS; pop rdx; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwrv_p_bss - .Lwin_rv_start - 4]; mov esi, PATCH_BSS; pop rdx; xor ecx, ecx; call patch_add
     lea edi, [r13 + .Lwrv_p_rcv - .Lwin_rv_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_RECV; xor ecx, ecx; call patch_add
 
 .Lcg_nh_cl:
@@ -17562,7 +17562,7 @@ cg_patch_darwin_sys:
 .Lrt_win_panic_start:
     cld
     and rsp, -16
-    sub rsp, 0x1100
+    sub rsp, 0xF00                          # < 4096B (safe without Windows _chkstk guard probe)
     mov r12, rdi
     mov rdi, rsp
     lea rsi, [rip + .Lwpn_pref]
@@ -17572,7 +17572,7 @@ cg_patch_darwin_sys:
     stosb
     jmp 1b
 2:  mov rsi, r12
-    mov ecx, 0xF80
+    mov ecx, 0xE80
 3:  lodsb
     test al, al
     jz 4f
@@ -17608,7 +17608,7 @@ cg_patch_darwin_sys:
 .Lrt_win_trap_start:
     cld
     and rsp, -16
-    sub rsp, 0x1100
+    sub rsp, 0xF00                          # < 4096B (safe without Windows _chkstk guard probe)
     mov r12d, edi
     mov r14, rdx
     mov r15, rcx
@@ -18559,17 +18559,22 @@ X64_FS_HELPERS .Lmac, 1
 
 # os.nowMs() on Windows: GetTickCount64()
 .Lwin_os_nm_start:
-    sub rsp, 40
+    push rbp
+    mov rbp, rsp
+    and rsp, -16
+    sub rsp, 32
     .byte 0xFF, 0x15
     .long 0
 .Lwonm_p_gtc:
-    add rsp, 40
+    mov rsp, rbp
+    pop rbp
     ret
 .Lwin_os_nm_end:
 
 # os.exit(rdi=code) on Windows: ExitProcess(ecx)
 .Lwin_os_ex_start:
-    sub rsp, 40
+    and rsp, -16
+    sub rsp, 32
     mov ecx, edi
     .byte 0xFF, 0x15
     .long 0
@@ -19001,7 +19006,8 @@ X64_FS_HELPERS .Lmac, 1
     push r13
     push r14
     push r15
-    sub rsp, 408                            # 5*8+408=448 (rsp%16==0), [rsp+32..351]=WIN32_FIND_DATAA
+    sub rsp, 416
+    and rsp, -16                            # rsp%16==0, [rsp+32..351]=WIN32_FIND_DATAA (320B)
     mov r12, rsi
     mov qword ptr [r12], 0
     mov qword ptr [r12 + 8], 0
@@ -19216,6 +19222,7 @@ X64_FS_HELPERS .Lmac, 1
     cmp esi, 1; je 1f
     push rbp
     mov rbp, rsp
+    and rsp, -16
     sub rsp, 2080                           # < 4KB, aligned 16
     mov ecx, 2048
     lea rdx, [rsp + 32]
@@ -19235,18 +19242,24 @@ X64_FS_HELPERS .Lmac, 1
     pop rax
     leave
     ret
-0:  sub rsp, 40
+0:  push rbp
+    mov rbp, rsp
+    and rsp, -16
+    sub rsp, 32
     .byte 0xFF, 0x15; .long 0
 .Lwom_p_pid:
-    add rsp, 40
+    leave
     ret
 1:  test rdi, rdi
     jle 19f
-    sub rsp, 40
+    push rbp
+    mov rbp, rsp
+    and rsp, -16
+    sub rsp, 32
     mov ecx, edi
     .byte 0xFF, 0x15; .long 0
 .Lwom_p_slp:
-    add rsp, 40
+    leave
 19: ret
 .Lwin_os_misc_end:
 
@@ -19539,7 +19552,8 @@ X64_FS_HELPERS .Lmac, 1
     push r13
     push r14
     push r15
-    sub rsp, 1368                           # 5*8+1368=1408 (<4KB, rsp%16==0)
+    sub rsp, 1376
+    and rsp, -16                            # rsp%16==0, < 4KB, disjoint from [rbp-1280]
     # [rbp-64..41]=sb(24B), [rbp-88..65]=pi(24B), [rbp-192..89]=si(104B), [rbp-216..193]=sa(24B)
     # [rbp-224]=hRd, [rbp-232]=hWr, [rbp-240]=exitCode/nRead, [rbp-1280..256]=chunk(1024B)
     mov r12, rdi                            # cmd
@@ -20345,11 +20359,15 @@ X64_FS_HELPERS .Lmac, 1
 .Lwin_vec_grow_start:
     cmp qword ptr [rdi + 16], rsi
     jae 9f
+    push rbp
+    mov rbp, rsp
     push rbx
     push r12
     push r13
     push r14
     push r15
+    and rsp, -16
+    sub rsp, 32
     mov r12, rdi
     mov r13, rdx
     mov rax, qword ptr [r12 + 16]
@@ -20363,7 +20381,6 @@ X64_FS_HELPERS .Lmac, 1
     add rax, 4111
     and rax, -4096
     mov r14, rax
-    sub rsp, 32
     xor ecx, ecx
     mov rdx, r14
     mov r8d, 0x3000                         # MEM_COMMIT | MEM_RESERVE
@@ -20371,7 +20388,6 @@ X64_FS_HELPERS .Lmac, 1
     .byte 0xFF, 0x15
     .long 0
 .Lwvg_p_va:
-    add rsp, 32
     mov qword ptr [rax], r14
     mov qword ptr [rax + 8], 0
     lea r15, [rax + 16]
@@ -20386,21 +20402,21 @@ X64_FS_HELPERS .Lmac, 1
     sub rcx, 16
     xor edx, edx
     mov r8d, 0x8000                         # MEM_RELEASE
-    sub rsp, 32
     .byte 0xFF, 0x15
     .long 0
 .Lwvg_p_vf:
-    add rsp, 32
 2:  lea rax, [r14 - 16]
     xor edx, edx
     div r13
     mov qword ptr [r12], r15
     mov qword ptr [r12 + 16], rax
+    lea rsp, [rbp - 40]
     pop r15
     pop r14
     pop r13
     pop r12
     pop rbx
+    pop rbp
 9:  ret
 .Lwin_vec_grow_end:
 
@@ -20446,7 +20462,10 @@ X64_FS_HELPERS .Lmac, 1
     mov qword ptr [rdi], 0
     mov qword ptr [rdi + 8], 0
     mov qword ptr [rdi + 16], 0
+    push rbp
+    mov rbp, rsp
     push rax
+    and rsp, -16
     sub rsp, 32
     lea rcx, [rsi - 16]
     xor edx, edx
@@ -20454,8 +20473,9 @@ X64_FS_HELPERS .Lmac, 1
     .byte 0xFF, 0x15
     .long 0
 .Lwvf_p_vf:
-    add rsp, 32
-    pop rax
+    mov rax, qword ptr [rbp - 8]
+    mov rsp, rbp
+    pop rbp
 1:  ret
 .Lwin_vec_free_end:
 
@@ -20989,21 +21009,20 @@ X64_FS_HELPERS .Lmac, 1
     push rbx
     push r12
     push r13
-    sub rsp, 56
+    sub rsp, 80
+    and rsp, -16
+    sub rsp, 48                             # permanent shadow + 5th arg, rsp <= rbp-152
     mov r12, rdi
     xor r13d, r13d
     mov qword ptr [rbp - 48], 0
     mov qword ptr [rbp - 40], 0
     mov qword ptr [rbp - 32], 0
     mov ecx, -10                            # STD_INPUT_HANDLE
-    sub rsp, 32
     .byte 0xFF, 0x15
     .long 0
 .Lwrl_p_gsh:
-    add rsp, 32
     mov rbx, rax                            # hStdin
-1:  sub rsp, 48
-    mov rcx, rbx
+1:  mov rcx, rbx
     lea rdx, [rbp - 56]
     mov r8d, 1
     lea r9, [rbp - 60]
@@ -21011,7 +21030,6 @@ X64_FS_HELPERS .Lmac, 1
     .byte 0xFF, 0x15
     .long 0
 .Lwrl_p_rf:
-    add rsp, 48
     test eax, eax
     jz 3f
     cmp dword ptr [rbp - 60], 1
@@ -21675,8 +21693,10 @@ X64_FS_HELPERS .Lmac, 1
 # --- Windows x86_64 WinSock2 ("net") runtime helpers (MS x64 ABI -> ws2_32.dll IAT) ---
 # __win_tcp_listen(rdi=port, rsi=ip_net) -> rax=fd or -1
 .Lwin_tl_start:
+    push rbp; mov rbp, rsp
     push rbx; push r12; push r13
-    sub rsp, 480                            # [rsp+64..472)=WSAData, [rsp+48..64)=sockaddr_in, [rsp+40]=one
+    and rsp, -16
+    sub rsp, 512                            # [rsp+64..512)=WSAData (448B >= 408B), [rsp+48..64)=sockaddr_in, [rsp+40]=one
     mov r12, rdi; mov r13, rsi
     mov ecx, 0x0202
     lea rdx, [rsp + 64]
@@ -21712,20 +21732,23 @@ X64_FS_HELPERS .Lmac, 1
 .Lwtl_fail:
     mov rax, -1
 .Lwtl_done:
-    add rsp, 480; pop r13; pop r12; pop rbx; ret
+    lea rsp, [rbp - 24]; pop r13; pop r12; pop rbx; pop rbp; ret
 .Lwin_tl_end:
 
 .Lwin_ta_start:
-    sub rsp, 40
+    push rbp; mov rbp, rsp
+    and rsp, -16; sub rsp, 32
     mov rcx, rdi; xor edx, edx; xor r8d, r8d
     .byte 0xFF, 0x15; .long 0
 .Lwta_p_acc:
-    add rsp, 40; ret
+    mov rsp, rbp; pop rbp; ret
 .Lwin_ta_end:
 
 .Lwin_tc_start:
+    push rbp; mov rbp, rsp
     push rbx; push r12; push r13
-    sub rsp, 480
+    and rsp, -16
+    sub rsp, 512
     mov r12, rsi
     .byte 0xE8; .long 0
 .Lwtc_p_p4:
@@ -21754,11 +21777,12 @@ X64_FS_HELPERS .Lmac, 1
 .Lwtc_fail:
     mov rax, -1
 .Lwtc_done:
-    add rsp, 480; pop r13; pop r12; pop rbx; ret
+    lea rsp, [rbp - 24]; pop r13; pop r12; pop rbx; pop rbp; ret
 .Lwin_tc_end:
 
 .Lwin_sn_start:
-    sub rsp, 40
+    push rbp; mov rbp, rsp
+    and rsp, -16; sub rsp, 32
     xor r8d, r8d
 1:  cmp byte ptr [rsi + r8], 0; je 2f
     inc r8; jmp 1b
@@ -21766,12 +21790,13 @@ X64_FS_HELPERS .Lmac, 1
     .byte 0xFF, 0x15; .long 0
 .Lwsn_p_snd:
     movsxd rax, eax
-    add rsp, 40; ret
+    mov rsp, rbp; pop rbp; ret
 .Lwin_sn_end:
 
 .Lwin_rv_start:
+    push rbp; mov rbp, rsp
     push rbx
-    sub rsp, 32
+    and rsp, -16; sub rsp, 32
     cmp rsi, 65535; jbe 1f
     mov esi, 65535
 1:  .byte 0x48, 0x8D, 0x05; .long 0
@@ -21789,21 +21814,24 @@ X64_FS_HELPERS .Lmac, 1
     xor eax, eax
 2:  mov byte ptr [rbx + rax], 0
     mov rax, rbx
-    add rsp, 32; pop rbx; ret
+    lea rsp, [rbp - 8]; pop rbx; pop rbp; ret
 .Lwin_rv_end:
 
 .Lwin_cl_start:
-    sub rsp, 40
+    push rbp; mov rbp, rsp
+    and rsp, -16; sub rsp, 32
     mov rcx, rdi
     .byte 0xFF, 0x15; .long 0
 .Lwcl_p_cls:
     movsxd rax, eax
-    add rsp, 40; ret
+    mov rsp, rbp; pop rbp; ret
 .Lwin_cl_end:
 
 .Lwin_ub_start:
+    push rbp; mov rbp, rsp
     push rbx; push r12; push r13
-    sub rsp, 480
+    and rsp, -16
+    sub rsp, 512
     mov r12, rdi; mov r13, rsi
     mov ecx, 0x0202; lea rdx, [rsp + 64]
     .byte 0xFF, 0x15; .long 0
@@ -21834,11 +21862,13 @@ X64_FS_HELPERS .Lmac, 1
 .Lwub_fail:
     mov rax, -1
 .Lwub_done:
-    add rsp, 480; pop r13; pop r12; pop rbx; ret
+    lea rsp, [rbp - 24]; pop r13; pop r12; pop rbx; pop rbp; ret
 .Lwin_ub_end:
 
 .Lwin_us_start:
+    push rbp; mov rbp, rsp
     push rbx; push r12; push r13
+    and rsp, -16
     sub rsp, 80
     mov rbx, rdi; mov r12, rdx; mov r13, rcx
     mov rdi, rsi
@@ -21857,7 +21887,7 @@ X64_FS_HELPERS .Lmac, 1
     .byte 0xFF, 0x15; .long 0
 .Lwus_p_snd:
     movsxd rax, eax
-    add rsp, 80; pop r13; pop r12; pop rbx; ret
+    lea rsp, [rbp - 24]; pop r13; pop r12; pop rbx; pop rbp; ret
 .Lwin_us_end:
 
 .Lrt_net_parse_ipv4_start:
@@ -23753,7 +23783,7 @@ SEC_RODATA
 .Lcg_kern_print_err:
     .asciz "error[E0501]: print/println cannot be used with freestanding --target linux-kernel\n  caused by: kernel object files cannot invoke Linux userspace write syscalls\n  help / what you can do: remove print/println for '--target linux-kernel', or use '--obj' for hosted Linux C linking\n"
 .Lcg_net_err:
-    .asciz "error[E0501]: built-in 'net' module requires a hosted OS target (x86_64, linux-arm64, macos-arm64, macos-x86_64)\n  caused by: freestanding/object targets do not emit standalone POSIX socket syscalls\n  help / what you can do: build with a hosted target, or use extern \"C\" for custom socket linking\n"
+    .asciz "error[E0501]: built-in 'net' module requires a hosted OS target (x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64)\n  caused by: freestanding/object targets do not emit standalone OS socket calls\n  help / what you can do: build with a hosted target, or use extern \"C\" for custom socket linking\n"
 .Lcg_s_true:   .asciz "true"
 .Lcg_s_false:  .asciz "false"
 .Lcg_s_assert: .asciz "assertion failed"

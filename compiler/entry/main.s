@@ -1282,6 +1282,8 @@ SEC_RODATA
 .Lver_go:       .asciz "luma version "
 .if HOST_DARWIN
 .Lver_os:       .asciz " darwin/x86_64\n"
+.elseif HOST_WIN64
+.Lver_os:       .asciz " windows/x86_64\n"
 .else
 .Lver_os:       .asciz " linux/x86_64\n"
 .endif
@@ -1292,6 +1294,8 @@ SEC_RODATA
 .Lvv_ed:        .asciz "\nedition: "
 .if HOST_DARWIN
 .Lvv_host:      .asciz "\nhost: x86_64-apple-darwin\ncpus: "
+.elseif HOST_WIN64
+.Lvv_host:      .asciz "\nhost: x86_64-pc-windows\ncpus: "
 .else
 .Lvv_host:      .asciz "\nhost: x86_64-unknown-linux\ncpus: "
 .endif

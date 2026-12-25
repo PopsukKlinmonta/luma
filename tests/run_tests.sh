@@ -2864,5 +2864,77 @@ else
     fail "self-hosted compiler 12-platform dist/bootstrap verification failed"
 fi
 
+# Verify print (no newline) + all string escapes + full example suite + Windows PE32+ static IAT/BSS integrity
+if python3 tools/run_examples.py --luma "$LUMA" >/dev/null 2>&1; then
+    ok "all runnable and build-only examples pass via tools/run_examples.py (incl. print/escapes, collections, fs/os, HTTP loopback, modules)"
+else
+    fail "tools/run_examples.py failed"
+fi
+
+WIN_PE_OK=1
+python3 - "$LUMA" "$TMP" <<'PY' || WIN_PE_OK=0
+import os, re, struct, subprocess, sys
+luma, tmp = sys.argv[1], sys.argv[2]
+for ex in [
+    "examples/scripts/print_and_escapes.lm",
+    "examples/scripts/collections_and_strings.lm",
+    "examples/scripts/fs_os_demo.lm",
+    "examples/scripts/net_http_loopback.lm",
+    "examples/net_tcp_udp_test.lm",
+    "examples/web_gui_counter/main.lm",
+]:
+    exe = os.path.join(tmp, "pe_verify.exe")
+    subprocess.run([luma, "build", "--target", "windows-x86_64", ex, "-o", exe], check=True, stdout=subprocess.DEVNULL)
+    data = open(exe, "rb").read()
+    pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+    opt = pe_off + 24
+    opt_sz = struct.unpack_from("<H", data, pe_off + 20)[0]
+    nsec = struct.unpack_from("<H", data, pe_off + 6)[0]
+    imp_rva, _ = struct.unpack_from("<II", data, opt + 112 + 8)
+    secs = {}
+    for i in range(nsec):
+        off = opt + opt_sz + i * 40
+        name = data[off:off+8].rstrip(b"\x00").decode()
+        vsz, va, rsz, rptr = struct.unpack_from("<IIII", data, off+8)
+        secs[name] = (va, vsz, rptr, rsz)
+    def rva_to_off(rva):
+        for _, (va, vsz, rptr, rsz) in secs.items():
+            if va <= rva < va + max(vsz, rsz):
+                return rptr + (rva - va)
+        return None
+    iat = set()
+    imp_off = rva_to_off(imp_rva)
+    idx = 0
+    while True:
+        oft, _, _, name_rva, ft = struct.unpack_from("<IIIII", data, imp_off + idx*20)
+        if oft == 0 and name_rva == 0 and ft == 0:
+            break
+        j = 0
+        while True:
+            ent, = struct.unpack_from("<Q", data, rva_to_off(ft) + j*8)
+            if ent == 0:
+                break
+            iat.add(ft + j*8)
+            j += 1
+        idx += 1
+    va, vsz, rptr, _ = secs[".text"]
+    tbin = os.path.join(tmp, "pe_verify_text.bin")
+    open(tbin, "wb").write(data[rptr:rptr+vsz])
+    dis = subprocess.check_output(
+        ["objdump", "-D", "-b", "binary", "-m", "i386:x86-64", "-M", "intel", "--adjust-vma=0x1000", tbin],
+        text=True,
+    )
+    for ln in dis.splitlines():
+        if "call   QWORD PTR [rip" in ln:
+            m = re.search(r"#\s*0x([0-9a-f]+)", ln)
+            assert m and int(m.group(1), 16) in iat, f"invalid IAT call in {ex}: {ln}"
+        assert "48 8d 05 00 00 00 00" not in ln and "4c 8d 05 00 00 00 00" not in ln, f"unpatched RIP lea in {ex}: {ln}"
+PY
+if [ "$WIN_PE_OK" -eq 1 ]; then
+    ok "Windows x86_64 PE32+ static IAT & BSS patch verification passed across print, collections, fs/os, net loopback, and web_gui_counter"
+else
+    fail "Windows x86_64 PE32+ static IAT/BSS verification failed"
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

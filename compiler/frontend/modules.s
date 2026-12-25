@@ -311,12 +311,21 @@ mod_resolve:
     jz .Lmr_fail
     cmp byte ptr [r12], '/'
     je .Lmr_spec
+    cmp byte ptr [r12], 92                  # '\\'
+    je .Lmr_spec
+    cmp r13, 2
+    jb .Lmr_rel
+    cmp byte ptr [r12 + 1], ':'             # Windows drive path e.g. C:\...
+    je .Lmr_spec
+.Lmr_rel:
     mov rbx, rdi
     call cstr_len
 .Lmr_dir:
     test rax, rax
     jz .Lmr_spec
     cmp byte ptr [rbx + rax - 1], '/'
+    je .Lmr_dir_copy
+    cmp byte ptr [rbx + rax - 1], 92        # '\\'
     je .Lmr_dir_copy
     dec rax
     jmp .Lmr_dir
@@ -350,6 +359,17 @@ mod_resolve:
     add r15, 3
 .Lmr_norm:
     mov byte ptr [r14 + r15], 0
+    # Normalize Windows backslashes '\\' to '/' before path component cleanup
+    xor ecx, ecx
+.Lmr_bs:
+    cmp rcx, r15
+    jae .Lmr_bs_done
+    cmp byte ptr [r14 + rcx], 92
+    jne 1f
+    mov byte ptr [r14 + rcx], '/'
+1:  inc rcx
+    jmp .Lmr_bs
+.Lmr_bs_done:
     mov rax, qword ptr [rip + md_path_len]
     cmp rax, MD_PATH_CAP - MD_RAW_CAP - 8
     ja .Lmr_fail

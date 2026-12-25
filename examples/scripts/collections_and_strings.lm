@@ -1,0 +1,86 @@
+// Standard data structures, strings, structs, enums, and Result<T, E>.
+// Run directly: ./build/luma examples/scripts/collections_and_strings.lm
+
+struct Point {
+    x: i64;
+    y: i64;
+}
+
+enum Shape {
+    Rect(i64, i64),
+    Square(i64),
+}
+
+function area(s: Shape): i64 {
+    switch (s) {
+        case Shape.Rect(w, h): { return w * h; }
+        case Shape.Square(side): { return side * side; }
+    }
+    return 0;
+}
+
+function checkedDiv(a: i64, b: i64): Result<i64, str> {
+    if (b == 0) {
+        return err("division by zero");
+    }
+    return ok(a / b);
+}
+
+function main() {
+    // 1. Struct + Enum + Switch
+    const p = Point { x: 3, y: 4 };
+    println("dist2=" + (p.x * p.x + p.y * p.y).toString());
+    println("areas=" + area(Shape.Rect(6, 7)).toString() + "," + area(Shape.Square(5)).toString());
+
+    // 2. Strings + StringBuilder
+    const raw = "  hello, luma world!  ";
+    const clean = raw.trim().replace("luma", "LUMA");
+    println("clean=" + clean);
+    println("flags=" + clean.startsWith("hello").toString() + ":" + clean.endsWith("!").toString());
+
+    let sb = StringBuilder.new();
+    const parts = "one,two,three".split(",");
+    for (const i of 0..parts.len()) {
+        if (i > 0) {
+            sb.append("-");
+        }
+        sb.append(parts[i].toUpper());
+    }
+    println("joined=" + sb.toString());
+
+    // 3. Vec<i64>, Map<str, i64>, Set<i64>
+    let nums: Vec<i64> = Vec.new();
+    for (const i of 1..=5) {
+        nums.push(i * i);
+    }
+    let sum: i64 = 0;
+    for (const v of nums) {
+        sum += v;
+    }
+    println("vec_sum=" + sum.toString() + " len=" + nums.len().toString());
+
+    let scores: Map<str, i64> = Map.new();
+    scores.set("alice", 10);
+    scores.set("bob", 25);
+    const alice = scores.get("alice") ?? 0;
+    const bob = scores.get("bob") ?? 0;
+    println("map=" + (alice + bob).toString() + " has_bob=" + scores.has("bob").toString());
+
+    let uniq: Set<i64> = Set.new();
+    uniq.add(7);
+    uniq.add(7);
+    uniq.add(9);
+    println("set_len=" + uniq.len().toString());
+
+    // 4. Result<T, E> with try/catch and ?
+    try {
+        const q = checkedDiv(84, 2)?;
+        println("div_ok=" + q.toString());
+    } catch (e) {
+        println("unexpected=" + e);
+    }
+    switch (checkedDiv(10, 0)) {
+        case ok(v): { println("bad=" + v.toString()); }
+        case err(msg): { println("div_err=" + msg); }
+    }
+}

@@ -155,7 +155,7 @@ sys_open:
     mov rcx, rdi                            # lpFileName
     cmp esi, O_WCT; je 1f
     mov edx, W64_GENERIC_READ               # dwDesiredAccess
-    mov r8d, 1                              # FILE_SHARE_READ
+    mov r8d, 7                              # FILE_SHARE_READ|WRITE|DELETE
     xor r9d, r9d
     mov qword ptr [rsp + 32], W64_OPEN_EXISTING
     jmp 2f
@@ -255,8 +255,8 @@ sys_getpid:
 .global sys_stat_dev_ino
 sys_stat_dev_ino:
     push rbp; mov rbp, rsp
-    push rbx; push r12
-    sub rsp, 128; and rsp, -16              # [rbp-96]: BY_HANDLE_FILE_INFORMATION (52B)
+    push rbx; push r12; push r13
+    sub rsp, 160; and rsp, -16              # [rbp-96..rbp-45]: BY_HANDLE_FILE_INFORMATION (52B), rsp <= rbp-184
     mov r12, rsi
     mov rcx, rdi
     mov edx, W64_GENERIC_READ
@@ -271,11 +271,10 @@ sys_stat_dev_ino:
     mov rcx, rbx
     lea rdx, [rbp - 96]
     call GetFileInformationByHandle
-    push rax
+    mov r13, rax
     mov rcx, rbx
     call CloseHandle
-    pop rax
-    test eax, eax; jz 9f
+    test r13d, r13d; jz 9f
     mov eax, dword ptr [rbp - 96 + 28]      # dwVolumeSerialNumber
     mov qword ptr [r12 + 0], rax
     mov eax, dword ptr [rbp - 96 + 44]      # nFileIndexHigh
@@ -285,15 +284,15 @@ sys_stat_dev_ino:
     mov qword ptr [r12 + 8], rax
     xor eax, eax; jmp 1f
 9:  mov rax, -1
-1:  lea rsp, [rbp - 16]
-    pop r12; pop rbx
+1:  lea rsp, [rbp - 24]
+    pop r13; pop r12; pop rbx
     leave; ret
 
 # multicore_detect() -> stores logical CPU count into g_cpu_count
 .global multicore_detect
 multicore_detect:
     push rbp; mov rbp, rsp
-    sub rsp, 96; and rsp, -16               # SYSTEM_INFO (48B) at [rbp-64]
+    sub rsp, 112; and rsp, -16              # SYSTEM_INFO (48B) at [rbp-64], shadow [rsp+0..31]
     lea rcx, [rbp - 64]
     call GetSystemInfo
     mov eax, dword ptr [rbp - 64 + 32]      # dwNumberOfProcessors
@@ -438,7 +437,7 @@ w64_exec_cmdline:
 run_elf_in_memory:
     push rbp; mov rbp, rsp
     push rbx; push r12; push r13; push r14
-    sub rsp, 384; and rsp, -16              # [rbp-320]: temp path (280B)
+    sub rsp, 704; and rsp, -16              # [rbp-320]: raw path (280B), [rbp-608]: quoted cmdline (288B)
     mov r12, rdi; mov r13, rsi
     mov ecx, 240; lea rdx, [rbp - 320]; call GetTempPathA
     mov ebx, eax
@@ -459,7 +458,14 @@ run_elf_in_memory:
     lea rdi, [rbp - 320]; mov rsi, r12; mov rdx, r13; mov ecx, 0755
     call write_entire_file
     test rax, rax; js 9f
-    lea rdi, [rbp - 320]; call w64_exec_cmdline
+    # Quote path in [rbp-608] so %TEMP% paths containing spaces work with CreateProcessA
+    lea rdi, [rbp - 320]; call cstr_len
+    mov byte ptr [rbp - 608], 34            # '"'
+    lea rdi, [rbp - 607]; lea rsi, [rbp - 320]; mov rdx, rax
+    push rax; call mem_copy; pop rax
+    mov byte ptr [rbp - 607 + rax], 34      # '"'
+    mov byte ptr [rbp - 606 + rax], 0
+    lea rdi, [rbp - 608]; call w64_exec_cmdline
     mov rbx, rax
     lea rdi, [rbp - 320]; call sys_unlink
     mov rax, rbx; jmp 8f

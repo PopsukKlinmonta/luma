@@ -15,8 +15,8 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build & Test All 12 Native Compilers
+  build-linux:
+    name: Build & Verify Linux Full Compiler + Cross-Platform Binaries
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
@@ -47,7 +47,7 @@ jobs:
             binutils make gcc python3 \
             qemu-user qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64
 
-      - name: Build pure-ASM compiler & verify zero-libc
+      - name: Build full pure-ASM Linux compiler & verify zero-libc
         run: |
           CH="$(find compiler/ -type f \( -name '*.c' -o -name '*.h' \))"
           test -z "$CH"
@@ -55,7 +55,7 @@ jobs:
           ./build/luma -vV
           readelf -d build/luma | grep -q "There is no dynamic section"
 
-      - name: Run full test suite
+      - name: Run full test suite & all examples on Linux
         run: |
           set -o pipefail
           if ! make test 2>&1 | tee test.log; then
@@ -64,64 +64,136 @@ jobs:
             done
             exit 1
           fi
+          python3 tools/run_examples.py --luma ./build/luma
 
-      - name: Build all 12 standalone native host compilers
+      - name: Build standalone native compilers for non-x86_64 & 32-bit hosts
         run: |
           make dist-compilers
-          mkdir -p release_assets
-          cp build/luma release_assets/luma-linux-x86_64-full
-          cp build/dist/* release_assets/
-          chmod +x release_assets/luma-linux-* release_assets/luma-macos-*
-          (cd release_assets && sha256sum luma-* > SHA256SUMS.txt)
-          ls -lh release_assets/
-          cat release_assets/SHA256SUMS.txt
+          mkdir -p linux_assets
+          # Full pure-ASM optimizing compiler is the primary Linux x86_64 binary
+          cp build/luma linux_assets/luma-linux-x86_64
+          # Copy standalone native binaries for ARM64, ARM32, RISC-V 64/32, x86 32-bit
+          for b in \
+            luma-linux-arm64 \
+            luma-linux-arm32 \
+            luma-linux-x86 \
+            luma-linux-riscv64 \
+            luma-linux-riscv32 \
+            luma-macos-arm64 \
+            luma-windows-x86.exe \
+            luma-windows-arm64.exe \
+            luma-windows-arm32.exe; do
+            cp "build/dist/$b" "linux_assets/$b"
+          done
+          chmod +x linux_assets/luma-linux-* linux_assets/luma-macos-*
+          ls -lh linux_assets/
 
-      - name: Upload release artifacts
+      - name: Upload Linux & cross-platform artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: luma-release-assets
-          path: release_assets/
+          name: assets-linux
+          path: linux_assets/
           if-no-files-found: error
 
-  verify-linux:
-    name: Smoke Test on Linux x86_64
-    needs: build
-    runs-on: ubuntu-latest
+  build-windows:
+    name: Build & Verify Full Windows x86_64 Compiler (+ 32-bit Smoke Test)
+    needs: build-linux
+    runs-on: windows-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 MinGW-w64
+        uses: msys2/setup-msys2@v2
         with:
-          name: luma-release-assets
-          path: dist
-      - name: Test Linux x86_64 compilers
+          msystem: MINGW64
+          update: false
+          install: make mingw-w64-x86_64-binutils mingw-w64-x86_64-gcc
+
+      - name: Build full pure-ASM Windows x86_64 compiler
+        shell: msys2 {0}
         run: |
-          chmod +x dist/luma-linux-x86_64-full dist/luma-linux-x86_64
-          ./dist/luma-linux-x86_64-full --version
-          ./dist/luma-linux-x86_64 --version
-          cat > hello.lm <<'EOF'
+          make clean && make
+          ./build/luma.exe -vV
+          mkdir -p win_assets
+          cp build/luma.exe win_assets/luma-windows-x86_64.exe
+
+      - name: Compile and run ALL examples with full Windows x86_64 compiler
+        shell: pwsh
+        run: |
+          python tools/run_examples.py --luma .\win_assets\luma-windows-x86_64.exe
+
+      - name: Download 32-bit Windows compiler for live smoke test
+        uses: actions/download-artifact@v4
+        with:
+          name: assets-linux
+          path: dist
+
+      - name: Smoke test 32-bit Windows compiler (luma-windows-x86.exe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          function Fail([string]$msg) { Write-Host "::error::$msg"; exit 1 }
+          $v32 = (& .\dist\luma-windows-x86.exe --version 2>&1) -join " "
+          Write-Host "win32 --version rc=$LASTEXITCODE out=$v32"
+          if ($LASTEXITCODE -ne 0) { Fail "win32 --version rc=$LASTEXITCODE out=$v32" }
+          @'
           struct Pair { a: i64; b: i64; }
           function main() {
               let xs = [30, 10, 20];
               let p = Pair { a: xs[1], b: xs[0] };
-              println("LUMA_LINUX_OK");
+              println("LUMA_WIN32_OK");
               println(p.a + p.b);
           }
-          EOF
-          OUT1="$(./dist/luma-linux-x86_64-full hello.lm)"
-          OUT2="$(./dist/luma-linux-x86_64 hello.lm)"
-          echo "$OUT1"
-          test "$OUT1" = "$(printf 'LUMA_LINUX_OK\n40')"
-          test "$OUT2" = "$(printf 'LUMA_LINUX_OK\n40')"
+          '@ | Set-Content -Encoding ASCII hello32.lm
+          $b32 = (& .\dist\luma-windows-x86.exe build hello32.lm -o hello32.exe 2>&1) -join " "
+          Write-Host "win32 build rc=$LASTEXITCODE out=$b32"
+          if ($LASTEXITCODE -ne 0) { Fail "win32 build rc=$LASTEXITCODE out=$b32" }
+          $out32 = (& .\hello32.exe 2>&1) -join "`n"
+          Write-Host "win32 exec rc=$LASTEXITCODE out=$out32"
+          if ($LASTEXITCODE -ne 0 -or $out32 -ne "LUMA_WIN32_OK`n40") { Fail "win32 exec rc=$LASTEXITCODE out=$out32" }
 
-  verify-macos:
-    name: Smoke Test on Apple Silicon macOS (ARM64)
-    needs: build
+      - name: Upload full Windows x86_64 compiler artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: assets-windows
+          path: win_assets/
+          if-no-files-found: error
+
+  build-macos:
+    name: Build & Verify Full macOS Compiler (+ Native Apple Silicon Smoke Test)
+    needs: build-linux
     runs-on: macos-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure Rosetta 2 is available on Apple Silicon runner
+        run: |
+          if [ "$(uname -m)" = "arm64" ]; then
+            arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+
+      - name: Build full pure-ASM macOS compiler
+        run: |
+          make clean && make
+          ./build/luma -vV
+          mkdir -p mac_assets
+          cp build/luma mac_assets/luma-macos-x86_64
+          chmod +x mac_assets/luma-macos-x86_64
+
+      - name: Compile and run ALL examples with full macOS compiler (ARM64 + x86_64)
+        run: |
+          python3 tools/run_examples.py --luma ./mac_assets/luma-macos-x86_64
+          python3 tools/run_examples.py --luma ./mac_assets/luma-macos-x86_64 --target macos-x86_64 --skip-direct
+
+      - name: Download native Apple Silicon self-hosted compiler for live smoke test
+        uses: actions/download-artifact@v4
         with:
-          name: luma-release-assets
+          name: assets-linux
           path: dist
-      - name: Test native macOS ARM64 compiler on real Apple Silicon
+
+      - name: Smoke test native Apple Silicon compiler (luma-macos-arm64, zero Rosetta)
         run: |
           set +e
           chmod +x dist/luma-macos-arm64
@@ -155,93 +227,64 @@ jobs:
             exit 1
           fi
 
-  verify-windows:
-    name: Smoke Test on Windows (x64 & x86 32-bit)
-    needs: build
-    runs-on: windows-latest
-    steps:
-      - uses: actions/download-artifact@v4
+      - name: Upload full macOS compiler artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: luma-release-assets
-          path: dist
-      - name: Test native Windows x64 and x86 compilers on real Windows
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Continue"
-          function Fail([string]$msg) { Write-Host "::error::$msg"; exit 1 }
-          $v64 = (& .\dist\luma-windows-x86_64.exe --version 2>&1) -join " "
-          Write-Host "win64 --version rc=$LASTEXITCODE out=$v64"
-          if ($LASTEXITCODE -ne 0) { Fail "win64 --version rc=$LASTEXITCODE out=$v64" }
-          $v32 = (& .\dist\luma-windows-x86.exe --version 2>&1) -join " "
-          Write-Host "win32 --version rc=$LASTEXITCODE out=$v32"
-          if ($LASTEXITCODE -ne 0) { Fail "win32 --version rc=$LASTEXITCODE out=$v32" }
-          @'
-          struct Pair { a: i64; b: i64; }
-          function main() {
-              let xs = [30, 10, 20];
-              let p = Pair { a: xs[1], b: xs[0] };
-              println("LUMA_WIN_OK");
-              println(p.a + p.b);
-          }
-          '@ | Set-Content -Encoding ASCII hello.lm
-
-          $b64 = (& .\dist\luma-windows-x86_64.exe build hello.lm -o hello64.exe 2>&1) -join " "
-          Write-Host "win64 build rc=$LASTEXITCODE out=$b64"
-          if ($LASTEXITCODE -ne 0) { Fail "win64 build rc=$LASTEXITCODE out=$b64" }
-          $out64 = (& .\hello64.exe 2>&1) -join "`n"
-          Write-Host "win64 exec rc=$LASTEXITCODE out=$out64"
-          if ($LASTEXITCODE -ne 0 -or $out64 -ne "LUMA_WIN_OK`n40") { Fail "win64 exec rc=$LASTEXITCODE out=$out64" }
-
-          $outDirect = (& .\dist\luma-windows-x86_64.exe hello.lm 2>&1) -join "`n"
-          Write-Host "win64 direct rc=$LASTEXITCODE out=$outDirect"
-          if ($LASTEXITCODE -ne 0 -or $outDirect -ne "LUMA_WIN_OK`n40") { Fail "win64 direct rc=$LASTEXITCODE out=$outDirect" }
-
-          $b32 = (& .\dist\luma-windows-x86.exe build hello.lm -o hello32.exe 2>&1) -join " "
-          Write-Host "win32 build rc=$LASTEXITCODE out=$b32"
-          if ($LASTEXITCODE -ne 0) { Fail "win32 build rc=$LASTEXITCODE out=$b32" }
-          $out32 = (& .\hello32.exe 2>&1) -join "`n"
-          Write-Host "win32 exec rc=$LASTEXITCODE out=$out32"
-          if ($LASTEXITCODE -ne 0 -or $out32 -ne "LUMA_WIN_OK`n40") { Fail "win32 exec rc=$LASTEXITCODE out=$out32" }
+          name: assets-macos
+          path: mac_assets/
+          if-no-files-found: error
 
   release:
     name: Publish GitHub Release
-    needs: [build, verify-linux, verify-macos, verify-windows]
+    needs: [build-linux, build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: luma-release-assets
+          name: assets-linux
+          path: release_assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: assets-windows
+          path: release_assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: assets-macos
           path: release_assets
 
-      - name: Create or update GitHub Release
+      - name: Generate SHA256SUMS and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.build.outputs.tag }}
-          VER: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.build-linux.outputs.tag }}
+          VER: ${{ needs.build-linux.outputs.version }}
         run: |
-          cat > notes.md <<EOF
-          ## Luma ${TAG} — Standalone Zero-Dependency Native Compilers
+          chmod +x release_assets/luma-linux-* release_assets/luma-macos-*
+          (cd release_assets && sha256sum luma-* > SHA256SUMS.txt)
+          ls -lh release_assets/
+          cat release_assets/SHA256SUMS.txt
 
-          Every binary in this release is a single standalone native executable with **zero C, zero libc, zero Docker, and zero Rosetta** dependencies.
+          cat > notes.md <<EOF
+          ## Luma ${TAG} — Pure-ASM Full & Native Compilers
+
+          Every desktop x86_64 release binary (\`luma-linux-x86_64\`, \`luma-windows-x86_64.exe\`, \`luma-macos-x86_64\`) is the **full optimizing pure-ASM compiler** — built natively on Linux, Windows, and macOS, with **all 16 example checks (CLI, escapes, collections, \`fs\`/\`os\`, TCP/UDP/HTTP loopback, multi-file modules, MBR, UEFI)** compiled and executed live on every OS before publishing.
 
           ### Download for Your Platform
 
-          | Platform | Architecture | Binary | Notes |
+          | Platform | Architecture | Binary | Compiler Tier |
           | :--- | :--- | :--- | :--- |
-          | **Linux** | x86_64 (full optimizing pure-ASM) | \`luma-linux-x86_64-full\` | Full compiler: \`luma test\`, \`luma fmt\`, auto-MT, FFI, \`Vec\`/\`Map\`/\`Set\`, UEFI, Cortex-M |
-          | **Linux** | x86_64 (standalone self-hosted) | \`luma-linux-x86_64\` | Direct run, \`new\`, \`build\`, cross-compiles to all 13 targets |
-          | **Linux** | ARM64 (AArch64) | \`luma-linux-arm64\` | Native AArch64 ELF64 |
-          | **Linux** | ARM32 (ARMv7-A) | \`luma-linux-arm32\` | Native ARM32 EABI5 ELF32 |
-          | **Linux** | x86 (32-bit i386) | \`luma-linux-x86\` | Native 32-bit ELF32 |
-          | **Linux** | RISC-V 64 (RV64IM) | \`luma-linux-riscv64\` | Native RV64 ELF64 |
-          | **Linux** | RISC-V 32 (RV32IM) | \`luma-linux-riscv32\` | Native RV32 ELF32 |
-          | **macOS** | Apple Silicon (ARM64) | \`luma-macos-arm64\` | Ad-hoc SHA-256 signed Mach-O, verified live on Apple Silicon |
-          | **macOS** | Intel (x86_64) | \`luma-macos-x86_64\` | Native Mach-O x86_64 |
-          | **Windows** | 64-bit (x86_64) | \`luma-windows-x86_64.exe\` | PE32+ \`.exe\`, verified live on Windows |
-          | **Windows** | 32-bit (x86) | \`luma-windows-x86.exe\` | PE32 \`.exe\`, verified live on Windows |
-          | **Windows** | ARM64 (\`0xAA64\`) | \`luma-windows-arm64.exe\` | Native PE32+ ARM64 \`.exe\` |
-          | **Windows** | ARM32 (\`0x01C4\` Thumb-2) | \`luma-windows-arm32.exe\` | Native PE32 ARMNT Thumb-2 \`.exe\` |
+          | **Linux** | x86_64 | \`luma-linux-x86_64\` | **Full pure-ASM optimizing compiler** (zero libc, static ELF64, all targets + \`net\`/\`fs\`/\`os\`/\`Vec\`/\`Map\`/\`Set\`/\`f64\`/auto-MT) |
+          | **Windows** | 64-bit (x86_64) | \`luma-windows-x86_64.exe\` | **Full pure-ASM optimizing compiler** (zero libc, \`kernel32.dll\` only, all examples verified live on Windows) |
+          | **macOS** | Intel & Apple Silicon | \`luma-macos-x86_64\` | **Full pure-ASM optimizing compiler** (defaults to native Apple Silicon ARM64 output on Apple Silicon, verified live on macOS) |
+          | **macOS** | Apple Silicon (ARM64) | \`luma-macos-arm64\` | Standalone native ARM64 self-hosted compiler (zero Rosetta, ad-hoc signed, verified live on Apple Silicon) |
+          | **Linux** | ARM64 (AArch64) | \`luma-linux-arm64\` | Standalone native ARM64 self-hosted compiler |
+          | **Linux** | ARM32 (ARMv7-A) | \`luma-linux-arm32\` | Standalone native ARM32 EABI5 self-hosted compiler |
+          | **Linux** | x86 (32-bit i386) | \`luma-linux-x86\` | Standalone native 32-bit ELF32 self-hosted compiler |
+          | **Linux** | RISC-V 64 (RV64IM) | \`luma-linux-riscv64\` | Standalone native RV64 self-hosted compiler |
+          | **Linux** | RISC-V 32 (RV32IM) | \`luma-linux-riscv32\` | Standalone native RV32 self-hosted compiler |
+          | **Windows** | 32-bit (x86) | \`luma-windows-x86.exe\` | Standalone native 32-bit PE32 self-hosted compiler (verified live on Windows) |
+          | **Windows** | ARM64 (\`0xAA64\`) | \`luma-windows-arm64.exe\` | Standalone native PE32+ ARM64 self-hosted compiler |
+          | **Windows** | ARM32 (\`0x01C4\`) | \`luma-windows-arm32.exe\` | Standalone native PE32 ARMNT Thumb-2 self-hosted compiler |
 
           ### Quick Start
 
@@ -249,13 +292,13 @@ jobs:
           \`\`\`bash
           chmod +x luma-<os>-<arch>
           ./luma-<os>-<arch> --version
-          ./luma-<os>-<arch> hello.lm
+          ./luma-<os>-<arch> examples/scripts/hello.lm
           \`\`\`
 
           **Windows (PowerShell):**
           \`\`\`powershell
           .\luma-windows-x86_64.exe --version
-          .\luma-windows-x86_64.exe hello.lm
+          .\luma-windows-x86_64.exe examples\scripts\hello.lm
           \`\`\`
 
           Verify integrity against \`SHA256SUMS.txt\`.

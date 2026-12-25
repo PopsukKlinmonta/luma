@@ -411,16 +411,54 @@ decode_string_tok:
     cmp al, 'r';  je .Lds_r
     cmp al, 't';  je .Lds_t
     cmp al, '0';  je .Lds_0
+    cmp al, 'b';  je .Lds_b
+    cmp al, 'f';  je .Lds_f
+    cmp al, 'v';  je .Lds_v
+    cmp al, 'e';  je .Lds_e
+    cmp al, 'x';  je .Lds_x
     jmp .Lds_store
 .Lds_n: mov al, 10; jmp .Lds_store
 .Lds_r: mov al, 13; jmp .Lds_store
 .Lds_t: mov al, 9;  jmp .Lds_store
-.Lds_0: xor al, al
+.Lds_0: xor al, al; jmp .Lds_store
+.Lds_b: mov al, 8;  jmp .Lds_store
+.Lds_f: mov al, 12; jmp .Lds_store
+.Lds_v: mov al, 11; jmp .Lds_store
+.Lds_e: mov al, 27; jmp .Lds_store
+.Lds_x:
+    lea r8, [rcx + 2]
+    cmp r8, r13
+    jae .Lds_store
+    movzx r9d, byte ptr [r12 + rcx + 1]
+    call .Lds_hex_nib
+    test r10d, r10d
+    js .Lds_store
+    mov r11d, r10d
+    movzx r9d, byte ptr [r12 + rcx + 2]
+    call .Lds_hex_nib
+    test r10d, r10d
+    js .Lds_store
+    shl r11d, 4
+    or r11d, r10d
+    mov eax, r11d
+    add rcx, 2
 .Lds_store:
     mov byte ptr [r14 + rdx], al
     inc rcx
     inc rdx
     jmp .Lds_loop
+.Lds_hex_nib:
+    mov r10d, -1
+    cmp r9d, '0'; jb 1f
+    cmp r9d, '9'; ja 2f
+    lea r10d, [r9d - '0']; ret
+2:  cmp r9d, 'a'; jb 3f
+    cmp r9d, 'f'; ja 1f
+    lea r10d, [r9d - 'a' + 10]; ret
+3:  cmp r9d, 'A'; jb 1f
+    cmp r9d, 'F'; ja 1f
+    lea r10d, [r9d - 'A' + 10]
+1:  ret
 .Lds_done:
     mov byte ptr [r14 + rdx], 0
     mov rax, r14
