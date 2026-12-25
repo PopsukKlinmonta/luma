@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linux-x86_64:
     name: Linux x86_64 (Full Compiler, 185+ Tests & Examples)

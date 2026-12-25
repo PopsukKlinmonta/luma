@@ -46,8 +46,8 @@ function main() {
     println("pid_ok=" + (pid > 0).toString());
     println("cwd_ok=" + (os.cwd().len() > 0).toString());
     const t0 = os.nowMs();
-    os.sleepMs(10);
-    println("sleep_ok=" + ((os.nowMs() - t0) >= 5).toString());
+    os.sleepMs(35);
+    println("sleep_ok=" + ((os.nowMs() - t0) >= 15).toString());
 
     const rc = os.exec("exit 0");
     println("exec_rc=" + rc.toString());

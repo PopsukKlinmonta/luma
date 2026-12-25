@@ -927,7 +927,7 @@ def run_one(arch, efi):
                 except OSError:
                     break
             clean = ansi_re.sub("", buf.decode("latin1").replace("\r", ""))
-            if "WAITKEY_READY" in clean and "WAITKEY=" not in clean and (time.time() - last_send) >= 0.5:
+            if "WAITKEY_READY" in clean and "WAITKEY=113" not in clean and (time.time() - last_send) >= 0.5:
                 os.write(mfd, b"q")
                 last_send = time.time()
             if p.poll() is not None:
