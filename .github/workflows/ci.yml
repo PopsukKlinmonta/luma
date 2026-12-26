@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   linux-x86_64:
-    name: Linux x86_64 (Full Compiler, 185+ Tests & Examples)
+    name: Linux x86_64 (Full Compiler, Tests & Examples)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -50,8 +50,10 @@ jobs:
             exit 1
           fi
 
-      - name: Compile and run all examples with full Linux compiler
-        run: python3 tools/run_examples.py --luma ./build/luma
+      - name: Verify runnable and build-only examples with full Linux compiler
+        run: |
+          python3 tools/run_examples.py --luma ./build/luma
+          python3 tools/run_regressions.py --luma ./build/luma
 
       - name: Build all 12 standalone native host compilers
         run: make dist-compilers
@@ -76,10 +78,11 @@ jobs:
           make clean && make
           ./build/luma.exe -vV
 
-      - name: Compile and run all examples on real Windows
+      - name: Verify runnable and build-only examples on real Windows
         shell: pwsh
         run: |
           python tools/run_examples.py --luma .\build\luma.exe
+          python tools/run_regressions.py --luma .\build\luma.exe
 
   macos-x86_64:
     name: macOS (Full Compiler & Live Apple Silicon / x86_64 Examples)
@@ -99,8 +102,12 @@ jobs:
           make clean && make
           ./build/luma -vV
 
-      - name: Compile and run all examples on real macOS (native ARM64 default)
-        run: python3 tools/run_examples.py --luma ./build/luma
+      - name: Verify runnable and build-only examples on real macOS (native ARM64 default)
+        run: |
+          python3 tools/run_examples.py --luma ./build/luma
+          python3 tools/run_regressions.py --luma ./build/luma
 
-      - name: Compile and run all examples targeting macOS x86_64
-        run: python3 tools/run_examples.py --luma ./build/luma --target macos-x86_64 --skip-direct
+      - name: Verify runnable and build-only examples targeting macOS x86_64
+        run: |
+          python3 tools/run_examples.py --luma ./build/luma --target macos-x86_64 --skip-direct
+          python3 tools/run_regressions.py --luma ./build/luma --target macos-x86_64

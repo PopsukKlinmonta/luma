@@ -65,6 +65,7 @@ jobs:
             exit 1
           fi
           python3 tools/run_examples.py --luma ./build/luma
+          python3 tools/run_regressions.py --luma ./build/luma
 
       - name: Build standalone native compilers for non-x86_64 & 32-bit hosts
         run: |
@@ -118,10 +119,11 @@ jobs:
           mkdir -p win_assets
           cp build/luma.exe win_assets/luma-windows-x86_64.exe
 
-      - name: Compile and run ALL examples with full Windows x86_64 compiler
+      - name: Verify runnable and build-only examples with full Windows x86_64 compiler
         shell: pwsh
         run: |
           python tools/run_examples.py --luma .\win_assets\luma-windows-x86_64.exe
+          python tools/run_regressions.py --luma .\win_assets\luma-windows-x86_64.exe
 
       - name: Download 32-bit Windows compiler for live smoke test
         uses: actions/download-artifact@v4
@@ -182,10 +184,12 @@ jobs:
           cp build/luma mac_assets/luma-macos-x86_64
           chmod +x mac_assets/luma-macos-x86_64
 
-      - name: Compile and run ALL examples with full macOS compiler (ARM64 + x86_64)
+      - name: Verify runnable and build-only examples with full macOS compiler (ARM64 + x86_64)
         run: |
           python3 tools/run_examples.py --luma ./mac_assets/luma-macos-x86_64
+          python3 tools/run_regressions.py --luma ./mac_assets/luma-macos-x86_64
           python3 tools/run_examples.py --luma ./mac_assets/luma-macos-x86_64 --target macos-x86_64 --skip-direct
+          python3 tools/run_regressions.py --luma ./mac_assets/luma-macos-x86_64 --target macos-x86_64
 
       - name: Download native Apple Silicon self-hosted compiler for live smoke test
         uses: actions/download-artifact@v4
@@ -267,14 +271,14 @@ jobs:
           cat > notes.md <<EOF
           ## Luma ${TAG} — Pure-ASM Full & Native Compilers
 
-          Every desktop x86_64 release binary (\`luma-linux-x86_64\`, \`luma-windows-x86_64.exe\`, \`luma-macos-x86_64\`) is the **full optimizing pure-ASM compiler** — built natively on Linux, Windows, and macOS, with **all 16 example checks (CLI, escapes, collections, \`fs\`/\`os\`, TCP/UDP/HTTP loopback, multi-file modules, MBR, UEFI)** compiled and executed live on every OS before publishing.
+          Every desktop x86_64 release binary (\`luma-linux-x86_64\`, \`luma-windows-x86_64.exe\`, \`luma-macos-x86_64\`) is the **full optimizing pure-ASM compiler**. Each desktop job runs 11 examples, builds 5 interactive and firmware examples, and checks runtime behavior in debug and release modes before publication.
 
           ### Download for Your Platform
 
           | Platform | Architecture | Binary | Compiler Tier |
           | :--- | :--- | :--- | :--- |
           | **Linux** | x86_64 | \`luma-linux-x86_64\` | **Full pure-ASM optimizing compiler** (zero libc, static ELF64, all targets + \`net\`/\`fs\`/\`os\`/\`Vec\`/\`Map\`/\`Set\`/\`f64\`/auto-MT) |
-          | **Windows** | 64-bit (x86_64) | \`luma-windows-x86_64.exe\` | **Full pure-ASM optimizing compiler** (zero libc, \`kernel32.dll\` only, all examples verified live on Windows) |
+          | **Windows** | 64-bit (x86_64) | \`luma-windows-x86_64.exe\` | **Full pure-ASM optimizing compiler** (zero libc, \`kernel32.dll\` only, 11 live examples and 5 build checks on Windows) |
           | **macOS** | Intel & Apple Silicon | \`luma-macos-x86_64\` | **Full pure-ASM optimizing compiler** (defaults to native Apple Silicon ARM64 output on Apple Silicon, verified live on macOS) |
           | **macOS** | Apple Silicon (ARM64) | \`luma-macos-arm64\` | Standalone native ARM64 self-hosted compiler (zero Rosetta, ad-hoc signed, verified live on Apple Silicon) |
           | **Linux** | ARM64 (AArch64) | \`luma-linux-arm64\` | Standalone native ARM64 self-hosted compiler |

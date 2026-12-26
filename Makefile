@@ -67,6 +67,7 @@ VER_RO_SEC  := .section __TEXT,__const
 else ifneq (,$(filter MINGW% MSYS% CYGWIN%,$(HOST_OS)))
 HOST_DARWIN := 0
 HOST_WIN64  := 1
+CC          := gcc
 TARGET      := $(BUILD_DIR)/luma.exe
 ASM_SRCS    := $(ASM_COMMON_SRCS) compiler/common/sys_win64.s
 VER_RO_SEC  := .section .rdata
@@ -108,15 +109,10 @@ $(OBJ_DIR)/gen/version.o: $(GEN_DIR)/version.s
 	@mkdir -p $(dir $@)
 	clang -arch x86_64 -c -I . -o $@ $<
 
-$(OBJ_DIR)/%.o: %.s compiler/common/defs.inc $(GEN_DIR)/version.inc
+$(OBJ_DIR)/%.o: %.s compiler/common/defs.inc $(GEN_DIR)/version.inc tools/darwin-asm.awk
 	@mkdir -p $(dir $@)
-	clang -arch x86_64 -c -I . -o $@ $<
-
-test: $(TARGET)
-	@LUMA="$(CURDIR)/$(TARGET)" bash tests/run_tests.sh
-
-bench: $(TARGET)
-	@LUMA="$(CURDIR)/$(TARGET)" bash bench/run_bench.sh
+	@awk -f tools/darwin-asm.awk "$<" > "$@.s"
+	clang -arch x86_64 -c -I . -o "$@" "$@.s"
 
 mbr-demo: $(TARGET)
 	@mkdir -p $(BUILD_DIR)
@@ -139,7 +135,7 @@ all: $(TARGET)
 
 $(TARGET): $(OBJS)
 	@mkdir -p $(dir $@)
-	gcc -nostdlib -Wl,-e,mainCRTStartup -Wl,--gc-sections -o $@ $(OBJS) -lkernel32
+	$(CC) -nostdlib -Wl,-e,mainCRTStartup -Wl,--gc-sections -o $@ $(OBJS) -lkernel32
 	@printf "Built %s (%s bytes, luma %s, pure ASM Windows x64 host)\n" "$@" "$$(stat -c%s $@)" "$(LUMA_VERSION)"
 
 $(GEN_DIR)/version.inc: VERSION Makefile
@@ -227,8 +223,25 @@ uefi-arm64-demo: $(TARGET)
 
 endif
 
+# Rebuild the affected emitters when their assembly includes change.
+$(OBJ_DIR)/compiler/backend/arm64/codegen.o: $(wildcard compiler/backend/arm64/*.inc)
+$(OBJ_DIR)/compiler/backend/x86_64/codegen.o: $(wildcard compiler/backend/x86_64/*.inc)
+
+PYTHON ?= python3
+ifeq ($(HOST_WIN64),1)
+PYTHON := python
+endif
+
+ifneq (,$(filter 1,$(HOST_WIN64) $(HOST_DARWIN)))
+test: examples
+	@$(PYTHON) tools/run_regressions.py --luma "$(TARGET)"
+
+bench: $(TARGET)
+	@$(PYTHON) bench/desktop.py --luma "$(TARGET)"
+endif
+
 examples: $(TARGET)
-	@python3 tools/run_examples.py --luma "$(CURDIR)/$(TARGET)"
+	@$(PYTHON) tools/run_examples.py --luma "$(TARGET)"
 
 dist-compilers: $(TARGET)
 	@LUMA="$(CURDIR)/$(TARGET)" bash tools/build_dist_compilers.sh
