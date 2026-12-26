@@ -47,3 +47,42 @@ of the distance from the minimum. These inputs need three passes. Full
 width signed data can take eight. The separate `tests/run/radix_sort.lm`
 case checks duplicate keys, scratch capacity, signed extremes and each
 pass count against expected values.
+
+## HTTP keep-alive
+
+Run `python3 bench/compare/http/keepalive.py -n 40` to time a single
+checked Luma worker with 11-byte and 16 KiB static bodies. Use
+`--baseline /path/to/older/luma` to build both versions and shuffle
+their order each round. On Linux, `--cpu 4` pins the servers to CPU 4.
+Run the client on a separate core when comparing results.
+
+Each server accepts one persistent connection. The client warms it
+with 200 exchanges and verifies every response, including headers.
+The server receives exactly the fixed request length before sending
+a reply. This isolates static response transmission. It excludes
+connection setup, pipelining, general request parsing and TLS.
+
+### Local single-core measurements
+
+On the Linux x86_64 Ryzen 9 5950X, 40 shuffled rounds produced the
+following medians. All Luma builds used release mode with overflow
+and bounds checks enabled. The radix run used CPU 4. The keep-alive
+client used CPU 6, with the server on CPU 4 and 1,000 requests per
+round. The baseline compiler predates the x86_64 send changes.
+
+| Sort of 40 × 10,000 integers | Luma | GCC -O3 | Rust -O |
+| --- | ---: | ---: | ---: |
+| Original quicksort | 19.326 ms | 18.882 ms | 18.094 ms |
+| Radix with scratch | 7.245 ms | 5.592 ms | 5.180 ms |
+
+| HTTP workload | Before req/s | After req/s |
+| --- | ---: | ---: |
+| Keep-alive, 11 B | 64,364 | 65,129 |
+| Keep-alive, 16 KiB | 38,673 | 54,071 |
+| Fresh connections, 11 B, one client | 16,640 | 16,608 |
+| Fresh connections, 11 B, eight clients | 59,310 | 60,076 |
+
+The fresh-connection runs used the existing HTTP client with 2,000
+requests per round, one worker on CPU 4 and separate client CPUs.
+C and Rust measured 16,551 and 16,476 req/s with one client and
+60,213 and 57,735 with eight. Small differences varied across rounds.
