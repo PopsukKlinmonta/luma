@@ -38,15 +38,53 @@ HTTP varied between two seven-round runs at 5,000 requests per mode. With eight 
 ## Single-core radix sort
 
 Run `python3 bench/compare/sort/radix.py -n 40` to compare the original
-quicksort with a separate stable integer radix sort. The script compiles
-both versions for Luma, C and Rust and shuffles the six programs each round.
-It reuses the same quicksort edge cases, data generator and output checks.
-Only the main 40 sorts of 10,000 values switch algorithms. Each radix
-implementation reuses 80,000 bytes of scratch space and sorts by the bytes
-of the distance from the minimum. These inputs need three passes. Full
-width signed data can take eight. The separate `tests/run/radix_sort.lm`
-case checks duplicate keys, scratch capacity, signed extremes and each
-pass count against expected values.
+quicksort with stable integer radix sort. The script shuffles eight
+binaries each round. They share the original quicksort edge cases, input
+generator and output checks. Only the main 40 sorts of 10,000 integers
+switch algorithms. Each radix implementation reuses 80,000 bytes of
+scratch space and sorts by the distance from the minimum.
+
+The C and Rust rows include both the original 8-bit digits and 11-bit
+digits. On this input Luma selects 11 bits. The wider table takes 16 KiB
+of stack and reduces the pass count from three to two. Smaller arrays
+and narrower key spans still use 8 bits. The separate
+`tests/run/radix_sort.lm` case checks duplicates, sorted inputs, signed
+extremes and scratch capacity.
+
+### Measuring the final TCP send on Linux
+
+Run `python3 bench/compare/run_all.py --only http -n 40 --http-reqs 5000`.
+The C server now has a second single-worker configuration built with
+`-DCOALESCE_CLOSE`. It passes `MSG_MORE` when sending the response so
+Linux can combine the last payload with the TCP FIN. Luma selects this
+flag automatically on Linux x86_64 for a direct send immediately followed
+by closing the same immutable TCP descriptor. Keep-alive exchanges
+and nested sends retain ordinary send behavior.
+
+### Local results after 402da37
+
+The Ryzen 9 5950X Linux x86_64 machine ran the checked release builds
+in shuffled order over 40 rounds. Sorting ran on CPU 4 with one warmup.
+Times include startup, data generation, verification and printing.
+
+| Sort of 40 × 10,000 integers | Luma | GCC -O3 | Rust -O |
+| --- | ---: | ---: | ---: |
+| Quicksort | 18.888 ms | 19.139 ms | 18.354 ms |
+| 8-bit radix | See earlier run below | 5.647 ms | 5.248 ms |
+| 11-bit radix | 4.756 ms | 3.797 ms | 3.691 ms |
+
+A separate single-worker HTTP run pinned each server to CPU 4 and
+used eight clients on other cores. Each round included 400 warmup
+requests followed by 5,000 verified fresh connections. The table shows
+median requests per second. The general HTTP runner also exercises one
+client and multi-worker servers and does not pin each server separately.
+
+| Luma 402da37 | Luma with final-send optimization | C | C with MSG_MORE | Rust |
+| ---: | ---: | ---: | ---: | ---: |
+| 59,274 | 93,706 | 60,120 | 94,054 | 57,697 |
+
+The two coalescing configurations were close. Luma finished ahead
+of tuned C in 19 of the 40 paired rounds.
 
 ## HTTP keep-alive
 
@@ -62,7 +100,7 @@ The server receives exactly the fixed request length before sending
 a reply. This isolates static response transmission. It excludes
 connection setup, pipelining, general request parsing and TLS.
 
-### Local single-core measurements
+### Earlier single-core measurements at 402da37
 
 On the Linux x86_64 Ryzen 9 5950X, 40 shuffled rounds produced the
 following medians. All Luma builds used release mode with overflow

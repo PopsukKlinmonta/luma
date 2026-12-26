@@ -491,6 +491,9 @@ def run_http_bench(reqs_seq: int, reqs_conc: int, runs: int) -> dict[str, dict]:
     ct_lm_1c = compile_cmd([str(LUMA), "build", "--release", "--single-core", str(hdir / "server.lm"), "-o", str(luma_srv_1c)])
     c_srv = bdir / "srv_c"
     ct_c = compile_cmd(["gcc", "-O3", "-pthread", "-o", str(c_srv), str(hdir / "server.c")])
+    c_final = bdir / "srv_c_final"
+    ct_final = compile_cmd(["gcc", "-O3", "-pthread", "-DCOALESCE_CLOSE",
+                            "-o", str(c_final), str(hdir / "server.c")])
     rs_srv = bdir / "srv_rs"
     ct_rs = compile_cmd(["rustc", "-C", "opt-level=3", "-o", str(rs_srv), str(hdir / "server.rs")])
     go_srv = bdir / "srv_go"
@@ -503,6 +506,8 @@ def run_http_bench(reqs_seq: int, reqs_conc: int, runs: int) -> dict[str, dict]:
         (f"C ({workers}W pool)", [str(c_srv), "18952", str(workers)], 18952, ct_c, c_srv.stat().st_size, f"{workers}-worker POSIX sockets"),
         (f"Rust ({workers}W pool)", [str(rs_srv), "18953", str(workers)], 18953, ct_rs, rs_srv.stat().st_size, f"{workers}-worker std::net"),
         ("C (1-worker)", [str(c_srv), "18952"], 18952, ct_c, c_srv.stat().st_size, "1-worker POSIX sockets"),
+        ("C (1-worker MSG_MORE)", [str(c_final), "18952"], 18952, ct_final,
+         c_final.stat().st_size, "1-worker, coalesce final send with FIN"),
         ("Rust (1-worker)", [str(rs_srv), "18953"], 18953, ct_rs, rs_srv.stat().st_size, "1-worker std::net"),
         ("Go (1-worker)", [str(go_srv), "18954"], 18954, ct_go, go_srv.stat().st_size, "1-worker net.Listen"),
         ("Go (goroutines)", [str(go_srv), "18955", "--concurrent"], 18955, ct_go, go_srv.stat().st_size, "goroutine-per-conn"),
@@ -561,11 +566,11 @@ def run_http_bench(reqs_seq: int, reqs_conc: int, runs: int) -> dict[str, dict]:
         results[name] = entry
 
     print()
-    print(f"{'Server':<19} | {'1-conn req/s':>12} | {'p50 us':>7} | {'8-conn req/s':>12} | {'p99 us':>7} | {'Peak RSS':>9} | {'Size (B)':>10} | Notes")
+    print(f"{'Server':<22} | {'1-conn req/s':>12} | {'p50 us':>7} | {'8-conn req/s':>12} | {'p99 us':>7} | {'Peak RSS':>9} | {'Size (B)':>10} | Notes")
     print("-" * 112)
     for name, r in results.items():
         print(
-            f"{name:<19} | {r['seq_rps']:12,.0f} | {r['seq_p50']:7.1f} | {r['c8_rps']:12,.0f} | {r['c8_p99']:7.1f} | "
+            f"{name:<22} | {r['seq_rps']:12,.0f} | {r['seq_p50']:7.1f} | {r['c8_rps']:12,.0f} | {r['c8_p99']:7.1f} | "
             f"{r['rss_kib']:6,d} KB | {r['size']:10,d} | {r['note']}"
         )
 

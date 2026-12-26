@@ -48,9 +48,15 @@ def main():
             variant.write_text(impl.read_text(encoding="utf8") + "\n" +
                                source.replace(decl, decl + "\n    " + scratch)
                                .replace(call, replacement), encoding="utf8")
-            for name, src in [("quick", original), ("radix", variant)]:
+            cases = [("quick", original, [])]
+            if ext == "lm":
+                cases.append(("adaptive", variant, []))
+            else:
+                wide = ["-DDIGIT_BITS=11"] if ext == "c" else ["--cfg", "wide"]
+                cases.extend([("radix8", variant, []), ("radix11", variant, wide)])
+            for name, src, flags in cases:
                 exe = Path(tmp) / f"{name}_{ext}{SUFFIX}"
-                subprocess.run([*cmd, str(src), "-o", str(exe)], check=True,
+                subprocess.run([*cmd, *flags, str(src), "-o", str(exe)], check=True,
                                stdout=subprocess.DEVNULL)
                 results[exe] = []
         order = list(results)
@@ -66,7 +72,7 @@ def main():
                 if r:
                     results[exe].append(elapsed)
         for exe, times in results.items():
-            print(f"{exe.stem:10} median {statistics.median(times):7.3f} ms  "
+            print(f"{exe.stem:12} median {statistics.median(times):7.3f} ms  "
                   f"min {min(times):7.3f} ms  {exe.stat().st_size:8} B")
 
 

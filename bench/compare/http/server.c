@@ -9,6 +9,12 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#ifdef COALESCE_CLOSE
+#define RESPONSE_FLAGS MSG_MORE
+#else
+#define RESPONSE_FLAGS 0
+#endif
+
 static const char RESP[] =
     "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nHello Luma\n";
 
@@ -20,7 +26,7 @@ static void *serve(void *arg) {
         if (cli >= 0) {
             ssize_t n = recv(cli, buf, sizeof(buf), 0);
             (void)n;
-            ssize_t s = send(cli, RESP, sizeof(RESP) - 1, 0);
+            ssize_t s = send(cli, RESP, sizeof(RESP) - 1, RESPONSE_FLAGS);
             (void)s;
             close(cli);
         }
