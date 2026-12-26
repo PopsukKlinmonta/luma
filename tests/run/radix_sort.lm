@@ -40,4 +40,31 @@ function main() {
         }
     }
     println(work[257]);
+
+    // Cross the wide-table threshold. Test odd and even pass counts,
+    // duplicate keys, and a span crossing the signed boundary.
+    let large = [0; 4096];
+    let extra = [0; 4100];
+    extra[4096] = 97;
+    for (const pass of 0..6) {
+        const scale = 1 << (pass * 11);
+        for (const i of 0..4096) {
+            large[i] = ((4095 - i) / 16 - 128) * scale;
+        }
+        if (pass == 5) {
+            large[0] = i64.MAX;
+            large[4095] = i64.MIN;
+        }
+        if (!radixSortI64(large, extra)) { return; }
+        for (const i of 0..4096) {
+            let want = (i / 16 - 128) * scale;
+            if (pass == 5 && i == 0) { want = i64.MIN; }
+            if (pass == 5 && i == 4095) { want = i64.MAX; }
+            if (large[i] != want) { return; }
+        }
+    }
+    extra[0] = 53;
+    if (!radixSortI64(large, extra)) { return; }
+    println(extra[0]);
+    println(extra[4096]);
 }

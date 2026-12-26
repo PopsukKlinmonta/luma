@@ -1,4 +1,4 @@
-// Stable byte-wise radix sort. Pass distinct arrays for xs and scratch.
+// Stable signed integer sort. Pass distinct arrays for xs and scratch.
 // A short scratch buffer returns false and leaves both arrays untouched.
 export function radixSortI64(xs: i64[], scratch: i64[]): bool {
     const n = xs.len();
@@ -18,6 +18,52 @@ export function radixSortI64(xs: i64[], scratch: i64[]): bool {
         return true;
     }
 
+    // Sorted and all-equal runs need no histogram or scratch writes.
+    if (radixOrdered(xs)) { return true; }
+    let bounds = [0; 2];
+    radixLimits(xs, bounds);
+    const low = bounds[0];
+    const high = bounds[1];
+    // Subtraction modulo 2^64 gives an unsigned key in [0, span],
+    // including when low is i64.MIN and high is i64.MAX.
+    const span = high -% low;
+    // Paying for 2,048 counters only makes sense on larger inputs.
+    // For narrow spans, two byte passes already suffice.
+    const wide = n >= 4096 && (span >> 16) != 0;
+    let shift = 0;
+    while (shift < 64 && (span >> shift) != 0) {
+        if (wide) {
+            radixWide(xs, scratch, low, shift);
+            shift += 11;
+        } else {
+            radixByte(xs, scratch, low, shift);
+            shift += 8;
+        }
+        if (shift < 64 && (span >> shift) != 0) {
+            if (wide) {
+                radixWide(scratch, xs, low, shift);
+                shift += 11;
+            } else {
+                radixByte(scratch, xs, low, shift);
+                shift += 8;
+            }
+        } else {
+            for (const i of 0..n) {
+                xs[i] = scratch[i];
+            }
+        }
+    }
+    return true;
+}
+
+function radixOrdered(xs: readonly i64[]): bool {
+    for (const i of 1..xs.len()) {
+        if (xs[i - 1] > xs[i]) { return false; }
+    }
+    return true;
+}
+
+function radixLimits(xs: readonly i64[], bounds: i64[]) {
     let low = xs[0];
     let high = low;
     for (const value of xs) {
@@ -28,26 +74,13 @@ export function radixSortI64(xs: i64[], scratch: i64[]): bool {
             high = value;
         }
     }
-    // Subtraction modulo 2^64 gives an unsigned key in [0, span],
-    // including when low is i64.MIN and high is i64.MAX.
-    const span = high -% low;
-    let shift = 0;
-    while (shift < 64 && (span >> shift) != 0) {
-        radixPass(xs, scratch, low, shift);
-        shift += 8;
-        if (shift < 64 && (span >> shift) != 0) {
-            radixPass(scratch, xs, low, shift);
-            shift += 8;
-        } else {
-            for (const i of 0..n) {
-                xs[i] = scratch[i];
-            }
-        }
-    }
-    return true;
+    bounds[0] = low;
+    bounds[1] = high;
 }
 
-function radixPass(src: readonly i64[], dst: i64[], low: i64, shift: i64) {
+// Keep the table sizes and masks constant so the compiler can prove each
+// bucket index is valid. The caller may supply an oversized scratch array.
+function radixByte(src: readonly i64[], dst: i64[], low: i64, shift: i64) {
     let n = src.len();
     if (dst.len() < n) {
         n = dst.len();
@@ -55,8 +88,7 @@ function radixPass(src: readonly i64[], dst: i64[], low: i64, shift: i64) {
     let counts = [0; 256];
     let i = 0;
     while (i < n) {
-        const digit = ((src[i] -% low) >> shift) & 255;
-        counts[digit] += 1;
+        counts[((src[i] -% low) >> shift) & 255] += 1;
         i += 1;
     }
     let offset = 0;
@@ -69,9 +101,35 @@ function radixPass(src: readonly i64[], dst: i64[], low: i64, shift: i64) {
     while (i < n) {
         const value = src[i];
         const digit = ((value -% low) >> shift) & 255;
-        const pos = counts[digit];
-        dst[pos] = value;
-        counts[digit] = pos + 1;
+        dst[counts[digit]] = value;
+        counts[digit] += 1;
+        i += 1;
+    }
+}
+
+function radixWide(src: readonly i64[], dst: i64[], low: i64, shift: i64) {
+    let n = src.len();
+    if (dst.len() < n) {
+        n = dst.len();
+    }
+    let counts = [0; 2048];
+    let i = 0;
+    while (i < n) {
+        counts[((src[i] -% low) >> shift) & 2047] += 1;
+        i += 1;
+    }
+    let offset = 0;
+    for (const k of 0..2048) {
+        const count = counts[k];
+        counts[k] = offset;
+        offset += count;
+    }
+    i = 0;
+    while (i < n) {
+        const value = src[i];
+        const digit = ((value -% low) >> shift) & 2047;
+        dst[counts[digit]] = value;
+        counts[digit] += 1;
         i += 1;
     }
 }

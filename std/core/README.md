@@ -21,8 +21,10 @@ println(radixSortI64(xs, scratch));
 println(xs[0]);
 ```
 
-The sort is stable and uses insertion sort below 64 elements. Larger
-inputs need up to eight byte passes, a 256-entry count table on the
-stack and the caller's reusable scratch space. The number of passes
-depends on the distance between the smallest and largest values.
+The sort is stable. It uses insertion sort below 64 elements and skips
+the radix passes on already ordered data. Most inputs use a 256-entry
+counter table (2 KiB) and up to eight byte passes. At 4,096 elements or
+more, when the distance between the minimum and maximum exceeds 65,535,
+the sort uses 11-bit digits and up to six passes. Allow 16 KiB of stack
+for the larger table in addition to the caller's reusable scratch space.
 Use a target with full 64-bit integer support.
