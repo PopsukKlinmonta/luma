@@ -15,6 +15,8 @@ s_cur_stack_off: .quad 0    # grows downward: -8, -16, ...
 s_in_unsafe:     .quad 0    # nesting depth of unsafe blocks/fns
 s_loop_depth:    .quad 0    # nesting depth of while/for loops
 s_fn_var_total:  .quad 0    # monotonic per-function unique var_id counter
+.global g_recv_used
+g_recv_used:     .quad 0    # network receive buffers can be reused at the same address
 s_cur_fnsym:     .quad 0    # FnSym of the function being checked
 s_fn_meta_base:  .quad 0    # this function's first entry in g_var_meta
 s_narrow_cnt:    .quad 0    # active null-narrowing stack depth
@@ -244,6 +246,8 @@ resolve_imports:
     je .Lri_fs_named
     cmp dword ptr [r12 + IMP_OFF_TARGET], MOD_BUILTIN_OS
     je .Lri_os_named
+    cmp dword ptr [r12 + IMP_OFF_TARGET], MOD_BUILTIN_MATH
+    je .Lri_math_named
     cmp dword ptr [r12 + IMP_OFF_TARGET], MOD_BUILTIN_UEFI
     je .Lri_uefi_named
 
@@ -314,6 +318,9 @@ resolve_imports:
     jmp .Lri_bi_named
 .Lri_os_named:
     lea rdx, [rip + .Lbi_os_tab]
+    jmp .Lri_bi_named
+.Lri_math_named:
+    lea rdx, [rip + .Lbi_math_tab]
     jmp .Lri_bi_named
 .Lri_uefi_named:
     lea rdx, [rip + .Lbi_uefi_tab]
@@ -668,6 +675,7 @@ process_directive:
 # sema_run() -> rax (0 ok, -1 err)
 .global sema_run
 sema_run:
+    mov qword ptr [rip + g_recv_used], 0
     push rbp
     mov rbp, rsp
     push rbx
@@ -3189,6 +3197,8 @@ sema_expr:
     mov dword ptr [r12 + NODE_OFF_TYPE], eax
     jmp .Lse_ret
 .Lse_index_str:
+    mov rax, qword ptr [rip + s_cur_fnsym]
+    or dword ptr [rax + FN_OFF_FLAGS], FLAG_FN_STR_INDEX
     mov rdi, r12
     call sema_index_expr
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_U8
@@ -3217,7 +3227,10 @@ sema_expr:
     mov eax, dword ptr [rbx + VAR_OFF_TYPE]
     mov dword ptr [r12 + NODE_OFF_AUX], eax
     cmp eax, TY_STR
-    je .Lse_len_ok
+    jne 1f
+    call sema_cache_loop_len
+    jmp .Lse_len_ok
+1:
     movzx ecx, al
     cmp ecx, TY_SB
     jb .Lse_noindex
@@ -3726,6 +3739,8 @@ sema_expr:
     je .Lse_c_ns_fs
     cmp eax, MOD_BUILTIN_OS
     je .Lse_c_ns_os
+    cmp eax, MOD_BUILTIN_MATH
+    je .Lse_c_ns_math
     cmp eax, MOD_BUILTIN_UEFI
     je .Lse_c_ns_uefi
     # User file module namespace: look up exported function in target module
@@ -3767,6 +3782,14 @@ sema_expr:
     mov rdi, r14
     mov rsi, r15
     call sema_os_builtin_by_name
+    test eax, eax
+    jnz .Lse_bi_net
+    jmp .Lse_c_undef
+.Lse_c_ns_math:
+    mov rdi, r14
+    mov rsi, r15
+    lea rdx, [rip + .Lbi_math_tab]
+    call sema_tab_builtin_by_name
     test eax, eax
     jnz .Lse_bi_net
     jmp .Lse_c_undef
@@ -4192,7 +4215,17 @@ sema_expr:
 1:  mov eax, TY_STR
     jmp .Lse_ret
 
+# A single length read needs no cache. Repeated .len() calls in a loop
+# can reuse the same checked entry as a string subscript.
+sema_cache_loop_len:
+    cmp qword ptr [rip + s_loop_depth], 0
+    je 1f
+    mov rax, qword ptr [rip + s_cur_fnsym]
+    or dword ptr [rax + FN_OFF_FLAGS], FLAG_FN_STR_INDEX
+1:  ret
+
 .Lse_m_str_len:
+    call sema_cache_loop_len
     cmp dword ptr [r12 + NODE_OFF_EXTRA], 0
     jne .Lse_arity_err_bi
     mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_LEN
@@ -4289,9 +4322,11 @@ sema_expr:
     mov ebx, eax                            # builtin id
     mov r13d, dword ptr [r12 + NODE_OFF_EXTRA] # argc
     mov r14, qword ptr [r12 + NODE_OFF_A]   # arg0
+    cmp ebx, BUILTIN_MATH_SQRT;      je .Lsbm_unary
+    cmp ebx, BUILTIN_MATH_ABS;       je .Lsbm_unary
     cmp ebx, BUILTIN_NET_TCP_LISTEN; je .Lsbn_listen_bind
     cmp ebx, BUILTIN_NET_UDP_BIND;   je .Lsbn_listen_bind
-    cmp ebx, BUILTIN_NET_TCP_ACCEPT; je .Lsbn_i64_1
+    cmp ebx, BUILTIN_NET_TCP_ACCEPT; je .Lsbn_accept
     cmp ebx, BUILTIN_NET_CLOSE;      je .Lsbn_i64_1
     cmp ebx, BUILTIN_NET_TCP_CONNECT;je .Lsbn_str_i64
     cmp ebx, BUILTIN_NET_SEND;       je .Lsbn_i64_str
@@ -4366,6 +4401,18 @@ sema_expr:
     cmp ebx, BUILTIN_OS_EXEC_OUT;    je .Lsbo_exec_out
     jmp .Lse_arity_err_bi
 
+# math.sqrt and math.abs preserve the argument precision.
+.Lsbm_unary:
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_F64 # recover from bad arguments
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    shl r14, NODE_SHIFT
+    add r14, qword ptr [rip + g_nodes]
+    mov eax, dword ptr [r14 + NODE_OFF_TYPE]
+    cmp eax, TY_F32; je 1f
+    cmp eax, TY_F64; jne .Lsbn_tyerr
+1:  mov dword ptr [r12 + NODE_OFF_TYPE], eax
+    jmp .Lse_ret
+
 # (port: i64) OR (ip: str, port: i64) -> i64
 .Lsbn_listen_bind:
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
@@ -4376,6 +4423,9 @@ sema_expr:
     jmp .Lse_arity_err_bi
 
 # (a: i64) -> i64
+.Lsbn_accept:
+    # A parallel accept loop can move the body to a separate worker frame.
+    mov qword ptr [rip + g_recv_used], 1
 .Lsbn_i64_1:
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
     cmp r13d, 1; jne .Lse_arity_err_bi
@@ -4412,6 +4462,7 @@ sema_expr:
 
 # (fd: i64, maxBytes: i64) -> str
 .Lsbn_recv:
+    mov qword ptr [rip + g_recv_used], 1
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_STR
     cmp r13d, 2; jne .Lse_arity_err_bi
     mov rdi, r14; mov esi, TY_I64; call sema_coerce
@@ -6273,6 +6324,13 @@ SEC_RELRO
     .quad .Lbi_os_cd;        .long BUILTIN_OS_CHDIR,       0
     .quad .Lbi_os_xc;        .long BUILTIN_OS_EXEC,        0
     .quad .Lbi_os_xo;        .long BUILTIN_OS_EXEC_OUT,    0
+    .quad 0, 0
+.Lbi_sqrt: .asciz "sqrt"
+.Lbi_abs:  .asciz "abs"
+.balign 8
+.Lbi_math_tab:
+    .quad .Lbi_sqrt; .long BUILTIN_MATH_SQRT, 0
+    .quad .Lbi_abs;  .long BUILTIN_MATH_ABS, 0
     .quad 0, 0
 .Lbi_uefi_tab:
     .quad .Lbi_uefi_arch;    .long BUILTIN_UEFI_ARCH,      0

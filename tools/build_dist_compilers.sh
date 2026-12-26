@@ -5,14 +5,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LUMA="${LUMA:-$ROOT/build/luma}"
 DIST="${DIST:-$ROOT/build/dist}"
-HOST_FILE="$ROOT/compiler_selfhost/src/host_target.lm"
 mkdir -p "$DIST"
 
-ORIG_HOST="$(cat "$HOST_FILE")"
-restore_host() {
-    printf "%s\n" "$ORIG_HOST" > "$HOST_FILE"
-}
-trap restore_host EXIT
+# Each build gets its own host defaults. Concurrent builds and interrupted
+# processes must never change the tracked compiler sources.
+src="$(mktemp -d "${TMPDIR:-/tmp}/luma-host.XXXXXXXX")"
+trap 'rm -rf "$src"' EXIT
+cp "$ROOT"/compiler_selfhost/src/*.lm "$src/"
+HOST_FILE="$src/host_target.lm"
 
 # Format: <build_target>|<host_default_id>|<host_name>|<output_filename>
 PLATFORMS=(
@@ -41,7 +41,7 @@ export function hostTargetName(): str {
     return "$hname";
 }
 EOF
-    "$LUMA" build --target "$tgt" "$ROOT/compiler_selfhost/src/main.lm" -o "$DIST/$outname"
+    "$LUMA" build --target "$tgt" "$src/main.lm" -o "$DIST/$outname"
 done
 
 echo "All 12 native host compiler binaries built in $DIST:"

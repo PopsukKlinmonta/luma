@@ -1,0 +1,38 @@
+function count(s: str): i64 {
+    let n = 0;
+    for (const i of 0..s.len()) {
+        if (s[i] == 97) { n += 1; }
+    }
+    return n;
+}
+
+function lengths(s: str): i64 {
+    let total = 0;
+    for (const i of 0..10000) {
+        total += s.len();
+    }
+    return total;
+}
+
+function main() {
+    let text = StringBuilder.new();
+    for (const i of 0..8192) { text.append("abcA"); }
+    const input = text.toString();
+    println(lengths(input));
+    println(count(input));
+    println(count(""));
+    println(count("aa"));
+    println(count(input.toLower()));
+    let value = "a";
+    for (const i of 0..6) {
+        println(value[i]);
+        value = value + "b";
+    }
+    let numbers = StringBuilder.new();
+    numbers.appendInt(i64.MIN);
+    numbers.append(" ");
+    numbers.appendInt(0);
+    numbers.append(" ");
+    numbers.appendInt(i64.MAX);
+    println(numbers.toString());
+}

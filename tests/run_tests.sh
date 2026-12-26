@@ -236,6 +236,39 @@ for SRC in "$ROOT"/tests/runtime/*.lm; do
     fi
 done
 
+rc=0
+math_errors="$("$LUMA" check "$ROOT/tests/diagnostics/math_fail.lm" 2>&1)" || rc=$?
+if [[ "$rc" == 1 && "$math_errors" == *"error[E0401]"* && "$math_errors" == *"error[E0303]"* ]]; then
+    ok "math builtins reject incorrect argument types and arity"
+else
+    fail "unexpected math diagnostics ($rc): $math_errors"
+fi
+
+# Missing target capabilities must issue a located diagnostic before writing an executable.
+for target in windows-x86 windows-arm32 linux-x86 linux-arm32 riscv32 riscv64; do
+    sources=(diagnostics/unsupported_builder run/string_lifetime)
+    if [[ "$target" != riscv64 ]]; then
+        sources+=(run/float_struct runtime/overflow_parallel_prefix)
+    fi
+    for src in "${sources[@]}"; do
+        rc=0
+        msg="$("$LUMA" build --target "$target" "$ROOT/tests/$src.lm" -o "$TMP/unsupported" 2>&1)" || rc=$?
+        if [[ "$rc" == 1 && "$msg" == *"error[E0501]"* && "$msg" == *"$target"* && "$msg" == *"$src.lm:"* && ! -e "$TMP/unsupported" ]]; then
+            ok "$target rejects $src with a located E0501"
+        else
+            fail "$target unsupported call ($src, rc=$rc): $msg"
+        fi
+    done
+done
+
+if command -v qemu-aarch64 >/dev/null; then
+    if python3 "$ROOT/tools/run_regressions.py" --luma "$LUMA" --target linux-arm64 --runner qemu-aarch64; then
+        ok "desktop runtime regressions on qemu-aarch64"
+    else
+        fail "desktop runtime regressions failed on qemu-aarch64"
+    fi
+fi
+
 # 11e2. Imports: missing file (E0305), private / unknown / clashing names (E0306, E0202),
 # errors inside an imported file point into that file, imported files hold no statements
 ERR_IMP="$("$LUMA" check "$ROOT/tests/diagnostics/import_errors_fail.lm" 2>&1 || true)"
@@ -1912,7 +1945,8 @@ for idx, path in enumerate(sys.argv[1:]):
             if tgt in slots: called.add(slots[tgt])
     assert "ExitProcess" in called and "WriteFile" in called
     if idx == 1:
-        assert len(called) == 13, f"expected 13 fs/os kernel32 IAT calls, got {sorted(called)}"
+        # Returned strings grow past the initial slab through the platform allocator.
+        assert called == set(expected), f"unexpected fs/os kernel32 IAT calls: {sorted(called)}"
     elif idx == 2:
         assert "VirtualAlloc" in called and "VirtualFree" in called, f"missing VirtualAlloc/VirtualFree: {sorted(called)}"
 PY
@@ -2202,7 +2236,7 @@ if command -v qemu-riscv64 >/dev/null 2>&1; then
     for f in examples/scripts/hello.lm examples/scripts/fib.lm examples/scripts/loops.lm examples/scripts/sort.lm \
              tests/run/arrays.lm tests/run/int_types.lm tests/run/u64_u8_ops.lm tests/run/structs.lm \
              tests/run/enums_switch.lm tests/run/optionals_result.lm tests/run/floats.lm \
-             tests/run/imports.lm tests/run/tail_calls.lm tests/run/short_circuit.lm; do
+             tests/run/imports.lm tests/run/tail_calls.lm tests/run/short_circuit.lm tests/run/math.lm; do
         base="$(basename "$f" .lm)"
         "$LUMA" build "$f" --target riscv64 -o "$TMP/rv_$base" >/dev/null
         "$LUMA" "$f" > "$TMP/rv_${base}.x86.out"
@@ -2213,7 +2247,7 @@ if command -v qemu-riscv64 >/dev/null 2>&1; then
         fi
     done
     if [ "$RV_PARITY_OK" -eq 1 ]; then
-        ok "riscv64 matches x86_64 output across 14 programs on qemu-riscv64 (arrays, ints, floats, structs, enums, Result, modules)"
+        ok "riscv64 matches x86_64 output across 15 programs on qemu-riscv64 (arrays, ints, floats, structs, enums, Result, modules)"
     else
         fail "riscv64 parity failed on one or more programs"
     fi
@@ -2321,6 +2355,25 @@ PY
         ok "luma build --lib emits native shared library (.so) callable from Python ctypes (int, f64, str)"
     else
         fail "luma build --lib (.so) ctypes verification failed"
+    fi
+fi
+
+# Exercise actual C and Rust callers and keep a returned string across slab refills.
+if command -v cc >/dev/null 2>&1; then
+    "$LUMA" build --release --lib "$ROOT/tests/ffi/bridge.lm" -o "$TMP/libbridge.so" >/dev/null
+    if cc -O2 -pthread "$ROOT/tests/ffi/caller.c" -L"$TMP" -lbridge -o "$TMP/ffi_c" &&
+       LD_LIBRARY_PATH="$TMP${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" timeout 15 "$TMP/ffi_c"; then
+        ok "C calls Luma f32/f64 functions and retains strings across concurrent allocations"
+    else
+        fail "C shared library caller"
+    fi
+    if command -v rustc >/dev/null 2>&1; then
+        if rustc --edition 2021 -O "$ROOT/tests/ffi/caller.rs" -L "native=$TMP" -o "$TMP/ffi_rust" &&
+           LD_LIBRARY_PATH="$TMP${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" timeout 15 "$TMP/ffi_rust"; then
+            ok "Rust calls Luma f32/f64 functions and retains a CStr across allocations"
+        else
+            fail "Rust shared library caller"
+        fi
     fi
 fi
 
@@ -2768,6 +2821,7 @@ function fib(n: i64): i64 {
 }
 function main() {
     println("boot_ok");
+    println(((12345 *% 1103515245 +% 12345) & 2147483647) -% 1);
     println(fib(10));
     let arr = [30, 10, 40, 20];
     sort(arr);
@@ -2779,7 +2833,7 @@ function main() {
 src = os.path.join(tmp, "sh_app.lm"); open(src, "w").write(prog)
 bad = os.path.join(tmp, "sh_bad.lm"); open(bad, "w").write("function main() { const x = 1; x = 2; }\n")
 oob = os.path.join(tmp, "sh_oob.lm"); open(oob, "w").write("function main() { let a = [1, 2]; let i = 5; println(a[i]); }\n")
-exp = "boot_ok\n55\n50\ntrue\n"
+exp = "boot_ok\n1406932605\n55\n50\ntrue\n"
 for fname, emu, label in [
     ("luma-linux-x86_64", None, "linux-x86_64"),
     ("luma-linux-arm64",  "qemu-aarch64", "linux-arm64"),

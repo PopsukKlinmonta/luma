@@ -1,0 +1,13 @@
+import * as math from "math";
+
+export "C" function norm(x: f64, y: f64): f64 {
+    return math.sqrt(x * x + y * y);
+}
+
+export "C" function magnitude(x: f32): f32 {
+    return math.abs(x);
+}
+
+export "C" function upper(s: str): str {
+    return s.toUpper();
+}

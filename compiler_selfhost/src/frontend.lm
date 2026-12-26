@@ -84,6 +84,8 @@ function TK_PLUSPCT(): i64  { return 61; }
 function TK_STAREQ(): i64   { return 62; }
 function TK_SLASHEQ(): i64  { return 63; }
 function TK_PCTEQ(): i64    { return 64; }
+function TK_STARPCT(): i64  { return 65; }
+function TK_MINUSPCT(): i64 { return 66; }
 
 // Types: 0=void, 1=int, 2=str, 3=bool, 4=u8, >=16=struct(id = ty - 16)
 function TY_VOID(): i64        { return 0; }
@@ -230,6 +232,8 @@ export function lexSource(ir: i64[], mem: u8[]) {
             }
             addTok(ir, TK_DOTDOT(), i, 2, line); i = i + 2; continue;
         }
+        if (c == 42 && c2 == 37) { addTok(ir, TK_STARPCT(), i, 2, line); i = i + 2; continue; }
+        if (c == 45 && c2 == 37) { addTok(ir, TK_MINUSPCT(), i, 2, line); i = i + 2; continue; }
         if (c == 43 && c2 == 37) { addTok(ir, TK_PLUSPCT(), i, 2, line); i = i + 2; continue; }
         if (c == 61 && c2 == 61) { addTok(ir, TK_EQ(), i, 2, line); i = i + 2; continue; }
         if (c == 33 && c2 == 61) { addTok(ir, TK_NEQ(), i, 2, line); i = i + 2; continue; }
@@ -819,7 +823,7 @@ function parseUnary(ir: i64[], mem: u8[]): i64 {
 
 function parseMul(ir: i64[], mem: u8[]): i64 {
     let t = parseUnary(ir, mem);
-    while (peekK(ir) == TK_STAR() || peekK(ir) == TK_SLASH() || peekK(ir) == TK_PERCENT()) {
+    while (peekK(ir) == TK_STAR() || peekK(ir) == TK_STARPCT() || peekK(ir) == TK_SLASH() || peekK(ir) == TK_PERCENT()) {
         const op = peekK(ir);
         const ln = peekLine(ir);
         adv(ir);
@@ -827,7 +831,7 @@ function parseMul(ir: i64[], mem: u8[]): i64 {
         if (!isIntTy(t) || !isIntTy(rt)) {
             reportErr(ir, "E0401", "arithmetic operator requires integer operands", "use integer values with *, /, %", ln);
         }
-        if (op == TK_STAR()) { emitIR(ir, OP_MUL(), 0, 0); }
+        if (op == TK_STAR() || op == TK_STARPCT()) { emitIR(ir, OP_MUL(), 0, 0); }
         else if (op == TK_SLASH()) { emitIR(ir, OP_DIV(), 0, 0); }
         else { emitIR(ir, OP_MOD(), 0, 0); }
         t = TY_INT();
@@ -837,7 +841,7 @@ function parseMul(ir: i64[], mem: u8[]): i64 {
 
 function parseAdd(ir: i64[], mem: u8[]): i64 {
     let t = parseMul(ir, mem);
-    while (peekK(ir) == TK_PLUS() || peekK(ir) == TK_PLUSPCT() || peekK(ir) == TK_MINUS()) {
+    while (peekK(ir) == TK_PLUS() || peekK(ir) == TK_PLUSPCT() || peekK(ir) == TK_MINUS() || peekK(ir) == TK_MINUSPCT()) {
         const op = peekK(ir);
         const ln = peekLine(ir);
         adv(ir);
@@ -845,7 +849,7 @@ function parseAdd(ir: i64[], mem: u8[]): i64 {
         if (!isIntTy(t) || !isIntTy(rt)) {
             reportErr(ir, "E0401", "arithmetic operator requires integer operands", "use integer values with + and -", ln);
         }
-        if (op == TK_MINUS()) { emitIR(ir, OP_SUB(), 0, 0); }
+        if (op == TK_MINUS() || op == TK_MINUSPCT()) { emitIR(ir, OP_SUB(), 0, 0); }
         else { emitIR(ir, OP_ADD(), 0, 0); }
         t = TY_INT();
     }

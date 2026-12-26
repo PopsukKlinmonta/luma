@@ -1,0 +1,5 @@
+function main() {
+    let buf = StringBuilder.new();
+    buf.append("ok");
+    println(buf.toString());
+}

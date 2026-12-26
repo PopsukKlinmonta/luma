@@ -1,0 +1,34 @@
+struct Pair {
+    x: f64,
+    y: f64,
+}
+
+struct Frame {
+    origin: Pair,
+    scale: f32,
+}
+
+function make(x: f64, y: f64): Pair {
+    return Pair { x: x + y, y: x - y };
+}
+
+function forward(x: f64): Pair {
+    return make(x, 2.0);
+}
+
+function frame(x: f64): Frame {
+    return Frame { origin: forward(x), scale: 2.5 };
+}
+
+function evaluate(a: f32, b: f32): f32 {
+    return (a * b - b) / (a + b) + (a - b) * (a + b);
+}
+
+function main() {
+    let p = forward(6.0);
+    p = Pair { x: p.y, y: p.x };
+    const q = frame(3.0);
+    println(p.x * q.origin.x - p.y * q.origin.y);
+    println(evaluate(q.scale, 1.5));
+    println((p.x + (p.y + 10000000000000000.0)) - 10000000000000000.0);
+}

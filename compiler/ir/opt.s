@@ -854,7 +854,7 @@ opt_analyze_parallel_loops:
     cmp qword ptr [rip + g_target], TARGET_X86_64
     jne .Lopl_ret
 
-    # Pass 4a: Initialize all user functions pure = 1, then iterate twice to
+    # Pass 4a: Initialize all user functions pure = 1, then iterate to convergence to
     # mark impure any function using unsafe/print/mem_read/mem_write or calling impure fns
     xor r12d, r12d
 .Lopl_init:
@@ -870,8 +870,8 @@ opt_analyze_parallel_loops:
     jmp .Lopl_init
 
 .Lopl_pure_iter:
-    mov r14d, 3             # 3 fixed-point passes handle transitive call chains
 .Lopl_p_outer:
+    xor r14d, r14d          # every change clears a previously set purity bit
     xor r12d, r12d
 .Lopl_p_loop:
     cmp r12, qword ptr [rip + g_fn_count]
@@ -887,11 +887,12 @@ opt_analyze_parallel_loops:
     cmp qword ptr [rip + opt_fn_pure_ok], 0
     jne .Lopl_p_next
     mov byte ptr [r13 + FN_OFF_IS_PURE], 0
+    mov r14d, 1
 .Lopl_p_next:
     inc r12
     jmp .Lopl_p_loop
 .Lopl_p_outer_next:
-    dec r14d
+    test r14d, r14d
     jnz .Lopl_p_outer
 
     # Mark functions that run repeatedly (called from a loop, from recursion, or from
@@ -1427,6 +1428,15 @@ opt_try_mark_par_loop:
 
     # Verify acc_id is never read anywhere except in its own reduction LHS
     # (already enforced by opt_check_par_expr during body walk)
+    # Two nonnegative residues must fit when combined by the pool.
+    cmp qword ptr [rip + opt_par_mod_c], 0
+    je .Ltmp_mark
+    mov rcx, 0x4000000000000000
+    cmp qword ptr [rip + opt_par_mod_c], rcx
+    ja .Ltmp_ret
+    cmp qword ptr [rip + g_par_loop_cnt], 256
+    jae .Ltmp_ret
+.Ltmp_mark:
     # Mark NODE_FOR_RANGE as parallel
     or dword ptr [r12 + NODE_OFF_FLAGS], FLAG_PAR_LOOP
     mov dword ptr [r12 + NODE_OFF_AUX], eax # store acc_var_id in NODE_OFF_AUX

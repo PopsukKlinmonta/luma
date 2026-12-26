@@ -1,0 +1,27 @@
+function retained(): str {
+    return "keep".toUpper();
+}
+
+function main() {
+    const saved = retained();
+    let table = Map<str, i64>.new();
+    table.set(saved, 42);
+    for (const i of 0..98304) {
+        const temp = "drop".toUpper();
+        assert(temp == "DROP");
+    }
+    println(saved);
+    println(table.get("KEEP") ?? 0);
+
+    let text = StringBuilder.new();
+    for (const i of 0..70000) { text.appendByte(97); }
+    const a = text.toString();
+    const b = a + saved;
+    const c = b.toUpper();
+    println(a.len());
+    println(b.len());
+    println(c.endsWith("KEEP"));
+    println(b[69999]);
+    println(c[69999]);
+    println(saved);
+}

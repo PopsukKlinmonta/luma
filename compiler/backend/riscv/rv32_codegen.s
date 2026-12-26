@@ -1224,6 +1224,8 @@ r32_emit_expr:
     mov r12, rdi; shl r12, NODE_SHIFT; add r12, qword ptr [rip + g_nodes]
     mov eax, dword ptr [r12 + NODE_OFF_KIND]
 
+    cmp dword ptr [r12 + NODE_OFF_TYPE], TY_F32; je .Lr32e_unsupported
+    cmp dword ptr [r12 + NODE_OFF_TYPE], TY_F64; je .Lr32e_unsupported
     cmp eax, NODE_INT;        je .Lr32e_int
     cmp eax, NODE_BOOL;       je .Lr32e_int
     cmp eax, NODE_STR;        je .Lr32e_str
@@ -1241,6 +1243,9 @@ r32_emit_expr:
     jmp .Lr32e_ret
 
 .Lr32e_int:
+    mov rdi, r12
+    call backend_check_word
+    test eax, eax; jz .Lr32e_unsupported
     mov edi, R32_A0; mov esi, dword ptr [r12 + NODE_OFF_A]; call r32_li; jmp .Lr32e_ret
 
 .Lr32e_str:
@@ -1356,7 +1361,7 @@ r32_emit_expr:
 2:  mov edi, dword ptr [r12 + NODE_OFF_SYM]; inc edi; mov esi, R32_A0; call r32_load_var; jmp .Lr32e_ret
 
 .Lr32e_method:
-    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_LEN; jne .Lr32e_ret
+    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_LEN; jne .Lr32e_unsupported
     mov rdi, qword ptr [r12 + NODE_OFF_A]; call r32_emit_expr
     mov edi, HELPER_STR_LEN; call r32_emit_call_helper; jmp .Lr32e_ret
 
@@ -1389,7 +1394,8 @@ r32_emit_expr:
     cmp ebx, BUILTIN_ADDR_OF;     je .Lr32c_addr_of
     cmp ebx, BUILTIN_FN_PTR;      je .Lr32c_fn_ptr
     cmp ebx, BUILTIN_ASM;         je .Lr32c_asm
-    cmp ebx, 0x10000;             jae .Lr32c_unsup
+    cmp rbx, qword ptr [rip + g_fn_count]
+    jae .Lr32e_unsupported
 
     # User function call
     mov rax, rbx; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
@@ -1623,6 +1629,10 @@ r32_emit_expr:
     mov edi, STDERR_FD; lea rsi, [rip + .Lr32_unsup]; call write_cstr
     inc qword ptr [rip + g_err_count]
 
+    jmp .Lr32e_ret
+.Lr32e_unsupported:
+    mov rdi, r12
+    call backend_unsupported_expr
 .Lr32e_ret:
     pop r15; pop r14; pop r13; pop r12; pop rbx
     leave; ret

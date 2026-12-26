@@ -131,6 +131,8 @@ function printHelp() {
     print("luma 0.8.0 (native self-hosted, host: ");
     print(hostTargetName());
     println(")");
+    println("This bootstrap compiler implements a subset of the language.");
+    println("--release, --single-core and --no-overflow-checks have no effect here.");
     println("Usage:");
     println("  luma <file.lm>                                 Compile and run directly");
     println("  luma run [file.lm ...]                         Compile and run script or project");

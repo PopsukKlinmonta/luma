@@ -1183,6 +1183,8 @@ a32_emit_expr:
     mov r12, rdi; shl r12, NODE_SHIFT; add r12, qword ptr [rip + g_nodes]
     mov eax, dword ptr [r12 + NODE_OFF_KIND]
 
+    cmp dword ptr [r12 + NODE_OFF_TYPE], TY_F32; je .La32e_unsupported
+    cmp dword ptr [r12 + NODE_OFF_TYPE], TY_F64; je .La32e_unsupported
     cmp eax, NODE_INT;        je .La32e_int
     cmp eax, NODE_BOOL;       je .La32e_int
     cmp eax, NODE_STR;        je .La32e_str
@@ -1200,6 +1202,9 @@ a32_emit_expr:
     jmp .La32e_ret
 
 .La32e_int:
+    mov rdi, r12
+    call backend_check_word
+    test eax, eax; jz .La32e_unsupported
     xor edi, edi; mov esi, dword ptr [r12 + NODE_OFF_A]; call a32_mov_imm32; jmp .La32e_ret
 
 .La32e_str:
@@ -1332,7 +1337,7 @@ a32_emit_expr:
 2:  mov edi, dword ptr [r12 + NODE_OFF_SYM]; inc edi; xor esi, esi; call a32_load_var; jmp .La32e_ret
 
 .La32e_method:
-    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_LEN; jne .La32e_ret
+    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_LEN; jne .La32e_unsupported
     mov rdi, qword ptr [r12 + NODE_OFF_A]; call a32_emit_expr
     mov edi, HELPER_STR_LEN; call a32_emit_bl_helper; jmp .La32e_ret
 
@@ -1368,7 +1373,11 @@ a32_emit_expr:
     cmp ebx, BUILTIN_OS_EXEC;        je .La32c_os_exec
 
     # User function call: push args right-to-left on stack
+    cmp rbx, qword ptr [rip + g_fn_count]
+    jae .La32e_unsupported
     mov r14, rbx; shl r14, FN_SHIFT; add r14, qword ptr [rip + g_fns]
+    test dword ptr [r14 + FN_OFF_FLAGS], FLAG_EXTERN
+    jnz .La32e_unsupported
     sub rsp, 256
     xor r15d, r15d
     mov r13, qword ptr [r12 + NODE_OFF_A]
@@ -1593,7 +1602,9 @@ a32_emit_expr:
     mov edi, 3; mov esi, r15d; call a32_mov_imm32   # r3 = mode
     mov edi, HELPER_FS_RAW_IO; call a32_emit_bl_helper
     jmp .La32e_ret
-
+.La32e_unsupported:
+    mov rdi, r12
+    call backend_unsupported_expr
 .La32e_ret:
     pop r15; pop r14; pop r13; pop r12; pop rbx
     leave; ret

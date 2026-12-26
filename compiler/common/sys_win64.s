@@ -4,6 +4,9 @@
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
+.equ W64_WCHARS,        32768
+.equ W64_UTF8_BYTES,    W64_WCHARS * 3
+.equ W64_CP_UTF8,       65001
 .equ W64_MAX_FDS,       64
 .equ W64_MAX_ARGV,      128
 .equ W64_STD_IN,        -10
@@ -21,9 +24,13 @@ SEC_BSS
 .p2align 3
 w64_fds:        .space W64_MAX_FDS * 8      # fd 3..63 -> Win32 HANDLE
 w64_argv:       .space W64_MAX_ARGV * 8     # parsed argv pointers
-w64_argbuf:     .space 16384                # tokenized command-line strings
+w64_argbuf:     .space W64_UTF8_BYTES       # tokenized command-line strings
+w64_rawargs:    .space W64_UTF8_BYTES
+w64_wide:       .space W64_WCHARS * 2       # path scratch, used synchronously
+w64_temp:       .space W64_UTF8_BYTES
+w64_quoted:     .space W64_UTF8_BYTES + 2
 w64_null_env:   .quad 0
-w64_cmdbuf:     .space 8192                 # scratch command line for CreateProcessA
+w64_cmdbuf:     .space W64_UTF8_BYTES                 # scratch command line for CreateProcessW
 
 SEC_TEXT
 
@@ -37,9 +44,14 @@ main:
     sub rsp, 48
     and rsp, -16
 
-    # Tokenize GetCommandLineA() into w64_argv[] / w64_argbuf[]
-    call GetCommandLineA
-    mov rsi, rax                            # src
+    # The frontend uses UTF-8. Convert at the host boundary so source names,
+    # imports and output names do not depend on the active ANSI code page.
+    call GetCommandLineW
+    mov rdi, rax
+    lea rsi, [rip + w64_rawargs]
+    call w64_to_utf8
+    test eax, eax; jz .Lw64_bad_args
+    lea rsi, [rip + w64_rawargs]
     lea rdi, [rip + w64_argbuf]             # dst
     lea r8,  [rip + w64_argv]               # argv[]
     xor r9d, r9d                            # argc = 0
@@ -50,7 +62,7 @@ main:
     cmp al, 9;  jne .Lw64_tok
 1:  inc rsi; jmp .Lw64_skip
 .Lw64_tok:
-    cmp r9d, W64_MAX_ARGV - 1; jae .Lw64_args_done
+    cmp r9d, W64_MAX_ARGV - 1; jae .Lw64_bad_args
     mov qword ptr [r8 + r9 * 8], rdi
     inc r9d
     xor edx, edx                            # in_quote = 0
@@ -74,6 +86,41 @@ main:
     mov rsi, r8                             # argv (SysV rsi)
     lea rdx, [rip + w64_null_env]           # envp (SysV rdx)
     jmp luma_entry
+.Lw64_bad_args:
+    mov edi, 2
+    jmp sys_exit
+
+# rdi = NUL-terminated UTF-16, rsi = W64_UTF8_BYTES byte destination.
+# Return byte count including the terminator, or zero for invalid input.
+w64_to_utf8:
+    push rbp; mov rbp, rsp
+    sub rsp, 64; and rsp, -16
+    mov ecx, W64_CP_UTF8
+    mov edx, 0x80                           # WC_ERR_INVALID_CHARS
+    mov r8, rdi
+    mov r9d, -1
+    mov qword ptr [rsp + 32], rsi
+    mov qword ptr [rsp + 40], W64_UTF8_BYTES
+    mov qword ptr [rsp + 48], 0
+    mov qword ptr [rsp + 56], 0
+    call WideCharToMultiByte
+    leave; ret
+
+# rdi = NUL-terminated UTF-8. Return a writable UTF-16 path in rcx and a
+# nonzero count in eax on success. Win64 preserves rsi (sys_open flags).
+w64_path:
+    push rbp; mov rbp, rsp
+    sub rsp, 48; and rsp, -16
+    mov ecx, W64_CP_UTF8
+    mov edx, 8                              # MB_ERR_INVALID_CHARS
+    mov r8, rdi
+    mov r9d, -1
+    lea rax, [rip + w64_wide]
+    mov qword ptr [rsp + 32], rax
+    mov qword ptr [rsp + 40], W64_WCHARS
+    call MultiByteToWideChar
+    lea rcx, [rip + w64_wide]
+    leave; ret
 
 # Internal helper: w64_fd_to_handle(edi=fd) -> rax (HANDLE or -1)
 w64_fd_to_handle:
@@ -152,7 +199,8 @@ sys_read:
 sys_open:
     push rbp; mov rbp, rsp
     sub rsp, 64; and rsp, -16
-    mov rcx, rdi                            # lpFileName
+    call w64_path
+    test eax, eax; jz 9f
     cmp esi, O_WCT; je 1f
     mov edx, W64_GENERIC_READ               # dwDesiredAccess
     mov r8d, 7                              # FILE_SHARE_READ|WRITE|DELETE
@@ -165,7 +213,7 @@ sys_open:
     mov qword ptr [rsp + 32], W64_CREATE_ALWAYS
 2:  mov qword ptr [rsp + 40], 0x80          # FILE_ATTRIBUTE_NORMAL
     mov qword ptr [rsp + 48], 0
-    call CreateFileA
+    call CreateFileW
     cmp rax, -1; je 9f
     lea rcx, [rip + w64_fds]
     mov edx, 3
@@ -211,9 +259,10 @@ sys_mmap_anon:
 sys_mkdir:
     push rbp; mov rbp, rsp
     sub rsp, 32; and rsp, -16
-    mov rcx, rdi
+    call w64_path
+    test eax, eax; jz 1f
     xor edx, edx
-    call CreateDirectoryA
+    call CreateDirectoryW
     test eax, eax; jz 1f
     xor eax, eax; leave; ret
 1:  mov rax, -1; leave; ret
@@ -228,8 +277,9 @@ sys_chmod:
 sys_unlink:
     push rbp; mov rbp, rsp
     sub rsp, 32; and rsp, -16
-    mov rcx, rdi
-    call DeleteFileA
+    call w64_path
+    test eax, eax; jz 1f
+    call DeleteFileW
     test eax, eax; jz 1f
     xor eax, eax; leave; ret
 1:  mov rax, -1; leave; ret
@@ -258,14 +308,15 @@ sys_stat_dev_ino:
     push rbx; push r12; push r13
     sub rsp, 160; and rsp, -16              # [rbp-96..rbp-45]: BY_HANDLE_FILE_INFORMATION (52B), rsp <= rbp-184
     mov r12, rsi
-    mov rcx, rdi
+    call w64_path
+    test eax, eax; jz 9f
     mov edx, W64_GENERIC_READ
     mov r8d, 7                              # FILE_SHARE_READ|WRITE|DELETE
     xor r9d, r9d
     mov qword ptr [rsp + 32], W64_OPEN_EXISTING
     mov qword ptr [rsp + 40], 0x02000000    # FILE_FLAG_BACKUP_SEMANTICS
     mov qword ptr [rsp + 48], 0
-    call CreateFileA
+    call CreateFileW
     cmp rax, -1; je 9f
     mov rbx, rax
     mov rcx, rbx
@@ -404,12 +455,15 @@ w64_exec_cmdline:
     push rbp; mov rbp, rsp
     push rbx; push r12
     sub rsp, 256; and rsp, -16
-    # STARTUPINFOA (104 bytes) at [rbp-144], PROCESS_INFORMATION (24 bytes) at [rbp-176]
+    # STARTUPINFOW (104 bytes) at [rbp-144], PROCESS_INFORMATION (24 bytes) at [rbp-176]
     mov r12, rdi
     lea rdi, [rbp - 176]; mov esi, 160; call mem_zero
-    mov dword ptr [rbp - 144], 104          # cb = sizeof(STARTUPINFOA)
+    mov dword ptr [rbp - 144], 104          # cb = sizeof(STARTUPINFOW)
+    mov rdi, r12
+    call w64_path
+    test eax, eax; jz 9f
+    mov rdx, rcx                            # writable lpCommandLine
     xor ecx, ecx                            # lpApplicationName = NULL
-    mov rdx, r12                            # lpCommandLine
     xor r8d, r8d; xor r9d, r9d
     mov qword ptr [rsp + 32], 1             # bInheritHandles = TRUE
     mov qword ptr [rsp + 40], 0             # dwCreationFlags
@@ -417,7 +471,7 @@ w64_exec_cmdline:
     mov qword ptr [rsp + 56], 0             # lpCurrentDirectory
     lea rax, [rbp - 144]; mov qword ptr [rsp + 64], rax
     lea rax, [rbp - 176]; mov qword ptr [rsp + 72], rax
-    call CreateProcessA
+    call CreateProcessW
     test eax, eax; jz 9f
     mov rbx, qword ptr [rbp - 176]          # hProcess
     mov rcx, rbx; mov edx, W64_INFINITE; call WaitForSingleObject
@@ -437,37 +491,46 @@ w64_exec_cmdline:
 run_elf_in_memory:
     push rbp; mov rbp, rsp
     push rbx; push r12; push r13; push r14
-    sub rsp, 704; and rsp, -16              # [rbp-320]: raw path (280B), [rbp-608]: quoted cmdline (288B)
+    sub rsp, 96; and rsp, -16
     mov r12, rdi; mov r13, rsi
-    mov ecx, 240; lea rdx, [rbp - 320]; call GetTempPathA
-    mov ebx, eax
+    mov ecx, W64_WCHARS
+    lea rdx, [rip + w64_wide]
+    call GetTempPathW
+    test eax, eax; jz 9f
+    cmp eax, W64_WCHARS - 26; ja 9f         # reserve suffix, quotes and NUL
+    lea rdi, [rip + w64_wide]
+    lea rsi, [rip + w64_temp]
+    call w64_to_utf8
+    test eax, eax; jz 9f
+    lea ebx, [rax - 1]
     call GetCurrentProcessId
     mov r14d, eax
-    lea rdi, [rbp - 320]; add rdi, rbx
+    lea rdi, [rip + w64_temp]; add rdi, rbx
     lea rsi, [rip + .Lw64_pref]; mov edx, 9; call mem_copy
     add rbx, 9
     lea r8, [rbp - 48]; mov eax, r14d; xor r9d, r9d
 1:  xor edx, edx; mov r10d, 10; div r10d
     add dl, 48; dec r8; mov byte ptr [r8], dl; inc r9d
     test eax, eax; jnz 1b
-    lea rdi, [rbp - 320]; add rdi, rbx
+    lea rdi, [rip + w64_temp]; add rdi, rbx
 2:  mov al, byte ptr [r8]; mov byte ptr [rdi], al
     inc r8; inc rdi; dec r9d; jnz 2b
     lea rsi, [rip + .Lw64_exe]; mov edx, 5; call mem_copy # ".exe\0"
 
-    lea rdi, [rbp - 320]; mov rsi, r12; mov rdx, r13; mov ecx, 0755
+    lea rdi, [rip + w64_temp]; mov rsi, r12; mov rdx, r13; mov ecx, 0755
     call write_entire_file
     test rax, rax; js 9f
-    # Quote path in [rbp-608] so %TEMP% paths containing spaces work with CreateProcessA
-    lea rdi, [rbp - 320]; call cstr_len
-    mov byte ptr [rbp - 608], 34            # '"'
-    lea rdi, [rbp - 607]; lea rsi, [rbp - 320]; mov rdx, rax
+    # Quote path so %TEMP% paths containing spaces work with CreateProcessW
+    lea rdi, [rip + w64_temp]; call cstr_len
+    mov byte ptr [rip + w64_quoted], 34            # '"'
+    lea rdi, [rip + w64_quoted + 1]; lea rsi, [rip + w64_temp]; mov rdx, rax
     push rax; call mem_copy; pop rax
-    mov byte ptr [rbp - 607 + rax], 34      # '"'
-    mov byte ptr [rbp - 606 + rax], 0
-    lea rdi, [rbp - 608]; call w64_exec_cmdline
+    lea rdi, [rip + w64_quoted]
+    mov byte ptr [rdi + rax + 1], 34      # '"'
+    mov byte ptr [rdi + rax + 2], 0
+    call w64_exec_cmdline
     mov rbx, rax
-    lea rdi, [rbp - 320]; call sys_unlink
+    lea rdi, [rip + w64_temp]; call sys_unlink
     mov rax, rbx; jmp 8f
 9:  mov rax, -1
 8:  lea rsp, [rbp - 32]
@@ -484,25 +547,55 @@ sys_spawn_cc:
     push rbx; push r12; push r13
     mov r12, rdi
     lea r13, [rip + w64_cmdbuf]
-    lea rdi, [rip + .Lw64_cc]; mov rsi, rdi; call cstr_len
-    mov rdi, r13; lea rsi, [rip + .Lw64_cc]; mov rdx, rax; call mem_copy
-    add r13, rax
-    xor ebx, ebx
-1:  mov rdi, qword ptr [r12 + rbx * 8]
-    test rdi, rdi; jz 2f
-    test ebx, ebx; jz 3f                    # skip argv[0] ("cc")
-    mov byte ptr [r13], 32; inc r13
-    push rdi; call cstr_len; pop rsi
-    mov rdi, r13; mov rdx, rax; push rax; call mem_copy; pop rax
-    add r13, rax
-3:  inc ebx; jmp 1b
-2:  mov byte ptr [r13], 0
+    # The linker receives a writable command line. Keep each path in one
+    # argument, including when a directory contains spaces. Quote characters
+    # are invalid in Windows filenames. Reject them before spawning.
+    mov dword ptr [r13], 0x00636367         # "gcc"
+    add r13, 3
+    mov ebx, 1                              # skip argv[0] ("cc")
+.Lwcc_next:
+    mov rsi, qword ptr [r12 + rbx * 8]
+    test rsi, rsi; jz .Lwcc_run
+    mov rdi, rsi
+    call cstr_len
+    mov rsi, qword ptr [r12 + rbx * 8]
+    lea rdx, [r13 + rax * 2 + 4]           # space, quotes, escaped suffix and NUL
+    lea rcx, [rip + w64_cmdbuf + W64_UTF8_BYTES]
+    cmp rdx, rcx; ja .Lwcc_fail
+    mov word ptr [r13], 0x2220
+    add r13, 2
+    xor edx, edx
+.Lwcc_char:
+    mov al, byte ptr [rsi]
+    test al, al; jz .Lwcc_end_arg
+    cmp al, 34; je .Lwcc_fail
+    inc edx
+    cmp al, 92; je 1f
+    xor edx, edx
+1:  mov byte ptr [r13], al
+    inc rsi; inc r13
+    jmp .Lwcc_char
+.Lwcc_end_arg:
+    # Double trailing backslashes before the closing quotation mark.
+    mov rdi, r13
+    mov ecx, edx
+    mov al, 92
+    rep stosb
+    mov byte ptr [rdi], 34
+    lea r13, [rdi + 1]
+    inc rbx
+    jmp .Lwcc_next
+.Lwcc_run:
+    mov byte ptr [r13], 0
     lea rdi, [rip + w64_cmdbuf]
     call w64_exec_cmdline
+    jmp .Lwcc_done
+.Lwcc_fail:
+    mov rax, -1
+.Lwcc_done:
     pop r13; pop r12; pop rbx
     leave; ret
 
 SEC_RODATA
 .Lw64_pref: .asciz "luma_run_"
 .Lw64_exe:  .asciz ".exe"
-.Lw64_cc:   .asciz "gcc"

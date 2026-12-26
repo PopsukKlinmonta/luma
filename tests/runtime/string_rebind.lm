@@ -1,0 +1,9 @@
+// expect-error: index out of bounds (index 1, length 1)
+// expect-release: index out of bounds (index 1, length 1)
+function main() {
+    let s = "abcd";
+    for (const i of 0..2) {
+        println(s[i]);
+        s = "x";
+    }
+}

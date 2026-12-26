@@ -714,6 +714,10 @@ a64_scan_node:
     jmp .Lasn_ret
 
 .Lasn_index:
+    cmp dword ptr [r12 + NODE_OFF_AUX], TY_STR
+    jne 1f
+    mov qword ptr [rip + a64_fn_is_leaf], 0
+1:
     mov edi, dword ptr [r12 + NODE_OFF_SYM]
     mov esi, r13d
     call a64_add_weight
@@ -740,8 +744,19 @@ a64_scan_node:
     jmp .Lasn_ab
 
 .Lasn_len:
+    # Only a slice keeps its length in a second variable. A string reads
+    # its own pointer and calls a helper, so keep that pointer live.
     mov edi, dword ptr [r12 + NODE_OFF_SYM]
+    movzx eax, byte ptr [r12 + NODE_OFF_AUX]
+    cmp eax, TY_STR
+    jne 1f
+    mov qword ptr [rip + a64_fn_is_leaf], 0
+1:  cmp eax, TY_SLICE_BASE
+    jb 2f
+    cmp eax, TY_ARRAY_BASE
+    jae 2f
     inc edi
+2:
     mov esi, r13d
     call a64_add_weight
     jmp .Lasn_ret
@@ -1081,6 +1096,15 @@ a64_analyze_fn:
     # --- 4-Pass Stack Layout: (0) spilled scalars, (1) hot aggregates, (2) cold/temp aggregates, (3) arrays ---
     # Placing hot user aggregates (weight > 0) before elided temp structs keeps them inside [-256, 0] for 1-insn ldur/stur!
     xor r9d, r9d                            # local_bytes
+    mov qword ptr [rip + a64_str_cache_off], 0
+    test dword ptr [r12 + FN_OFF_FLAGS], FLAG_FN_STR_INDEX
+    jz 1f
+    cmp qword ptr [rip + g_recv_used], 0
+    jne 1f
+    mov r9d, 16
+    lea rax, [r14 + 16]
+    mov qword ptr [rip + a64_str_cache_off], rax
+1:
     xor r15d, r15d                          # pass 0, 1, 2, 3
 .Laaf_pass:
     cmp r15d, 4

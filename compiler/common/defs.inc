@@ -124,6 +124,7 @@
 .equ MOD_BUILTIN_FS,        0x7FFF0002
 .equ MOD_BUILTIN_OS,        0x7FFF0003
 .equ MOD_BUILTIN_UEFI,      0x7FFF0004
+.equ MOD_BUILTIN_MATH,      0x7FFF0005
 .equ MOD_SHIFT,             6
 .equ MOD_OFF_DISP,          0    # path as shown in messages
 .equ MOD_OFF_KEY,           8    # normalized path, imports inside the file resolve against it
@@ -344,6 +345,7 @@
 .equ FLAG_PAR_ACCEPT,       16384 # NODE_WHILE flag: pure infinite net.tcpAccept server loop
 .equ FLAG_FN_SRET,          32768 # FnSym flag: returns aggregate via hidden first pointer param
 .equ FLAG_EXPORT_C,         65536 # FnSym flag: export "C" function (System V xmm float params/return)
+.equ FLAG_FN_STR_INDEX,     262144 # string subscript or loop length read
 .equ FLAG_TEST,             131072 # FnSym/NODE_FN flag: @test unit test function
 .equ FN_MUT_SHIFT,          24    # FnSym flags bits 24..31: mut-param bitmask for params 0..7
 .equ FLAG_UNWRAP_OPT,       16384 # NODE_IDENT flag: narrowed T? variable (load [ptr + 8])
@@ -821,3 +823,5 @@
 .equ BUILTIN_OS_CHDIR,      0x1007B
 .equ BUILTIN_OS_EXEC,       0x1007C
 .equ BUILTIN_OS_EXEC_OUT,   0x1007D
+.equ BUILTIN_MATH_SQRT,     0x1007E
+.equ BUILTIN_MATH_ABS,      0x1007F

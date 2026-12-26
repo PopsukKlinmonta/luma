@@ -1219,6 +1219,8 @@ wa32_emit_expr:
     mov r12, rdi; shl r12, NODE_SHIFT; add r12, qword ptr [rip + g_nodes]
     mov eax, dword ptr [r12 + NODE_OFF_KIND]
 
+    cmp dword ptr [r12 + NODE_OFF_TYPE], TY_F32; je .Lwe_unsupported
+    cmp dword ptr [r12 + NODE_OFF_TYPE], TY_F64; je .Lwe_unsupported
     cmp eax, NODE_INT;        je .Lwe_int
     cmp eax, NODE_BOOL;       je .Lwe_int
     cmp eax, NODE_STR;        je .Lwe_str
@@ -1236,6 +1238,9 @@ wa32_emit_expr:
     jmp .Lwe_ret
 
 .Lwe_int:
+    mov rdi, r12
+    call backend_check_word
+    test eax, eax; jz .Lwe_unsupported
     xor edi, edi; mov esi, dword ptr [r12 + NODE_OFF_A]; call wa32_mov_imm32; jmp .Lwe_ret
 .Lwe_str:
     mov rdi, qword ptr [r12 + NODE_OFF_A]; mov rsi, qword ptr [r12 + NODE_OFF_B]
@@ -1371,7 +1376,7 @@ wa32_emit_expr:
 2:  mov edi, dword ptr [r12 + NODE_OFF_SYM]; inc edi; xor esi, esi; call wa32_load_var; jmp .Lwe_ret
 
 .Lwe_method:
-    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_LEN; jne .Lwe_ret
+    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_LEN; jne .Lwe_unsupported
     mov rdi, qword ptr [r12 + NODE_OFF_A]; call wa32_emit_expr
     mov edi, HELPER_STR_LEN; call wa32_emit_bl_helper; jmp .Lwe_ret
 
@@ -1406,7 +1411,11 @@ wa32_emit_expr:
     cmp ebx, BUILTIN_OS_EXEC;        je .Lwc_os_exec
 
     # User function call (stack args right-to-left)
+    cmp rbx, qword ptr [rip + g_fn_count]
+    jae .Lwe_unsupported
     mov r14, rbx; shl r14, FN_SHIFT; add r14, qword ptr [rip + g_fns]
+    test dword ptr [r14 + FN_OFF_FLAGS], FLAG_EXTERN
+    jnz .Lwe_unsupported
     sub rsp, 256
     xor r15d, r15d
     mov r13, qword ptr [r12 + NODE_OFF_A]
@@ -1615,6 +1624,10 @@ wa32_emit_expr:
     mov edi, 2; mov esi, 12; call wa32_mov_rr       # r2 = len
     mov edi, 3; mov esi, 1; call wa32_movw          # r3 = 1 (write)
     mov edi, HELPER_FS_RAW_IO; call wa32_emit_bl_helper
+    jmp .Lwe_ret
+.Lwe_unsupported:
+    mov rdi, r12
+    call backend_unsupported_expr
 .Lwe_ret:
     pop r15; pop r14; pop r13; pop r12; pop rbx
     leave; ret

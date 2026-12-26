@@ -1,0 +1,39 @@
+// The positive chunk can overflow by itself even when every original prefix fits.
+function delta(i: i64): i64 {
+    if (i == 0) { return -1; }
+    if (i == 5000) { return i64.MAX; }
+    if (i == 5001) { return 1; }
+    return 0;
+}
+
+function mixed(i: i64): i64 {
+    if (i == 0) { return -5; }
+    if (i == 9999) { return 3; }
+    return 0;
+}
+
+function seeded(): i64 {
+    let s = 7;
+    for (const i of 0..10000) {
+        s += mixed(i);
+    }
+    return s;
+}
+
+function residue(): i64 {
+    let s = 1;
+    for (const i of 0..10000) {
+        s = (s + mixed(i)) % 13;
+    }
+    return s;
+}
+
+function main() {
+    let total = 0;
+    for (const i of 0..10000) {
+        total += delta(i);
+    }
+    println(total);
+    println(seeded());
+    println(residue());
+}

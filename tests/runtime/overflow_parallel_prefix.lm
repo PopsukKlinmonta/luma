@@ -1,0 +1,15 @@
+// expect-error: integer overflow at
+// expect-release: integer overflow in function
+function term(i: i64): i64 {
+    if (i == 0) { return i64.MAX; }
+    if (i == 5000) { return 1; }
+    if (i == 5001) { return -1; }
+    return 0;
+}
+function main() {
+    let sum = 0;
+    for (const i of 0..10000) {
+        sum += term(i);
+    }
+    println(sum);
+}

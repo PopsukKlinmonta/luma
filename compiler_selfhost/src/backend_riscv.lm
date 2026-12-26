@@ -57,10 +57,16 @@ function rvLi(ir: i64[], mem: u8[], rd: i64, imm: i64) {
         rvAddi(ir, mem, rd << 5, imm);
         return;
     }
-    const hi = (imm + 0x800) & 0xFFFFF000;
-    const lo = imm - hi;
+    // LUI sign-extends bit 31 on RV64. A rounded positive high part of
+    // 0x80000000 needs ADDIW to recover the signed 32-bit result.
+    const hi = (imm +% 0x800) & 0xFFFFF000;
+    const lo = imm & 4095;
     emit32(ir, mem, hi | (rd << 7) | 0x37);
-    rvAddi(ir, mem, (rd << 5) | rd, lo);
+    if (ir[ST_TARGET()] == TGT_RISCV64() && imm >= 2147481600 && imm <= 2147483647) {
+        rvI(ir, mem, (0x1B << 20) | (rd << 5) | rd, lo);
+    } else {
+        rvAddi(ir, mem, (rd << 5) | rd, lo);
+    }
 }
 
 function rvAuipcRo(ir: i64[], mem: u8[], rd: i64, roOff: i64) {

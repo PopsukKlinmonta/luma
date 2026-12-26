@@ -2264,7 +2264,7 @@ rv_emit_expr:
     mov ebx, dword ptr [r12 + NODE_OFF_SYM]
     cmp ebx, BUILTIN_STR_LEN;      je .Lrvm_str_len
     cmp ebx, BUILTIN_TO_STRING;    je .Lrvm_to_str
-    jmp .Lrve_ret
+    jmp .Lrve_unsupported
 .Lrvm_str_len:
     mov rdi, qword ptr [r12 + NODE_OFF_A]; call rv_emit_expr
     mov edi, HELPER_STR_LEN; call rv_emit_call_helper
@@ -2317,12 +2317,15 @@ rv_emit_expr:
     cmp ebx, BUILTIN_ADDR_OF;     je .Lrvc_addr_of
     cmp ebx, BUILTIN_FN_PTR;      je .Lrvc_fn_ptr
     cmp ebx, BUILTIN_ASM;         je .Lrvc_asm
-    cmp ebx, 0x10000;             jae .Lrvc_unsup
+    cmp ebx, BUILTIN_MATH_SQRT;   je .Lrvc_math
+    cmp ebx, BUILTIN_MATH_ABS;    je .Lrvc_math
+    cmp rbx, qword ptr [rip + g_fn_count]
+    jae .Lrve_unsupported
 
     # User function call
     mov rax, rbx; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
     test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXTERN
-    jnz .Lrvc_unsup
+    jnz .Lrve_unsupported
     xor r15d, r15d
     test dword ptr [rax + FN_OFF_FLAGS], FLAG_FN_SRET
     jz 1f
@@ -2466,11 +2469,23 @@ rv_emit_expr:
     mov edi, 0x23; mov esi, r14d; mov edx, RV_T2; mov ecx, RV_A0; xor r8d, r8d; call rv_s
     jmp .Lrve_ret
 
-.Lrvc_unsup:
-    mov edi, STDERR_FD
-    lea rsi, [rip + .Lrv_unsup]
-    call write_cstr
-    inc qword ptr [rip + g_err_count]
+.Lrvc_math:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call rv_emit_expr
+    xor r13d, r13d
+    cmp dword ptr [r12 + NODE_OFF_TYPE], TY_F64
+    sete r13b                              # D format sets the low funct7 bit
+    lea edx, [r13 + 0x78]                  # fmv.w.x / fmv.d.x fa0, a0
+    mov edi, 0x53; xor esi, esi; mov ecx, 10; mov r8d, RV_A0; xor r9d, r9d; call rv_r
+    lea edx, [r13 + 0x2C]                  # fsqrt.s / fsqrt.d fa0, fa0, rne
+    xor esi, esi
+    xor r9d, r9d
+    cmp ebx, BUILTIN_MATH_SQRT; je 1f
+    lea edx, [r13 + 0x10]                  # fsgnjx.s / fsgnjx.d fa0, fa0, fa0
+    mov esi, 2
+    mov r9d, 10
+1:  mov edi, 0x53; mov ecx, 10; mov r8d, 10; call rv_r
+    lea edx, [r13 + 0x70]                  # fmv.x.w / fmv.x.d a0, fa0
+    mov edi, 0x53; xor esi, esi; mov ecx, RV_A0; mov r8d, 10; xor r9d, r9d; call rv_r
     jmp .Lrve_ret
 
 .Lrvc_os_exit:
@@ -2599,6 +2614,10 @@ rv_emit_expr:
     mov edi, STDERR_FD; lea rsi, [rip + .Lrv_asm_err]; call write_cstr
     inc qword ptr [rip + g_err_count]
 
+    jmp .Lrve_ret
+.Lrve_unsupported:
+    mov rdi, r12
+    call backend_unsupported_expr
 .Lrve_ret:
     pop r15; pop r14; pop r13; pop r12; pop rbx
     leave; ret
@@ -3467,7 +3486,6 @@ SEC_RODATA
 .Lrv_t_idx:    .ascii "error: index out of bounds\n"
 .Lrv_t_div:    .ascii "error: division by zero\n"
 .Lrv_t_shf:    .ascii "error: shift amount out of range\n"
-.Lrv_unsup:    .asciz "error[E0501]: call or builtin not yet supported on target 'riscv64'\n"
 .Lrv_asm_err:  .asciz "error[E0501]: unknown or unsupported inline asm instruction for RISC-V\n"
 .Lrva_s_nop:   .asciz "nop"
 .Lrva_s_wfi:   .asciz "wfi"

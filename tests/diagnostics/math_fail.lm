@@ -1,0 +1,5 @@
+import * as math from "math";
+function main() {
+    println(math.abs("1"));
+    println(math.sqrt(1.0, 4.0));
+}

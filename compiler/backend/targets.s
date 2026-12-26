@@ -264,7 +264,63 @@ backend_emit_for_target:
     mov rax, -1
     ret
 
+# backend_check_word(rdi=NODE_INT) -> eax=1 for values that fit in one
+# 32-bit backend word. A bit pattern may be sign or zero extended, but
+# high bits carrying additional information must never be silently lost.
+.global backend_check_word
+backend_check_word:
+    mov rax, qword ptr [rdi + NODE_OFF_A]
+    mov edx, eax
+    cmp rax, rdx; je .Lword_ok
+    cmp dword ptr [rdi + NODE_OFF_TYPE], TY_U64; je .Lword_bad
+    movsxd rdx, eax
+    cmp rax, rdx; jne .Lword_bad
+.Lword_ok:
+    mov eax, 1
+    ret
+.Lword_bad:
+    xor eax, eax
+    ret
+
+# backend_unsupported_expr(rdi=expression node). Report only the first
+# unsupported operation so dependent expressions do not drown out its location.
+.global backend_unsupported_expr
+backend_unsupported_expr:
+    cmp qword ptr [rip + g_err_count], 0
+    jne .Lbad_call_done
+    mov edi, dword ptr [rdi + NODE_OFF_TOK]
+    mov eax, dword ptr [rip + g_target]
+    lea rcx, [rip + .Lt_lin_x86]
+    cmp eax, TARGET_LINUX_X86
+    je .Lbad_call_report
+    lea rcx, [rip + .Lt_win_x86]
+    cmp eax, TARGET_WINDOWS_X86
+    je .Lbad_call_report
+    lea rcx, [rip + .Lt_lin_a32]
+    cmp eax, TARGET_LINUX_ARM32
+    je .Lbad_call_report
+    lea rcx, [rip + .Lt_win_a32]
+    cmp eax, TARGET_WINDOWS_ARM32
+    je .Lbad_call_report
+    lea rcx, [rip + .Lt_rv32]
+    cmp eax, TARGET_RISCV32
+    je .Lbad_call_report
+    lea rcx, [rip + .Lt_rv64]
+.Lbad_call_report:
+    lea rsi, [rip + .Lbad_call_code]
+    lea rdx, [rip + .Lbad_call_title]
+    lea r8, [rip + .Lbad_call_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+.Lbad_call_done:
+    ret
+
 SEC_RODATA
+.Lbad_call_code:  .asciz "E0501"
+.Lbad_call_title: .asciz "expression is unavailable on the selected target"
+.Lbad_call_help:  .asciz "use a supported operation or value width, or build for x86_64 or linux-arm64"
 .Lt_x86_64: .asciz "x86_64"
 .Lt_mbr:    .asciz "mbr"
 .Lt_uefi:     .asciz "uefi"

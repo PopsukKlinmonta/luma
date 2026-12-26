@@ -62,7 +62,8 @@ function main() {
     let big = [0; 2000];
     let seed = 12345;
     for (const i of 0..big.len()) {
-        seed = (seed * 1103515245 + 12345) % 2147483648;
+        // Modulo 2^31 uses only the low 31 bits on both 32- and 64-bit targets.
+        seed = (seed *% 1103515245 +% 12345) & 2147483647;
         big[i] = seed % 100000;
     }
     println(isSorted(big));
