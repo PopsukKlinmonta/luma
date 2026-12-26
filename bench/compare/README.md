@@ -42,14 +42,29 @@ quicksort with stable integer radix sort. The script shuffles eight
 binaries each round. They share the original quicksort edge cases, input
 generator and output checks. Only the main 40 sorts of 10,000 integers
 switch algorithms. Each radix implementation reuses 80,000 bytes of
-scratch space and sorts by the distance from the minimum.
+scratch space. The C and Rust rows include both the original 8-bit
+digits and tuned 11-bit digits.
 
-The C and Rust rows include both the original 8-bit digits and 11-bit
-digits. On this input Luma selects 11 bits. The wider table takes 16 KiB
-of stack and reduces the pass count from three to two. Smaller arrays
-and narrower key spans still use 8 bits. The separate
-`tests/run/radix_sort.lm` case checks duplicates, sorted inputs, signed
-extremes and scratch capacity.
+Luma samples the first 128 keys of unsorted arrays with at least 4,096
+elements. For a sampled span of 17 to 21 bits, it tries an aligned
+21-bit interval. The first scan checks every key and builds both
+histograms (11 + 10 bits, 24 KiB on the stack). Any outlier triggers a
+full min/max scan before either array is changed. The general path uses
+8-bit or 11-bit digits according to array size and span.
+
+On a Ryzen 9 5950X running Linux x86_64, the following command ran 80
+shuffled rounds after warmup. Times include startup, input generation,
+sorting and verification. The fastest two medians differed by 1.3%.
+
+```sh
+taskset -c 4 python3 bench/compare/sort/radix.py -n 80
+```
+
+| 40 × 10,000 signed keys | Median | Minimum | Executable |
+| --- | ---: | ---: | ---: |
+| Luma adaptive | 3.486 ms | 3.306 ms | 8,366 B |
+| GCC -O3, 11-bit | 3.655 ms | 3.509 ms | 20,216 B |
+| Rust -O, 11-bit | 3.531 ms | 2.821 ms | 523,088 B |
 
 ### Measuring the final TCP send on Linux
 
@@ -61,7 +76,36 @@ flag automatically on Linux x86_64 for a direct send immediately followed
 by closing the same immutable TCP descriptor. Keep-alive exchanges
 and nested sends retain ordinary send behavior.
 
-### Local results after 402da37
+For the closer comparison on Linux x86_64, pin each single worker to
+one CPU and use the other eight CPUs for the load generator. Adjust
+the CPU list to suit the machine.
+
+```sh
+taskset -c 1-9 python3 bench/compare/http/paired.py --cpu 4 -n 80
+```
+
+The runner balances launch order, uses the same loopback port for both
+servers in each round and rotates through three ports. Each sample
+includes 400 warmup requests followed by 5,000 fresh connections. The
+client verifies the entire response and EOF. Both servers coalesce
+the response with FIN and read up to 1,024 bytes of request data.
+
+| One worker, eight clients | Median requests/s | Median p99 | Executable |
+| --- | ---: | ---: | ---: |
+| Luma | 95,361 | 187.0 µs | 906 B |
+| GCC -O3 with MSG_MORE | 95,978 | 182.9 µs | 16,576 B |
+
+On the same Ryzen host Luma finished ahead in 41 of 80 rounds. The
+median of the paired differences was +0.21% for Luma, with a bootstrap
+95% interval of −1.15% to +1.32%. This is a statistical tie. The
+paired statistic compares each round before taking the median, so its
+sign can differ from the difference between the two overall medians.
+
+On Linux x86_64 a discarded `net.recv` with a literal limit of 1 to
+4,096 bytes uses temporary stack space. This server needs no 320 KiB
+receive ring. Reads whose results are used retain the shared buffer.
+
+### Earlier local results after 402da37
 
 The Ryzen 9 5950X Linux x86_64 machine ran the checked release builds
 in shuffled order over 40 rounds. Sorting ran on CPU 4 with one warmup.

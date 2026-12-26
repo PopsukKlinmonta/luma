@@ -1,0 +1,11 @@
+// expect-error: index out of bounds (index 4, length 4) at
+// expect-release: index out of bounds (index 4, length 4) in function 'scatter'
+function scatter(dst: i64[], positions: readonly i64[], value: i64) {
+    dst[positions[value & 1]] = value;
+}
+
+function main() {
+    let dst = [0; 4];
+    let positions = [0, 4];
+    scatter(dst, positions, 3);
+}

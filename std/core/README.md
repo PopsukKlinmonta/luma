@@ -25,6 +25,9 @@ The sort is stable. It uses insertion sort below 64 elements and skips
 the radix passes on already ordered data. Most inputs use a 256-entry
 counter table (2 KiB) and up to eight byte passes. At 4,096 elements or
 more, when the distance between the minimum and maximum exceeds 65,535,
-the sort uses 11-bit digits and up to six passes. Allow 16 KiB of stack
-for the larger table in addition to the caller's reusable scratch space.
-Use a target with full 64-bit integer support.
+the sort can use 11-bit digits and up to six passes. For keys that
+fit a 21-bit interval, it can count both digits in one scan. It checks
+every key against the interval before writing to either array and
+falls back to a full range scan if the estimate misses an outlier.
+Allow up to 24 KiB of stack for counters in addition to the caller's
+reusable scratch space. Use a target with full 64-bit integer support.

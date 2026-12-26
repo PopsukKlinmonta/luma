@@ -1,0 +1,12 @@
+function masks(value: i64) {
+    println(value & 127);
+    println(value & 128);
+    println(value & 2147483648);
+    println(value & 4294967295);
+    println(value & 4294967296);
+    println(value & -2048);
+}
+
+function main() {
+    masks(-1);
+}

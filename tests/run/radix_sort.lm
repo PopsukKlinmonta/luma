@@ -63,6 +63,23 @@ function main() {
             if (large[i] != want) { return; }
         }
     }
+    // A permutation that puts both ends of the sampled interval near
+    // the front. Exercise either signed limit and a late outlier.
+    for (const round of 0..3) {
+        let base = i64.MIN;
+        if (round == 1) { base = i64.MAX - 4095 * 511; }
+        if (round == 2) { base = -1000000; }
+        for (const i of 0..4096) {
+            large[i] = base + (((i + 1) * 65) & 4095) * 511;
+        }
+        if (round == 2) { large[4095] = i64.MIN; }
+        if (!radixSortI64(large, extra)) { return; }
+        for (const i of 0..4096) {
+            let want = base + i * 511;
+            if (round == 2 && i == 0) { want = i64.MIN; }
+            if (large[i] != want) { return; }
+        }
+    }
     extra[0] = 53;
     if (!radixSortI64(large, extra)) { return; }
     println(extra[0]);

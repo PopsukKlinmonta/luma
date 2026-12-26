@@ -6328,6 +6328,28 @@ cg_masked_array:
     xor eax, eax
     ret
 
+# Check a computed index in rax against a register length (esi).
+# Preserve the index for addressing and report both operands on failure.
+cg_emit_slice_bchk_rax:
+    push r14
+    mov r14d, esi
+    mov edi, 0x3B
+    xor edx, edx
+    call emit_rex_op_rm                     # cmp rax, len_reg
+    push qword ptr [rip + g_code_len]
+    mov edi, 0x48; call emit_u8
+    mov edi, 0x89; call emit_u8
+    mov edi, 0xC2; call emit_u8
+    mov edi, 0x8B
+    mov esi, r14d
+    mov edx, 1
+    call emit_rex_op_rm                     # mov rcx, len_reg
+    mov edi, 0x72
+    mov esi, TRAP_INDEX
+    pop rdx
+    pop r14
+    jmp cg_emit_skip_trap_px
+
 # cg_emit_elem_addr(edi=base var id, esi=array/slice/vec type, edx=1 to bounds-check)
 # Input: rax = index. Output: rsi = element address. Uses rcx, rdx. cg_trap_loc must be set.
 cg_emit_elem_addr:
@@ -6413,22 +6435,8 @@ cg_emit_elem_addr:
     jz .Lea_slice_addr
     cmp eax, 0
     jl .Lea_len_stack
-    mov edi, 0x3B
     mov esi, r14d
-    xor edx, edx
-    call emit_rex_op_rm                     # cmp rax, len_reg
-    push qword ptr [rip + g_code_len]
-    mov edi, 0x48; call emit_u8
-    mov edi, 0x89; call emit_u8
-    mov edi, 0xC2; call emit_u8
-    mov edi, 0x8B
-    mov esi, r14d
-    mov edx, 1
-    call emit_rex_op_rm                     # mov rcx, len_reg
-    mov edi, 0x72
-    mov esi, TRAP_INDEX
-    pop rdx
-    call cg_emit_skip_trap_px
+    call cg_emit_slice_bchk_rax
     jmp .Lea_slice_addr
 .Lea_len_stack:
     mov edi, 0x48; call emit_u8
@@ -12007,11 +12015,8 @@ cg_try_construct:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call cg_emit_expr                       # idx -> rax
     mov rdi, r12; call cg_set_loc
-    mov edi, 0x3B; mov esi, r14d; xor edx, edx; call emit_rex_op_rm # cmp rax, len_reg
-    push qword ptr [rip + g_code_len]
-    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC2; call emit_u8
-    mov edi, 0x8B; mov esi, r14d; mov edx, 1; call emit_rex_op_rm
-    mov edi, 0x72; mov esi, TRAP_INDEX; pop rdx; call cg_emit_skip_trap_px
+    mov esi, r14d
+    call cg_emit_slice_bchk_rax
     # lea rdi, [ptr_hw + rax*8]
     lea r8, [rip + .Lreg_hw]
     mov edi, 0x8D; mov esi, 7
@@ -12072,6 +12077,22 @@ cg_try_construct:
     call cg_emit_expr                       # index -> rax
     mov rdi, r12
     call cg_set_loc
+    # Store directly through a register slice with the computed index in rax.
+    mov rdi, r12
+    call cg_try_slice8_info
+    test eax, eax
+    jz .Lcs_ia_addr
+    mov r14d, ecx
+    mov esi, edx
+    call cg_emit_slice_bchk_rax
+    lea r8, [rip + .Lreg_hw]
+    movzx esi, byte ptr [r8 + r13]
+    movzx edx, byte ptr [r8 + r14]
+    xor ecx, ecx
+    mov edi, 0x89
+    call emit_sib8_op
+    jmp .Lcs_ret
+.Lcs_ia_addr:
     mov edi, dword ptr [r12 + NODE_OFF_SYM]
     mov esi, dword ptr [r12 + NODE_OFF_AUX]
     mov edx, 1
@@ -13349,6 +13370,19 @@ cg_emit_expr:
 .Lb_bw_const:
     mov r14, qword ptr [rax + NODE_OFF_A]   # constant value c (any 64-bit imm)
     mov rdi, r13; call cg_emit_expr         # lhs in RAX
+    # A 32-bit AND zeroes the high half, exactly matching a u32 mask.
+    cmp ebx, TOK_AMP; jne 2f
+    mov eax, r14d
+    cmp rax, r14; jne 2f
+    cmp eax, 127; ja 3f
+    mov edi, 0x83; call emit_u8
+    mov edi, 0xE0; call emit_u8
+    mov edi, r14d; call emit_u8
+    jmp .Lce_ret
+3:  mov edi, 0x25; call emit_u8
+    mov edi, r14d; call emit_u32
+    jmp .Lce_ret
+2:
     # Fits signed imm32?
     movsxd rax, r14d; cmp rax, r14; jne .Lb_bw_imm64
     cmp ebx, TOK_STAR_WRAP; je .Lb_bw_mul32
@@ -15318,6 +15352,34 @@ cg_emit_expr:
     mov edi, 0xCA; call emit_u8
     mov edi, 0xFF; call emit_u8
 .Lcc_net_call:
+    cmp r14d, HELPER_NET_RECV
+    jne .Lcc_net_helper
+    # A discarded small read can use a private stack buffer on Linux.
+    # Require the entire RHS to be this call and the binding to be dead.
+    # Nested uses, variable limits and larger buffers keep the ring helper.
+    cmp qword ptr [rip + g_target], TARGET_X86_64; jne .Lcc_net_helper
+    mov rax, qword ptr [rip + cg_list_stmt]
+    test rax, rax; jz .Lcc_net_helper
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_EXPR_STMT; je 1f
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_LET; jne .Lcc_net_helper
+    mov edx, dword ptr [rax + NODE_OFF_SYM]
+    cmp edx, CG_MAX_VARS; jae .Lcc_net_helper
+    lea rcx, [rip + cg_var_loc]
+    cmp dword ptr [rcx + rdx * 4], -0x1000000; jne .Lcc_net_helper
+1:  mov rax, qword ptr [rax + NODE_OFF_A]
+    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    cmp rax, r12; jne .Lcc_net_helper
+    mov rax, rbx
+    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_INT; jne .Lcc_net_helper
+    mov rax, qword ptr [rax + NODE_OFF_A]
+    dec rax
+    cmp rax, 4095; ja .Lcc_net_helper
+    lea rdi, [rip + .Llin_read_drop]
+    mov esi, .Llin_read_drop_end - .Llin_read_drop
+    call emit_bytes
+    jmp .Lce_ret
+.Lcc_net_helper:
     mov edi, r14d; mov esi, r15d; call emit_call_helper
     jmp .Lce_ret
 
@@ -22521,10 +22583,13 @@ X64_FS_HELPERS .Lmac, 1
 1:  .byte 0x48, 0x8D, 0x05; .long 0
 .Lwrv_p_bss:
     mov r8, rax
-    mov edx, 0x10000
+    # Use the same size-based reservation as Linux and macOS. Even at
+    # offset 0x3fff0 the last NUL fits in the 64 KiB tail.
+    lea rdx, [rsi + 16]
+    and rdx, -16
     lock xadd qword ptr [r8], rdx
-    and edx, 0x30000
-    lea rbx, [r8 + rdx + 64]
+    and edx, 0x3FFFF
+    lea rbx, [r8 + rdx + 16]
     mov rcx, rdi; mov rdx, rbx; mov r8d, esi; xor r9d, r9d
     .byte 0xFF, 0x15; .long 0
 .Lwrv_p_rcv:
@@ -22663,6 +22728,16 @@ X64_FS_HELPERS .Lmac, 1
     mov dword ptr [rsp + 4], r14d
     mov qword ptr [rsp + 8], 0
 .endm
+
+# Linux read(fd, stack, size) preserves rdx. No calls while rsp is adjusted.
+.Llin_read_drop:
+    mov edx, esi
+    sub rsp, rdx
+    mov rsi, rsp
+    xor eax, eax
+    syscall
+    add rsp, rdx
+.Llin_read_drop_end:
 
 .macro DEF_X64_NET_HELPERS pfx, is_mac
 .L\pfx\()_tl_start:

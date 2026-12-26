@@ -25,6 +25,12 @@ function main() {
     println(strEq(net.recv(client, 8), "abc"));
     if (forward(peer, "z") != 1) { return; }
     println(strEq(net.recv(client, 1), "z"));
+    // Discarded reads must consume exactly the supplied limit when
+    // that much data is queued, and leave earlier strings intact.
+    if (net.send(client, "xyz") != 3) { return; }
+    const unused = net.recv(peer, 1);
+    net.recv(peer, 1);
+    if (!strEq(net.recv(peer, 1), "z") || !strEq(a, first)) { return; }
     const sent = net.send(peer, "done");
     net.close(peer);
     println(sent == 4 && strEq(net.recv(client, 4), "done"));

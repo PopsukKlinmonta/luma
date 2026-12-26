@@ -20,6 +20,8 @@ export function radixSortI64(xs: i64[], scratch: i64[]): bool {
 
     // Sorted and all-equal runs need no histogram or scratch writes.
     if (radixOrdered(xs)) { return true; }
+    if (n >= 4096 && radixTryPair(xs, scratch)) { return true; }
+
     let bounds = [0; 2];
     radixLimits(xs, bounds);
     const low = bounds[0];
@@ -132,4 +134,75 @@ function radixWide(src: readonly i64[], dst: i64[], low: i64, shift: i64) {
         counts[digit] += 1;
         i += 1;
     }
+}
+
+// A pair of 11- and 10-bit histograms fits in 24 KiB. Sample a prefix
+// to skip this path for narrow or widely dispersed keys. Center the
+// candidate interval on the sample, keeping both ends in signed range.
+function radixTryPair(xs: i64[], scratch: i64[]): bool {
+    let low = xs[0];
+    let high = low;
+    for (const i of 1..128) {
+        const value = xs[i];
+        if (value < low) { low = value; }
+        if (value > high) { high = value; }
+    }
+    const span = high -% low;
+    if ((span >> 16) == 0 || (span >> 21) != 0) { return false; }
+    const margin = (2097151 - span) >> 1;
+    let base = i64.MIN;
+    if (low >= i64.MIN + margin) { base = low - margin; }
+    if (base > i64.MAX - 2097151) { base = i64.MAX - 2097151; }
+    return radixPair(xs, scratch, base & -2048);
+}
+
+// Validate every key before writing either slice. An outlier falls back
+// to the full min/max scan with the original input intact. The aligned
+// base leaves the low 11 bits unchanged even for negative values.
+function radixPair(xs: i64[], scratch: i64[], low: i64): bool {
+    let lower = [0; 2048];
+    let upper = [0; 1024];
+    const n = xs.len();
+    let i = 0;
+    let value = 0;
+    while (i < n) {
+        value = xs[i] -% low;
+        if ((value >> 21) != 0) { return false; }
+        lower[value & 2047] += 1;
+        upper[(value >> 11) & 1023] += 1;
+        i += 1;
+    }
+    // Turn frequencies into starting offsets, then scatter in input order.
+    value = 0;
+    i = 0;
+    while (i < 2048) {
+        const count = lower[i];
+        lower[i] = value;
+        value += count;
+        i += 1;
+    }
+    i = 0;
+    while (i < n) {
+        value = xs[i];
+        scratch[lower[value & 2047]] = value;
+        lower[value & 2047] += 1;
+        i += 1;
+    }
+    value = 0;
+    i = 0;
+    while (i < 1024) {
+        const count = upper[i];
+        upper[i] = value;
+        value += count;
+        i += 1;
+    }
+    i = 0;
+    while (i < n) {
+        value = scratch[i];
+        const digit = ((value -% low) >> 11) & 1023;
+        xs[upper[digit]] = value;
+        upper[digit] += 1;
+        i += 1;
+    }
+    return true;
 }
