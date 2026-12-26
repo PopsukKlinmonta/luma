@@ -104,6 +104,7 @@ cg_rel_le_b:         .quad 0        # var_id b
 cg_var_call_live:    .space CG_MAX_VARS
 cg_var_read:         .space CG_MAX_VARS
 cg_var_addr:         .space CG_MAX_VARS
+cg_var_literal:      .space CG_MAX_VARS * 8  # immutable string initializer, or null
 cg_var_is_param:     .space CG_MAX_VARS
 cg_ext_off:          .space 16 * 4       # temp byte offsets for extern "C" call args
 cg_var_weight:       .space CG_MAX_VARS * 4
@@ -5814,6 +5815,18 @@ cg_mark_var_reads:
 .Lmvr_write:
     mov eax, dword ptr [r12 + NODE_OFF_SYM]
     cmp eax, CG_MAX_VARS; jae .Lmvr_a
+    cmp dword ptr [r12 + NODE_OFF_KIND], NODE_LET
+    jne .Lmvr_weight
+    test dword ptr [r12 + NODE_OFF_FLAGS], FLAG_MUT
+    jnz .Lmvr_weight
+    mov rcx, qword ptr [r12 + NODE_OFF_A]
+    cmp rcx, -1; je .Lmvr_weight
+    shl rcx, NODE_SHIFT; add rcx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rcx + NODE_OFF_KIND], NODE_STR
+    jne .Lmvr_weight
+    lea rdx, [rip + cg_var_literal]
+    mov qword ptr [rdx + rax * 8], rcx
+.Lmvr_weight:
     mov rdx, qword ptr [rip + cg_cur_vmeta]
     test dword ptr [rdx + rax * 4], VMETA_BYREF
     jz 1f
@@ -8781,6 +8794,9 @@ cg_emit_fn:
     call mem_zero
     lea rdi, [rip + cg_var_addr]
     mov esi, CG_MAX_VARS
+    call mem_zero
+    lea rdi, [rip + cg_var_literal]
+    mov esi, CG_MAX_VARS * 8
     call mem_zero
     lea rdi, [rip + cg_var_is_param]
     mov esi, CG_MAX_VARS
@@ -15076,13 +15092,72 @@ cg_emit_expr:
     mov r15d, HBIT_STR_EQ
 .Lcc_net_2arg_common:
     mov r13, qword ptr [r12 + NODE_OFF_A]
-    mov rdi, r13; call cg_emit_expr
-    mov edi, 0x50; call emit_u8                     # push rax (arg0)
     mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call cg_emit_expr
+    movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
+    # Only bypass the evaluation stack for two simple, register-safe operands.
+    mov rdi, rax
+    call cg_net_arg_reg
+    js .Lcc_net_eval
+    mov r13d, eax
+    mov rdi, rbx; shl rdi, NODE_SHIFT; add rdi, qword ptr [rip + g_nodes]
+    cmp dword ptr [rdi + NODE_OFF_KIND], NODE_INT
+    je .Lcc_net_imm
+    call cg_net_arg_reg
+    js .Lcc_net_eval
+    mov esi, eax; mov edi, 1; call emit_mov_abi_from_reg
+    jmp .Lcc_net_reg0
+.Lcc_net_imm:
+    mov rsi, qword ptr [rdi + NODE_OFF_A]
+    mov eax, esi
+    cmp rax, rsi
+    jne .Lcc_net_eval
+    mov edi, 0xBE; call emit_u8             # mov esi, imm32
+    mov edi, esi; call emit_u32
+.Lcc_net_reg0:
+    xor edi, edi; mov esi, r13d; call emit_mov_abi_from_reg
+    jmp .Lcc_net_args_ready
+.Lcc_net_eval:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call cg_emit_expr
+    mov edi, 0x50; call emit_u8                     # push rax (arg0)
+    mov rdi, rbx; call cg_emit_expr
     mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC6; call emit_u8 # mov rsi, rax
     mov edi, 0x5F; call emit_u8                     # pop rdi (arg0)
+.Lcc_net_args_ready:
+    cmp r14d, HELPER_NET_SEND
+    jne .Lcc_net_call
+    # Pass edx = byte count, or -1 for a runtime C string scan.
+    mov rdi, rbx; shl rdi, NODE_SHIFT; add rdi, qword ptr [rip + g_nodes]
+    cmp dword ptr [rdi + NODE_OFF_KIND], NODE_STR
+    je .Lcc_net_literal
+    cmp dword ptr [rdi + NODE_OFF_KIND], NODE_IDENT
+    jne .Lcc_net_dynamic
+    mov eax, dword ptr [rdi + NODE_OFF_SYM]
+    cmp eax, CG_MAX_VARS; jae .Lcc_net_dynamic
+    lea rcx, [rip + cg_var_addr]
+    cmp byte ptr [rcx + rax], 0; jne .Lcc_net_dynamic
+    lea rcx, [rip + cg_var_literal]
+    mov rdi, qword ptr [rcx + rax * 8]
+    test rdi, rdi; jz .Lcc_net_dynamic
+.Lcc_net_literal:
+    mov rcx, qword ptr [rdi + NODE_OFF_B]
+    mov rdi, qword ptr [rdi + NODE_OFF_A]
+    mov rbx, rdi
+    xor eax, eax
+    test rcx, rcx
+    jz 1f
+    repne scasb
+    jne 1f
+    dec rdi                                 # first NUL ends the payload
+1:  sub rdi, rbx
+    mov rbx, rdi
+    mov edi, 0xBA; call emit_u8             # mov edx, imm32
+    mov edi, ebx; call emit_u32
+    jmp .Lcc_net_call
+.Lcc_net_dynamic:
+    mov edi, 0x83; call emit_u8             # or edx, -1
+    mov edi, 0xCA; call emit_u8
+    mov edi, 0xFF; call emit_u8
+.Lcc_net_call:
     mov edi, r14d; mov esi, r15d; call emit_call_helper
     jmp .Lce_ret
 
@@ -15125,7 +15200,13 @@ cg_emit_expr:
     mov r14d, HELPER_NET_CLOSE
     mov r15d, HBIT_NET_CLOSE
 .Lcc_net_1arg_common:
-    mov rdi, qword ptr [r12 + NODE_OFF_A]; call cg_emit_expr
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    shl rdi, NODE_SHIFT; add rdi, qword ptr [rip + g_nodes]
+    call cg_net_arg_reg
+    js 1f
+    mov esi, eax; xor edi, edi; call emit_mov_abi_from_reg
+    jmp .Lcc_net_call
+1:  mov rdi, qword ptr [r12 + NODE_OFF_A]; call cg_emit_expr
     mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC7; call emit_u8 # mov rdi, rax
     mov edi, r14d; mov esi, r15d; call emit_call_helper
     jmp .Lce_ret
@@ -15860,6 +15941,24 @@ cg_emit_expr:
     pop r12
     pop rbx
     leave
+    ret
+
+# cg_net_arg_reg(rdi=node) -> nonnegative callee-saved register ID or -1.
+# Set SF for the caller. Spills and indirect variables use normal evaluation.
+cg_net_arg_reg:
+    cmp dword ptr [rdi + NODE_OFF_KIND], NODE_IDENT
+    jne 1f
+    mov edi, dword ptr [rdi + NODE_OFF_SYM]
+    cmp edi, CG_MAX_VARS; jae 1f
+    call cg_var_type
+    test eax, VMETA_BYREF; jnz 1f
+    call cg_get_var_loc
+    cmp eax, 4
+    jl 1f
+    test eax, eax
+    ret
+1:  mov eax, -1
+    test eax, eax
     ret
 
 # cg_patch_darwin_sys(rdi=code_off of `mov eax, imm32`, esi=darwin_sysnum)
@@ -22196,6 +22295,8 @@ X64_FS_HELPERS .Lmac, 1
 .Lwin_sn_start:
     push rbp; mov rbp, rsp
     and rsp, -16; sub rsp, 32
+    mov r8d, edx
+    cmp edx, -1; jne 2f
     xor r8d, r8d
 1:  cmp byte ptr [rsi + r8], 0; je 2f
     inc r8; jmp 1b
@@ -22423,42 +22524,60 @@ X64_FS_HELPERS .Lmac, 1
 .L\pfx\()_tc_end:
 
 .L\pfx\()_sn_start:
-    push rbx; push r12; push r13; push r14
-    mov rbx, rdi; mov r12, rsi; xor r14d, r14d
-    mov rdi, r12; xor eax, eax; mov rcx, -1
+    cmp edx, -1; jne 2f
+    mov r8, rdi; mov rdi, rsi; xor eax, eax; mov rcx, -1
     repne scasb
-    not rcx; dec rcx; mov r13, rcx
-    test r13, r13; jz 4f
-3:  mov rdi, rbx; mov rsi, r12; mov rdx, r13
-    X64_NET_SYS \is_mac, 1, 4
-    test rax, rax; jle 5f
-    add r14, rax; add r12, rax; sub r13, rax
+    not rcx; dec rcx; mov rdx, rcx
+    mov rdi, r8
+2:  xor eax, eax
+    test rdx, rdx; jz 6f
+    .if \is_mac
+        push r12; mov r12, rdx              # Darwin can return a second result in rdx
+    .else
+        mov r10d, 0x4000                    # MSG_NOSIGNAL on disconnected sockets
+        xor r8d, r8d; xor r9d, r9d
+    .endif
+    push rsi
+3:  .if \is_mac
+        mov rdx, r12
+    .endif
+    X64_NET_SYS \is_mac, 44, 4             # Linux sendto, Darwin write
+    cmp rax, -4; je 3b                     # EINTR
+    test rax, rax; jle 4f
+    add rsi, rax
+    .if \is_mac
+        sub r12, rax
+    .else
+        sub rdx, rax
+    .endif
     jnz 3b
-4:  mov rax, r14; jmp 6f
-5:  test r14, r14; jnz 4b
-6:  pop r14; pop r13; pop r12; pop rbx; ret
+4:  pop rcx
+    sub rsi, rcx
+    cmovnz rax, rsi                         # preserve initial error or partial byte count
+    .if \is_mac
+        pop r12
+    .endif
+6:  ret
 .L\pfx\()_sn_end:
 
 .L\pfx\()_rv_start:
-    push rbx; push r12; push r13; push r14
-    mov rbx, rdi; mov r12, rsi
-    cmp r12, 1; jge 1f; mov r12d, 1
-1:  cmp r12, 65500; jle 2f; mov r12d, 65500
+    mov rdx, rsi
+    cmp rdx, 1; jge 1f; mov edx, 1
+1:  cmp rdx, 65500; jle 2f; mov edx, 65500
 2:
 .L\pfx\()_rv_bss:
-    .byte 0x4C, 0x8D, 0x35; .long 0         # lea r14, [rip + bss]
-    lea rax, [r12 + 15]
+    .byte 0x4C, 0x8D, 0x05; .long 0         # lea r8, [rip + bss]
+    lea rax, [rdx + 16]                     # align(maxBytes + 1, 16) including the NUL
     and rax, -16
-    lock xadd qword ptr [r14], rax          # lock-free thread-safe slot reservation
+    lock xadd qword ptr [r8], rax
     and eax, 0x3FFFF
-    lea r13, [r14 + rax + 16]               # buffer ptr (256 KiB ring + 64 KiB tail)
-    mov rdi, rbx; mov rsi, r13; mov rdx, r12
+    lea rsi, [r8 + rax + 16]                # 256 KiB ring + 64 KiB tail
     X64_NET_SYS \is_mac, 0, 3
     test rax, rax; jns 4f
     xor eax, eax
-4:  mov byte ptr [r13 + rax], 0
-    mov rax, r13
-    pop r14; pop r13; pop r12; pop rbx; ret
+4:  mov byte ptr [rsi + rax], 0
+    mov rax, rsi
+    ret
 .L\pfx\()_rv_end:
 
 .L\pfx\()_cl_start:

@@ -1,0 +1,31 @@
+import * as net from "net";
+
+function forward(fd: i64, message: str): i64 {
+    return net.send(fd, message);
+}
+
+function main() {
+    const srv = net.tcpListen("127.0.0.1", 18926);
+    if (srv < 0) { return; }
+    const client = net.tcpConnect("127.0.0.1", 18926);
+    if (client < 0) { return; }
+    const peer = net.tcpAccept(srv);
+    if (peer < 0) { return; }
+    const first = "0123456789abcdef";
+    println(net.send(client, ""));
+    if (net.send(client, first) != 16) { return; }
+    const a = net.recv(peer, 16);
+    let text = "short";
+    text = first + "!";
+    if (net.send(client, text) != 17) { return; }
+    const b = net.recv(peer, 32);
+    println(strEq(a, first));
+    println(strEq(b, text));
+    if (net.send(peer, "abc\0unused") != 3) { return; }
+    println(strEq(net.recv(client, 8), "abc"));
+    if (forward(peer, "z") != 1) { return; }
+    println(strEq(net.recv(client, 1), "z"));
+    net.close(client);
+    net.close(peer);
+    net.close(srv);
+}

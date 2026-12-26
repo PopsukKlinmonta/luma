@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SUFFIX = ".exe" if os.name == "nt" else ""
-PROGRAMS = ("string_lifetime", "string_scan", "reduction_order", "float_struct", "math", "radix_sort")
+PROGRAMS = ("string_lifetime", "string_scan", "reduction_order", "float_struct", "math", "radix_sort", "net_strings")
 TRAPS = ("string_rebind", "overflow_parallel_prefix", "overflow_mod_prefix")
 
 
