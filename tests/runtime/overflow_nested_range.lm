@@ -1,0 +1,13 @@
+// expect-error: integer overflow at
+// expect-release: integer overflow in function
+function main() {
+    let n = 1;
+    for (const pass of 0..3) {
+        for (const i of 0..5) {
+            if (i == 2) { continue; }
+            if (pass == 1 && i == 4) { n = i64.MAX; }
+            n += 1;
+        }
+    }
+    println(n);
+}

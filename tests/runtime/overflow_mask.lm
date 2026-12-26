@@ -1,0 +1,12 @@
+// expect-error: integer overflow at
+// expect-release: integer overflow in function
+function histogram(key: i64) {
+    let bins = [0; 8];
+    const digit = key & 7;
+    bins[digit] = i64.MAX;
+    bins[digit] += 1;
+    println(bins[digit]);
+}
+function main() {
+    histogram(31);
+}

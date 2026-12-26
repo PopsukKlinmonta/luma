@@ -25,7 +25,9 @@ function main() {
     println(strEq(net.recv(client, 8), "abc"));
     if (forward(peer, "z") != 1) { return; }
     println(strEq(net.recv(client, 1), "z"));
-    net.close(client);
+    const sent = net.send(peer, "done");
     net.close(peer);
+    println(sent == 4 && strEq(net.recv(client, 4), "done"));
+    net.close(client);
     net.close(srv);
 }

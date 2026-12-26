@@ -1,0 +1,12 @@
+// expect-error: index out of bounds (index -1, length 8) at
+// expect-release: index out of bounds (index -1, length 8) in function
+function read(key: i64) {
+    let bins = [0; 8];
+    let digit = key & 7;
+    bins[digit] += 1;
+    digit = key;
+    println(bins[digit]);
+}
+function main() {
+    read(-1);
+}

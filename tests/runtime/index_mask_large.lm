@@ -1,0 +1,11 @@
+// expect-error: index out of bounds (index 8, length 8) at
+// expect-release: index out of bounds (index 8, length 8) in function
+function count(key: i64) {
+    let bins = [0; 8];
+    const digit = key & 15;
+    bins[digit] += 1;
+    println(bins[digit]);
+}
+function main() {
+    count(24);
+}

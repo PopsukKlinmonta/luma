@@ -1,0 +1,41 @@
+function total(xs: readonly i64[], seed: i64): i64 {
+    let value = seed;
+    for (const x of xs) { value = value +% x; }
+    return value;
+}
+
+function parity(xs: i64[], seed: i64): i64 {
+    let value = seed;
+    for (const x of xs) { value = value ^ x; }
+    return value;
+}
+
+function check(xs: i64[]) {
+    let a = 73;
+    let b = -173;
+    for (const i of 0..xs.len()) {
+        a = a +% xs[i];
+        b = b ^ xs[i];
+    }
+    println(total(xs, 73) == a && parity(xs, -173) == b);
+}
+
+function main() {
+    let a = [1];
+    let b = [-1, 2];
+    let c = [i64.MIN, 0, -1];
+    let d = [i64.MAX, 11, i64.MIN, 13];
+    let e = [1, 2, -3, 4, -5];
+    let f = [i64.MAX, 0, 3, 4, i64.MAX, 6];
+    let g = [11, 22, 33, 44, 55, 66, 77];
+    let h = [0; 1003];
+    for (const i of 0..h.len()) { h[i] = i * 37 - 50; }
+    check(a);
+    check(b);
+    check(c);
+    check(d);
+    check(e);
+    check(f);
+    check(g);
+    check(h);
+}
