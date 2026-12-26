@@ -468,8 +468,8 @@ def parse_client_line(line: str) -> dict[str, float]:
     return out
 
 
-def run_http_bench(reqs_seq: int, reqs_conc: int) -> dict[str, dict]:
-    section(f"4. HTTP/1.1 & TCP/UDP NETWORK BENCHMARK ({reqs_seq} reqs @ 1 conn, {reqs_conc} reqs @ 8 conns)")
+def run_http_bench(reqs_seq: int, reqs_conc: int, runs: int) -> dict[str, dict]:
+    section(f"4. HTTP/1.1 & TCP/UDP NETWORK BENCHMARK (median of {runs} rounds, {reqs_seq} reqs @ 1 conn, {reqs_conc} reqs @ 8 conns)")
     hdir = ROOT / "http"
     bdir = TMP / "http"
     bdir.mkdir(parents=True, exist_ok=True)
@@ -490,59 +490,75 @@ def run_http_bench(reqs_seq: int, reqs_conc: int) -> dict[str, dict]:
     luma_srv_1c = bdir / "srv_luma_1c"
     ct_lm_1c = compile_cmd([str(LUMA), "build", "--release", "--single-core", str(hdir / "server.lm"), "-o", str(luma_srv_1c)])
     c_srv = bdir / "srv_c"
-    ct_c = compile_cmd(["gcc", "-O3", "-o", str(c_srv), str(hdir / "server.c")])
+    ct_c = compile_cmd(["gcc", "-O3", "-pthread", "-o", str(c_srv), str(hdir / "server.c")])
     rs_srv = bdir / "srv_rs"
     ct_rs = compile_cmd(["rustc", "-C", "opt-level=3", "-o", str(rs_srv), str(hdir / "server.rs")])
     go_srv = bdir / "srv_go"
     ct_go = compile_cmd(["go", "build", "-o", str(go_srv), str(hdir / "server.go")])
 
+    workers = min(8, len(os.sched_getaffinity(0)))
     servers = [
-        ("Luma (auto-MT net)", [str(luma_srv)], 18951, ct_lm, luma_srv.stat().st_size, "auto-MT 8W zero-libc POSIX"),
+        ("Luma (auto-MT net)", [str(luma_srv)], 18951, ct_lm, luma_srv.stat().st_size, f"auto-MT {workers}W zero-libc POSIX"),
         ("Luma (1C net)", [str(luma_srv_1c)], 18951, ct_lm_1c, luma_srv_1c.stat().st_size, "1-worker zero-libc POSIX"),
-        ("C (gcc -O3)", [str(c_srv), "18952"], 18952, ct_c, c_srv.stat().st_size, "1-worker POSIX sockets"),
-        ("Rust (-O3)", [str(rs_srv), "18953"], 18953, ct_rs, rs_srv.stat().st_size, "1-worker std::net"),
+        (f"C ({workers}W pool)", [str(c_srv), "18952", str(workers)], 18952, ct_c, c_srv.stat().st_size, f"{workers}-worker POSIX sockets"),
+        (f"Rust ({workers}W pool)", [str(rs_srv), "18953", str(workers)], 18953, ct_rs, rs_srv.stat().st_size, f"{workers}-worker std::net"),
+        ("C (1-worker)", [str(c_srv), "18952"], 18952, ct_c, c_srv.stat().st_size, "1-worker POSIX sockets"),
+        ("Rust (1-worker)", [str(rs_srv), "18953"], 18953, ct_rs, rs_srv.stat().st_size, "1-worker std::net"),
         ("Go (1-worker)", [str(go_srv), "18954"], 18954, ct_go, go_srv.stat().st_size, "1-worker net.Listen"),
         ("Go (goroutines)", [str(go_srv), "18955", "--concurrent"], 18955, ct_go, go_srv.stat().st_size, "goroutine-per-conn"),
         ("Python 3 (socket)", [sys.executable, str(hdir / "server.py"), "18956"], 18956, None, (hdir / "server.py").stat().st_size, "1-worker socket"),
     ]
 
-    results: dict[str, dict] = {}
-    for name, cmd, port, ct, sz, note in servers:
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
-            if not wait_for_port(port):
-                sys.exit(f"Server {name} did not listen on port {port}")
-            # Warmup 200 requests
-            subprocess.run([str(client), str(port), "200", "1"], check=True, stdout=subprocess.DEVNULL)
+    def measure(port, requests, connections):
+        cp = subprocess.run([str(client), str(port), str(requests), str(connections)],
+                            capture_output=True, text=True, timeout=60)
+        if cp.returncode:
+            sys.exit(f"HTTP client failed on port {port}: {cp.stdout} {cp.stderr}")
+        metrics = parse_client_line(cp.stdout)
+        if metrics["ok"] != requests or metrics["errs"]:
+            sys.exit(f"Invalid HTTP responses on port {port}: {cp.stdout}")
+        return metrics
 
-            # Sequential (c=1)
-            cp1 = subprocess.run([str(client), str(port), str(reqs_seq), "1"], check=True, capture_output=True, text=True)
-            m1 = parse_client_line(cp1.stdout)
-
-            # Concurrent (c=8)
-            cp8 = subprocess.run([str(client), str(port), str(reqs_conc), "8"], check=True, capture_output=True, text=True)
-            m8 = parse_client_line(cp8.stdout)
-
-            hwm = read_vmhwm_kib(proc.pid)
-            results[name] = {
-                "seq_rps": m1["rps"],
-                "seq_p50": m1["p50_us"],
-                "seq_p99": m1["p99_us"],
-                "c8_rps": m8["rps"],
-                "c8_p50": m8["p50_us"],
-                "c8_p99": m8["p99_us"],
-                "rss_kib": hwm,
-                "size": sz,
-                "compile_ms": (ct * 1000.0) if ct is not None else None,
-                "note": note,
-            }
-        finally:
-            proc.terminate()
+    # Rotate order to distribute thermal drift. Reopen the listening socket
+    # for each sample so each implementation sees the same warmup.
+    samples = {s[0]: [] for s in servers}
+    for i in range(runs):
+        offset = i % len(servers)
+        for name, cmd, port, ct, size, note in servers[offset:] + servers[:offset]:
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL)
             try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+                if not wait_for_port(port) or proc.poll() is not None:
+                    sys.exit(f"Server {name} did not listen on port {port}")
+                measure(port, 200, 1)
+                if name.startswith(("Luma ", "C ", "Rust ")):
+                    expected = 1 if "1-worker" in name or "1C" in name else workers
+                    threads = len(list(Path(f"/proc/{proc.pid}/task").iterdir()))
+                    if threads != expected:
+                        sys.exit(f"{name} started {threads} threads, expected {expected}")
+                seq = measure(port, reqs_seq, 1)
+                conc = measure(port, reqs_conc, 8)
+                if proc.poll() is not None:
+                    sys.exit(f"Server {name} exited before measurement completed")
+                samples[name].append({
+                    "seq_rps": seq["rps"], "seq_p50": seq["p50_us"], "seq_p99": seq["p99_us"],
+                    "c8_rps": conc["rps"], "c8_p50": conc["p50_us"], "c8_p99": conc["p99_us"],
+                    "rss_kib": read_vmhwm_kib(proc.pid),
+                })
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+
+    results = {}
+    for name, _, _, ct, size, note in servers:
+        rows = samples[name]
+        entry = {k: statistics.median(row[k] for row in rows) for k in rows[0]}
+        entry.update(size=size, compile_ms=ct * 1000.0 if ct is not None else None, note=note,
+                     rss_kib=int(entry["rss_kib"]))
+        results[name] = entry
 
     print()
     print(f"{'Server':<19} | {'1-conn req/s':>12} | {'p50 us':>7} | {'8-conn req/s':>12} | {'p99 us':>7} | {'Peak RSS':>9} | {'Size (B)':>10} | Notes")
@@ -613,8 +629,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run full Luma cross-language benchmark & safety suite")
     parser.add_argument("-n", "--runs", type=int, default=5, help="Timed runs per benchmark (default: 5)")
     parser.add_argument("--http-reqs", type=int, default=5000, help="HTTP requests per mode (default: 5000)")
-    parser.add_argument("--only", choices=["all", "math", "sort", "algo", "safety", "http"], default="all")
+    parser.add_argument("--only", choices=["all", "math", "sort", "algo", "safety", "logs", "http"], default="all")
     args = parser.parse_args()
+    if args.runs < 1 or args.http_reqs < 1:
+        parser.error("runs and HTTP request counts must be positive")
 
     if not LUMA.exists():
         sys.exit(f"Luma compiler not found at {LUMA}. Run `make` first.")
@@ -628,8 +646,13 @@ def main() -> None:
         run_algo_bench(args.runs)
     if args.only in ("all", "safety"):
         run_safety_and_mem_audit()
+    if args.only in ("all", "logs"):
+        section("CSV LOG SUMMARY (startup, file I/O and parsing)")
+        sys.stdout.flush()
+        subprocess.run([sys.executable, str(ROOT / "logs" / "run.py"),
+                        "--luma", str(LUMA), "-n", str(args.runs)], check=True)
     if args.only in ("all", "http"):
-        run_http_bench(args.http_reqs, args.http_reqs)
+        run_http_bench(args.http_reqs, args.http_reqs, args.runs)
 
     shutil.rmtree(TMP, ignore_errors=True)
 

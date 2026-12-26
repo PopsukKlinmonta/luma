@@ -12,7 +12,8 @@
 #include <unistd.h>
 
 static const char REQ[] = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
-static const char EXPECT_BODY[] = "Hello Luma\n";
+static const char EXPECT[] =
+    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nHello Luma\n";
 
 struct worker_args {
     struct sockaddr_in addr;
@@ -56,7 +57,7 @@ static void *worker(void *arg) {
         buf[total] = '\0';
         close(fd);
         uint64_t t1 = now_ns();
-        if (strstr(buf, EXPECT_BODY) != NULL) {
+        if (n == 0 && total == sizeof(EXPECT) - 1 && memcmp(buf, EXPECT, total) == 0) {
             w->lat_us[w->ok++] = (double)(t1 - t0) / 1000.0;
         } else {
             w->errs++;
@@ -101,7 +102,9 @@ int main(int argc, char **argv) {
     }
 
     uint64_t t0 = now_ns();
-    for (int t = 0; t < threads; t++) pthread_create(&tids[t], NULL, worker, &args[t]);
+    for (int t = 0; t < threads; t++) {
+        if (pthread_create(&tids[t], NULL, worker, &args[t]) != 0) return 1;
+    }
     for (int t = 0; t < threads; t++) pthread_join(tids[t], NULL);
     uint64_t t1 = now_ns();
 
@@ -126,5 +129,5 @@ int main(int argc, char **argv) {
     free(all_lat);
     free(args);
     free(tids);
-    return errs > 0 ? 1 : 0;
+    return errs > 0 || ok != total_reqs ? 1 : 0;
 }

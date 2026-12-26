@@ -27,7 +27,7 @@ Every Luma compiler error prints:
 | `E0402` | Types | Integer literal does not fit the expected type (e.g. `const a: u8 = 300;`) | Use a wider type; check `T.MIN` / `T.MAX` |
 | `E0403` | Bounds | Constant array index outside `0..length-1` | Use a valid index |
 | `E0404` | Exhaustiveness | `switch` on an enum or `Result<T, E>` omits one or more variants without a `default:` arm | Add `case` arms for every missing variant (`ok`/`err` for `Result`), or add `default:` |
-| `E0501` | Target | Unsupported target or feature unavailable on target | Select a supported target (`x86_64`, `linux-arm64`, `macos-arm64`, `macos-x86_64`, `obj`, `linux-kernel`, `uefi`, `mbr`) |
+| `E0501` | Target | Unsupported target, operation or value width. The smaller backends identify the first unavailable expression. | Check the selected target and use a supported operation or a backend with the required width. |
 | `E0502` | Version | Project `luma_version` or `@luma("...")` requires newer compiler | Upgrade Luma or lower minimum version |
 
 ## Runtime Errors

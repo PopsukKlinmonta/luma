@@ -8,6 +8,16 @@ const RESP: &[u8] =
 fn main() {
     let port = env::args().nth(1).unwrap_or_else(|| "18953".to_string());
     let listener = TcpListener::bind(format!("127.0.0.1:{}", port)).expect("bind failed");
+    let workers = env::args().nth(2).map_or(1, |s| s.parse::<usize>().unwrap());
+    assert!((1..=128).contains(&workers));
+    for _ in 1..workers {
+        let shared = listener.try_clone().unwrap();
+        std::thread::spawn(move || serve(shared));
+    }
+    serve(listener);
+}
+
+fn serve(listener: TcpListener) {
     let mut buf = [0u8; 1024];
     for stream in listener.incoming() {
         if let Ok(mut s) = stream {

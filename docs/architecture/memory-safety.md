@@ -1,8 +1,14 @@
 # Luma Memory Safety Model
 
-Luma aims to enforce memory safety at compile time with no garbage collector and no runtime overhead.
+Luma checks mutability and unsafe access at compile time. Checked builds also enforce integer overflow, division, shifts and bounds at runtime. A general borrow checker remains under development.
 
-> **Implementation status (v0.2.3):** Rules 1 and 2 are implemented (`const` immutable bindings, `let` mutable bindings, `readonly T[]` slices, and the `unsafe` gate for `memRead`/`memWrite` (8/16/32/64), `unsafe const`/`let`, `unsafe function`, and `extern "C" function`). Arrays are always bounds checked, and integer overflow, division by zero and out-of-range shifts stop the program. Slices exist only as function parameters (`readonly T[]` read-only, `T[]` writable, and a `let` array is required to pass `T[]`), so a slice can never outlive the array it points to. Port I/O, inline assembly, pointers, heap allocation and the rest of rule 3 are design only.
+## Storage lifetimes
+
+The x86_64 and ARM64 backends represent a string as a pointer to NUL-terminated bytes. Indexes and lengths count bytes. Each function that indexes strings or reads a length in a loop can cache one pointer and its length in its own frame. A different pointer causes a fresh scan. Every subscript still checks its index. Alternating different strings can evict the entry on every access.
+
+An immutable string returned by concatenation, conversion or a case transform may escape through a return value, a struct or a collection. The runtime reserves the first slab in BSS and grows with fresh allocations of at least 64 KiB. It keeps these slabs until process exit. This prevents reuse of live bytes but can exhaust memory under sustained allocation. Capacity overflow or failed slab allocation causes a fatal machine trap. Collection buffers have separate automatic cleanup. Appending an integer directly to a builder avoids creating a temporary string.
+
+Network receive buffers are reusable scratch space. Copy a received value before retaining it across receives. The compiler disables the length cache for programs using receive or TCP accept. Foreign code and unsafe memory operations must preserve string immutability.
 
 ## Core Rules
 
@@ -19,12 +25,12 @@ Low-level hardware and raw-memory operations are **forbidden in safe code** and 
 - An `unsafe const` or `unsafe let` binding (which can only be read/written inside `unsafe { ... }`)
 - An `unsafe function` declaration (which can only be called inside `unsafe { ... }`)
 
-Operations requiring `unsafe` (implemented: `memRead`/`memWrite` 8/16/32/64, `unsafe const`/`let` access, `unsafe function` calls, `extern "C"` calls; the rest are planned):
+The following operations require an unsafe context.
 - Raw memory reads and writes (`memRead(addr)`, `memWrite(addr, val)`)
-- Hardware port I/O (`portIn`, `portOut`) and MMIO registers
+- Hardware port I/O (`inb`, `outb`) and MMIO registers
 - Inline assembly (`asm("...")`)
 - Calling foreign C/Rust functions declared `extern "C"`
-- Dereferencing raw pointers (`ptr<T>`) or accessing `unsafe const`/`unsafe let` variables
+- Accessing `unsafe const`/`unsafe let` variables
 
 Attempting any of these outside `unsafe { ... }` triggers `E0101` with exact source line, root cause, declaration site, usage site, and fix instructions.
 
@@ -35,5 +41,8 @@ The planned ownership model favors **single-pass lexical regions and second-clas
 - **Bounds-checked slices**: Indexing safe arrays/slices checks bounds statically where provable, or inserts minimal inline bounds checks; bare-metal hot loops can opt out explicitly inside `unsafe { ... }`.
 - **Thread safety for default multi-core**: Only immutable (`const`) values or explicit synchronized types (`std/sync`) may be shared across parallel tasks; unsynchronized mutable sharing is rejected at compile time.
 
-## Automatic Parallelization (Implemented)
-Today the compiler only parallelizes code it can prove safe: a `for .. of` loop whose body calls only pure functions (no `unsafe`, `print`, or memory builtins) and updates a single outer accumulator with `acc += expr` or `acc = (acc + expr) % C`, and pure binary recursion of the form `return f(a) + f(b)`. Functions that run repeatedly (called from a loop or from recursion) are not parallelized. Output is identical with or without `--single-core`.
+## Automatic parallelization
+
+Linux x86_64 recognizes eligible integer reductions, recursive calls, divide-and-conquer slice operations and server accept loops. The optimizer propagates known side effects through the call graph until purity flags stabilize.
+
+Checked signed addition can overflow at an intermediate iteration even if the final sum fits. Conversely, a chunk that starts from zero can overflow when the original loop would succeed. A worker marks ambiguous reductions for ordered replay. Negative terms, a nonzero starting value, unsafe modular additions and chunk or merge overflow trigger the sequential path. Replay starts from the original accumulator and applies the ordinary checks in source order. Use `--single-core` to compare behavior.

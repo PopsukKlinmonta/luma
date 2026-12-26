@@ -1,6 +1,6 @@
 # Luma Modules and Imports (`docs/ai/parts/modules.md`)
 
-Status: v0.2.3. Every `.lm` file is a module. A program is the file passed to the compiler plus every file it imports.
+Every `.lm` file is a module. A program is the file passed to the compiler plus every file it imports.
 
 ## Exporting and importing
 ```ts
@@ -41,9 +41,10 @@ println(greatestCommon(10, 4));
 - Directives in any file (`@singleCore`, `@luma("x.y.z")`, ...) apply to the whole program.
 - `from` is only special inside an import; it stays a normal name elsewhere. `import` is a keyword.
 
-## Built-in `"fs"`, `"os"`, and `"net"` modules & namespace imports
-Namespace imports work for built-in `"fs"`, `"os"`, `"net"` (and `"std/..."` / `"luma/..."` aliases) as well as local modules:
+## Built-in modules and namespace imports
+Namespace imports work for built-in `"math"`, `"fs"`, `"os"`, `"net"` and `"uefi"` (and `"std/..."` / `"luma/..."` aliases) as well as local modules:
 ```ts
+import * as math from "math";
 import * as fs from "fs";
 import * as os from "os";
 import * as net from "net";
@@ -51,6 +52,7 @@ import * as net from "net";
 import { readFile, writeFile, exists, remove, readLine } from "fs";
 import { tcpListen, tcpAccept, tcpConnect, send, recv, close, udpBind, udpSendTo, udpRecv } from "net";
 ```
+- `"math"` provides `sqrt(x)` and `abs(x)` for `f32` or `f64` on x86_64, ARM64 and RISC-V 64. The return type matches the argument. A negative square root produces NaN. Cast integers explicitly. Named imports and the `std/math` and `luma/math` aliases work.
 - `"fs"` (zero libc across hosted targets): `readFile(path): Result<str, i64>`, `writeFile(path, data): Result<i64, i64>`, `readBytes(path, buf: u8[]): i64`, `writeBytes(path, buf: readonly u8[], len: i64): i64`, `writeExec(path, buf: readonly u8[], len: i64): i64` (0755 mode on POSIX), `exists(path): bool`, `remove(path): Result<i64, i64>`, `readLine(): str?` (reads one line from stdin stripping CR/LF, returns `null` on EOF), `mkdir(path): Result<i64, i64>`, `rmdir(path): Result<i64, i64>`, `isDir(path): bool`, `isFile(path): bool`, `fileSize(path): Result<i64, i64>`, `rename(from, to): Result<i64, i64>`, `listDir(path): Vec<str>`.
 - `"os"` (zero libc across hosted targets): `argc(): i64`, `arg(i: i64): str?`, `argStr(i: i64): str` (returns `""` if out of range), `env(name: str): str?`, `nowMs(): i64`, `exit(code: i64): void`, `pid(): i64`, `sleepMs(ms: i64): void`, `cwd(): str`, `chdir(path: str): Result<i64, i64>`, `exec(cmd: str): i64`, `execOutput(cmd: str): Result<str, i64>`.
 - `"net"` (zero libc on Linux x86_64/ARM64, macOS ARM64/x86_64, Windows x86_64 WinSock2): `tcpListen(port)` / `tcpListen(ip, port)` -> `i64`, `tcpAccept(srvFd)` -> `i64`, `tcpConnect(ip, port)` -> `i64`, `send(fd, data: str)` -> `i64`, `recv(fd, maxBytes)` -> `str`, `close(fd)` -> `i64`, `udpBind(port)` / `udpBind(ip, port)` -> `i64`, `udpSendTo(fd, ip, port, msg)` -> `i64`, `udpRecv(fd, maxBytes)` -> `str`.

@@ -1,0 +1,30 @@
+// Count requests, HTTP 5xx responses and transferred bytes in a status,bytes log.
+import * as fs from "fs";
+
+function main() {
+    try {
+        const log = fs.readFile("requests.csv")?;
+        let requests = 0;
+        let errors = 0;
+        let bytes = 0;
+        let field = 0;
+        for (const i of 0..log.len()) {
+            const c = log[i] as i64;
+            if (c == 44) {
+                if (field >= 500) { errors += 1; }
+                field = 0;
+            } else if (c == 10) {
+                requests += 1;
+                bytes += field;
+                field = 0;
+            } else {
+                field = field * 10 + c - 48;
+            }
+        }
+        println(requests);
+        println(errors);
+        println(bytes);
+    } catch (e) {
+        panic("cannot read requests.csv");
+    }
+}

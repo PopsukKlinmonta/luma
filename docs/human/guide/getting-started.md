@@ -1,13 +1,13 @@
 # Getting Started with Luma
 
-Welcome to **Luma**, a low-level language with TypeScript-style syntax, memory safety by default, and a compiler written in x86_64 assembly. Luma is a work in progress (v0.2.3); see the README for what is implemented.
+Welcome to **Luma**, a low-level language with TypeScript-style syntax, memory safety by default, and a compiler written in x86_64 assembly. See the README for current target coverage.
 
 ## 1. Build the Compiler
 On Linux x86_64, only GNU `as` and `ld` are needed (no C compiler, no Rust, no LLVM). On macOS, `make` assembles the pure-ASM compiler directly against `libSystem`:
 ```bash
 make
 ```
-This produces `build/luma`.
+This produces `build/luma`. On Apple Silicon the full compiler runs through Rosetta and emits ARM64 programs by default. On Windows x64, use the MSYS2 UCRT64 shell with Make, GNU binutils and GCC installed. The output is `build/luma.exe`. Run `make test` with Python 3 available for desktop checks.
 
 ## 2. Run Your First Script (Python/Node Style)
 Create `hello.lm`:
@@ -64,6 +64,21 @@ scores[0] += 5;
 for (const s of scores) { println(s); }
 println(scores.len());
 ```
+
+On x86_64, ARM64 and RISC-V 64, import the math module for hardware square roots and floating-point absolute values.
+
+```ts
+import * as math from "math";
+
+function main() {
+    const dx = -3.0;
+    const dy = 4.0;
+    println(math.abs(dx));
+    println(math.sqrt(dx * dx + dy * dy));
+}
+```
+
+The program prints `3` and `5`. Both functions preserve `f32` or `f64` precision.
 
 ## 7. Runtime Errors
 Luma checks every integer operation and array access. If something goes wrong the program stops with a message and exit code 101:

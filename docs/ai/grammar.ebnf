@@ -3,6 +3,7 @@
 program        = { directive | import_decl | enum_decl | struct_decl | function_decl | stmt } EOF ;
                  (* stmt only in the main file *)
 
+(* Built-in module paths such as "math" use ordinary string imports. *)
 import_decl    = "import" ( "{" [ import_name { "," import_name } [ "," ] ] "}"
                           | "*" "as" IDENT
                           | IDENT )

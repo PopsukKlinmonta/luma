@@ -20,3 +20,7 @@ Implemented for Linux `x86_64` via relocatable ELF64 `.o` output (`luma build --
   luma build examples/gui_sdl2/src/main.lm -lSDL2 -o luma_gui
   luma build app.lm -L./libs --link helper.o -lmyrustlib -o app
   ```
+
+## Tested callers
+
+[The shared library example](../../../tests/ffi/bridge.lm) exposes hardware math and a string conversion to [C](../../../tests/ffi/caller.c) and [Rust](../../../tests/ffi/caller.rs). Pass a valid NUL-terminated input. Treat the returned pointer as read-only and owned by the loaded library. Never free it, construct an owning Rust `CString` from it, or use it after unloading the library. Run `make test` on Linux x86_64 with `cc` and `rustc` in PATH to exercise both callers.

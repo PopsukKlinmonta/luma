@@ -39,3 +39,7 @@ luma help [COMMAND]                  # short help, or help for one command (same
 - `--release` keeps every overflow, bounds and division check but makes smaller binaries: runtime errors name the function (`in function 'f' (defined at file.lm:3)`) instead of the exact `file:line:col`.
 - `--no-overflow-checks` explicitly opts out of integer overflow traps (arithmetic wraps on overflow). Array/`Vec` bounds checks, division-by-zero checks and shift-range checks stay ON.
 - `luma.toml` keys read by the compiler: `target`, `luma_version`, and `[dependencies.native]` (`libs = [...]`, `paths = [...]`, auto-linked during `luma build` and `luma run`).
+
+## Host differences
+
+The full Windows x64 compiler reads Unicode command lines and converts UTF-8 paths when opening imports and writing executables. Generated Windows programs still use ANSI APIs for some filesystem operations. The full macOS compiler runs as x86_64 and needs Rosetta on Apple Silicon. The self-hosted bootstrap binaries accept `--release`, `--single-core` and `--no-overflow-checks` for compatibility and ignore them. Use the full compiler to measure optimizer behavior.

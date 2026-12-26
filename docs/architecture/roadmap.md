@@ -5,6 +5,24 @@ Planned language features and milestones. Syntax follows TypeScript: `function` 
 > [!NOTE]
 > Corrections: `1.0` is a float (`f64`), not `long`. In C/Java `long` is a 64-bit integer, which is Luma's `i64`. `null` isn't a `bool`; it means "no value" and is only allowed on `?` types.
 
+## Current development work
+
+- Checked parallel sums replay uncertain cases in source order. Unsupported calls in the smaller backends now produce located diagnostics.
+- The x86_64 and ARM64 backends retain allocated strings and cache one length per eligible invocation. The x86_64 backend also keeps arithmetic in XMM registers and constructs some structs directly at their destination.
+- The Windows x64 compiler uses wide paths. The macOS build handles LLVM assembler label differences. CI checks native desktop runtime output and traps. The self-hosted compiler has separate coverage.
+- The comparison suite measures matched HTTP workers and a checked CSV summary. Track single-core performance and peak memory separately from parallel throughput.
+
+### Remaining work
+
+| Area | Next acceptance check |
+| --- | --- |
+| Memory and ownership | Reclaim temporary strings without breaking aliases. Measure memory during a sustained server run and check retained network values. |
+| Code generation | Compare inlining, loop-invariant code motion, SIMD, register allocation and profile-guided optimization against checked scalar baselines. Include sorting and floating-point workloads. |
+| Hosts and interoperability | Bring the native ARM64 compiler to full example parity. Test Windows x64 ABI calls, DLLs, Unicode runtime paths, macOS dylibs and complete 64-bit arithmetic on 32-bit targets. |
+| Parallelism and networking | Match worker lifetimes across languages. Add portable pools, cancellation and backpressure. Exercise IOCP and kqueue with partial reads and disconnects. |
+| Language and libraries | Specify ownership, generics, user methods, deferred cleanup and concurrency primitives. Test JSON, streaming I/O and HTTP parsing on malformed input. |
+| Developer tools | Test debugger metadata, language-server diagnostics and reproducible dependency resolution on each desktop OS. |
+
 ## 1. What the code would look like
 
 ```ts
@@ -117,14 +135,15 @@ function main() {
 | | Built-in `"fs"` module (`readFile`, `writeFile`, `readBytes`, `writeBytes`, `writeExec`, `exists`, `remove`, `readLine`, `mkdir`, `rmdir`, `isDir`, `isFile`, `fileSize`, `rename`, `listDir`) | ✅ v0.4.0–v0.8 (Linux/macOS/Windows) | — |
 | | Parse / format (`T.parse(s)`, `.toString()`, `toString(x)`) | ✅ v0.4.0 | format strings in v0.8 |
 | | Built-in `"os"` (`argc`, `arg`, `argStr`, `env`, `nowMs`, `exit`, `pid`, `sleepMs`, `cwd`, `chdir`, `exec`, `execOutput`) & `"net"` modules (incl. Windows WinSock2 `ws2_32.dll`) | ✅ v0.4.0–v0.8 (Linux/macOS/Windows) | — |
-| | Threads, channels, atomics | automatic parallel loops only | v0.8 |
+| | Hardware square root and absolute value | `math.sqrt`, `math.abs` on x86_64, ARM64 and RISC-V 64 | Extend the math library |
+| | Threads, channels, atomics | Automatic parallel loops on Linux x86_64 | Planned |
 | **Tooling** | Modules / imports | ✅ v0.2.3: `export function`, `import { f as g } from "./file.lm";`, `"fs"`/`"os"`/`"net"` | — |
 | | Build system + VS Code extension | ✅ `luma new/build/run/check/test/fmt` + [`luma-vscode`](https://github.com/blueskychan-dev/luma-vscode) v0.8.0 | remote registry v0.9 |
 | | Formatter (`luma fmt`) | ✅ v0.5.0 (`--check`, `--stdout`, `--stdin`, Format on Save in VS Code) | — |
 | | Test runner (`luma test`) | ✅ v0.5.0 (`@test` / `test_*`, isolated per-test execution, `assert()`) | — |
-| | LSP | VS Code live `luma check`, hover, completions, `luma fmt` & `luma test` | full LSP v0.8 |
+| | LSP | VS Code live `luma check`, hover, completions, `luma fmt` & `luma test` | full LSP planned |
 | | Readable errors | ✅ compile time and runtime (file:line:col; function name with `--release`) | — |
-| **Performance** | Single-core speed vs `gcc -O3` / Rust `-O3` | ✅ v0.2.2–v0.8.0: beats `gcc -O3` & Rust `-O3` with checks on | — |
+| **Performance** | Single-core speed vs `gcc -O3` / Rust `-O3` | [Measured results by workload](../../README.md#performance) | — |
 | **Targets** | Linux x86_64/ARM64/RISC-V 64 ELF64 & 32-bit x86/ARM32/RISC-V 32 ELF32, signed macOS ARM64/x86_64 Mach-O, Windows x86_64 & ARM64 (`0xAA64`) PE32+ & 32-bit x86 & ARM32 (`0x01C4` Thumb-2) PE32 (`.exe`), ARM Cortex-M Thumb-2 UF2 (`arm-cortex-m`/`pico`), UEFI x86_64 & AArch64 PE32+ (`.efi` + `"uefi"` runtime), 16-bit MBR, `linux-kernel` `.o`, `.so` (`--lib`) | ✅ | — |
 | **Native Hosts** | Pure-ASM host builds on Linux x86_64, macOS, & Windows x64 (`sys_win64.s`) + upgraded self-hosted compiler (`compiler_selfhost/`) for all 12 64-bit & 32-bit host platforms (`make dist-compilers`, zero C/libc/Docker/Rosetta) | ✅ v0.8.0 | — |
 | | Xtensa, PowerPC, more | ❌ | see section 4 |

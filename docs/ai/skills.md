@@ -42,6 +42,8 @@ Use this guide whenever writing, compiling, or debugging Luma (`.lm`) code.
 14. `&&` and `||` short-circuit, so `b != 0 && a / b > 1` and `p != null && p > 0` are safe.
 15. Split large programs into files. Mark shared functions `export function` and import them with `import { f, g as h } from "./lib/file.lm";` (paths are relative to the importing file). Declare C/Rust library dependencies in `luma.toml` under `[dependencies.native]`. See [parts/modules.md](parts/modules.md).
 
+For square roots and floating-point magnitudes, import `sqrt` and `abs` from `"math"`. Use `sqrt(n as f64)` for an integer. Check that your target is x86_64, ARM64 or RISC-V 64.
+
 ## 3. Debugging Compiler Diagnostics
 Luma's compiler errors are structured for fast automated repair:
 - Read the `error[EXXXX]` code and `--> file:line:col`.

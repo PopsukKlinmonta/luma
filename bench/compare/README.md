@@ -1,0 +1,36 @@
+# Measuring Luma against C and Rust
+
+Run these commands from the repository root on Linux x86_64. The full suite also needs GCC, Rust, Go and Python 3. Use a quiet machine and record CPU affinity, compiler versions and flags.
+
+```sh
+make
+make test
+make bench
+python3 bench/compare/run_all.py -n 7 --http-reqs 5000
+python3 bench/compare/logs/run.py -n 40
+```
+
+## What the measurements cover
+
+- The math, sorting and systems programs use matching inputs and compare outputs. Compare single-core rows first. The threaded implementations differ in when they start and reuse threads.
+- The HTTP benchmark runs fixed-response servers on loopback with one and eight client connections. Luma, C and Rust each have a single-worker configuration and a shared-listener pool capped at eight workers by CPU affinity. The harness verifies the thread count, warms each server with 200 requests, rotates the server order, checks the exact response and reports medians across rounds. The reported p99 is the median of each round's p99. This test excludes TLS, keep-alive and request parsing.
+- The log benchmark measures a complete CLI invocation including process startup, a warmed file read, integer parsing, aggregation and output. It generates 750, 3,000 and 6,000 records and independently checks all three totals for every run. It shuffles program order with a fixed seed. It accepts `--luma PATH` and the `CC` environment variable. It can run separately on Windows and macOS with the full compiler, Rust and a C compiler installed.
+
+## Local comparison with 9bfbd8d
+
+These results are from a Ryzen 9 5950X with 32 logical CPUs running Linux x86_64. Each row uses one warmup and 40 timed runs per binary, in shuffled order. Times are wall-clock milliseconds including launch. All four builds of `math/math.lm` produced identical output and checksum `337164071`. Overflow checking was enabled throughout.
+
+| Build | Before median / min | After median / min | Bytes before → after |
+| --- | ---: | ---: | ---: |
+| Debug, default | 6.946 / 4.221 | 7.101 / 4.202 | 4,794 → 5,178 |
+| Debug, single core | 48.803 / 47.078 | 48.657 / 46.825 | 2,479 → 2,479 |
+| Release, default | 6.720 / 4.263 | 6.392 / 4.248 | 4,899 → 5,331 |
+| Release, single core | 48.424 / 46.185 | 48.469 / 47.481 | 2,584 → 2,584 |
+
+The extra parallel code records cases where a reduction needs to run in source order. Single-core performance stayed close to baseline. The release hello program stayed at 413 bytes. The compiler grew from 1,082,472 to 1,090,336 bytes.
+
+Two additional local probes used release, single-core builds. Counting the letter `a` in a 32 KiB argument of repeated `abcde` dropped from 461.818 to 0.324 ms, with minima of 450.092 and 0.254 ms. The executable grew from 1,189 to 1,253 bytes. The first access scans the string. Subsequent accesses to the same pointer in that function reuse its length.
+
+A separate 320 × 180 ray tracer with 2 × 2 sampling and three bounces went from 216.319 to 137.778 ms, with minima of 207.693 and 134.367 ms. Its executable shrank from 25,545 to 22,687 bytes. GCC with `-O3 -ffp-contract=off` took 52.091 ms (minimum 50.594 ms). Every PPM matched the C reference byte for byte. These two local probes are outside the checked-in suite.
+
+HTTP varied between two seven-round runs at 5,000 requests per mode. With eight workers and eight connections Luma measured 100,051 and 83,030 req/s, C measured 99,765 and 98,599 and Rust measured 97,776 and 83,255. The second run checked live thread counts. These measurements do not establish a consistent HTTP lead.
