@@ -1,0 +1,77 @@
+// Stable byte-wise radix sort. Pass distinct arrays for xs and scratch.
+// A short scratch buffer returns false and leaves both arrays untouched.
+export function radixSortI64(xs: i64[], scratch: i64[]): bool {
+    const n = xs.len();
+    if (scratch.len() < n) {
+        return false;
+    }
+    if (n < 64) {
+        for (const i of 1..n) {
+            const key = xs[i];
+            let j = i;
+            while (j > 0 && xs[j - 1] > key) {
+                xs[j] = xs[j - 1];
+                j -= 1;
+            }
+            xs[j] = key;
+        }
+        return true;
+    }
+
+    let low = xs[0];
+    let high = low;
+    for (const value of xs) {
+        if (value < low) {
+            low = value;
+        }
+        if (value > high) {
+            high = value;
+        }
+    }
+    // Subtraction modulo 2^64 gives an unsigned key in [0, span],
+    // including when low is i64.MIN and high is i64.MAX.
+    const span = high -% low;
+    let shift = 0;
+    while (shift < 64 && (span >> shift) != 0) {
+        radixPass(xs, scratch, low, shift);
+        shift += 8;
+        if (shift < 64 && (span >> shift) != 0) {
+            radixPass(scratch, xs, low, shift);
+            shift += 8;
+        } else {
+            for (const i of 0..n) {
+                xs[i] = scratch[i];
+            }
+        }
+    }
+    return true;
+}
+
+function radixPass(src: readonly i64[], dst: i64[], low: i64, shift: i64) {
+    let n = src.len();
+    if (dst.len() < n) {
+        n = dst.len();
+    }
+    let counts = [0; 256];
+    let i = 0;
+    while (i < n) {
+        const digit = ((src[i] -% low) >> shift) & 255;
+        counts[digit] += 1;
+        i += 1;
+    }
+    let offset = 0;
+    for (const k of 0..256) {
+        const count = counts[k];
+        counts[k] = offset;
+        offset += count;
+    }
+    i = 0;
+    while (i < n) {
+        const value = src[i];
+        const digit = ((value -% low) >> shift) & 255;
+        const pos = counts[digit];
+        dst[pos] = value;
+        counts[digit] = pos + 1;
+        i += 1;
+    }
+}

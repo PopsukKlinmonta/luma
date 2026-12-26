@@ -1,0 +1,43 @@
+import { radixSortI64 } from "../../std/core/sort";
+
+function main() {
+    let small = [3, i64.MAX, 3, i64.MIN, -1];
+    let short = [0; 4];
+    let work = [0; 260];
+    println(radixSortI64(small, short));
+    println(small[0]);
+    println(radixSortI64(small, work));
+    println(small[0] == i64.MIN && small[1] == -1 && small[2] == 3 && small[3] == 3 && small[4] == i64.MAX);
+
+    let xs = [0; 257];
+    work[257] = -1;
+    for (const round of 0..9) {
+        let step = 0;
+        if (round > 0) {
+            step = 1 << ((round - 1) * 8);
+        }
+        for (const i of 0..257) {
+            xs[i] = ((256 - i) / 2 - 64) * step;
+        }
+        if (round == 8) {
+            xs[0] = i64.MAX;
+            xs[256] = i64.MIN;
+        }
+        if (!radixSortI64(xs, work)) {
+            return;
+        }
+        for (const i of 0..257) {
+            let expected = (i / 2 - 64) * step;
+            if (round == 8 && i == 0) {
+                expected = i64.MIN;
+            }
+            if (round == 8 && i == 256) {
+                expected = i64.MAX;
+            }
+            if (xs[i] != expected) {
+                return;
+            }
+        }
+    }
+    println(work[257]);
+}

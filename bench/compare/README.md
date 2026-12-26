@@ -34,3 +34,16 @@ Two additional local probes used release, single-core builds. Counting the lette
 A separate 320 × 180 ray tracer with 2 × 2 sampling and three bounces went from 216.319 to 137.778 ms, with minima of 207.693 and 134.367 ms. Its executable shrank from 25,545 to 22,687 bytes. GCC with `-O3 -ffp-contract=off` took 52.091 ms (minimum 50.594 ms). Every PPM matched the C reference byte for byte. These two local probes are outside the checked-in suite.
 
 HTTP varied between two seven-round runs at 5,000 requests per mode. With eight workers and eight connections Luma measured 100,051 and 83,030 req/s, C measured 99,765 and 98,599 and Rust measured 97,776 and 83,255. The second run checked live thread counts. These measurements do not establish a consistent HTTP lead.
+
+## Single-core radix sort
+
+Run `python3 bench/compare/sort/radix.py -n 40` to compare the original
+quicksort with a separate stable integer radix sort. The script compiles
+both versions for Luma, C and Rust and shuffles the six programs each round.
+It reuses the same quicksort edge cases, data generator and output checks.
+Only the main 40 sorts of 10,000 values switch algorithms. Each radix
+implementation reuses 80,000 bytes of scratch space and sorts by the bytes
+of the distance from the minimum. These inputs need three passes. Full
+width signed data can take eight. The separate `tests/run/radix_sort.lm`
+case checks duplicate keys, scratch capacity, signed extremes and each
+pass count against expected values.
