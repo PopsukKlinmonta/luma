@@ -213,6 +213,18 @@
     mov eax, TY_I64
     jmp .Lse_ret
 
+.Lsbf_replace_bytes:
+    cmp qword ptr [rip + g_target], TARGET_X86_64; je .Lsbf_write_bytes
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_fsos_code]
+    lea rdx, [rip + .Le_replace_title]
+    lea rcx, [rip + .Le_replace_cause]
+    lea r8, [rip + .Le_stream_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]; call diag_report_tok; add rsp, 8
+    mov eax, TY_I64
+    jmp .Lse_ret
+
 # fs.writeBytes(path: str, buf: readonly u8[], len: i64): i64
 # fs.writeExec(path: str, buf: readonly u8[], len: i64): i64
 .Lsbf_write_bytes:

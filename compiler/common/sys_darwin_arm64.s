@@ -196,6 +196,17 @@ sys_exit:
     svc #0x80
     brk #1
 
+.global sys_readlink
+sys_readlink:
+    mov x0, x1
+    mov x1, x2
+    mov x2, x3
+    movz x16, #58                   // readlink
+    svc #0x80
+    b.cc 1f
+    mov x0, #-1
+1:  ret
+
 // sys_replace_mode(x1=path) -> permissions of a writable, unaliased regular file, or -1
 .global sys_replace_mode
 sys_replace_mode:

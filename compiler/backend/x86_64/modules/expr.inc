@@ -2878,6 +2878,7 @@ X64_VEC_PUSH 1, byte, sil
     cmp ebx, BUILTIN_FS_WRITE;        je .Lcc_stream_io
     cmp ebx, BUILTIN_FS_CLOSE;        je .Lcc_stream_close
     cmp ebx, BUILTIN_FS_WRITE_BYTES;  je .Lcc_fs_write_bytes
+    cmp ebx, BUILTIN_FS_REPLACE_BYTES; je .Lcc_fs_write_bytes
     cmp ebx, BUILTIN_FS_WRITE_EXEC;   je .Lcc_fs_write_exec
     cmp ebx, BUILTIN_VEC_NEW;         je .Lcc_vec_new
     cmp ebx, BUILTIN_VEC_ZEROED;      je .Lcc_vec_zeroed

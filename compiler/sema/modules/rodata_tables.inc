@@ -162,6 +162,7 @@ SEC_RELRO
     .quad .Lbi_fs_wf;        .long BUILTIN_FS_WRITE_FILE,  0
     .quad .Lbi_fs_rb;        .long BUILTIN_FS_READ_BYTES,  0
     .quad .Lbi_fs_wb;        .long BUILTIN_FS_WRITE_BYTES, 0
+    .quad .Lbi_fs_replace;   .long BUILTIN_FS_REPLACE_BYTES, 0
     .quad .Lbi_fs_we;        .long BUILTIN_FS_WRITE_EXEC,  0
     .quad .Lbi_fs_ex;        .long BUILTIN_FS_EXISTS,      0
     .quad .Lbi_fs_rm;        .long BUILTIN_FS_REMOVE,      0
@@ -792,6 +793,9 @@ SEC_RODATA
 .Le_stream_cause:   .asciz "fs.openRead/openWrite/openAppend/read/write/close currently require Linux x86_64"
 .Le_stream_help:    .asciz "build with --target x86_64"
 .Lbi_fs_wb:          .asciz "writeBytes"
+.Lbi_fs_replace:     .asciz "replaceBytes"
+.Le_replace_title:   .asciz "fs.replaceBytes is unavailable on this target"
+.Le_replace_cause:   .asciz "atomic file replacement currently requires Linux x86_64"
 .Lbi_fs_we:          .asciz "writeExec"
 .Lbi_fs_wf:          .asciz "writeFile"
 .Lbi_fs_ex:          .asciz "exists"

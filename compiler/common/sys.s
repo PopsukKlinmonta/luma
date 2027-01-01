@@ -64,24 +64,16 @@ sys_read:
     syscall
     ret
 
+.global sys_readlink
+sys_readlink:
+    mov eax, SYS_READLINK
+    syscall
+    ret
+
 # sys_replace_mode(rdi=path) -> permissions of a writable, unaliased regular file.
 .global sys_replace_mode
 sys_replace_mode:
-    sub rsp, 152
-    mov rsi, rsp
-    mov eax, SYS_LSTAT
-    syscall
-    test rax, rax; js 1f
-    cmp qword ptr [rsp + 16], 1; jne 1f
-    mov eax, dword ptr [rsp + 24]
-    mov edx, eax
-    and edx, 0xf000
-    cmp edx, 0x8000; jne 1f
-    and eax, 0777
-    test eax, 0222; jnz 2f
-1:  mov eax, -1
-2:  add rsp, 152
-    ret
+.include "compiler/common/linux_replace_mode.inc"
 
 # sys_rename(rdi=temporary path, rsi=destination) -> 0 or negative error.
 .global sys_rename

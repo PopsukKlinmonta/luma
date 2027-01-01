@@ -4065,6 +4065,12 @@ if python3 -B "$ROOT/tests/cli/selfhost_libraries.py" "$TMP/rebuilt"; then
 else
     fail "Self-hosted Linux libraries"
 fi
+if python3 -B "$ROOT/tests/cli/format_write.py" "$LUMA" &&
+        python3 -B "$ROOT/tests/cli/format_write.py" "$TMP/rebuilt"; then
+    ok "Both formatters preserve the original on failed writes and follow symlinks"
+else
+    fail "Formatter write-back"
+fi
 if python3 -B "$ROOT/tests/fs/streams.py" "$TMP/rebuilt" &&
         python3 -B "$ROOT/tests/cli/selfhost_editor.py" "$TMP/rebuilt" --full "$LUMA"; then
     ok "Self-hosted Linux byte streams, native formatter and companion language server"

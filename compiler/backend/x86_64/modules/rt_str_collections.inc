@@ -1508,6 +1508,10 @@
 2:
 .Lstream_close_end:
 
+.Lstream_replace:
+.include "compiler/backend/x86_64/modules/replace_linux.inc"
+.Lstream_replace_end:
+
 # Stack: capacity, pointer, count, offset, fd. r8d=syscall number.
 .Lstream_io:
     pop rdx

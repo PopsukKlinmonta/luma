@@ -75,7 +75,7 @@ function formatFile(path: str, mode: i64, src: u8[], out: u8[]): i64 {
     if (n >= src.len()) {
         return fileError("error: formatted source too large to write (must be smaller than 256 MiB): ", path);
     }
-    if (fs.writeBytes(path, out, n) != n) {
+    if (fs.replaceBytes(path, out, n) != n) {
         return fileError("error: could not write formatted source: ", path);
     }
     return 0;

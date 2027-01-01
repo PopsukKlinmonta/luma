@@ -29,7 +29,7 @@ import {
     emit8, emit16, emit32, patchCode32, addPatch, addRodataStr, alignUp, getHelperOff, calcBssRelCode, compilerLimit
 } from "../../common/defs.lm";
 import { emitBoundsLinuxX64, emitFilesLinuxX64, emitExecLinuxX64, emitWriteFileLinuxX64, emitSimdX64, emitParseIntX64, emitJsonX64, emitRegexX64, emitSyncX64, emitMapX64, emitSocketX64, emitTextX64, emitMathX64, emitPrintFloatX64, emitRandX64 } from "./numeric_blob.lm";
-import { emitStream } from "./streams.lm";
+import { emitStream, emitReplace } from "./streams.lm";
 import { emitProdExtX64 } from "./prod_ext_blob.lm";
 
 import { hasTraps, emitTrapStubs, trapSite } from "../../common/traps.lm";
@@ -1886,10 +1886,14 @@ export function codegenX64(ir: i64[], mem: u8[], release: bool) {
             emit8(ir, mem, 0x50);
         } else if (op == OP_FS_WRITE()) {
             emit8(ir, mem, 0x5A); emit8(ir, mem, 0x58); emit8(ir, mem, 0x5E); emit8(ir, mem, 0x5F); // rdx=wlen, rax=blen, rsi=buf, rdi=path
-            x86WriteLength(ir, mem, true);
-            emit8(ir, mem, 0xB9);
-            if (a != 0) { emit32(ir, mem, 493); } else { emit32(ir, mem, 420); } // 0755 / 0644
-            x64CallHelper(ir, mem, HLP_FS_WRITE());
+            if (a == 2) {
+                emitReplace(ir, mem);
+            } else {
+                x86WriteLength(ir, mem, true);
+                emit8(ir, mem, 0xB9);
+                if (a != 0) { emit32(ir, mem, 493); } else { emit32(ir, mem, 420); } // 0755 / 0644
+                x64CallHelper(ir, mem, HLP_FS_WRITE());
+            }
             emit8(ir, mem, 0x50);
         } else if (op == OP_FS_READ_LINE()) {
             x64CallHelper(ir, mem, HLP_FS_RLINE());

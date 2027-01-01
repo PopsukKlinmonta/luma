@@ -200,6 +200,8 @@
     mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
     call cg_emit_expr
+    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_FS_REPLACE_BYTES
+    je .Lcc_replace_bytes
     mov edi, 0x48; call emit_u8; mov edi, 0x85; call emit_u8; mov edi, 0xC0; call emit_u8
     mov edi, 0x79; call emit_u8; mov edi, 2; call emit_u8
     mov edi, 0x31; call emit_u8; mov edi, 0xC0; call emit_u8
@@ -212,6 +214,16 @@
     je .Lcc_net_send_bytes
     mov edi, 0xB9; call emit_u8; mov edi, r15d; call emit_u32
     mov edi, HELPER_FS_RAW_IO; xor esi, esi; call emit_call_helper
+    jmp .Lce_ret
+
+.Lcc_replace_bytes:
+    mov edi, 0x48; call emit_u8; mov edi, 0x89; call emit_u8; mov edi, 0xC2; call emit_u8 # count
+    mov edi, 0x58; call emit_u8            # buffer length
+    mov edi, 0x5E; call emit_u8            # buffer
+    mov edi, 0x5F; call emit_u8            # path
+    lea rdi, [rip + .Lstream_replace]
+    mov esi, .Lstream_replace_end - .Lstream_replace
+    call emit_bytes
     jmp .Lce_ret
 
 .Lcc_net_send_bytes:

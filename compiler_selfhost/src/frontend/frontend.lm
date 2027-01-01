@@ -2805,6 +2805,10 @@ function parseByteCall(ir: i64[], mem: u8[], op: i64, mode: i64) {
             reportErr(ir, "E0501", "file I/O is unavailable on this target", "target Linux, macOS or Windows", line);
             return;
         }
+        if (mode == 2 && tgt != TGT_LINUX_X64()) {
+            reportErr(ir, "E0501", "fs.replaceBytes is unavailable on this target", "target Linux x86_64", line);
+            return;
+        }
         emitIR(ir, op, mode, 0);
     } else if (ir[ST_TARGET()] == TGT_LINUX_X64()) {
         ir[ST_NEED_EXTRA()] = ir[ST_NEED_EXTRA()] | 512 | 16;
@@ -3155,6 +3159,10 @@ function parseSystemCall(ir: i64[], mem: u8[], module: i64, name: i64): i64 {
         }
         if (srcEqStr(mem, fnPos, fnLen, "readBytes")) {
             parseByteCall(ir, mem, OP_FS_READ(), 0);
+            return TY_INT();
+        }
+        if (srcEqStr(mem, fnPos, fnLen, "replaceBytes")) {
+            parseByteCall(ir, mem, OP_FS_WRITE(), 2);
             return TY_INT();
         }
         if (srcEqStr(mem, fnPos, fnLen, "writeBytes") || srcEqStr(mem, fnPos, fnLen, "writeExec")) {
@@ -7262,7 +7270,7 @@ function systemExport(mem: u8[], p: i64, l: i64, osModule: bool): bool {
     if (systemId(mem, p, l, osModule) >= 0) { return true; }
     if (!osModule) {
         return streamId(mem, p, l) >= 0 || srcEqStr(mem, p, l, "readBytes") ||
-            srcEqStr(mem, p, l, "writeBytes") || srcEqStr(mem, p, l, "writeExec") || srcEqStr(mem, p, l, "readLine");
+            srcEqStr(mem, p, l, "replaceBytes") || srcEqStr(mem, p, l, "writeBytes") || srcEqStr(mem, p, l, "writeExec") || srcEqStr(mem, p, l, "readLine");
     }
     return srcEqStr(mem, p, l, "arg") || srcEqStr(mem, p, l, "env") || srcEqStr(mem, p, l, "exit") ||
         srcEqStr(mem, p, l, "fork") || srcEqStr(mem, p, l, "exec") || srcEqStr(mem, p, l, "strMark") ||

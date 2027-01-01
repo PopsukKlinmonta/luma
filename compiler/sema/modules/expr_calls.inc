@@ -2386,6 +2386,7 @@ sema_cache_loop_len:
     cmp ebx, BUILTIN_FS_READ_LINE;   je .Lsbf_read_line
     cmp ebx, BUILTIN_FS_READ_BYTES;  je .Lsbf_read_bytes
     cmp ebx, BUILTIN_FS_WRITE_BYTES; je .Lsbf_write_bytes
+    cmp ebx, BUILTIN_FS_REPLACE_BYTES; je .Lsbf_replace_bytes
     cmp ebx, BUILTIN_FS_WRITE_EXEC;  je .Lsbf_write_bytes
     cmp ebx, BUILTIN_FS_MKDIR;       je .Lsbf_remove
     cmp ebx, BUILTIN_FS_RMDIR;       je .Lsbf_remove

@@ -99,6 +99,15 @@ sys_read:
     leave
     ret
 
+.global sys_readlink
+sys_readlink:
+    push rbp
+    mov rbp, rsp
+    and rsp, -16
+    call _readlink
+    leave
+    ret
+
 # sys_replace_mode(rdi=path) -> permissions of a writable, unaliased regular file.
 .global sys_replace_mode
 sys_replace_mode:

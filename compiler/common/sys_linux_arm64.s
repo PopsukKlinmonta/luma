@@ -240,6 +240,13 @@ sys_exit:
     svc #0
     brk #1
 
+.global sys_readlink
+sys_readlink:
+    mov x0, #AT_FDCWD
+    mov x8, #78                     // readlinkat(AT_FDCWD, path, buffer, size)
+    svc #0
+    ret
+
 .global sys_replace_mode
 sys_replace_mode:
     sub x28, x28, #144

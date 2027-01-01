@@ -282,6 +282,9 @@ jobs:
           test "$(uname -m)" = arm64
           python3 tests/cli/host_parity.py --compare "$RUNNER_TEMP/host-parity.json" build/luma
 
+      - name: Check formatter write-back on macOS
+        run: python3 tests/cli/format_write.py build/luma
+
       - name: Verify runnable and build-only examples on real macOS (native ARM64 default)
         run: |
           python3 tools/run_examples.py --luma ./build/luma

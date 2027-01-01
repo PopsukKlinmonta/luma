@@ -101,6 +101,14 @@ sys_read:
     neg rax
 1:  ret
 
+.global sys_readlink
+sys_readlink:
+    mov eax, 58                     # readlink
+    syscall
+    jnc 1f
+    mov rax, -1
+1:  ret
+
 # sys_replace_mode(rdi=path) -> permissions of a writable, unaliased regular file.
 .global sys_replace_mode
 sys_replace_mode:

@@ -391,6 +391,9 @@ site site-deploy:
 	$(MAKE) -C "$(WEBSITE_DIR)" $@
 
 $(OBJ_DIR)/compiler/project/packages.o: compiler/project/git.inc compiler/project/selectors.inc
+$(OBJ_DIR)/compiler/common/sys.o: compiler/common/linux_replace_mode.inc
+$(OBJ_DIR)/compiler/project/fmt.o $(OBJ_DIR)/arm64/compiler/project/fmt.o: compiler/project/replace_source.inc
+$(OBJ_DIR)/compiler/backend/x86_64/codegen.o $(OBJ_DIR)/arm64/compiler/backend/x86_64/codegen.o: compiler/project/replace_source.inc compiler/common/linux_replace_mode.inc
 
 clean:
 	rm -rf $(BUILD_DIR) tests/.tmp

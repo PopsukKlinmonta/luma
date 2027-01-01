@@ -229,6 +229,18 @@ formatted result reaches this limit, in-place formatting leaves the source
 unchanged. `--stdout` and `--stdin` can still print a larger result if it
 fits the output buffer. Size and I/O errors return exit code 1.
 
+For changed files, the formatter writes a separate file in the destination
+directory and checks the write and close before renaming it. This requires
+write access to the directory. On Unix it follows symlinks and preserves the
+target's permission bits. It refuses multiply linked Unix files and Windows
+reparse points. Replacement changes the inode and may change ownership,
+extended attributes and ACLs.
+
+The Linux x86-64 formatter uses the same operation as
+`fs.replaceBytes(path, bytes, count)`. This function replaces an existing,
+writable regular file. It returns the byte count on success and `-1` on
+failure, including a count outside `0..=bytes.len()`.
+
 The [HTTP template](../../human/guide/getting-started.md#start-a-local-http-server)
 records a pinned Git dependency without fetching it. Run `luma install` inside
 the project before `luma test` or `luma run`. The server listens on `127.0.0.1:8080`.

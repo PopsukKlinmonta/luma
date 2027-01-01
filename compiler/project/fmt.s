@@ -6,6 +6,14 @@
 
 SEC_TEXT
 
+.macro rf_call name
+    call sys_\name
+.endm
+
+.global fmt_replace_source
+fmt_replace_source:
+.include "compiler/project/replace_source.inc"
+
 # fmt_emit_byte(al=byte): appends to [r13 + r14] if r14 < r15; caller keeps r13=dst, r14=out_len, r15=dst_cap
 fmt_emit_byte:
     cmp r14, r15

@@ -176,6 +176,12 @@ sys_read:
     leave; ret
 9:  mov rax, -1; leave; ret
 
+.global sys_readlink
+sys_readlink:
+    # Reparse points are unsupported. Leave them intact.
+    mov rax, -1
+    ret
+
 # sys_replace_mode(rdi=path) -> 0 if this is a writable file without reparse points.
 .global sys_replace_mode
 sys_replace_mode:
@@ -262,6 +268,8 @@ sys_close:
     mov qword ptr [rdx + rdi * 8], 0
     test rcx, rcx; jz 1f
     call CloseHandle
+    test eax, eax; jnz 1f
+    mov rax, -1; leave; ret
 1:  xor eax, eax; leave; ret
 
 # sys_mmap_anon(rdi=size) -> rax (ptr or -1)
