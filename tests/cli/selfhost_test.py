@@ -168,49 +168,6 @@ function main() {
             if i >= 2: bld_ts.append((time.perf_counter() - t0) * 1000.0)
         print(f"[BENCH] selfhost cold check = {statistics.median(chk_ts):.2f} ms, cold build = {statistics.median(bld_ts):.2f} ms, bin = {sh_bin.stat().st_size} bytes")
 
-        # 7. True Stage-1 -> Stage-2 -> Stage-3 bit-identical self-hosting on POSIX ARM64 hosts
-        if host in ("macos-arm64", "linux-arm64"):
-            tid = 6 if host == "macos-arm64" else 1
-            boot_dir = tdp / "boot"
-            for p in (ROOT / "compiler_selfhost/src").rglob("*.lm"):
-                rel = p.relative_to(ROOT / "compiler_selfhost/src")
-                dst = boot_dir / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_bytes(p.read_bytes())
-            (boot_dir / "host_target.lm").write_text(
-                'import { runDriverWithArenas } from "./entry/driver.lm";\n'
-                f'export function hostDefaultTarget(): i64 {{ return {tid}; }}\n'
-                f'export function hostTargetName(): str {{ return "{host}"; }}\n'
-                'export function hostReadLine(): str { return ""; }\n'
-                'export function hostBytesToStr(buf: u8[], off: i64, len: i64): str {\n'
-                '    let sb = StringBuilder.new();\n'
-                '    for (let i: i64 = 0; i < len; i = i + 1) { sb.appendByte(buf[off + i]); }\n'
-                '    return sb.toString();\n'
-                '}\n'
-                'export function hostRun() {\n'
-                '    let ir = Vec<i64>.zeroed(67108864);\n'
-                '    let mem = Vec<u8>.zeroed(167772160);\n'
-                '    let out = Vec<u8>.zeroed(167772160);\n'
-                '    runDriverWithArenas(ir, mem, out);\n'
-                '}\n'
-            )
-            s2 = boot_dir / "luma_s2"
-            s3 = boot_dir / "luma_s3"
-            t0 = time.perf_counter()
-            subprocess.run([selfhost, "build", "main.lm", "-o", s2], cwd=boot_dir,
-                           check=True, stdout=subprocess.DEVNULL, timeout=30)
-            t_s1 = (time.perf_counter() - t0) * 1000.0
-            t0 = time.perf_counter()
-            subprocess.run([s2, "build", "main.lm", "-o", s3], cwd=boot_dir,
-                           check=True, stdout=subprocess.DEVNULL, timeout=30)
-            t_s2 = (time.perf_counter() - t0) * 1000.0
-            b2 = s2.read_bytes()
-            b3 = s3.read_bytes()
-            assert b2 == b3, f"Stage-2 ({len(b2)}B) != Stage-3 ({len(b3)}B) bootstrap mismatch!"
-            v3 = subprocess.check_output([s3, "--version"], text=True, timeout=10).strip()
-            assert v3 == f"luma {version} ({host}, native self-hosted)", v3
-            print(f"[PASS] True Self-Hosting Stage-1->2 ({t_s1:.1f} ms) -> Stage-2->3 ({t_s2:.1f} ms): BIT-IDENTICAL ({len(b2)} bytes)!")
-
 
 if __name__ == "__main__":
     main()

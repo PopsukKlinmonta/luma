@@ -188,6 +188,8 @@ def main():
     dist = args.dist.resolve()
     if sys.platform == "darwin":
         mac_file_results(dist)
+        exercise(dist, "macos-arm64", [])
+        exercise(dist, "macos-x86_64", [])
         return
     for system, arches in (("linux", (*LINUX, "arm64", "x86_64")), ("macos", ("arm64", "x86_64"))):
         for arch in arches:
