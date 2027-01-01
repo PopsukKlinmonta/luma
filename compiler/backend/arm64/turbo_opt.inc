@@ -1701,6 +1701,16 @@ a64_try_emit_tail_self_call:
     add ebx, 2
     jmp .Latsc_chk_next
 .Latsc_chk_sc:
+    # A pointer to a changed aggregate can alias another parameter or a
+    # temporary in this frame. Reuse the frame only for the same parameter.
+    mov r15d, dword ptr [rax + NODE_OFF_SYM]
+    mov edi, ecx
+    call ty_agg_size
+    test eax, eax; jz .Latsc_count
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_IDENT; jne .Latsc_no
+    cmp dword ptr [rax + NODE_OFF_SYM], r15d; jne .Latsc_no
+.Latsc_count:
     inc ebx
 .Latsc_chk_next:
     cmp ebx, 7; ja .Latsc_no

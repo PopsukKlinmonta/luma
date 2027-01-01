@@ -3846,7 +3846,16 @@ cg_emit_void_tail_call:
     jb 2f
     cmp r8d, TY_ARRAY_BASE
     jb .Lvtc_fail
-2:  cmp ebx, 6; jae .Lvtc_fail
+2:  # A changed aggregate must be copied before the caller frame is reused.
+    # Inspect its declared type, since parameter metadata can be by-reference.
+    push rax; push rdx
+    mov edi, dword ptr [rdx + NODE_OFF_TYPE]
+    call ty_agg_size
+    test eax, eax
+    pop rdx; pop rax
+    jnz .Lvtc_fail
+    cmp ebx, 6; jae .Lvtc_fail
+    mov ecx, dword ptr [rdx + NODE_OFF_SYM]
     mov dword ptr [rsp + rbx * 4], ecx
     mov qword ptr [rsp + 64 + rbx * 8], r13
     inc ebx
