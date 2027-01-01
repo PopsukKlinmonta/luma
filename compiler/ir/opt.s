@@ -25,7 +25,7 @@ opt_tre_bad:     .quad 0
 # Parallel loop purity & reduction analyzer state
 opt_par_ok:      .quad 0
 opt_par_work:    .quad 0        # 1 if body has a call or inner loop
-opt_par_iv_id:   .quad 0        # loop variable var_id (locals inside loop have id >= iv_id)
+opt_par_iv_id:   .quad 0        # loop variable var_id (body locals have id > iv_id)
 opt_par_acc_id:  .quad 0        # single outer accumulator var_id (-1 set at runtime)
 opt_par_mod_c:   .quad 0        # 0 = plain `+`, >0 = `(acc + x) % C`
 opt_par_inner:   .quad 0        # nesting depth of inner loops inside candidate body
@@ -1072,6 +1072,12 @@ opt_analyze_fn:
     cmp dword ptr [rax + NODE_OFF_EXTRA], TOK_PLUS
     jne .Loaf_ret
 
+    # Only i64 addition can use the integer accumulator. In particular,
+    # swapping a string concatenation reverses its output even when the
+    # function later fails the tail-recursion eligibility checks.
+    cmp dword ptr [rax + NODE_OFF_TYPE], TY_I64
+    jne .Loaf_ret
+
     # Check if RHS is self-call
     mov rbx, qword ptr [rax + NODE_OFF_B]
     cmp rbx, -1; je .Loaf_ret
@@ -1083,7 +1089,15 @@ opt_analyze_fn:
     je .Loaf_mark_add
 
 .Loaf_ret_chk_lhs:
-    # Check if LHS is self-call (if so, swap A and B so self-call is always B)
+    # Only move a literal or a plain local read ahead of a recursive call.
+    # Calls, index/field reads and trapping expressions must stay in order.
+    cmp dword ptr [r14 + NODE_OFF_KIND], NODE_INT
+    je .Loaf_check_self
+    cmp dword ptr [r14 + NODE_OFF_KIND], NODE_IDENT
+    jne .Loaf_ret
+    test dword ptr [r14 + NODE_OFF_FLAGS], FLAG_UNWRAP_OPT
+    jnz .Loaf_ret
+.Loaf_check_self:
     mov rbx, qword ptr [rax + NODE_OFF_A]
     cmp rbx, -1; je .Loaf_ret
     mov r14, rbx; shl r14, NODE_SHIFT; add r14, qword ptr [rip + g_nodes]
@@ -1865,11 +1879,13 @@ opt_check_par_body:
     jmp .Lcpb_ret
 
 .Lcpb_assign:
-    # Check if mutating a private inner var (var_id >= iv_id) or the single outer acc
+    # Mutating the induction variable changes the next iteration. A worker
+    # starting at its chunk boundary cannot recover the preceding stride.
     mov ebx, dword ptr [r12 + NODE_OFF_SYM]
     cmp rbx, qword ptr [rip + opt_par_iv_id]
     jb .Lcpb_as_outer
-    # Private inner var mutation is thread-safe
+    je .Lcpb_bad
+    # Variables declared inside the loop are private to each worker.
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call opt_check_par_expr
     jmp .Lcpb_ret

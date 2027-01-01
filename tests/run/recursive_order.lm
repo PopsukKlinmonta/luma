@@ -1,0 +1,48 @@
+// A call on the left of + must finish before any effects on the right.
+function digits(n: i64): str {
+    if (n < 2) { return n.toString(); }
+    return digits(n / 2) + (n % 2).toString();
+}
+
+function logValue(n: i64): i64 {
+    println(n);
+    return n;
+}
+
+function count(n: i64): i64 {
+    if (n == 0) { return 0; }
+    return count(n - 1) + logValue(n);
+}
+
+function narrow(n: i32): i32 {
+    if (n == 0) { return 0; }
+    return narrow(n - 1) + (logValue(n as i64) as i32);
+}
+
+function wide(n: u64): u64 {
+    if (n == 0) { return 0; }
+    return wide(n - 1) + (logValue(n as i64) as u64);
+}
+
+function many(n: i64, a: i64, b: i64, c: i64, d: i64): i64 {
+    if (n == 0) { return a + b + c + d; }
+    return many(n - 1, a, b, c, d) + logValue(n);
+}
+
+function mark(n: i64, values: i64[]): i64 {
+    if (n == 0) {
+        values[0] = 40;
+        return 2;
+    }
+    return mark(n - 1, values) + values[0];
+}
+
+function main() {
+    println(digits(20));
+    println(count(2));
+    println(narrow(2));
+    println(wide(2));
+    println(many(2, 1, 1, 1, 1));
+    let values: i64[1] = [0];
+    println(mark(1, values));
+}

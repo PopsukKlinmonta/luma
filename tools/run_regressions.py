@@ -10,7 +10,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SUFFIX = ".exe" if os.name == "nt" else ""
-PROGRAMS = ("tail_aggregates", "zero_compound", "loop_variants", "long_conditions", "mul_call", "loop_counter", "loop_stride", "float_rounding",
+PROGRAMS = ("recursive_order", "par_mutable_index",
+            "tail_aggregates", "zero_compound", "loop_variants", "long_conditions", "mul_call", "loop_counter", "loop_stride", "float_rounding",
             "string_lifetime", "string_scan", "reduction_order", "float_struct", "math",
             "large_fixed_arrays", "radix_sort", "net_strings", "slice_fold", "mask_width",
             "index_updates", "range_folds", "checked_loops", "ascii_case", "vec_append",
