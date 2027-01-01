@@ -1,0 +1,12 @@
+// expect-error: overflow_affine_xor.lm:5:
+// expect-release: integer overflow
+function checked(n: i64, seed: i64, salt: i64): i64 {
+    let s = seed;
+    for (const j of 0..n) { s = (s * 2 + (salt ^ j)) & 65535; }
+    return s;
+}
+function main() {
+    const seeds = [1, 0];
+    const salts = [3, i64.MAX];
+    for (const i of 0..2) { println(checked(6, seeds[i], salts[i])); }
+}

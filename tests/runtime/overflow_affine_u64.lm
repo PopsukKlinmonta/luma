@@ -1,0 +1,13 @@
+// expect-error: overflow_affine_u64.lm:6:
+// expect-release: integer overflow
+function wide(n: u64, seed: u64, salt: u64): u64 {
+    let s = seed;
+    const z: u64 = 0;
+    for (const j of z..n) { s = (s * 2 + (salt ^ j)) & 65535; }
+    return s;
+}
+function main() {
+    const seeds: u64[2] = [1, u64.MAX];
+    const salts: u64[2] = [3, 3];
+    for (const i of 0..2) { println(wide(6, seeds[i], salts[i])); }
+}

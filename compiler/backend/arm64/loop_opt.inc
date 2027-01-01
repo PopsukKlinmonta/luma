@@ -268,6 +268,7 @@ a64_hc_enter:
 # ============================================================================
 # a64_match_affine_assign(rdi=stmt_node_idx, rsi=out_buf) -> eax=1 if matched
 # On success, ecx and edx identify the + and * tokens for the checked paths.
+# r10 and r8 point to their nodes so callers can inspect wrapping flags.
 # out_buf layout (32 bytes):
 #   [+0]  u32 s_reg (10..28)
 #   [+4]  u32 mask_bits (1..32, where MASK = (1<<bits)-1)
@@ -331,6 +332,10 @@ a64_match_affine_assign:
     cmp r9, -1; je .Lmaa_no
     shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]
     cmp dword ptr [r9 + NODE_OFF_KIND], NODE_INT; jne .Lmaa_no
+    # The fast paths use signed 64-bit overflow and range comparisons.
+    cmp dword ptr [rax + NODE_OFF_AUX], TY_I64; jne .Lmaa_no
+    cmp dword ptr [r8 + NODE_OFF_AUX], TY_I64; jne .Lmaa_no
+    mov r10, rax
     mov ecx, dword ptr [rax + NODE_OFF_TOK]
     mov edx, dword ptr [r8 + NODE_OFF_TOK]
     mov rax, qword ptr [r9 + NODE_OFF_A]
@@ -496,7 +501,7 @@ a64_try_zero_loop:
 a64_try_affine_loop:
     push rbp; mov rbp, rsp
     push rbx; push r13; push r14; push r15
-    sub rsp, 64
+    sub rsp, 80
     # [rsp+0..31] = affine_info { s_reg(0), mask_bits(4), mul_A(8), B_node(16), mask_val(24) }
     # [rsp+32] = mode (0=xor, 1=arr/slice/vec), [rsp+36] = outer_reg or arr_var_id, [rsp+40] = arr_ty
 
@@ -525,6 +530,17 @@ a64_try_affine_loop:
     mov dword ptr [rbp - 40], ecx           # + token
     mov dword ptr [rbp - 36], edx           # * token
 
+    # Both operations can wrap together. For mixed operators let the
+    # ordinary expression emitter check just the operation that needs it.
+    mov dword ptr [rbp - 44], 0
+    cmp qword ptr [rip + g_no_ovf_checks], 0; jne .Laal_operand
+    cmp dword ptr [r10 + NODE_OFF_EXTRA], TOK_PLUS_WRAP; je .Laal_wrapping
+    cmp dword ptr [r8 + NODE_OFF_EXTRA], TOK_STAR; jne .Laal_no
+    mov dword ptr [rbp - 44], 1
+    jmp .Laal_operand
+.Laal_wrapping:
+    cmp dword ptr [r8 + NODE_OFF_EXTRA], TOK_STAR_WRAP; jne .Laal_no
+.Laal_operand:
     # Inspect B_node ([rsp+16])
     mov r14, qword ptr [rsp + 16]
     cmp r14, -1; je .Laal_no
@@ -603,14 +619,18 @@ a64_try_affine_loop:
     mov r15d, dword ptr [rsp + 36]          # xOuter
     mov ebx,  dword ptr [rsp + 0]           # xS
 
-    # Soundness guard: if overflow checks are enabled and initial xS is outside [0, MASK],
-    # peel iteration 0 with exact checked signed `mul/smulh + adds` (with exact stmt source loc)!
-    # After iter 0, xS is masked into [0, MASK] so subsequent iterations cannot overflow for normal bounds!
-    cmp qword ptr [rip + g_no_ovf_checks], 0; jne .Laal_m0_fast
-    mov edi, 0; mov rsi, qword ptr [rsp + 24]; call a64_mov_imm64 # x0 = MASK
-    mov edi, ebx; shl edi, 5; or edi, 0xEB00001F; call a64_emit32  # cmp xS, x0 (unsigned!)
-    mov edi, 9; call a64_emit_bcond_ph; push rax                  # b.ls .m0_fast (99.99% fast path!)
-    # Peel 1 exact checked iteration: x0 = xS * x5 (checked), x0 = x0 + (xOuter ^ xI) (checked), xS = x0 & MASK, xI += 1
+    # XOR can yield a large addend even after masking the accumulator.
+    # With all four inputs below 2^52, A <= 1024 and MASK < 2^24,
+    # every product plus addend fits i64. Otherwise check each iteration
+    # until the bounds suffice, including the first unmasked product.
+    cmp dword ptr [rbp - 44], 0; je .Laal_m0_fast
+    mov r13, qword ptr [rip + g_code_len]
+    mov edi, r14d; shl edi, 16; mov eax, r15d; shl eax, 5
+    or edi, eax; or edi, 0xAA000000; call a64_emit32             # orr x0, xOuter, xI
+    mov edi, ebx; shl edi, 16; or edi, 0xAA000000; call a64_emit32 # orr x0, x0, xS
+    mov edi, 0xAA080000; call a64_emit32                          # orr x0, x0, x8
+    mov edi, 0xD374FC00; call a64_emit32                          # lsr x0, x0, #52
+    xor edi, edi; call a64_emit_cbz_ph; push rax
     mov edi, ebx; shl edi, 5; or edi, 0x9B057C00; call a64_emit32 # mul x0, xS, x5
     mov edi, ebx; shl edi, 5; or edi, 0x9B457C01; call a64_emit32 # smulh x1, xS, x5
     mov edi, 0xEB80FC3F; call a64_emit32                          # cmp x1, x0, asr #63
@@ -624,10 +644,14 @@ a64_try_affine_loop:
     mov ecx, dword ptr [rsp + 8 + 4]; dec ecx; shl ecx, 10
     or ecx, ebx; or ecx, 0x92400000; mov edi, ecx; call a64_emit32 # and xS, x0, #MASK
     mov edi, r14d; shl edi, 5; or edi, r14d; or edi, 0x91000400; call a64_emit32 # add xI, xI, #1
+    mov edi, r14d; shl edi, 5; or edi, 0xEB08001F; call a64_emit32 # cmp xI, x8
+    mov edi, 11; call a64_emit_bcond_ph
+    mov edi, eax; mov esi, r13d; call a64_patch_b19
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
 .Laal_m0_fast:
-    # x16 = end - 3 (limit for 4-wide loop)
-    mov edi, 0xD1000D10; call a64_emit32    # sub x16, x8, #3
+    # If end - 3 underflows, fewer than four iterations remain.
+    mov edi, 0xF1000D10; call a64_emit32    # subs x16, x8, #3
+    mov edi, r14d; shl edi, 16; or edi, 0x9A807210; call a64_emit32 # csel x16, x16, xI, vc
 
     # Check if xI < x16
     mov edi, r14d; shl edi, 5; or edi, 0xEB10001F # cmp xI, x16
@@ -729,7 +753,7 @@ a64_try_affine_loop:
     mov edi, r14d; shl edi, 16; or edi, 0x8B000D29 # add x9, x9, xI, lsl #3
     call a64_emit32
     # Peel 1 exact checked iter if overflow checks on & initial xS outside [0, MASK]
-    cmp qword ptr [rip + g_no_ovf_checks], 0; jne .Laal_m1_fast
+    cmp dword ptr [rbp - 44], 0; je .Laal_m1_fast
     mov edi, 0; mov rsi, qword ptr [rsp + 24]; call a64_mov_imm64 # x0 = MASK
     mov edi, ebx; shl edi, 5; or edi, 0xEB00001F; call a64_emit32
     mov edi, 9; call a64_emit_bcond_ph; push rax                  # b.ls .m1_fast
@@ -758,7 +782,7 @@ a64_try_affine_loop:
     mov edi, 0xA8C10520; call a64_emit32    # ldp x0, x1, [x9], #16
     mov edi, 0xA8C10D22; call a64_emit32    # ldp x2, x3, [x9], #16
     # Soundness check for all 4 elements at once: bit 62 of (v ^ (v asr #1)) == 0 <=> -2^62 <= v <= 2^62-1!
-    cmp qword ptr [rip + g_no_ovf_checks], 0; jne 20f
+    cmp dword ptr [rbp - 44], 0; je 20f
     mov edi, 0xCA800404; call a64_emit32    # eor x4, x0, x0, asr #1
     mov edi, 0xCA810431; call a64_emit32    # eor x17, x1, x1, asr #1
     mov edi, 0xAA110084; call a64_emit32    # orr x4, x4, x17
@@ -799,7 +823,7 @@ a64_try_affine_loop:
     push rax
     mov r13, qword ptr [rip + g_code_len]
     mov edi, 0xF8408522; call a64_emit32    # ldr x2, [x9], #8
-    cmp qword ptr [rip + g_no_ovf_checks], 0; jne 23f
+    cmp dword ptr [rbp - 44], 0; je 23f
     mov edi, ebx; shl edi, 5; or edi, 0x9B057C00; call a64_emit32 # mul x0, xS, x5
     mov edi, ebx; shl edi, 5; or edi, 0x9B457C01; call a64_emit32 # smulh x1, xS, x5
     mov edi, 0xEB80FC3F; call a64_emit32
@@ -826,10 +850,10 @@ a64_try_affine_loop:
     mov rsi, qword ptr [rip + g_code_len]
     call a64_patch_b19
     mov eax, 1
-    add rsp, 64; pop r15; pop r14; pop r13; pop rbx; leave; ret
+    add rsp, 80; pop r15; pop r14; pop r13; pop rbx; leave; ret
 .Laal_no:
     xor eax, eax
-    add rsp, 64; pop r15; pop r14; pop r13; pop rbx; leave; ret
+    add rsp, 80; pop r15; pop r14; pop r13; pop rbx; leave; ret
 
 # a64_byte_scan_source(rdx=NODE_INDEX, r12=exclusive range) -> eax=trip count,
 # -1 for strings (runtime bound), or 0 for no match. Fixed u8 arrays have

@@ -1,0 +1,13 @@
+// expect-error: overflow_affine_i32.lm:6:
+// expect-release: integer overflow
+function narrow(n: i32, salt: i32): i32 {
+    let s: i32 = 1;
+    const z: i32 = 0;
+    for (const j of z..n) { s = (s * 1000 + (salt ^ j)) & 16777215; }
+    return s;
+}
+function main() {
+    const counts: i32[2] = [2, 8];
+    const salts: i32[2] = [3, 3];
+    for (const i of 0..2) { println(narrow(counts[i], salts[i])); }
+}

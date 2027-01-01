@@ -1,0 +1,30 @@
+// Exercise the four-wide body and its scalar tail with a non-masked seed.
+function wrapXor(seed: i64, salt: i64, n: i64): i64 {
+    let s = seed;
+    for (const j of 0..n) { s = (s *% 31 +% (salt ^ j)) & 65535; }
+    return s;
+}
+
+function wrapArray(xs: readonly i64[], seed: i64): i64 {
+    let s = seed;
+    for (const i of 0..xs.len()) { s = (s *% 31 +% xs[i]) & 65535; }
+    return s;
+}
+
+function wide(n: u64, seed: u64, salt: u64): u64 {
+    let s = seed;
+    const z: u64 = 0;
+    for (const j of z..n) { s = (s * 2 + (salt ^ (j as u64))) & 65535; }
+    return s;
+}
+
+function main() {
+    const values = [1, 2, 3, 4, 5, 6];
+    const salts = [3, 3];
+    const seeds = [1, 4611686018427387904];
+    for (const i of 0..2) {
+        println(wrapXor(seeds[i], salts[i], 6));
+        println(wrapArray(values, seeds[i]));
+    }
+    println(wide(6, 4611686018427387905, 3));
+}
