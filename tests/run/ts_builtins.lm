@@ -48,7 +48,7 @@ function main() {
     si.fill(5);
     println(si.join(","));
 
-    // Larger sort > 32 elements to exercise full MSB radix pass + recursion!
+    // Medium input. vec_sort_boundaries.lm covers the larger ARM64 paths.
     let big: Vec<i64> = Vec.new();
     let i: i64 = 0;
     let seed: i64 = 123456789;

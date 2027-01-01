@@ -704,15 +704,16 @@ _luma_a64_simd_str_start:
     subs x4, x4, #1
     b.ne .Lf11_h2
     b .Lf11_pref
+    // x16 holds the number of passes across the entire histogram loop.
 .Lf11_h3:
     cmp x4, #4
     b.lo .Lf11_h3_2
     ldp x5, x11, [x9], #16
-    ldp x15, x16, [x9], #16
+    ldp x15, x17, [x9], #16
     sub x5, x5, x25
     sub x11, x11, x25
     sub x15, x15, x25
-    sub x16, x16, x25
+    sub x17, x17, x25
     and x6, x5, #2047
     ubfx x7, x5, #11, #11
     ubfx x10, x5, #22, #11
@@ -749,9 +750,9 @@ _luma_a64_simd_str_start:
     ldr w8, [x14, x10, lsl #2]
     add w8, w8, #1
     str w8, [x14, x10, lsl #2]
-    and x6, x16, #2047
-    ubfx x7, x16, #11, #11
-    ubfx x10, x16, #22, #11
+    and x6, x17, #2047
+    ubfx x7, x17, #11, #11
+    ubfx x10, x17, #22, #11
     ldr w8, [x12, x6, lsl #2]
     add w8, w8, #1
     str w8, [x12, x6, lsl #2]
