@@ -1,0 +1,12 @@
+// expect-error: overflow_fill_seed.lm:7:
+// expect-release: integer overflow
+function fill(seed: i64): i64 {
+    let a: i64[8] = [0; 8];
+    let state = seed;
+    for (const i of 0..8) {
+        state = (state * 5 + 1) & 1023;
+        a[i] = state;
+    }
+    return a[0] * 10000 + a[7];
+}
+function main() { println(fill(i64.MAX)); }

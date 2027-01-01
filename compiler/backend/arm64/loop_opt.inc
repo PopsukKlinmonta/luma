@@ -3292,16 +3292,22 @@ a64_try_bsearch_while:
     mov edi, r15d; shl edi, 16; mov eax, r14d; shl eax, 5
     or edi, eax; or edi, 0xEB00001F; call a64_emit32 # cmp xLo, xHi
     mov edi, 12; call a64_emit_bcond_ph; push rax    # [DONE] b.gt .done
-    # Hoisted bounds check ONCE: lo >= 0 && hi < len (traps if invalid!)
-    cmp qword ptr [rip + g_no_bounds_checks], 0; jne 10f
+    # Only xs[mid] is accessed. Endpoints outside the slice require
+    # the ordinary body with its source arithmetic and index checks.
     mov edi, r14d; shl edi, 5; or edi, 0xF100001F; call a64_emit32 # cmp xLo, #0
-    mov edi, 11; call a64_emit_bcond_ph
-    mov edi, eax; mov esi, r14d; mov edx, dword ptr [rsp + 8 + 12]; xor ecx, ecx; call a64_record_trap_idx
+    mov edi, 11; call a64_emit_bcond_ph; mov r13d, eax             # b.lt .checked
     mov eax, dword ptr [rsp + 8 + 12]; shl eax, 16
     mov edi, r15d; shl edi, 5; or edi, eax; or edi, 0xEB00001F; call a64_emit32 # cmp xHi, xLen
-    mov edi, 2; call a64_emit_bcond_ph
-    mov edi, eax; mov esi, r15d; mov edx, dword ptr [rsp + 8 + 12]; xor ecx, ecx; call a64_record_trap_idx
-10:
+    mov edi, 3; call a64_emit_bcond_ph; mov ebx, eax               # b.lo .fast
+    mov edi, r13d; mov r13, qword ptr [rip + g_code_len]
+    mov rsi, r13; call a64_patch_b19
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; call a64_emit_block     # .checked
+    mov edi, r15d; shl edi, 16; mov eax, r14d; shl eax, 5
+    or edi, eax; or edi, 0xEB00001F; call a64_emit32              # cmp xLo, xHi
+    mov edi, 13; call a64_emit_bcond_ph
+    mov edi, eax; mov esi, r13d; call a64_patch_b19               # b.le .checked
+    call a64_emit_b_ph; mov dword ptr [rbp - 40], eax             # b .done
+    mov edi, ebx; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
     mov ebx, dword ptr [rsp + 8 + 8]        # xPtr
     mov ecx, dword ptr [rsp + 8 + 16]       # xTarget
     push rcx                                # [rsp+0]=xTarget, [rsp+8]=DONE
@@ -3344,6 +3350,7 @@ a64_try_bsearch_while:
 21:
     # .done:
     mov r13, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 40]; mov rsi, r13; call a64_patch_b26
     pop rdi; mov rsi, r13; call a64_patch_b26        # [NOTFOUND]
     add rsp, 16                                      # discard FOUND, xTarget
     pop rdi; mov rsi, r13; call a64_patch_b19        # [DONE]
@@ -3557,7 +3564,6 @@ a64_try_lomuto_partition:
     cmp dword ptr [r8 + NODE_OFF_AUX], TY_I64; jne .Lalp_no
     mov r9, qword ptr [r8 + NODE_OFF_A]; shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]
     cmp dword ptr [r9 + NODE_OFF_KIND], NODE_INDEX; jne .Lalp_no
-    mov qword ptr [rbp - 40], r9            # a[i] in the condition
     cmp dword ptr [r9 + NODE_OFF_TYPE], TY_I64; jne .Lalp_no
     mov eax, dword ptr [r9 + NODE_OFF_AUX]; movzx edx, al
     cmp edx, TY_SLICE_BASE; jb .Lalp_no
@@ -3596,7 +3602,6 @@ a64_try_lomuto_partition:
     cmp dword ptr [r8 + NODE_OFF_SYM], ebx; jne .Lalp_no
     mov r8, qword ptr [r14 + NODE_OFF_B]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_INDEX; jne .Lalp_no
-    mov qword ptr [rbp - 48], r8            # a[p] in the swap
     mov eax, dword ptr [rsp + 20]; cmp dword ptr [r8 + NODE_OFF_SYM], eax; jne .Lalp_no
     mov r8, qword ptr [r8 + NODE_OFF_A]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_IDENT; jne .Lalp_no
@@ -3650,27 +3655,31 @@ a64_try_lomuto_partition:
     mov edi, r14d; shl edi, 5; or edi, 0xEB08001F; call a64_emit32 # cmp xI, x8
     mov edi, 10; call a64_emit_bcond_ph; push rax    # [DONE] b.ge .done
 
-    # Hoisted bounds check ONCE: 0 <= left && right <= len && 0 <= p && p <= left!
-    # Since p starts <= left and increments at most once per iteration (<= right - left times),
-    # p is GUARANTEED to stay in [0, right) <= [0, len) on EVERY iteration!
-    cmp qword ptr [rip + g_no_bounds_checks], 0; jne 10f
-    mov rdi, qword ptr [rbp - 40]; call a64_set_loc
+    # The branchless loop reads a[p] unconditionally. Use it only
+    # when 0 <= p <= left and right <= len, even in unchecked builds.
+    # An unsigned comparison excludes negative p once left >= 0.
     mov edi, r14d; shl edi, 5; or edi, 0xF100001F; call a64_emit32 # cmp left, #0
-    mov edi, 11; call a64_emit_bcond_ph
-    mov edi, eax; mov esi, r14d; mov edx, dword ptr [rsp + 8 + 8]; xor ecx, ecx; call a64_record_trap_idx
+    mov edi, 11; call a64_emit_bcond_ph; mov r13d, eax            # b.lt .checked
     mov eax, dword ptr [rsp + 8 + 8]; shl eax, 16; or eax, 0xEB00011F # cmp right, xLen
     mov edi, eax; call a64_emit32
-    mov edi, 8; call a64_emit_bcond_ph
-    mov edi, eax; mov esi, dword ptr [rsp + 8 + 8]; mov edx, dword ptr [rsp + 8 + 8]; xor ecx, ecx; call a64_record_trap_idx
-    mov rdi, qword ptr [rbp - 48]; call a64_set_loc
-    mov edi, r15d; shl edi, 5; or edi, 0xF100001F; call a64_emit32 # cmp p, #0
-    mov edi, 11; call a64_emit_bcond_ph
-    mov edi, eax; mov esi, r15d; mov edx, dword ptr [rsp + 8 + 8]; xor ecx, ecx; call a64_record_trap_idx
+    mov edi, 8; call a64_emit_bcond_ph; mov ebx, eax              # b.hi .checked
     mov edi, r14d; shl edi, 16; mov eax, r15d; shl eax, 5
-    or edi, eax; or edi, 0xEB00001F; call a64_emit32 # cmp p, left
-    mov edi, 12; call a64_emit_bcond_ph
-    mov edi, eax; mov esi, r15d; mov edx, dword ptr [rsp + 8 + 8]; xor ecx, ecx; call a64_record_trap_idx
-10:
+    or edi, eax; or edi, 0xEB00001F; call a64_emit32              # cmp p, left
+    mov edi, 9; call a64_emit_bcond_ph; mov dword ptr [rbp - 48], eax # b.ls .fast
+    mov edi, r13d; mov r13, qword ptr [rip + g_code_len]
+    mov rsi, r13; call a64_patch_b19
+    mov edi, ebx; mov rsi, r13; call a64_patch_b19
+    # The matched if/swap has no exits. Preserve the evaluated end
+    # around the normal body, which may use x8 as a scratch register.
+    mov edi, 0xF81F0FE8; call a64_emit32                          # str x8, [sp, #-16]!
+    mov rdi, qword ptr [r12 + NODE_OFF_C]; call a64_emit_block
+    mov edi, 0xF84107E8; call a64_emit32                          # ldr x8, [sp], #16
+    mov edi, r14d; shl edi, 5; or edi, r14d; or edi, 0x91000400; call a64_emit32 # add xI, xI, #1
+    mov edi, r14d; shl edi, 5; or edi, 0xEB08001F; call a64_emit32 # cmp xI, x8
+    mov edi, 11; call a64_emit_bcond_ph
+    mov edi, eax; mov esi, r13d; call a64_patch_b19               # b.lt .checked
+    call a64_emit_b_ph; mov dword ptr [rbp - 40], eax             # b .done
+    mov edi, dword ptr [rbp - 48]; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
     mov ebx, dword ptr [rsp + 8 + 4]        # xPtr
     mov ecx, dword ptr [rsp + 8 + 12]       # xPivot
     push rcx                                # [rsp+0]=xPivot, [rsp+8]=DONE
@@ -3700,6 +3709,7 @@ a64_try_lomuto_partition:
     mov edi, ebx; shl edi, 16; or edi, 0xCB0000C0; call a64_emit32 # sub x0, x6, xPtr
     mov edi, 0xD343FC00; or edi, r15d; call a64_emit32             # lsr xP, x0, #3
 
+    mov edi, dword ptr [rbp - 40]; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b26
     add rsp, 8                                       # drop xPivot
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19 # [DONE]
     mov eax, 1
@@ -3753,6 +3763,8 @@ a64_try_lcg_fill_loop:
     mov r9, qword ptr [r8 + NODE_OFF_A]; shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]
     cmp dword ptr [r9 + NODE_OFF_KIND], NODE_BINARY; jne .Lalf_no
     cmp dword ptr [r9 + NODE_OFF_EXTRA], TOK_PLUS; jne .Lalf_no
+    cmp dword ptr [r9 + NODE_OFF_AUX], TY_I64; jne .Lalf_no
+    mov eax, dword ptr [r9 + NODE_OFF_TOK]; mov dword ptr [rsp + 36], eax
     mov r10, qword ptr [r9 + NODE_OFF_B]; shl r10, NODE_SHIFT; add r10, qword ptr [rip + g_nodes]
     cmp dword ptr [r10 + NODE_OFF_KIND], NODE_INT; jne .Lalf_no
     mov rax, qword ptr [r10 + NODE_OFF_A]
@@ -3761,6 +3773,8 @@ a64_try_lcg_fill_loop:
     mov r10, qword ptr [r9 + NODE_OFF_A]; shl r10, NODE_SHIFT; add r10, qword ptr [rip + g_nodes]
     cmp dword ptr [r10 + NODE_OFF_KIND], NODE_BINARY; jne .Lalf_no
     cmp dword ptr [r10 + NODE_OFF_EXTRA], TOK_STAR; jne .Lalf_no
+    cmp dword ptr [r10 + NODE_OFF_AUX], TY_I64; jne .Lalf_no
+    mov eax, dword ptr [r10 + NODE_OFF_TOK]; mov dword ptr [rsp + 32], eax
     mov r11, qword ptr [r10 + NODE_OFF_A]; shl r11, NODE_SHIFT; add r11, qword ptr [rip + g_nodes]
     cmp dword ptr [r11 + NODE_OFF_KIND], NODE_IDENT; jne .Lalf_no
     cmp dword ptr [r11 + NODE_OFF_SYM], r14d; jne .Lalf_no
@@ -3794,12 +3808,17 @@ a64_try_lcg_fill_loop:
     mov edi, 6; mov rsi, qword ptr [rsp + 16]; call a64_mov_imm64 # x6 = C
     mov edi, dword ptr [rsp + 28]; mov esi, 7; call a64_lea_var   # x7 = &a[0]
     mov edi, 8; mov esi, dword ptr [rsp + 0];  call a64_mov_imm64 # x8 = N
-    # Guard initial state fits in 31 bits (after iter 0, state is masked <= 2^24-1 so never overflows!)
+    # Only the first multiply and add can overflow. Later inputs are
+    # below 2^24, with nonnegative A and C below 2^31.
     cmp qword ptr [rip + g_no_ovf_checks], 0; jne 10f
-    mov edi, r14d; shl edi, 5; or edi, 0x935FFC00; call a64_emit32 # asr x0, xState, #31 (0 or -1)
-    mov edi, 0x91000400; call a64_emit32                           # add x0, x0, #1 (0 or 1)
-    mov edi, 0xF100041F; call a64_emit32                           # cmp x0, #1
-    mov edi, 8; mov esi, TRAP_OVERFLOW; call a64_emit_bcond_trap   # b.hi trap (state outside [-2^31, 2^31-1])
+    mov edi, r14d; shl edi, 5; or edi, 0x9B057C00; call a64_emit32 # mul x0, xState, x5
+    mov edi, r14d; shl edi, 5; or edi, 0x9B457C01; call a64_emit32 # smulh x1, xState, x5
+    mov edi, 0xEB80FC3F; call a64_emit32                           # cmp x1, x0, asr #63
+    mov edi, dword ptr [rsp + 32]; call a64_set_loc_tok
+    mov edi, 1; mov esi, TRAP_OVERFLOW; call a64_emit_bcond_trap
+    mov edi, 0xAB06001F; call a64_emit32                           # cmn x0, x6
+    mov edi, dword ptr [rsp + 36]; call a64_set_loc_tok
+    mov edi, 6; mov esi, TRAP_OVERFLOW; call a64_emit_bcond_trap
 10:
     mov r13, qword ptr [rip + g_code_len]
     # xState = (xState * x5 + x6) & MASK; str xState, [x7], #8
