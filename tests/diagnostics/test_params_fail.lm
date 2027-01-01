@@ -1,0 +1,2 @@
+@test
+function needsValue(n: u32) {}

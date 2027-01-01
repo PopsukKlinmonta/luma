@@ -2857,6 +2857,11 @@ else
 fi
 
 # v0.5.0 Tooling: `luma test` (@test / test_* / assert), `luma fmt` (--check / --stdin / idempotent), [dependencies.native]
+if python3 -B "$ROOT/tests/cli/test_discovery.py" "$LUMA"; then
+    ok "Test discovery above 256 tests and invalid @test diagnostics"
+else
+    fail "Test discovery or @test diagnostics"
+fi
 cat > "$TMP/unit_suite.lm" <<'EOF'
 function mul2(x: i64): i64 { return x * 2; }
 

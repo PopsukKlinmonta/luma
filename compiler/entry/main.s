@@ -33,7 +33,6 @@ m_link_args:    .space LINK_ARG_CAP * 8
 m_cc_argv:      .space (LINK_ARG_CAP + 5) * 8    # cc, object, -o, output, args, NULL
 m_tmp_obj_path: .space 128
 m_tmp_exe_path: .space 128
-m_test_fns:     .space 256 * 8  # discovered test fn indices for `luma test`
 m_test_count:   .quad 0
 m_build_lib:    .quad 0
 m_build_obj:    .quad 0
@@ -697,9 +696,21 @@ luma_entry:
     # Discover module-0 functions marked @test or named test_* (0 params)
     mov qword ptr [rip + m_test_count], 0
     xor r12d, r12d
+.Lct_count:
+    call .Lct_scan
+    test rax, rax
+    jz .Lct_scan_done
+    inc qword ptr [rip + m_test_count]
+    inc r12
+    jmp .Lct_count
+
+# Both passes walk the function table in declaration order. Advance r12
+# to the next eligible function and return its record, or zero at end.
+.Lct_scan_next:
+    inc r12
 .Lct_scan:
     cmp r12, qword ptr [rip + g_fn_count]
-    jae .Lct_scan_done
+    jae .Lct_end
     mov rax, r12
     shl rax, FN_SHIFT
     add rax, qword ptr [rip + g_fns]
@@ -720,17 +731,10 @@ luma_entry:
     cmp byte ptr [rcx + 4], 95              # '_'
     jne .Lct_scan_next
 .Lct_add_test:
-    mov rcx, qword ptr [rip + m_test_count]
-    cmp rcx, 256
-    jae .Lct_scan_next
-    lea rdx, [rip + m_test_fns]
-    mov qword ptr [rdx + rcx * 8], r12
-    inc rcx
-    mov qword ptr [rip + m_test_count], rcx
-.Lct_scan_next:
-    inc r12
-    jmp .Lct_scan
-
+    ret
+.Lct_end:
+    xor eax, eax
+    ret
 .Lct_scan_done:
     mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_run1]; call write_cstr
     mov edi, STDOUT_FD; mov rsi, qword ptr [rip + m_test_count]; call write_u64
@@ -740,13 +744,10 @@ luma_entry:
     xor r13d, r13d                          # pass count
     xor r14d, r14d                          # fail count
 .Lct_exec_loop:
-    cmp r12, qword ptr [rip + m_test_count]
-    jae .Lct_summary
-    lea rcx, [rip + m_test_fns]
-    mov rbx, qword ptr [rcx + r12 * 8]      # fn_idx
-    mov rax, rbx
-    shl rax, FN_SHIFT
-    add rax, qword ptr [rip + g_fns]
+    call .Lct_scan
+    test rax, rax
+    jz .Lct_summary
+    mov rbx, r12
     push rax
     mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_item]; call write_cstr
     pop rax

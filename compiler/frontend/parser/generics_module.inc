@@ -726,8 +726,23 @@ parser_module:
     mov rcx, rax
     shl rcx, NODE_SHIFT
     add rcx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rcx + NODE_OFF_EXTRA], 0
+    jne .Ltop_bad_test
+    test dword ptr [rcx + NODE_OFF_FLAGS], FLAG_GENERIC
+    jnz .Ltop_bad_test
     or dword ptr [rcx + NODE_OFF_FLAGS], FLAG_TEST
     jmp .Ltop_append_item
+.Ltop_bad_test:
+    mov edi, dword ptr [rcx + NODE_OFF_TOK]
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_test_params]
+    lea rcx, [rip + .Lerr_test_cause]
+    lea r8, [rip + .Lerr_test_help]
+    xor r9d, r9d
+    push 0
+    call diag_report_tok
+    add rsp, 8
+    jmp .Ltop_loop
 .Ltop_at_packed:
     call advance            # consume '@'
     call advance            # consume 'packed'
