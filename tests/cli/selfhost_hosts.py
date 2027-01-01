@@ -152,6 +152,30 @@ function main() {
             bootstrap_windows(work, compiler, prefix, name.split("-")[1])
 
 
+def mac_file_results(dist):
+    # Test both native Apple Silicon and the Intel compiler through Rosetta.
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory)
+        src = work / "status.lm"
+        src.write_text('''import * as fs from "fs";
+import * as os from "os";
+function main() {
+    println(fs.mkdir("folder"));
+    println(fs.mkdir("folder"));
+    println(fs.remove("missing"));
+    println(os.chdir("missing"));
+    println(os.chdir("folder"));
+}
+''')
+        for arch in ("arm64", "x86_64"):
+            compiler = dist / f"luma-macos-{arch}"
+            for mode in ([], ["--release"]):
+                run(work, [], compiler, "build", src, *mode, "-o", "status")
+                got = run(work, [], work / "status")
+                assert got == [b"0", b"-17", b"-2", b"-2", b"0"], (arch, mode, got)
+                (work / "folder").rmdir()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", type=Path, required=True)
@@ -162,6 +186,9 @@ def main():
     if args.windows_arch and sys.platform != "win32":
         parser.error("--windows-arch requires Windows")
     dist = args.dist.resolve()
+    if sys.platform == "darwin":
+        mac_file_results(dist)
+        return
     for system, arches in (("linux", (*LINUX, "arm64", "x86_64")), ("macos", ("arm64", "x86_64"))):
         for arch in arches:
             path = dist / f"luma-{system}-{arch}"

@@ -1999,6 +1999,9 @@ export function codegenX64(ir: i64[], mem: u8[], release: bool) {
                 if (tgt == TGT_MACOS_X64()) { emit32(ir, mem, 0x0200000C); } else { emit32(ir, mem, 80); }
                 emit8(ir, mem, 0x0F); emit8(ir, mem, 0x05);
             }
+            if (tgt == TGT_MACOS_X64() && (op == OP_FS_MKDIR() || op == OP_FS_REMOVE() || op == OP_OS_CHDIR())) {
+                x64MacResult(ir, mem);
+            }
             emit8(ir, mem, 0x50);
         } else if (op == OP_ASCII_CASE()) {
             // Allocate an independent NUL-terminated result. Only ASCII

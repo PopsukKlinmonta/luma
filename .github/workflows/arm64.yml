@@ -155,6 +155,7 @@ jobs:
             python3 tools/bootstrap.py --host "$host" --seed "compilers/luma-$host" --output "build/$host"
             cmp "compilers/luma-$host" "build/$host"
           done
+          python3 tests/cli/selfhost_hosts.py --dist compilers
       - name: Verify matching results across eleven kernels on Apple Silicon
         run: |
           make -j2
