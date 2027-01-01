@@ -3,6 +3,7 @@
 import errno
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -52,8 +53,17 @@ if __name__ == "__main__":
     if len(sys.argv) == 2:
         with tempfile.TemporaryDirectory() as tmp:
             # Only mount inside a disposable, unprivileged namespace.
-            subprocess.run(["unshare", "--user", "--map-root-user", "--mount",
-                            "--propagation", "private", "sh", "-ec",
+            for tool in ("unshare", "mount"):
+                if not shutil.which(tool):
+                    print(f"SKIP full disk ({tool} unavailable)")
+                    sys.exit(0)
+            namespace = ["unshare", "--user", "--map-root-user", "--mount",
+                         "--propagation", "private"]
+            probe = subprocess.run([*namespace, "true"], capture_output=True, text=True)
+            if probe.returncode:
+                print("SKIP full disk (user and mount namespaces unavailable):", probe.stderr.strip())
+                sys.exit(0)
+            subprocess.run([*namespace, "sh", "-ec",
                             'mount -t tmpfs -o size=64k tmpfs "$1" && exec "$2" "$3" "$4" "$1"',
                             "test", tmp, sys.executable, __file__, sys.argv[1]], check=True)
     elif len(sys.argv) == 3:

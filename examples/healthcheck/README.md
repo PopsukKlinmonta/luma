@@ -335,15 +335,14 @@ debug and release mode. Add `--previous /path/to/older/luma` to test
 release builds from two compiler versions.
 
 The endpoint test covers partial requests, a disconnected client, stale
-data, a stalled worker and log rotation. The following tests require
-[SQLite development files](history/) and Linux x86-64. The first fetches
-the locked package. The second uses an isolated 64 KiB tmpfs and requires
-unprivileged user and mount namespaces.
+data, a stalled worker and log rotation. The history suite requires
+[SQLite development files](history/) and Linux x86-64. It installs the
+locked package and checks memory use across 2,000 committed snapshots.
+It also fills an isolated 64 KiB tmpfs to check rollback and retry. That
+check prints a skip reason if user and mount namespaces are unavailable.
 
 ```sh
 timeout 120s python3 examples/healthcheck/tests/history.py build/luma
-(cd examples/healthcheck/history && luma install --locked && luma build --release)
-python3 examples/healthcheck/tests/full_disk.py examples/healthcheck/history/build/release/health-history
 ```
 
 ## Run a load test on Linux

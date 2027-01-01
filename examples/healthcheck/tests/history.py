@@ -22,7 +22,7 @@ def no_file_growth():
     resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
 
 
-def exercise(root, exe):
+def exercise(root, exe, *, soak=False):
     db = root / "history.db"
     state = root / "health.json"
     stop = root / "stop"
@@ -103,6 +103,34 @@ def exercise(root, exe):
                 if proc.poll() is None:
                     proc.kill()
     assert rows() == [(6, 2, 0), (7, 2, 1)]
+    if not soak:
+        return
+
+    # Wait for each commit before publishing the next snapshot. Counting
+    # writes alone misses snapshots the sampler never saw.
+    stop.unlink()
+    rss = []
+    with subprocess.Popen([exe, root, db, "--poll-ms", "1", "--keep", "2000",
+                           "--stop-file", stop], stdout=subprocess.DEVNULL) as proc:
+        try:
+            memory = Path(f"/proc/{proc.pid}/smaps_rollup")
+            with closing(sqlite3.connect(db, timeout=2)) as conn:
+                for at in range(8, 2008):
+                    snapshot(at)
+                    deadline = time.monotonic() + 3
+                    while conn.execute("SELECT max(at_ms) FROM health_samples").fetchone() != (at,):
+                        assert proc.poll() is None and time.monotonic() < deadline, at
+                        time.sleep(0.001)
+                    if at % 100 == 7:
+                        rss.append(int(memory.read_text().split("Rss:")[1].split()[0]))
+            stop.touch()
+            assert proc.wait(timeout=3) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    assert rows() == [(at, 2, at % 2) for at in range(8, 2008)]
+    assert max(rss) - min(rss) < 4096, rss
+    print("PASS 2000 SQLite snapshots, RSS KiB", min(rss), max(rss))
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -120,5 +148,9 @@ with tempfile.TemporaryDirectory() as tmp:
         subprocess.run([compiler, "build", *flags], cwd=history, check=True, timeout=15)
         folder = root / mode
         folder.mkdir()
-        exercise(folder, history / "build" / mode / "health-history")
+        writer = history / "build" / mode / "health-history"
+        exercise(folder, writer, soak=mode == "release")
         print("PASS SQLite history", mode)
+        if mode == "release":
+            subprocess.run([sys.executable, PROJECT / "tests/full_disk.py", writer],
+                           check=True, timeout=20)

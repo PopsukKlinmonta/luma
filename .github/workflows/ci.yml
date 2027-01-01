@@ -180,7 +180,7 @@ jobs:
       - name: Install the HTTP template dependency and test its routes
         run: timeout 120s python3 tests/cli/http_template.py ./build/luma --live
 
-      - name: Install the locked SQLite package and test Healthcheck history
+      - name: Test locked SQLite history, memory growth and full-disk recovery
         run: timeout 120s python3 examples/healthcheck/tests/history.py ./build/luma
 
       - name: Exercise the local GTK chat window
