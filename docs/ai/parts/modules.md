@@ -127,6 +127,12 @@ import { readFile, writeFile, exists, remove, readLine } from "fs";
 import { tcpListen, tcpAccept, tcpConnect, send, recv, recvBytes, waitReadable, close, udpBind, udpSendTo, udpRecv, setNonBlocking, epollCreate, epollAdd, epollMod, epollDel, epollWait } from "net";
 import { spawn, join, atomicNew, atomicAdd, mutexNew, mutexLock, mutexUnlock, chanNew, chanSend, chanRecv, chanClose } from "sync";
 ```
+On Windows ARM64 the full compiler supports the shared string, vector,
+math, JSON, regex and byte operations and the Windows sync runtime.
+Both `check` and `build` report `E0501` for `os.cpuCount` and for operations
+that require the unavailable `crypto`, `encoding`, `time`, `rand`, `path` or
+`gzip` runtime bundles.
+
 - `"math"` provides `sqrt(x)`, `abs(x)`, `floor(x)`, `ceil(x)`, `round(x)`, `trunc(x)`, `min(a, b)`, `max(a, b)`, `isNaN(x): bool`, `isInf(x): bool`, `fmod(x, y)`, `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan(x)`, `atan2(y, x)`, `exp(x)`, `ln(x)`, `log2(x)`, `log10(x)`, `pow(x, y)`, `pi(): f64`, and `e(): f64` (pure Assembly, zero external APIs on x86_64 and ARM64 across Linux, macOS, and Windows; `sqrt`/`abs` also on RISC-V 64). Precision-preserving functions keep `f32`/`f64`; cast integers explicitly. Named imports and the `std/math` and `luma/math` aliases work.
 - `"fs"`: `readFile(path): Result<str, i64>`, `writeFile(path, data): Result<i64, i64>`, `readBytes(path, buf: u8[]): i64`, `writeBytes(path, buf: readonly u8[], len: i64): i64`, `writeExec(path, buf: readonly u8[], len: i64): i64` (0755 mode on POSIX), `exists(path): bool`, `remove(path): Result<i64, i64>`, `readLine(): str?` (reads one line from stdin stripping CR/LF, returns `null` on EOF), `mkdir(path): Result<i64, i64>`, `rmdir(path): Result<i64, i64>`, `isDir(path): bool`, `isFile(path): bool`, `fileSize(path): Result<i64, i64>`, `rename(from, to): Result<i64, i64>`, `listDir(path): Vec<str>`.
 - `"os"`: `argc(): i64`, `arg(i: i64): str?`, `argStr(i: i64): str` (returns `""` if out of range), `env(name: str): str?`, `nowMs(): i64`, `exit(code: i64): void`, `pid(): i64`, `sleepMs(ms: i64): void`, `cwd(): str`, `chdir(path: str): Result<i64, i64>`, `exec(cmd: str): i64`, `execOutput(cmd: str): Result<str, i64>`.

@@ -2,6 +2,19 @@
 # Check the operation before dispatching to signatures shared with fs,
 # sync and os. Pure byte helpers do not require a socket implementation.
 .Lsbn_windows:
+    # These two runtime bundles and cpuCount require POSIX helpers on
+    # ARM64. Keep check and build in agreement until Windows ports exist.
+    cmp eax, TARGET_WINDOWS_ARM64
+    jne 1f
+    cmp ebx, BUILTIN_OS_CPU_COUNT
+    je .Lsbn_no_windows_api
+    lea ecx, [rbx - BUILTIN_CRYPTO_SHA256]
+    cmp ecx, BUILTIN_CRYPTO_MD5_B - BUILTIN_CRYPTO_SHA256
+    jbe .Lsbn_no_windows_api
+    lea ecx, [rbx - BUILTIN_PROD_BASE]
+    cmp ecx, BUILTIN_PROD_LAST - BUILTIN_PROD_BASE
+    jbe .Lsbn_no_windows_api
+1:
     cmp ebx, BUILTIN_OS_KILL;        je .Lsbn_no_windows_api
     cmp ebx, BUILTIN_NET_SHUTDOWN;   je .Lsbn_no_windows_api
     cmp ebx, BUILTIN_NET_UDP_RECV_FROM;  je .Lsbn_no_windows_api

@@ -1,4 +1,4 @@
-"""Cross-check Windows socket diagnostics and code without executing the PEs."""
+"""Cross-check Windows runtime diagnostics and code without executing the PEs."""
 from pathlib import Path
 import struct
 import subprocess
@@ -38,13 +38,18 @@ def inspect_pe(data, target, call):
     table = pe + 24 + optional
     for entry in range(table, table + 40 * sections, 40):
         if data[entry:entry + 8].rstrip(b"\0") == b".text":
-            length, _, size, offset = struct.unpack_from("<IIII", data, entry + 8)
+            length, rva, size, offset = struct.unpack_from("<IIII", data, entry + 8)
             code = data[offset:offset + min(length, size)]
             assert code
             if machine == 0xAA64:
+                entry_rva, = struct.unpack_from("<I", data, pe + 24 + 16)
                 # Match svc with any immediate, at instruction boundaries.
                 for pos in range(0, len(code) - 3, 4):
                     word, = struct.unpack_from("<I", code, pos)
+                    # A missing helper used to become BL to process entry.
+                    if word >> 26 == 0b100101:
+                        delta = ((word & 0x03ffffff) ^ 0x02000000) - 0x02000000
+                        assert rva + pos + 4 * delta != entry_rva, (target, call, pos)
                     assert word & 0xffe0001f != 0xd4000001, (target, call, pos)
             else:
                 # These small, fixed examples have no 0f05 immediate operands.
@@ -53,6 +58,52 @@ def inspect_pe(data, target, call):
                     assert b"ws2_32.dll" in data.lower(), call
             return
     raise AssertionError("no .text section")
+
+
+# Build each example separately so another call cannot pull in a missing helper.
+ARM_RUNTIME = (
+    ('', 'const s = "abcabc"; println(s.contains("ca"));'),
+    ('', 'const s = "abcabc"; println(s.indexOf("ca") ?? -1);'),
+    ('', 'const s = "abcabc"; println(s.lastIndexOf("a") ?? -1);'),
+    ('', 'println("abc".repeat(3));'),
+    ('', 'println("abc".padStart(5, "x"));'),
+    ('', 'println("abc".padEnd(5, "x"));'),
+    ('', 'println("abc".startsWith("ab"));'),
+    ('', 'let v = Vec<i64>.new(); v.push(2); v.push(1); v.sort(); println(v[0]);'),
+    ('', 'let v = Vec<i64>.new(); v.push(2); v.push(1); v.reverse(); println(v[0]);'),
+    ('sync', 'const a = sync.atomicNew(3); println(sync.atomicLoad(a)); sync.atomicFree(a);'),
+    ('math', 'println(math.cos(0.5));'),
+    ('math', 'println(math.pow(2.0, 3.0));'),
+    ('math', 'println(math.sqrt(4.0));'),
+    ('math', 'println(math.floor(1.1));'),
+    ('json', 'println(json.validate("[]"));'),
+    ('regex', 'println(regex.test("a", "abc"));'),
+    ('os', 'println(os.nowMs());'),
+    ('fs', 'const entries = fs.listDir("."); println(entries.len());'),
+)
+ARM_UNAVAILABLE = (
+    ('os', 'println(os.cpuCount());'),
+    ('crypto', 'println(crypto.sha256("abc"));'),
+    ('encoding', 'println(encoding.hexEncode("abc"));'),
+    ('time', 'println(time.nowNs());'),
+    ('rand', 'println(rand.u64());'),
+    ('path', 'println(path.basename("a/b"));'),
+    ('gzip', 'let src: u8[3] = [1, 2, 3]; println(gzip.crc32(src));'),
+)
+
+
+def check_call(compiler, src, out, call, target, deny):
+    for cmd in (["check"], ["build", "-o", out], ["build", "--release", "-o", out]):
+        out.write_bytes(b"previous")
+        result = subprocess.run([compiler, *cmd, "--target", target, src],
+                                capture_output=True, timeout=10)
+        if deny:
+            assert result.returncode == 1 and b"E0501" in result.stderr, (call, target, result)
+            assert out.read_bytes() == b"previous", (call, target)
+        else:
+            assert result.returncode == 0, (call, target, result)
+            if cmd[0] == "build":
+                inspect_pe(out.read_bytes(), target, call)
 
 
 def main():
@@ -74,17 +125,14 @@ function main() {{
                            stdout=subprocess.DEVNULL, check=True, timeout=10)
             for target in ("windows-arm64", "windows-x86_64"):
                 deny = call in UNSUPPORTED or (target == "windows-arm64" and call in WIN_SOCK)
-                for cmd in (["check"], ["build", "-o", out], ["build", "--release", "-o", out]):
-                    out.write_bytes(b"previous")
-                    result = subprocess.run([compiler, *cmd, "--target", target, src],
-                                            capture_output=True, timeout=10)
-                    if deny:
-                        assert result.returncode == 1 and b"E0501" in result.stderr, (call, target, result)
-                        assert out.read_bytes() == b"previous", (call, target)
-                    else:
-                        assert result.returncode == 0, (call, target, result)
-                        if cmd[0] == "build":
-                            inspect_pe(out.read_bytes(), target, call)
+                check_call(compiler, src, out, call, target, deny)
+        for module, body in ARM_RUNTIME + ARM_UNAVAILABLE:
+            use = f'import * as {module} from "{module}";\n' if module else ''
+            src.write_text(use + f'function main() {{ {body} }}\n')
+            subprocess.run([compiler, "check", "--target", "x86_64", src],
+                           stdout=subprocess.DEVNULL, check=True, timeout=10)
+            check_call(compiler, src, out, body, "windows-arm64",
+                       (module, body) in ARM_UNAVAILABLE)
 
 
 if __name__ == "__main__":

@@ -688,6 +688,7 @@ SEC_RODATA
 .La64_dashc:    .asciz "-c"
 .La64_empty_s:  .asciz ""
 .La64_no_main:  .asciz "error: no 'main' function found in program\n"
+.La64_helper_err: .asciz "error[E0501]: required runtime helper is unavailable on this ARM64 target\n"
 .La64_ext_err:  .asciz "error[E0501]: extern \"C\" calls require '--obj' (x86_64 relocatable .o) for now\n"
 .La64_s_true:   .ascii "true"
 .La64_s_aarch64:.ascii "aarch64"

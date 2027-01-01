@@ -2316,7 +2316,9 @@
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
     jne .Lafo_ext_posix
     call a64_win_emit_ext_fs_os
-    jmp 5f
+    # Byte operations and the following portable helpers are shared.
+    # a64_emit_sync_op selects its own Windows implementation.
+    jmp 42f
 .Lafo_ext_posix:
     test qword ptr [rip + g_used_helpers2], HBIT2_FS_PATH_OP
     jz 1f
@@ -2345,7 +2347,9 @@
 431: test qword ptr [rip + g_used_helpers2], HBIT2_NET_EQ_BYTES
     jz 432f
     call a64_emit_net_eq_bytes
-432: test qword ptr [rip + g_used_helpers2], HBIT2_NET_UDP_BATCH
+432: cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    je 44f
+    test qword ptr [rip + g_used_helpers2], HBIT2_NET_UDP_BATCH
     jz 44f
     call a64_emit_net_udp_batch
 44: test qword ptr [rip + g_used_helpers2], HBIT2_SYNC_OP
@@ -2365,7 +2369,9 @@
 48: test qword ptr [rip + g_used_helpers2], HBIT2_REGEX_OP
     jz 49f
     call a64_emit_regex_op
-49: bt qword ptr [rip + g_used_helpers2], STDLIB_EXT_BIT
+49: cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    je 5f
+    bt qword ptr [rip + g_used_helpers2], STDLIB_EXT_BIT
     jnc 50f
     call a64_emit_stdlib_ext
 50: bt qword ptr [rip + g_used_helpers2], PROD_EXT_BIT

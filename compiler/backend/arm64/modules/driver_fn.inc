@@ -59,6 +59,12 @@ arm64_codegen:
     mov qword ptr [rip + g_patch_count], 0
     mov qword ptr [rip + g_used_helpers], 0
     mov qword ptr [rip + g_used_helpers2], 0
+    # The compiler can emit several images in the same process. A helper
+    # offset is valid only for the image that emitted it.
+    lea rdi, [rip + g_helper_offs]
+    xor eax, eax
+    mov ecx, 128
+    rep stosq
     call cg_detect_prog_mt
     mov qword ptr [rip + a64_loop_depth], 0
     mov qword ptr [rip + a64_rand_hoisted], 0
@@ -276,8 +282,15 @@ arm64_codegen:
     jmp .La64_p_next
 
 .La64_p_helper:
+    # Offset zero is the program entry, never a runtime helper.
+    cmp r8d, 128
+    jae .La64_p_missing
     lea r9, [rip + g_helper_offs]
-    mov esi, dword ptr [r9 + r8 * 8]
+    mov rsi, qword ptr [r9 + r8 * 8]
+    test rsi, rsi
+    jz .La64_p_missing
+    cmp rsi, qword ptr [rip + g_code_len]
+    jae .La64_p_missing
     mov edi, ecx
     call a64_patch_b26
     jmp .La64_p_next
@@ -357,9 +370,13 @@ arm64_codegen:
     mov dword ptr [r14 + rcx], eax
     jmp .La64_p_next
 
+.La64_p_missing:
+    lea rsi, [rip + .La64_helper_err]
+    jmp .La64_p_error
 .La64_p_extern:
-    mov edi, STDERR_FD
     lea rsi, [rip + .La64_ext_err]
+.La64_p_error:
+    mov edi, STDERR_FD
     call write_cstr
     inc qword ptr [rip + g_err_count]
     mov rax, -1
