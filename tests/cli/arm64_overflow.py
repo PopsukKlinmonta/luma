@@ -27,6 +27,11 @@ def radix(check):
 
 
 def arithmetic(check):
+    # The full compiler infers a u64 range index. Exercise the original
+    # uncast XOR shape as well as the shared, explicitly typed fixture.
+    wide = (TESTS / "runtime/overflow_affine_u64.lm").read_text()
+    assert "(j as u64)" in wide
+    check(wide.replace("(j as u64)", "j"), "220\n92\n", location="6:36")
     check("""function powMod(x: i64, e: i64): i64 {
     let base = x;
     let left = e;

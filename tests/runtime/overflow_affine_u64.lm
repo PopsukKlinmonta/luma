@@ -3,7 +3,7 @@
 function wide(n: u64, seed: u64, salt: u64): u64 {
     let s = seed;
     const z: u64 = 0;
-    for (const j of z..n) { s = (s * 2 + (salt ^ j)) & 65535; }
+    for (const j of z..n) { s = (s * 2 + (salt ^ (j as u64))) & 65535; }
     return s;
 }
 function main() {
