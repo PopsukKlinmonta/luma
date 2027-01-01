@@ -2435,6 +2435,8 @@ a64_try_trial_div_while:
     push rbp; mov rbp, rsp
     push rbx; push r13; push r14; push r15
     sub rsp, 48
+    # A wrapped intermediate changes the loop condition.
+    cmp qword ptr [rip + g_no_ovf_checks], 0; jne .Latd_no
     # [0]=xD, [4]=xN, [8]=step(1 or 2), [12]=is_ret0(0=break, 1=return 0), [16]=d_var, [20]=n_var
     # [24]=effective step, [32..40]=operator tokens for the checked loop
 
@@ -2891,6 +2893,8 @@ a64_try_collatz_while:
     push rbp; mov rbp, rsp
     push rbx; push r13; push r14; push r15
     sub rsp, 32
+    # A wrapped intermediate changes the loop condition.
+    cmp qword ptr [rip + g_no_ovf_checks], 0; jne .Lacw_no
     # [0]=xN, [4]=xSteps, [8]=n_var, [12]=steps_var
 
     # Cond: `n > 1`
@@ -4082,7 +4086,7 @@ a64_try_modpow_while:
     mov edi, eax; mov esi, r13d; call a64_patch_b19
     call a64_emit_b_ph; push rax                     # [EXIT]
 
-    # .slow: exact checked fallback if res or base was negative or >= MOD
+    # .slow: scalar fallback if res or base was negative or >= MOD
     mov r13, qword ptr [rip + g_code_len]
     mov rdi, qword ptr [rsp + 8];  mov rsi, r13; call a64_patch_b19 # [S2]
     mov rdi, qword ptr [rsp + 16]; mov rsi, r13; call a64_patch_b19 # [S1]
@@ -4090,16 +4094,20 @@ a64_try_modpow_while:
     mov edi, r14d; shl edi, 5; or edi, 0xF240001F; call a64_emit32 # tst xExp, #1
     mov edi, 0; call a64_emit_bcond_ph; push rax     # b.eq skip_res
     mov edi, ebx; shl edi, 16; mov eax, r15d; shl eax, 5; or edi, eax; or edi, 0x9B007C00; call a64_emit32
+    cmp qword ptr [rip + g_no_ovf_checks], 0; jne 11f
     mov edi, ebx; shl edi, 16; mov eax, r15d; shl eax, 5; or edi, eax; or edi, 0x9B407C03; call a64_emit32
     mov edi, 0xEB80FC7F; call a64_emit32
     mov edi, 1; mov esi, TRAP_OVERFLOW; call a64_emit_bcond_trap
+11:
     mov edi, 0x9AC60C02; call a64_emit32
     mov edi, 0x9B068040; or edi, r15d; call a64_emit32
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
     mov edi, ebx; shl edi, 16; mov eax, ebx; shl eax, 5; or edi, eax; or edi, 0x9B007C00; call a64_emit32
+    cmp qword ptr [rip + g_no_ovf_checks], 0; jne 11f
     mov edi, ebx; shl edi, 16; mov eax, ebx; shl eax, 5; or edi, eax; or edi, 0x9B407C03; call a64_emit32
     mov edi, 0xEB80FC7F; call a64_emit32
     mov edi, 1; mov esi, TRAP_OVERFLOW; call a64_emit_bcond_trap
+11:
     mov edi, 0x9AC60C02; call a64_emit32
     mov edi, 0x9B068040; or edi, ebx; call a64_emit32
     mov edi, r14d; shl edi, 5; or edi, r14d; or edi, 0xD341FC00; call a64_emit32
@@ -4918,7 +4926,9 @@ a64_try_strided_u8_fill_while:
     mov edi, r14d; shl edi, 16; or edi, eax; or edi, 0x38206804; call a64_emit32 # strb w4, [xPtr, xM]
     mov edi, ebx; shl edi, 16; mov eax, r14d; shl eax, 5
     or edi, eax; or edi, r14d; or edi, 0xAB000000; call a64_emit32 # adds xM, xM, xP
+    cmp qword ptr [rip + g_no_ovf_checks], 0; jne 21f
     mov edi, 6; mov esi, TRAP_OVERFLOW; call a64_emit_bcond_trap
+21:
     mov edi, r15d; shl edi, 16; mov eax, r14d; shl eax, 5
     or edi, eax; or edi, 0xEB00001F; call a64_emit32
     mov edi, 13; call a64_emit_bcond_ph
@@ -4946,7 +4956,14 @@ a64_try_u8_count_zero_loop:
     mov ebx, dword ptr [r12 + NODE_OFF_SYM] # i_var
     mov eax, dword ptr [r12 + NODE_OFF_EXTRA]; and eax, 1; mov dword ptr [rsp + 12], eax # incl
 
-    # Body: single NODE_IF (no else)
+    # Do not introduce an overflowing hi + 1 for an inclusive range.
+    test eax, eax; jz 1f
+    mov rax, qword ptr [r12 + NODE_OFF_B]; shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_INT; jne .Lacz_no
+    mov rcx, 0x7fffffffffffffff
+    cmp qword ptr [rax + NODE_OFF_A], rcx; je .Lacz_no
+1:  # Body: single NODE_IF (no else)
     mov rax, qword ptr [r12 + NODE_OFF_C]; cmp rax, -1; je .Lacz_no
     shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     mov r13, qword ptr [rax + NODE_OFF_A]; cmp r13, -1; je .Lacz_no
@@ -4982,6 +4999,7 @@ a64_try_u8_count_zero_loop:
     mov r9, qword ptr [r8 + NODE_OFF_A]; shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]
     cmp dword ptr [r9 + NODE_OFF_KIND], NODE_BINARY; jne .Lacz_no
     cmp dword ptr [r9 + NODE_OFF_EXTRA], TOK_PLUS; jne .Lacz_no
+    cmp dword ptr [r9 + NODE_OFF_AUX], TY_I64; jne .Lacz_no
     mov r10, qword ptr [r9 + NODE_OFF_A]; shl r10, NODE_SHIFT; add r10, qword ptr [rip + g_nodes]
     mov r11, qword ptr [r9 + NODE_OFF_B]; shl r11, NODE_SHIFT; add r11, qword ptr [rip + g_nodes]
     cmp dword ptr [r10 + NODE_OFF_KIND], NODE_IDENT; jne .Lacz_no
@@ -5004,8 +5022,7 @@ a64_try_u8_count_zero_loop:
     mov rdi, qword ptr [r12 + NODE_OFF_B]; call a64_emit_expr
     mov edi, 6; xor esi, esi; call a64_mov_rr # x6 = hi
     cmp dword ptr [rsp + 12], 0; je 1f
-    mov edi, 0xB10004C6; call a64_emit32     # adds x6, x6, #1 (hi_excl)
-    mov edi, 6; mov esi, TRAP_OVERFLOW; call a64_emit_bcond_trap
+    mov edi, 0x910004C6; call a64_emit32     # add x6, x6, #1 (hi_excl)
 1:  # count_bytes = x6 - x5; if <= 0 -> done
     mov edi, 0xEB0500C7; call a64_emit32     # subs x7, x6, x5
     mov edi, 13; call a64_emit_bcond_ph; push rax # [DONE] b.le .done (stack +8)
@@ -5048,7 +5065,9 @@ a64_try_u8_count_zero_loop:
     mov edi, 0x6E303820; call a64_emit32     # uaddlv.16b h0, v1
     mov edi, 0x0E023C00; call a64_emit32     # umov.h w0, v0[0]
     mov eax, r15d; shl eax, 5; mov edi, 0xAB000000; or edi, eax; or edi, r15d; call a64_emit32 # adds xCnt, xCnt, x0
+    cmp qword ptr [rip + g_no_ovf_checks], 0; jne 21f
     mov edi, 6; mov esi, TRAP_OVERFLOW; call a64_emit_bcond_trap
+21:
     mov edi, 0xF10040FF; call a64_emit32     # cmp x7, #16
     mov edi, 10; call a64_emit_bcond_ph      # b.ge .chunk
     mov edi, eax; mov esi, r13d; call a64_patch_b19
@@ -5061,7 +5080,9 @@ a64_try_u8_count_zero_loop:
     mov edi, 0x7100001F; call a64_emit32     # cmp w0, #0
     mov edi, 0x9A9F17E0; call a64_emit32     # cset x0, eq (inv=ne=1 -> 0x9A9F17E0)
     mov eax, r15d; shl eax, 5; mov edi, 0xAB000000; or edi, eax; or edi, r15d; call a64_emit32
+    cmp qword ptr [rip + g_no_ovf_checks], 0; jne 21f
     mov edi, 6; mov esi, TRAP_OVERFLOW; call a64_emit_bcond_trap
+21:
     mov edi, 0xF10004E7; call a64_emit32     # subs x7, x7, #1
     mov edi, 1; call a64_emit_bcond_ph
     mov edi, eax; mov esi, r13d; call a64_patch_b19

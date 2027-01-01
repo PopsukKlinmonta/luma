@@ -26,6 +26,63 @@ def radix(check):
     check(case, None, location="9:9")
 
 
+def arithmetic(check):
+    check("""function powMod(x: i64, e: i64): i64 {
+    let base = x;
+    let left = e;
+    let acc = 1;
+    while (left > 0) {
+        if (left % 2 == 1) { acc = (acc * base) % 1000007; }
+        base = (base * base) % 1000007;
+        left = left / 2;
+    }
+    return acc;
+}
+function main() { println(powMod(5000000000, 5)); }""", "782573\n")
+    check("""function firstFactor(number: i64, from: i64): i64 {
+    let n = number;
+    let d = from;
+    while (d * d <= n) {
+        if (n % d == 0) { break; }
+        d += 1;
+    }
+    return d;
+}
+function main() { println(firstFactor(35, 4294967296)); }""", "4294967297\n")
+    check("""function steps(from: i64): i64 {
+    let n = from;
+    let c = 0;
+    while (n > 1) {
+        if (n % 2 == 0) { n = n / 2; } else { n = 3 * n + 1; }
+        c += 1;
+    }
+    return c;
+}
+function main() { println(steps(3074457345618258605)); }""", "1\n")
+    count = """function blanks(row: u8[], from: i64): i64 {
+    let n = from;
+    for (const p of 0..row.len()) {
+        if (row[p] == 0) { n += 1; }
+    }
+    return n;
+}
+function main() {
+    let row = [0 as u8; 20];
+    println(blanks(row, i64.MAX));
+}"""
+    for length in (15, 16, 20):
+        check(count.replace("; 20]", f"; {length}]"), f"{-(1 << 63) + length - 1}\n")
+    check("""function fill(buf: u8[], start: i64, last: i64, step: i64) {
+    let m = start;
+    while (m <= last) { buf[m] = 1; m = m + step; }
+}
+function main() {
+    let buf = [0 as u8; 2];
+    fill(buf, 1, 1, i64.MAX);
+    println(buf[1]);
+}""", None)
+
+
 def main():
     native = platform.machine().lower() in ("arm64", "aarch64")
     target = "macos-arm64" if native and sys.platform == "darwin" else "linux-arm64"
@@ -57,6 +114,7 @@ def main():
                             assert f"loop.lm:{location}" in log, (text, flags, run)
 
         radix(check)
+        arithmetic(check)
 
 
 if __name__ == "__main__":
