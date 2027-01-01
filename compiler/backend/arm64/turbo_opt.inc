@@ -255,8 +255,9 @@ a64_try_const_mul:
 .Latcm_pow2_m1:
     call .Latcm_load_lhs
     mov r14d, eax                           # callee-saved xR
-    mov rax, r13; inc rax; bsf r10, rax     # k (2..62)
-    cmp r10d, 62; ja .Latcm_no
+    # Positive 2^k - 1 above gives k in 2..63. LSL #63 is valid,
+    # and falling back here would emit the left operand a second time.
+    mov rax, r13; inc rax; bsf r10, rax
     mov ecx, 64; sub ecx, r10d; and ecx, 63; shl ecx, 16
     mov edx, 63; sub edx, r10d; shl edx, 10
     mov edi, r14d; shl edi, 5
