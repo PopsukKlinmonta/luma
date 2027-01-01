@@ -739,7 +739,7 @@ SEC_RODATA
 .Lpk_version:    .asciz "version"
 .Lpk_min:        .asciz "luma_version"
 .Lpk_default:    .asciz "src/main.lm"
-.Lpk_reserved:   .asciz "math\0net\0sync\0fs\0os\0uefi\0"
+.Lpk_reserved:   .asciz "math\0net\0sync\0fs\0os\0uefi\0time\0crypto\0rand\0path\0gzip\0tls\0encoding\0"
 .Lpk_err:        .asciz "error[E0305]: "
 .Lpk_sep:        .asciz ": "
 .Lpk_nl:         .asciz "\n"

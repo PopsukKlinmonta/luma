@@ -415,9 +415,9 @@ mod_import:
     lea rdx, [rip + .Lmd_tls3];   call slice_eq_cstr; test eax, eax; jnz .Lmi_is_tls
     # Bare "json" / "regex": honor explicit [dependencies] in luma.toml before falling back to builtin
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
-    lea rdx, [rip + .Lmd_json1];call slice_eq_cstr; test eax, eax; jnz .Lmi_chk_json
+    lea rdx, [rip + .Lmd_json1];call slice_eq_cstr; test eax, eax; jnz .Lmi_is_json
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
-    lea rdx, [rip + .Lmd_regex1];call slice_eq_cstr; test eax, eax; jnz .Lmi_chk_regex
+    lea rdx, [rip + .Lmd_regex1];call slice_eq_cstr; test eax, eax; jnz .Lmi_is_regex
 .Lmi_pkg_path:
     mov qword ptr [rip + g_pkg_error], 0
     mov rbx, qword ptr [rip + md_path_len]
@@ -458,78 +458,68 @@ mod_import:
     mov qword ptr [rip + md_path_len], rbx  # already loaded: drop the new copy of its path
     jmp .Lmi_ret
 .Lmi_is_net:
-    add rsp, 24
-    mov eax, MOD_BUILTIN_NET
-    jmp .Lmi_ret
+    mov ebx, MOD_BUILTIN_NET
+    jmp .Lmi_builtin
 .Lmi_is_fs:
-    add rsp, 24
-    mov eax, MOD_BUILTIN_FS
-    jmp .Lmi_ret
+    mov ebx, MOD_BUILTIN_FS
+    jmp .Lmi_builtin
 .Lmi_is_os:
-    add rsp, 24
-    mov eax, MOD_BUILTIN_OS
-    jmp .Lmi_ret
+    mov ebx, MOD_BUILTIN_OS
+    jmp .Lmi_builtin
 .Lmi_is_math:
-    add rsp, 24
-    mov eax, MOD_BUILTIN_MATH
-    jmp .Lmi_ret
+    mov ebx, MOD_BUILTIN_MATH
+    jmp .Lmi_builtin
 .Lmi_is_uefi:
-    add rsp, 24
-    mov eax, MOD_BUILTIN_UEFI
-    jmp .Lmi_ret
+    mov ebx, MOD_BUILTIN_UEFI
+    jmp .Lmi_builtin
 .Lmi_is_sync:
-    add rsp, 24
-    mov eax, MOD_BUILTIN_SYNC
-    jmp .Lmi_ret
-.Lmi_chk_json:
-    mov rdi, qword ptr [rsp + 16]
-    mov rsi, qword ptr [rsp + 8]
-    mov rdx, qword ptr [rsp]
-    call pkg_has_dep
-    test eax, eax
-    jnz .Lmi_pkg_path
+    mov ebx, MOD_BUILTIN_SYNC
+    jmp .Lmi_builtin
 .Lmi_is_json:
-    add rsp, 24
-    mov eax, MOD_BUILTIN_JSON
-    jmp .Lmi_ret
-.Lmi_chk_regex:
-    mov rdi, qword ptr [rsp + 16]
+    mov ebx, MOD_BUILTIN_JSON
+    jmp .Lmi_builtin
+.Lmi_is_regex:
+    mov ebx, MOD_BUILTIN_REGEX
+    jmp .Lmi_builtin
+.Lmi_is_crypto:
+    mov ebx, MOD_BUILTIN_CRYPTO
+    jmp .Lmi_builtin
+.Lmi_is_enc:
+    mov ebx, MOD_BUILTIN_ENCODING
+    jmp .Lmi_builtin
+.Lmi_is_time:
+    mov ebx, MOD_BUILTIN_TIME
+    jmp .Lmi_builtin
+.Lmi_is_rand:
+    mov ebx, MOD_BUILTIN_RAND
+    jmp .Lmi_builtin
+.Lmi_is_path:
+    mov ebx, MOD_BUILTIN_PATH
+    jmp .Lmi_builtin
+.Lmi_is_gzip:
+    mov ebx, MOD_BUILTIN_GZIP
+    jmp .Lmi_builtin
+.Lmi_is_tls:
+    mov ebx, MOD_BUILTIN_TLS
+    jmp .Lmi_builtin
+
+.Lmi_builtin:
+    # An explicit std/ or luma/ path always selects the built-in.
+    # A bare name also needs manifest validation, even when it is
+    # the only import. json and regex can be shadowed by a dependency.
     mov rsi, qword ptr [rsp + 8]
     mov rdx, qword ptr [rsp]
+    mov rcx, rdx
+1:  dec rcx
+    cmp byte ptr [rsi + rcx], '/'; je .Lmi_builtin_done
+    test rcx, rcx; jnz 1b
+    mov rdi, qword ptr [rsp + 16]
     call pkg_has_dep
     test eax, eax
     jnz .Lmi_pkg_path
-.Lmi_is_regex:
+.Lmi_builtin_done:
+    mov eax, ebx
     add rsp, 24
-    mov eax, MOD_BUILTIN_REGEX
-    jmp .Lmi_ret
-.Lmi_is_crypto:
-    add rsp, 24
-    mov eax, MOD_BUILTIN_CRYPTO
-    jmp .Lmi_ret
-.Lmi_is_enc:
-    add rsp, 24
-    mov eax, MOD_BUILTIN_ENCODING
-    jmp .Lmi_ret
-.Lmi_is_time:
-    add rsp, 24
-    mov eax, MOD_BUILTIN_TIME
-    jmp .Lmi_ret
-.Lmi_is_rand:
-    add rsp, 24
-    mov eax, MOD_BUILTIN_RAND
-    jmp .Lmi_ret
-.Lmi_is_path:
-    add rsp, 24
-    mov eax, MOD_BUILTIN_PATH
-    jmp .Lmi_ret
-.Lmi_is_gzip:
-    add rsp, 24
-    mov eax, MOD_BUILTIN_GZIP
-    jmp .Lmi_ret
-.Lmi_is_tls:
-    add rsp, 24
-    mov eax, MOD_BUILTIN_TLS
     jmp .Lmi_ret
 .Lmi_fail:
     lea rax, [rip + .Lmd_empty]

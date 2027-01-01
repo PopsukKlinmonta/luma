@@ -29,6 +29,21 @@ def test_packages(compiler, root):
     invoke(root, "install", "--path", "geometry", error="luma.toml")
     invoke(app, "install", "geometry@1.0", error="Usage")
     original = manifest.read_bytes()
+    initial_source = source.read_bytes()
+    for reserved in ("math", "net", "fs", "os", "sync", "uefi", "time", "crypto",
+                     "rand", "path", "gzip", "tls", "encoding"):
+        package = root / ("reserved_" + reserved)
+        package.mkdir()
+        (package / "luma.toml").write_text(
+            f'[package]\nname = "{reserved}"\n[lib]\nentry = "main.lm"\n')
+        (package / "main.lm").write_text("export function stub() {}\n")
+        invoke(app, "install", "--path", f"../{package.name}", error="reserved for a built-in")
+        assert manifest.read_bytes() == original
+        manifest.write_bytes(original + f'[dependencies]\n{reserved}={{path="../{package.name}"}}\n'.encode())
+        source.write_text(f'import * as api from "{reserved}";\nfunction main() {{}}\n')
+        invoke(app, "check", "src/main.lm", error="reserved for a built-in")
+        manifest.write_bytes(original)
+    source.write_bytes(initial_source)
     for bad in ["../missing", ".", "", "../bad\npath", '../bad"path']:
         invoke(app, "install", "--path", bad, error="error")
         assert manifest.read_bytes() == original
