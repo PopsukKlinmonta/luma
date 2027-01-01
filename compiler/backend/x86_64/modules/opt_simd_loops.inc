@@ -5756,6 +5756,8 @@ cg_fr_is_zero_fill:
     shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_NEXT], -1; jne 9f
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_INDEX_ASSIGN; jne 9f
+    # A zero right operand does not make a compound store a fill.
+    cmp dword ptr [r8 + NODE_OFF_EXTRA], TOK_ASSIGN; jne 9f
     mov r9, qword ptr [r8 + NODE_OFF_A]
     cmp r9, -1; je 9f
     shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]

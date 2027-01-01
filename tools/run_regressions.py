@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SUFFIX = ".exe" if os.name == "nt" else ""
-PROGRAMS = ("loop_variants", "long_conditions", "mul_call", "loop_counter", "loop_stride", "float_rounding",
+PROGRAMS = ("zero_compound", "loop_variants", "long_conditions", "mul_call", "loop_counter", "loop_stride", "float_rounding",
             "string_lifetime", "string_scan", "reduction_order", "float_struct", "math",
             "large_fixed_arrays", "radix_sort", "net_strings", "slice_fold", "mask_width",
             "index_updates", "range_folds", "checked_loops", "ascii_case", "vec_append",
@@ -21,7 +21,7 @@ PROGRAMS = ("loop_variants", "long_conditions", "mul_call", "loop_counter", "loo
             "memory_intrinsics", "frame_copy", "shift_assign", "frame_operands", "signed_constants",
             "mut_struct_fields", "nested_structs", "early_continue", "string_mutation", "string_rewind",
             "slice_range_guards", "str_range_copy", "str_range_equal")
-TRAPS = ("hist_max", "scatter_min", "string_rebind", "overflow_parallel_prefix", "overflow_mod_prefix",
+TRAPS = ("zero_div_assign", "zero_rem_assign", "hist_max", "scatter_min", "string_rebind", "overflow_parallel_prefix", "overflow_mod_prefix",
          "index_mask_large", "index_mask_mut", "overflow_mask", "overflow_nested_range",
          "index_scatter", "index_counter", "index_dot", "index_reverse", "index_wide_store",
           "overflow_counter", "overflow_fold", "overflow_fold_add", "overflow_rand_sum",

@@ -1,0 +1,13 @@
+function divide(xs: i64[], n: i64) {
+    for (const i of 0..n) {
+        xs[i] /= 0;
+    }
+}
+
+function main() {
+    let xs = [12; 5];
+    divide(xs, 5);
+    println(xs[0]);
+}
+// expect-error: division by zero at zero_div_assign.lm:3:
+// expect-release: division by zero in function 'divide'

@@ -6342,6 +6342,12 @@ function parseSwitchStmt(ir: i64[], mem: u8[]) {
 // The left operand is already on the stack. Evaluate the RHS once,
 // including for indexed assignments, and reject lossy updates before
 // emitting arithmetic at the destination width.
+function isAssignmentOp(op: i64): bool {
+    return op == TK_ASSIGN() || op == TK_PLUSEQ() || op == TK_MINUSEQ() || op == TK_STAREQ() ||
+        op == TK_SLASHEQ() || op == TK_PCTEQ() || op == TK_SHLEQ() || op == TK_SHREQ() ||
+        op == TK_OREQ() || op == TK_ANDEQ() || op == TK_XOREQ() || op == TK_PLUSPLUS() || op == TK_MINMIN();
+}
+
 function parseUpdate(ir: i64[], mem: u8[], elem: i64, op: i64) {
     const site = ir[ST_TOK_POS()] - 1;
     const line = peekLine(ir);
@@ -7063,8 +7069,7 @@ function parseStmt(ir: i64[], mem: u8[]) {
                     assignField(ir, mem, t, op);
                     return;
                 }
-                const step = afterK == TK_PLUSPLUS() || afterK == TK_MINMIN();
-                if (afterK == TK_ASSIGN() || afterK == TK_PLUSEQ() || afterK == TK_MINUSEQ() || afterK == TK_STAREQ() || afterK == TK_SLASHEQ() || step) {
+                if (isAssignmentOp(afterK)) {
                     if ((ir[sb + 2] & 1) == 0) {
                         if ((ir[sb + 2] & 8) != 0) {
                             reportAt(ir, mem, vp, "error[E0201]: cannot modify elements through a read-only slice");
@@ -7196,9 +7201,7 @@ function parseStmt(ir: i64[], mem: u8[]) {
         }
 
         // Scalar variable assignment
-        if (nk == TK_ASSIGN() || nk == TK_PLUSEQ() || nk == TK_MINUSEQ() || nk == TK_STAREQ() ||
-            nk == TK_SLASHEQ() || nk == TK_PCTEQ() || nk == TK_SHLEQ() || nk == TK_SHREQ() ||
-            nk == TK_OREQ() || nk == TK_ANDEQ() || nk == TK_XOREQ() || nk == TK_PLUSPLUS() || nk == TK_MINMIN()) {
+        if (isAssignmentOp(nk)) {
             adv(ir);
             const op = peekK(ir);
             adv(ir);
