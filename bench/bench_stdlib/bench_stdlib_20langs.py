@@ -15,32 +15,31 @@ per-benchmark internal timing (excluding process startup/compilation; JITs warme
 """
 
 import hashlib
+import math
 import hmac as py_hmac
-import json
-import os
 import statistics
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
+from bench_cli import run_cmd, run_suite
+
 ROOT = Path(__file__).resolve().parents[2]
 LUMA = str(ROOT / "build/luma")
-BLOOD = "/Users/popsuk/.blood/bin/blood"
-RUSTC = "/Users/popsuk/.cargo/bin/rustc"
-ZIG = "/opt/homebrew/bin/zig"
-GO = "/opt/homebrew/bin/go"
-NIM = "/opt/homebrew/bin/nim"
-OCAMLOPT = "/opt/homebrew/bin/ocamlopt"
-BUN = "/Users/popsuk/.bun/bin/bun"
-NODE = "/opt/homebrew/opt/node@22/bin/node"
-DENO = "/opt/homebrew/bin/deno"
-LUAJIT = "/opt/homebrew/bin/luajit"
-LUA = "/opt/homebrew/bin/lua"
-PHP = "/opt/homebrew/bin/php"
-RUBY = "/opt/homebrew/bin/ruby"
-PYTHON = "/opt/homebrew/bin/python3"
-PERL = "/usr/bin/perl"
+BLOOD = "blood"
+RUSTC = "rustc"
+ZIG = "zig"
+GO = "go"
+NIM = "nim"
+OCAMLOPT = "ocamlopt"
+BUN = "bun"
+NODE = "node"
+DENO = "deno"
+LUAJIT = "luajit"
+LUA = "lua"
+PHP = "php"
+RUBY = "ruby"
+PYTHON = "python3"
+PERL = "perl"
 SWIFTC = "swiftc"
 JAVAC = "javac"
 JAVA = "java"
@@ -3275,6 +3274,8 @@ def parse_and_verify(lang, output):
         parts = line.strip().split()
         if len(parts) >= 3 and parts[0] in BENCH_KEYS:
             k, ns, chk = parts[0], float(parts[1]), parts[2]
+            if not math.isfinite(ns) or ns < 0:
+                raise ValueError(f"[{lang}] invalid timing for {k}")
             res[k] = (ns / 1e6, chk)  # ms, checksum
     missing = [k for k in BENCH_KEYS if k not in res]
     if missing:
@@ -3297,14 +3298,12 @@ def run_bench(name, cmd, runs=3, timeout=60):
         import time as _t
         wt0 = _t.monotonic()
         while True:
-            subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            run_cmd(cmd, timeout=timeout)
             if _t.monotonic() - wt0 >= 0.60:
                 break
     samples = {k: [] for k in BENCH_KEYS}
     for r in range(runs):
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        if p.returncode != 0:
-            raise RuntimeError(f"[{name}] failed rc={p.returncode}\nSTDOUT:\n{p.stdout}\nSTDERR:\n{p.stderr}")
+        p = run_cmd(cmd, timeout=timeout)
         vals = parse_and_verify(name, p.stdout)
         for k in BENCH_KEYS:
             samples[k].append(vals[k])
@@ -3313,125 +3312,117 @@ def run_bench(name, cmd, runs=3, timeout=60):
     return med
 
 
-def main():
-    tmp = Path(tempfile.mkdtemp(prefix="luma_stdlib20_"))
+def collect(report):
+    with tempfile.TemporaryDirectory(prefix="luma_stdlib20_") as folder:
+        return measure_all(Path(folder), report)
+
+
+def measure_all(tmp, report):
     print(f"Benchmark temp dir: {tmp}")
     print(f"Expected SHA-256:   {EXPECTED_SHA}")
     print(f"Expected MD5:       {EXPECTED_MD5}")
     print(f"Expected HMAC:      {EXPECTED_HMAC}\n")
 
-    results = {}
+    results = report.results
     targets = []
+
+    def register(name, cmd, runs, build=None, cwd=None):
+        def measure():
+            if build:
+                run_cmd(build, cwd=cwd)
+            return run_bench(name, cmd, runs=runs)
+        targets.append((name, measure))
 
     # 1. Luma
     (tmp / "bench.lm").write_text(LUMA_SRC)
-    subprocess.run([LUMA, "build", "--release", str(tmp / "bench.lm"), "-o", str(tmp / "bench_luma")], check=True, capture_output=True)
-    targets.append(("Luma", [str(tmp / "bench_luma")], 5))
+    register("Luma", [str(tmp / "bench_luma")], 5,
+             build=[LUMA, "build", "--release", str(tmp / "bench.lm"), "-o", str(tmp / "bench_luma")])
 
     # 2. C
     (tmp / "bench.c").write_text(C_SRC)
-    subprocess.run(["clang", "-O3", "-mcpu=native", "-flto", str(tmp / "bench.c"), "-o", str(tmp / "bench_c")], check=True, capture_output=True)
-    targets.append(("C (clang -O3)", [str(tmp / "bench_c")], 5))
+    register("C (clang -O3)", [str(tmp / "bench_c")], 5,
+             build=["clang", "-O3", "-mcpu=native", "-flto", str(tmp / "bench.c"), "-o", str(tmp / "bench_c")])
 
     # 3. C++
     (tmp / "bench.cpp").write_text(CPP_SRC)
-    subprocess.run(["clang++", "-O3", "-mcpu=native", "-flto", "-std=c++20", str(tmp / "bench.cpp"), "-o", str(tmp / "bench_cpp")], check=True, capture_output=True)
-    targets.append(("C++ (clang++ -O3)", [str(tmp / "bench_cpp")], 5))
+    register("C++ (clang++ -O3)", [str(tmp / "bench_cpp")], 5,
+             build=["clang++", "-O3", "-mcpu=native", "-flto", "-std=c++20", str(tmp / "bench.cpp"), "-o", str(tmp / "bench_cpp")])
 
     # 4. Rust
     (tmp / "bench.rs").write_text(RUST_SRC)
-    subprocess.run([RUSTC, "-C", "opt-level=3", "-C", "target-cpu=native", "-C", "lto=fat", "-C", "codegen-units=1", str(tmp / "bench.rs"), "-o", str(tmp / "bench_rust")], check=True, capture_output=True)
-    targets.append(("Rust (opt=3 lto=fat)", [str(tmp / "bench_rust")], 5))
+    register("Rust (opt=3 lto=fat)", [str(tmp / "bench_rust")], 5,
+             build=[RUSTC, "-C", "opt-level=3", "-C", "target-cpu=native", "-C", "lto=fat", "-C", "codegen-units=1", str(tmp / "bench.rs"), "-o", str(tmp / "bench_rust")])
 
     # 5. Zig
     (tmp / "bench.zig").write_text(ZIG_SRC)
-    r = subprocess.run([ZIG, "build-exe", "-OReleaseFast", "-mcpu=native", "-lc", str(tmp / "bench.zig"), f"-femit-bin={tmp / 'bench_zig'}"], capture_output=True, text=True)
-    if r.returncode == 0:
-        targets.append(("Zig 0.17 (-OReleaseFast)", [str(tmp / "bench_zig")], 5))
-    else:
-        print(f"[WARN] Zig compile failed:\n{r.stderr[:800]}")
+    register("Zig 0.17 (-OReleaseFast)", [str(tmp / "bench_zig")], 5,
+             build=[ZIG, "build-exe", "-OReleaseFast", "-mcpu=native", "-lc", str(tmp / "bench.zig"), f"-femit-bin={tmp / 'bench_zig'}"])
 
     # 6. Go
     (tmp / "bench.go").write_text(GO_SRC)
-    subprocess.run([GO, "build", "-ldflags=-s -w", "-o", str(tmp / "bench_go"), str(tmp / "bench.go")], check=True, capture_output=True)
-    targets.append(("Go 1.27", [str(tmp / "bench_go")], 5))
+    register("Go 1.27", [str(tmp / "bench_go")], 5,
+             build=[GO, "build", "-ldflags=-s -w", "-o", str(tmp / "bench_go"), str(tmp / "bench.go")])
 
     # 7. Swift
     (tmp / "bench.swift").write_text(SWIFT_SRC)
-    r = subprocess.run([SWIFTC, "-Ounchecked", "-whole-module-optimization", str(tmp / "bench.swift"), "-o", str(tmp / "bench_swift")], capture_output=True, text=True)
-    if r.returncode == 0:
-        targets.append(("Swift 6.3 (-Ounchecked)", [str(tmp / "bench_swift")], 5))
-    else:
-        print(f"[WARN] Swift compile failed:\n{r.stderr[:800]}")
+    register("Swift 6.3 (-Ounchecked)", [str(tmp / "bench_swift")], 5,
+             build=[SWIFTC, "-Ounchecked", "-whole-module-optimization", str(tmp / "bench.swift"), "-o", str(tmp / "bench_swift")])
 
     # 8. Java
     (tmp / "BenchStdlib.java").write_text(JAVA_SRC)
-    subprocess.run([JAVAC, str(tmp / "BenchStdlib.java")], check=True, capture_output=True)
-    targets.append(("Java 25 (JVM)", [JAVA, "-cp", str(tmp), "BenchStdlib"], 3))
+    register("Java 25 (JVM)", [JAVA, "-cp", str(tmp), "BenchStdlib"], 3,
+             build=[JAVAC, str(tmp / "BenchStdlib.java")])
 
     # 9. Nim
     (tmp / "bench.nim").write_text(NIM_SRC)
-    r = subprocess.run([NIM, "c", "-d:release", "-d:danger", "--opt:speed", "--passC:-mcpu=native", "--passC:-flto", "--passL:-flto", "--hints:off", "--warnings:off", f"--nimcache:{tmp / 'nc'}", f"-o:{tmp / 'bench_nim'}", str(tmp / "bench.nim")], capture_output=True, text=True)
-    if r.returncode == 0:
-        targets.append(("Nim 2.4 (-d:danger -flto)", [str(tmp / "bench_nim")], 5))
-    else:
-        print(f"[WARN] Nim compile failed:\n{r.stderr[:800]}")
+    register("Nim 2.4 (-d:danger -flto)", [str(tmp / "bench_nim")], 5,
+             build=[NIM, "c", "-d:release", "-d:danger", "--opt:speed", "--passC:-mcpu=native", "--passC:-flto", "--passL:-flto", "--hints:off", "--warnings:off", f"--nimcache:{tmp / 'nc'}", f"-o:{tmp / 'bench_nim'}", str(tmp / "bench.nim")])
 
     # 10. OCaml
     (tmp / "bench.ml").write_text(OCAML_SRC)
-    r = subprocess.run([OCAMLOPT, "-O3", "-I", "+unix", "unix.cmxa", str(tmp / "bench.ml"), "-o", str(tmp / "bench_ocaml")], capture_output=True, text=True)
-    if r.returncode == 0:
-        targets.append(("OCaml 5.5 (-O3)", [str(tmp / "bench_ocaml")], 3))
-    else:
-        print(f"[WARN] OCaml compile failed:\n{r.stderr[:800]}")
+    register("OCaml 5.5 (-O3)", [str(tmp / "bench_ocaml")], 3,
+             build=[OCAMLOPT, "-O3", "-I", "+unix", "unix.cmxa", str(tmp / "bench.ml"), "-o", str(tmp / "bench_ocaml")])
 
     # 11. Blood
-    if Path(BLOOD).exists():
-        bdir = tmp / "blood_proj"
-        bdir.mkdir()
-        (bdir / "package.blood").write_text('Package {\n    name: "bench_stdlib"\n    version: "0.1.0"\n    entry: "bench_stdlib.main"\n}\n')
-        (bdir / "main.blood").write_text(BLOOD_SRC)
-        r = subprocess.run([BLOOD, "build", "--release", "--opt", "3", "--lto", "full", "-o", str(tmp / "bench_blood")], cwd=str(bdir), capture_output=True, text=True)
-        if r.returncode == 0:
-            targets.append(("Blood 0.0.28 (-O3)", [str(tmp / "bench_blood")], 3))
-        else:
-            print(f"[WARN] Blood compile failed:\n{r.stderr[:800]}")
+    bdir = tmp / "blood_proj"
+    bdir.mkdir()
+    (bdir / "package.blood").write_text('Package {\n    name: "bench_stdlib"\n    version: "0.1.0"\n    entry: "bench_stdlib.main"\n}\n')
+    (bdir / "main.blood").write_text(BLOOD_SRC)
+    register("Blood 0.0.28 (-O3)", [str(tmp / "bench_blood")], 3,
+             build=[BLOOD, "build", "--release", "--opt", "3", "--lto", "full", "-o", str(tmp / "bench_blood")], cwd=str(bdir))
 
     # 12/13/14. Bun, Node, Deno
     (tmp / "bench.mjs").write_text(JS_SRC)
-    targets.append(("Bun 1.3", [BUN, str(tmp / "bench.mjs")], 3))
-    targets.append(("Node.js 22", [NODE, str(tmp / "bench.mjs")], 3))
-    targets.append(("Deno", [DENO, "run", "--allow-all", str(tmp / "bench.mjs")], 3))
+    register("Bun 1.3", [BUN, str(tmp / "bench.mjs")], 3)
+    register("Node.js 22", [NODE, str(tmp / "bench.mjs")], 3)
+    register("Deno", [DENO, "run", "--allow-all", str(tmp / "bench.mjs")], 3)
 
     # 15. LuaJIT
     (tmp / "bench_jit.lua").write_text(LUAJIT_SRC)
-    targets.append(("LuaJIT 2.1", [LUAJIT, str(tmp / "bench_jit.lua")], 3))
+    register("LuaJIT 2.1", [LUAJIT, str(tmp / "bench_jit.lua")], 3)
 
     # 16. Lua 5.4
     (tmp / "bench.lua").write_text(LUA_SRC)
-    targets.append(("Lua 5.4", [LUA, str(tmp / "bench.lua")], 2))
+    register("Lua 5.4", [LUA, str(tmp / "bench.lua")], 2)
 
     # 17. PHP (with OPcache JIT!)
     (tmp / "bench.php").write_text(PHP_SRC)
-    targets.append(("PHP 8 (JIT)", [PHP, "-dopcache.enable_cli=1", "-dopcache.jit=tracing", "-dopcache.jit_buffer_size=64M", str(tmp / "bench.php")], 3))
+    register("PHP 8 (JIT)", [PHP, "-dopcache.enable_cli=1", "-dopcache.jit=tracing", "-dopcache.jit_buffer_size=64M", str(tmp / "bench.php")], 3)
 
     # 18. Ruby (with YJIT!)
     (tmp / "bench.rb").write_text(RUBY_SRC)
-    targets.append(("Ruby 4.0 (YJIT)", [RUBY, "--yjit", str(tmp / "bench.rb")], 2))
+    register("Ruby 4.0 (YJIT)", [RUBY, "--yjit", str(tmp / "bench.rb")], 2)
 
     # 19. Python 3
     (tmp / "bench.py").write_text(PYTHON_SRC)
-    targets.append(("Python 3", [PYTHON, str(tmp / "bench.py")], 2))
+    register("Python 3", [PYTHON, str(tmp / "bench.py")], 2)
 
     # 20. Perl
     (tmp / "bench.pl").write_text(PERL_SRC)
-    targets.append(("Perl 5", [PERL, str(tmp / "bench.pl")], 2))
+    register("Perl 5", [PERL, str(tmp / "bench.pl")], 2)
 
-    for name, cmd, runs in targets:
-        try:
-            results[name] = run_bench(name, cmd, runs=runs)
-        except Exception as e:
-            print(f"[ERR] {name}: {e}", flush=True)
+    for name, measure in targets:
+        report.measure(name, measure)
 
     # Compute rankings across all 8 benchmarks
     langs = list(results.keys())
@@ -3457,14 +3448,12 @@ def main():
         rk = ranks[l]
         print(f"#{pos:<4} {l:<22} {avg_r:6.2f} {tot:9.2f} | #{rk['sha256']:<2}{r['sha256']:4.1f} #{rk['md5']:<2}{r['md5']:4.1f} #{rk['hmac']:<2}{r['hmac']:4.1f} #{rk['b64_enc']:<2}{r['b64_enc']:4.1f} #{rk['b64_dec']:<2}{r['b64_dec']:4.1f} #{rk['hex_ed']:<2}{r['hex_ed']:4.1f} #{rk['rand']:<2}{r['rand']:4.1f} #{rk['time']:<2}{r['time']:4.1f} #{rk['path']:<2}{r['path']:4.1f}")
 
-    out_path = ROOT / "bench/bench_stdlib/results_stdlib_20langs.json"
-    out_path.write_text(json.dumps({"results_ms": results, "ranks": ranks, "expected": {
+    return {"ranks": ranks, "expected": {
         "sha256": EXPECTED_SHA, "md5": EXPECTED_MD5, "hmac": EXPECTED_HMAC,
         "b64_enc": EXPECTED_B64E_SUM, "b64_dec": EXPECTED_B64D_SUM,
         "hex_ed": EXPECTED_HEX_SUM, "time": EXPECTED_TIME_OK, "path": EXPECTED_PATH_SUM
-    }}, indent=2) + "\n")
-    print(f"\nSaved -> {out_path}")
+    }}
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(run_suite(collect))

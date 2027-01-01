@@ -12,18 +12,15 @@ Phase 3-4 Production Crypto + GZIP + CRC32 Benchmark across installed languages 
 Every language is built with maximum optimization flags and verified for exact output.
 """
 
-import json
-import os
-import shutil
-import subprocess
-import sys
+import math
 import tempfile
 from pathlib import Path
+
+from bench_cli import run_cmd, run_suite
 
 ROOT = Path(__file__).resolve().parents[2]
 LUMA = str(ROOT / "build" / "luma")
 OPENSSL_PREFIX = "/opt/homebrew/opt/openssl@3"
-OUT_JSON = Path(__file__).resolve().parent / "results_prod_crypto_gzip.json"
 
 METRICS = ["gz_enc", "gz_dec", "crc32", "aes_gcm", "chacha", "x25519", "sha384"]
 LABELS = {
@@ -36,9 +33,6 @@ LABELS = {
     "sha384": "SHA-384",
 }
 
-def run_cmd(cmd, cwd=None, env=None, timeout=120):
-    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
-
 def parse_kv(stdout):
     res = {}
     for line in stdout.strip().splitlines():
@@ -47,7 +41,7 @@ def parse_kv(stdout):
             if k in METRICS:
                 try:
                     val = float(v)
-                    if val >= 0:
+                    if math.isfinite(val) and val >= 0:
                         res[k] = val
                 except ValueError:
                     pass
@@ -164,9 +158,7 @@ function main(): i64 {
 }
 ''')
     r = run_cmd([LUMA, "build", "--release", str(src), "-o", str(exe)])
-    assert r.returncode == 0, f"luma build failed: {r.stderr}"
     r = run_cmd([str(exe)])
-    assert r.returncode == 0, f"luma run failed: {r.stderr}"
     return parse_kv(r.stdout)
 
 def bench_c_like(td, compiler, ext, name):
@@ -310,9 +302,7 @@ int main(void) {
     r = run_cmd([compiler, "-O3", "-flto", "-mcpu=native",
                  f"-I{OPENSSL_PREFIX}/include", f"-L{OPENSSL_PREFIX}/lib",
                  str(src), "-lcrypto", "-lz", "-o", str(exe)])
-    assert r.returncode == 0, f"{name} build failed: {r.stderr}"
     r = run_cmd([str(exe)])
-    assert r.returncode == 0, f"{name} run failed: {r.stderr}"
     return parse_kv(r.stdout)
 
 def bench_go(td):
@@ -421,9 +411,7 @@ func main() {
 ''')
     exe = gdir / "gobench"
     r = run_cmd(["go", "build", "-o", str(exe), "."], cwd=str(gdir))
-    assert r.returncode == 0, f"go build failed: {r.stderr}"
     r = run_cmd([str(exe)])
-    assert r.returncode == 0, f"go run failed: {r.stderr}"
     return parse_kv(r.stdout)
 
 def bench_zig(td):
@@ -504,12 +492,7 @@ pub fn main() !void {
 }
 ''')
     r = run_cmd(["zig", "build-exe", "-OReleaseFast", "-mcpu=native", "-lc", str(src), f"-femit-bin={exe}"])
-    if r.returncode != 0:
-        print("  zig build err:", r.stderr[:400])
-        return {}
     r = run_cmd([str(exe)])
-    if r.returncode != 0:
-        return {}
     return parse_kv(r.stdout + "\n" + r.stderr)
 
 def bench_swift(td):
@@ -628,9 +611,7 @@ print(String(format: "sha384=%.3f", nowMs() - t0))
 if acc == 0 { print("z") }
 ''')
     r = run_cmd(["swiftc", "-Ounchecked", str(src), "-lz", "-o", str(exe)])
-    assert r.returncode == 0, f"swift build failed: {r.stderr}"
     r = run_cmd([str(exe)])
-    assert r.returncode == 0, f"swift run failed: {r.stderr}"
     return parse_kv(r.stdout)
 
 def bench_java(td):
@@ -745,9 +726,7 @@ public class Bench {
 }
 ''')
     r = run_cmd(["javac", "Bench.java"], cwd=str(jdir))
-    assert r.returncode == 0, f"javac failed: {r.stderr}"
     r = run_cmd(["java", "Bench"], cwd=str(jdir))
-    assert r.returncode == 0, f"java failed: {r.stderr}"
     return parse_kv(r.stdout)
 
 JS_BENCH = r'''
@@ -835,8 +814,6 @@ def bench_js(td, cmd, name):
     src = td / f"bench_{name}.mjs"
     src.write_text(JS_BENCH)
     r = run_cmd(cmd + [str(src)])
-    if r.returncode != 0:
-        return {}
     return parse_kv(r.stdout)
 
 def bench_python(td):
@@ -876,7 +853,6 @@ print(f"sha384={(time.perf_counter() - t0)*1000:.3f}")
 if acc == 0: print("z")
 ''')
     r = run_cmd(["python3", str(src)])
-    assert r.returncode == 0, r.stderr
     return parse_kv(r.stdout)
 
 def bench_php(td):
@@ -929,8 +905,6 @@ printf("sha384=%.3f\n", (hrtime(true) - $t0) / 1e6);
 if ($acc === 0) echo "z\n";
 ''')
     r = run_cmd(["php", "-d", "opcache.enable_cli=1", "-d", "opcache.jit=tracing", str(src)])
-    if r.returncode != 0:
-        return {}
     return parse_kv(r.stdout)
 
 def bench_ruby(td):
@@ -988,8 +962,6 @@ printf("sha384=%.3f\n", (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) *
 puts "z" if acc == 0
 ''')
     r = run_cmd(["ruby", "--yjit", str(src)])
-    if r.returncode != 0:
-        return {}
     return parse_kv(r.stdout)
 
 def bench_rust(td):
@@ -1095,16 +1067,19 @@ fn main() {
 ''')
     r = run_cmd(["rustc", "-C", "opt-level=3", "-C", "lto=fat", "-C", "target-cpu=native",
                  "-L", f"{OPENSSL_PREFIX}/lib", str(src), "-o", str(exe)])
-    if r.returncode != 0:
-        return {}
     r = run_cmd([str(exe)])
-    if r.returncode != 0:
-        return {}
     return parse_kv(r.stdout)
 
-def main():
-    td = Path(tempfile.mkdtemp(prefix="luma_prod_bench_"))
-    try:
+def best_of_three(run):
+    samples = [run() for _ in range(3)]
+    if not samples[0] or any(row.keys() != samples[0].keys() for row in samples):
+        raise RuntimeError("missing or inconsistent benchmark metrics")
+    return {key: min(row[key] for row in samples) for key in samples[0]}
+
+
+def collect(report):
+    with tempfile.TemporaryDirectory(prefix="luma_prod_bench_") as folder:
+        td = Path(folder)
         runners = [
             ("Luma (--release, 0 deps)", lambda: bench_luma(td)),
             ("C (clang -O3 + OpenSSL/zlib)", lambda: bench_c_like(td, "clang", "c", "c")),
@@ -1121,28 +1096,14 @@ def main():
             ("Ruby 4.0 (YJIT)", lambda: bench_ruby(td)),
             ("Python 3", lambda: bench_python(td)),
         ]
-        results = {}
         for name, fn in runners:
             print(f"[{name:38s}] running (best of 3)...", flush=True)
-            best = {}
-            for _ in range(3):
-                try:
-                    res = fn()
-                except Exception as e:
-                    print(f"  ERROR: {e}")
-                    res = {}
-                    break
-                for k, v in res.items():
-                    if k not in best or v < best[k]:
-                        best[k] = v
-            results[name] = best
-            parts = " ".join(f"{k}={best[k]:6.2f}" if k in best else f"{k}=   N/A" for k in METRICS)
-            print(f"  -> {parts}", flush=True)
+            report.measure(name, lambda run=fn: best_of_three(run))
+            if name in report.results:
+                best = report.results[name]
+                parts = " ".join(f"{k}={best[k]:6.2f}" if k in best else f"{k}=   N/A" for k in METRICS)
+                print(f"  -> {parts}", flush=True)
 
-        OUT_JSON.write_text(json.dumps(results, indent=2))
-        print(f"\nSaved -> {OUT_JSON}")
-    finally:
-        shutil.rmtree(td, ignore_errors=True)
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(run_suite(collect))

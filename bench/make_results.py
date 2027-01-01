@@ -577,6 +577,7 @@ def main():
     memory = load("bench20/results_memory_22langs.json")
     stdlib = load("bench_stdlib/results_stdlib_20langs.json")["results_ms"]
     crypto = load("bench_stdlib/results_prod_crypto_gzip.json")
+    crypto = crypto.get("results_ms", crypto)  # Also accept archived flat results.
     frameworks = load("bench_frameworks/results_frameworks.json")
 
     compute_table, compute_values, compute_ranks, compute_avg, compute_order = build_compute_table(comp, ionet)
@@ -779,8 +780,8 @@ build/dist/luma-macos-arm64 -V
 python3 bench/bench20/bench_compute_dev.py
 python3 bench/bench20/bench_io_net.py
 python3 bench/bench20/bench_memory_all.py
-python3 bench/bench_stdlib/bench_stdlib_20langs.py
-python3 bench/bench_stdlib/bench_prod_crypto_gzip_tls.py
+python3 bench/bench_stdlib/bench_stdlib_20langs.py --output stdlib-new.json
+python3 bench/bench_stdlib/bench_prod_crypto_gzip_tls.py --output production-new.json
 python3 bench/bench_frameworks/run_bench_frameworks.py
 python3 bench/desktop.py --luma build/luma > bench/bench20/results_compiler_quick.txt
 ```

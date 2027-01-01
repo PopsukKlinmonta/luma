@@ -137,6 +137,7 @@ jobs:
         if: github.event_name == 'pull_request' && github.base_ref == 'main'
         timeout-minutes: 3
         run: |
+          python3 -B bench/bench_stdlib/test_reporting.py
           python3 -B bench/bench20/test_compare_main.py
           base="$(git rev-parse HEAD^1)"
           work="$(mktemp -d)"
