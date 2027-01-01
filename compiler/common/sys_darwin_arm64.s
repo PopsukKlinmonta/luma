@@ -356,55 +356,6 @@ read_entire_file:
     ldp x19, x20, [x28], #16
     ret
 
-// write_entire_file(x1=path, x2=buf, x3=len, x4=mode) -> x0 (0 ok, -1 err)
-.global write_entire_file
-write_entire_file:
-    stp x19, x20, [x28, #-16]!
-    stp x21, x22, [x28, #-16]!
-    mov x20, x2                       // buf
-    mov x21, x3                       // len
-
-    mov x0, x1
-    movz x1, #DARWIN_O_WCT
-    mov x2, x4                        // mode
-    movz x16, #398                    // open_nocancel
-    svc #0x80
-    b.cs .Lwef_err
-    mov w19, w0                       // fd
-
-    mov x22, #0
-.Lwef_loop:
-    cmp x22, x21
-    b.hs .Lwef_done
-    mov w0, w19
-    add x1, x20, x22
-    sub x2, x21, x22
-    movz x16, #397                    // write_nocancel
-    svc #0x80
-    b.cs .Lwef_close_err
-    cmp x0, #0
-    b.le .Lwef_close_err
-    add x22, x22, x0
-    b .Lwef_loop
-
-.Lwef_done:
-    mov w0, w19
-    movz x16, #399                    // close_nocancel
-    svc #0x80
-    mov x0, #0
-    b .Lwef_ret
-
-.Lwef_close_err:
-    mov w0, w19
-    movz x16, #399
-    svc #0x80
-.Lwef_err:
-    mov x0, #-1
-.Lwef_ret:
-    ldp x21, x22, [x28], #16
-    ldp x19, x20, [x28], #16
-    ret
-
 // run_elf_in_memory(x1=bin_buf, x2=bin_len) -> x0 (child exit code or -1)
 // Writes ad-hoc signed Mach-O to /tmp/luma_run_<pid>, forks/execs, unlinks.
 .global run_elf_in_memory
@@ -452,12 +403,12 @@ run_elf_in_memory:
     movz x16, #10
     svc #0x80
 
-    // write_entire_file(path, bin_buf, bin_len, 0755)
+    // write_new_file(path, bin_buf, bin_len, 0755)
     mov x1, x28
     mov x2, x20
     mov x3, x21
     movz x4, #0755
-    bl write_entire_file
+    bl write_new_file
     cmp x0, #0
     b.lt .Lrem_err
 

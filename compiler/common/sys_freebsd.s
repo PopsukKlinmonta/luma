@@ -380,59 +380,6 @@ read_entire_file:
     leave
     ret
 
-# write_entire_file(rdi=path, rsi=buf, rdx=len, rcx=mode) -> rax (0 ok, -1 err)
-.global write_entire_file
-write_entire_file:
-    push rbp
-    mov rbp, rsp
-    push rbx
-    push r12
-    push r13
-    push r14
-    mov r12, rsi
-    mov r13, rdx
-    mov rdx, rcx
-    mov esi, O_WCT
-    call sys_open
-    test rax, rax
-    js .Lfwef_err
-    mov rbx, rax
-
-    xor r14d, r14d
-.Lfwef_loop:
-    cmp r14, r13
-    jae .Lfwef_done
-    mov rdi, rbx
-    lea rsi, [r12 + r14]
-    mov rdx, r13
-    sub rdx, r14
-    call sys_write
-    cmp rax, -4                         # EINTR
-    je .Lfwef_loop
-    test rax, rax
-    jle .Lfwef_close_err
-    add r14, rax
-    jmp .Lfwef_loop
-
-.Lfwef_done:
-    mov rdi, rbx
-    call sys_close
-    xor eax, eax
-    jmp .Lfwef_ret
-
-.Lfwef_close_err:
-    mov rdi, rbx
-    call sys_close
-.Lfwef_err:
-    mov rax, -1
-.Lfwef_ret:
-    pop r14
-    pop r13
-    pop r12
-    pop rbx
-    leave
-    ret
-
 # run_elf_in_memory(rdi=bin_buf, rsi=bin_len) -> rax (child exit code or -1)
 # Writes executable to /tmp/luma_run_<pid>, executes via fork+execve+wait4, and unlinks it.
 .global run_elf_in_memory
@@ -484,7 +431,7 @@ run_elf_in_memory:
     mov rsi, r12
     mov rdx, r13
     mov ecx, 0755
-    call write_entire_file
+    call write_new_file
     test rax, rax
     js .Lfrem_err
 

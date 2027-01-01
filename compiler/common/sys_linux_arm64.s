@@ -389,49 +389,6 @@ read_entire_file:
     ldp x19, x20, [x28], #16
     ret
 
-.global write_entire_file
-write_entire_file:
-    stp x19, x20, [x28, #-16]!
-    stp x21, x22, [x28, #-16]!
-    mov x20, x2
-    mov x21, x3
-    mov x0, #AT_FDCWD
-    mov x2, #O_WCT
-    mov x3, x4
-    mov x8, #L64_OPENAT
-    svc #0
-    cmp x0, #0
-    b.lt .Llwef_ret                // preserve -errno for the build command
-    mov w19, w0
-    mov x22, #0
-.Llwef_loop:
-    cmp x22, x21
-    b.hs .Llwef_done
-    mov w0, w19
-    add x1, x20, x22
-    sub x2, x21, x22
-    mov x8, #L64_WRITE
-    svc #0
-    cmp x0, #0
-    b.le .Llwef_close_err
-    add x22, x22, x0
-    b .Llwef_loop
-.Llwef_done:
-    mov w0, w19
-    mov x8, #L64_CLOSE
-    svc #0
-    mov x0, #0
-    b .Llwef_ret
-.Llwef_close_err:
-    mov w0, w19
-    mov x8, #L64_CLOSE
-    svc #0
-    mov x0, #-1
-.Llwef_ret:
-    ldp x21, x22, [x28], #16
-    ldp x19, x20, [x28], #16
-    ret
-
 // run_elf_in_memory(x1=bin_buf, x2=bin_len) -> x0 (exit code or -1) via memfd_create + execveat
 .global run_elf_in_memory
 run_elf_in_memory:

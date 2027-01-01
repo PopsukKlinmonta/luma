@@ -13,6 +13,7 @@ python3 "$root/tests/cli/host_parity.py" --write reference.json "$root/build/lum
 python3 "$root/tests/cli/host_parity.py" --compare reference.json "${compiler[@]}"
 python3 "$root/tests/cli/arm64_runtime.py" ./build/luma
 python3 "$root/tests/cli/busy_output.py" "${compiler[@]}"
+python3 "$root/tests/cli/output_failure.py" "${compiler[@]}"
 python3 "$root/tests/cli/format_write.py" "${compiler[@]}"
 printf 'sample file' > sample
 cat > read.lm <<'LM'

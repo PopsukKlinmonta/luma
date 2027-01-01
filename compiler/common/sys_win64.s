@@ -454,34 +454,6 @@ read_entire_file:
     pop r14; pop r13; pop r12; pop rbx
     leave; ret
 
-# write_entire_file(rdi=path, rsi=buf, rdx=len, rcx=mode) -> rax (0 ok, -1 err)
-.global write_entire_file
-write_entire_file:
-    push rbp; mov rbp, rsp
-    push rbx; push r12; push r13; push r14
-    mov r12, rsi; mov r13, rdx
-    mov esi, O_WCT; mov rdx, rcx
-    call sys_open
-    test eax, eax; js .Lwwef_err
-    mov ebx, eax
-    xor r14d, r14d
-.Lwwef_loop:
-    cmp r14, r13; jae .Lwwef_done
-    mov edi, ebx; lea rsi, [r12 + r14]; mov rdx, r13; sub rdx, r14
-    call sys_write
-    test rax, rax; jle .Lwwef_close_err
-    add r14, rax; jmp .Lwwef_loop
-.Lwwef_done:
-    mov edi, ebx; call sys_close
-    xor eax, eax; jmp .Lwwef_ret
-.Lwwef_close_err:
-    mov edi, ebx; call sys_close
-.Lwwef_err:
-    mov rax, -1
-.Lwwef_ret:
-    pop r14; pop r13; pop r12; pop rbx
-    leave; ret
-
 # w64_exec_cmdline(rdi=UTF-8 command, rsi=wide application path or NULL)
 w64_exec_cmdline:
     push rbp; mov rbp, rsp
@@ -551,7 +523,7 @@ run_elf_in_memory:
     lea rsi, [rip + .Lw64_exe]; mov edx, 5; call mem_copy # ".exe\0"
 
     lea rdi, [rip + w64_temp]; mov rsi, r12; mov rdx, r13; mov ecx, 0755
-    call write_entire_file
+    call write_new_file
     test rax, rax; js 9f
     # Give CreateProcessW the actual executable independently of argv[0].
     # Reuse the caller's raw tail to preserve quotes, spaces and empty args.

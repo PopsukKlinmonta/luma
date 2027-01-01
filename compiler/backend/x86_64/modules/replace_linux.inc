@@ -8,6 +8,8 @@
     mov rax, -1
     jmp .Lrf_done
 1:  call .Lrf_main
+    test rax, rax; jns .Lrf_done
+    mov rax, -1
     jmp .Lrf_done
 .Lrf_main:
 .include "compiler/project/replace_source.inc"

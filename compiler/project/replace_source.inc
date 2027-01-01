@@ -52,6 +52,16 @@
 
 .Lrf_regular:
     mov dword ptr [rbp - 56], eax
+.if HOST_WIN64 == 0
+    # Check write access without truncation. On Linux the kernel reports
+    # ETXTBSY here for a running executable. Let the build command retry.
+    mov rdi, r14; mov esi, 1; xor edx, edx
+    rf_call open
+    test eax, eax; js .Lrf_open_failed
+    mov edi, eax
+    rf_call close
+    test eax, eax; jnz .Lrf_fail
+.endif
     call .Lrf_directory
     cmp eax, 4096 - 18; ja .Lrf_fail
     mov ecx, eax; mov rdi, r15; mov rsi, r14
@@ -103,6 +113,10 @@
 .Lrf_remove:
     mov rdi, r15
     rf_call unlink
+.Lrf_open_failed:
+    cmp eax, -26; jne .Lrf_fail
+    mov rax, -26
+    jmp .Lrf_return
 .Lrf_fail:
     mov rax, -1
 .Lrf_return:

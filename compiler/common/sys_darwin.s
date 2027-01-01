@@ -402,57 +402,6 @@ read_entire_file:
     leave
     ret
 
-# write_entire_file(rdi=path, rsi=buf, rdx=len, rcx=mode) -> rax (0 ok, -1 err)
-.global write_entire_file
-write_entire_file:
-    push rbp
-    mov rbp, rsp
-    push rbx
-    push r12
-    push r13
-    push r14
-    mov r12, rsi
-    mov r13, rdx
-    mov rdx, rcx
-    mov esi, O_WCT
-    call sys_open
-    test eax, eax
-    js .Ldwef_err
-    mov ebx, eax
-
-    xor r14d, r14d
-.Ldwef_loop:
-    cmp r14, r13
-    jae .Ldwef_done
-    mov edi, ebx
-    lea rsi, [r12 + r14]
-    mov rdx, r13
-    sub rdx, r14
-    call sys_write
-    test rax, rax
-    jle .Ldwef_close_err
-    add r14, rax
-    jmp .Ldwef_loop
-
-.Ldwef_done:
-    mov edi, ebx
-    call sys_close
-    xor eax, eax
-    jmp .Ldwef_ret
-
-.Ldwef_close_err:
-    mov edi, ebx
-    call sys_close
-.Ldwef_err:
-    mov rax, -1
-.Ldwef_ret:
-    pop r14
-    pop r13
-    pop r12
-    pop rbx
-    leave
-    ret
-
 # run_elf_in_memory(rdi=bin_buf, rsi=bin_len) -> rax (child exit code or -1)
 # On macOS, writes a signed temp Mach-O executable to /tmp/luma_run_<pid>, runs it, and unlinks it.
 .global run_elf_in_memory
@@ -506,7 +455,7 @@ run_elf_in_memory:
     mov rsi, r12
     mov rdx, r13
     mov ecx, 0755
-    call write_entire_file
+    call write_new_file
     test rax, rax
     js .Ldrem_err
 

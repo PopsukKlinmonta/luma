@@ -59,6 +59,12 @@ else
     fail "CLI flag validation:$CLI_BAD"
 fi
 
+if python3 -B "$ROOT/tests/cli/output_failure.py" "$LUMA"; then
+    ok "Failed builds preserve existing files and remove incomplete output"
+else
+    fail "Build output cleanup"
+fi
+
 if python3 "$ROOT/tests/cli/busy_output.py" "$LUMA"; then
     ok "A rebuild retries a briefly busy executable and preserves a running program"
 else

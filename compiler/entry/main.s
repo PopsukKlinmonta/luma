@@ -935,7 +935,7 @@ luma_entry:
     mov rdi, rbx
     mov rsi, qword ptr [rip + g_out_buf]
     mov rdx, r9
-    call fmt_replace_source
+    call replace_existing_file
     test rax, rax
     jns .Lcf_next_file
     lea rsi, [rip + .Lfmt_write_err]

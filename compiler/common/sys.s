@@ -307,53 +307,6 @@ read_entire_file:
     leave
     ret
 
-# write_entire_file(rdi=path, rsi=buf, rdx=len, rcx=mode) -> rax (0 ok, negative error)
-.global write_entire_file
-write_entire_file:
-    push rbx
-    push r12
-    push r13
-    mov r12, rsi            # buf
-    mov r13, rdx            # len
-    mov rdx, rcx            # mode
-    mov esi, O_WCT
-    call sys_open
-    test rax, rax
-    js .Lwef_ret             # preserve -errno for the build command
-    mov rbx, rax            # fd
-
-    xor r10d, r10d          # offset
-.Lwef_loop:
-    cmp r10, r13
-    jae .Lwef_done
-    push r10
-    mov rdi, rbx
-    lea rsi, [r12 + r10]
-    mov rdx, r13
-    sub rdx, r10
-    call sys_write
-    pop r10
-    test rax, rax
-    jle .Lwef_close_err
-    add r10, rax
-    jmp .Lwef_loop
-
-.Lwef_done:
-    mov rdi, rbx
-    call sys_close
-    xor eax, eax
-    jmp .Lwef_ret
-
-.Lwef_close_err:
-    mov rdi, rbx
-    call sys_close
-    mov rax, -1
-.Lwef_ret:
-    pop r13
-    pop r12
-    pop rbx
-    ret
-
 # run_elf_in_memory(rdi=elf_buf, rsi=elf_len) -> rax (child exit code or -1)
 # Uses memfd_create + fork + execveat (zero temp files on disk)
 .global run_elf_in_memory
