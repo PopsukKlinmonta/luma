@@ -1704,8 +1704,9 @@ a64_try_f64_matrix_jloop:
     mov r13, qword ptr [rax + NODE_OFF_A]; cmp r13, -1; je .Lafm_no # stmt1
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
     mov eax, dword ptr [r13 + NODE_OFF_KIND]
-    cmp eax, NODE_LET; je 1f
-    cmp eax, NODE_ASSIGN; jne .Lafm_no
+    # Scratch-only temporaries must be declarations inside the loop.
+    # An assignment can update a binding read after the last iteration.
+    cmp eax, NODE_LET; jne .Lafm_no
 1:  mov eax, dword ptr [r13 + NODE_OFF_SYM]
     mov dword ptr [rsp + 28], eax           # dot_var
     mov rax, qword ptr [r13 + NODE_OFF_A]; cmp rax, -1; je .Lafm_no
@@ -2040,9 +2041,27 @@ a64_try_i64_matmul_jloop:
     mov eax, dword ptr [rsp + 8]; shl eax, 16; or eax, 0x8B000CA5; mov edi, eax; call a64_emit32 # add x5, x5, rowOff, lsl #3
     mov edi, dword ptr [rsp + 4]; mov esi, 6; call a64_load_var
     mov eax, dword ptr [rsp + 12]; shl eax, 16; or eax, 0x8B000CC6; mov edi, eax; call a64_emit32 # add x6, x6, bOff, lsl #3
-    mov edi, 7; mov esi, ebx; shr esi, 2; call a64_mov_imm64 # N / 4
-
     mov r14d, dword ptr [rsp + 16]          # aik_reg
+
+    # When dst == src + 1 element, each store feeds the next source
+    # load. Compare the actual pointers to handle aliased slices too.
+    mov edi, 0x910020C0; call a64_emit32    # add x0, x6, #8
+    mov edi, 0xEB0000BF; call a64_emit32    # cmp x5, x0
+    mov edi, 1; call a64_emit_bcond_ph; mov r15d, eax   # b.ne .pairs
+    mov edi, 7; mov esi, ebx; call a64_mov_imm64
+    mov r13, qword ptr [rip + g_code_len]   # .scalar:
+    mov edi, 0xF94000A0; call a64_emit32    # ldr x0, [x5]
+    mov edi, 0xF94000C1; call a64_emit32    # ldr x1, [x6]
+    mov edi, r14d; shl edi, 16; or edi, 0x9B000020; call a64_emit32 # madd x0, x1, xAik, x0
+    mov edi, 0xF80084A0; call a64_emit32    # str x0, [x5], #8
+    mov edi, 0x910020C6; call a64_emit32    # add x6, x6, #8
+    mov edi, 0xF10004E7; call a64_emit32    # subs x7, x7, #1
+    mov edi, 1; call a64_emit_bcond_ph
+    mov edi, eax; mov esi, r13d; call a64_patch_b19
+    call a64_emit_b_ph; mov r13d, eax       # b .done
+    mov edi, r15d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov r15d, r13d
+    mov edi, 7; mov esi, ebx; shr esi, 2; call a64_mov_imm64 # .pairs: N / 4
     mov r13, qword ptr [rip + g_code_len]   # .loop4:
     # First pair (j, j+1):
     mov edi, 0xA94004A0; call a64_emit32    # ldp x0, x1, [x5, #0]
@@ -2062,6 +2081,7 @@ a64_try_i64_matmul_jloop:
     mov edi, 1; call a64_emit_bcond_ph
     mov edi, eax; mov esi, r13d; call a64_patch_b19
 
+    mov edi, r15d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b26
     mov eax, 1
     add rsp, 48; pop r15; pop r14; pop r13; pop rbx; leave; ret
 .Laim_no:
@@ -2134,8 +2154,7 @@ a64_try_time_mono_while:
     mov r13, qword ptr [rax + NODE_OFF_A]; cmp r13, -1; je .Latm_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
     mov ecx, dword ptr [r13 + NODE_OFF_KIND]
-    cmp ecx, NODE_LET; je 3f
-    cmp ecx, NODE_ASSIGN; jne .Latm_no
+    cmp ecx, NODE_LET; jne .Latm_no
 3:  mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 4], eax # cur_var
     mov r8, qword ptr [r13 + NODE_OFF_A]; cmp r8, -1; je .Latm_no
     shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
@@ -2794,8 +2813,7 @@ a64_try_gcd_while:
     mov r13, qword ptr [rax + NODE_OFF_A]; cmp r13, -1; je .Lagw_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
     mov eax, dword ptr [r13 + NODE_OFF_KIND]
-    cmp eax, NODE_LET; je 1f
-    cmp eax, NODE_ASSIGN; jne .Lagw_no
+    cmp eax, NODE_LET; jne .Lagw_no
 1:  mov eax, dword ptr [r13 + NODE_OFF_SYM]
     mov dword ptr [rsp + 16], eax           # t_var
     mov r8, qword ptr [r13 + NODE_OFF_A]; cmp r8, -1; je .Lagw_no
@@ -3534,8 +3552,7 @@ a64_try_lomuto_partition:
     mov r14, qword ptr [rax + NODE_OFF_A]; cmp r14, -1; je .Lalp_no
     shl r14, NODE_SHIFT; add r14, qword ptr [rip + g_nodes]
     mov eax, dword ptr [r14 + NODE_OFF_KIND]
-    cmp eax, NODE_LET; je 1f
-    cmp eax, NODE_ASSIGN; jne .Lalp_no
+    cmp eax, NODE_LET; jne .Lalp_no
 1:  mov eax, dword ptr [r14 + NODE_OFF_SYM]; mov dword ptr [rsp + 28], eax # tmp_var
     mov r8, qword ptr [r14 + NODE_OFF_A]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_INDEX; jne .Lalp_no
@@ -3802,7 +3819,7 @@ a64_try_radix_hist_loop:
     mov r13, qword ptr [rax + NODE_OFF_A]; cmp r13, -1; je .Larh_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
     mov eax, dword ptr [r13 + NODE_OFF_KIND]
-    cmp eax, NODE_LET; je 1f; cmp eax, NODE_ASSIGN; jne .Larh_no
+    cmp eax, NODE_LET; jne .Larh_no
 1:  mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 16], eax # item_var
     mov r8, qword ptr [r13 + NODE_OFF_A]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_INDEX; jne .Larh_no
@@ -4499,7 +4516,7 @@ a64_try_radix_scatter_loop:
     mov r13, qword ptr [rax + NODE_OFF_A]; cmp r13, -1; je .Lars_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
     mov eax, dword ptr [r13 + NODE_OFF_KIND]
-    cmp eax, NODE_LET; je 1f; cmp eax, NODE_ASSIGN; jne .Lars_no
+    cmp eax, NODE_LET; jne .Lars_no
 1:  mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 24], eax # x_v
     mov r8, qword ptr [r13 + NODE_OFF_A]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_INDEX; jne .Lars_no
@@ -4523,7 +4540,7 @@ a64_try_radix_scatter_loop:
     movsxd r13, dword ptr [r13 + NODE_OFF_NEXT]; cmp r13, -1; je .Lars_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
     mov eax, dword ptr [r13 + NODE_OFF_KIND]
-    cmp eax, NODE_LET; je 2f; cmp eax, NODE_ASSIGN; jne .Lars_no
+    cmp eax, NODE_LET; jne .Lars_no
 2:  mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 28], eax # u_v
     mov r8, qword ptr [r13 + NODE_OFF_A]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_BINARY; jne .Lars_no
@@ -4563,7 +4580,7 @@ a64_try_radix_scatter_loop:
     movsxd r13, dword ptr [r13 + NODE_OFF_NEXT]; cmp r13, -1; je .Lars_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
     mov eax, dword ptr [r13 + NODE_OFF_KIND]
-    cmp eax, NODE_LET; je 5f; cmp eax, NODE_ASSIGN; jne .Lars_no
+    cmp eax, NODE_LET; jne .Lars_no
 5:  mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 32], eax # pos_v
     mov r8, qword ptr [r13 + NODE_OFF_A]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_INDEX; jne .Lars_no
