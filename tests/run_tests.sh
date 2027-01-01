@@ -3462,6 +3462,12 @@ function fib(n: i32): i32 {
     if (n <= 1) { return n; }
     return fib(n - 1) + fib(n - 2);
 }
+function checkAddress(a: i32[]) {
+    unsafe {
+        assert(addrOf(a[1]) - addrOf(a) == 4);
+        assert(addrOf(a[a.len()]) - addrOf(a) == 16);
+    }
+}
 function main() {
     println("CM_START");
     println(fib(10));
@@ -3469,6 +3475,8 @@ function main() {
     println(100 / 7);
     println(100 % 7);
     let a: i32[4] = [3, 1, 4, 2];
+    unsafe { assert(addrOf(a[2]) - addrOf(a) == 8); }
+    checkAddress(a);
     let s: i32 = 0;
     for (const x of a) { s += x; }
     println(s);

@@ -1205,7 +1205,26 @@ cm_emit_expr:
 
 .Lcmc_addr_of:
     mov r13, qword ptr [r12 + NODE_OFF_A]; shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
-    mov edi, dword ptr [r13 + NODE_OFF_SYM]; xor esi, esi; call cm_lea_var; jmp .Lcme_ret
+    # A field has no frame slot of its own. This target lacks struct layout.
+    cmp dword ptr [r13 + NODE_OFF_KIND], NODE_INDEX; je .Lcmc_addr_index
+    cmp dword ptr [r13 + NODE_OFF_KIND], NODE_IDENT; jne .Lcmc_unsup
+    mov edi, dword ptr [r13 + NODE_OFF_SYM]; call cm_var_type
+    xor esi, esi
+    cmp al, TY_SLICE_BASE; jb 1f
+    cmp al, TY_ARRAY_BASE; jae 1f
+    call cm_load_var; jmp .Lcme_ret         # slice data pointer
+1:  call cm_lea_var; jmp .Lcme_ret
+.Lcmc_addr_index:
+    movzx eax, byte ptr [r13 + NODE_OFF_AUX]
+    cmp eax, TY_SLICE_BASE; jb .Lcmc_unsup
+    cmp eax, TY_ARRAY_BASE + 16; jae .Lcmc_unsup
+    mov rdi, qword ptr [r13 + NODE_OFF_A]; call cm_emit_expr
+    mov edi, dword ptr [r13 + NODE_OFF_SYM]
+    mov esi, dword ptr [r13 + NODE_OFF_AUX]
+    xor edx, edx                            # form the address without a load
+    call cm_emit_elem_addr
+    mov edi, 0x4610; call cm_emit16         # mov r0, r2
+    jmp .Lcme_ret
 
 .Lcmc_asm:
     mov r13, qword ptr [r12 + NODE_OFF_A]; shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
