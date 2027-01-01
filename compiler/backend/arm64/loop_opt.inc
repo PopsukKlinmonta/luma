@@ -2532,8 +2532,9 @@ a64_try_trial_div_while:
     mov r15d, dword ptr [rsp + 4]           # xN
     mov ebx,  dword ptr [rsp + 8]           # step
 
-    # Check if step == 1 AND next stmt is `if (d * d > n)` (so d only needs to satisfy d*d>n iff prime!)
-    # That lets odd n skip all even divisors (d = 3, 5, 7, ...) with 100% identical observable behavior!
+    # A following comparison is a performance hint only. The counter can
+    # still be read after the enclosing block, so restore its exact value
+    # on the widened loop's normal exits below.
     mov dword ptr [rsp + 24], ebx           # effective_step = step (1 or 2)
     cmp ebx, 1; jne .Latd_eff_done
     movsxd rax, dword ptr [r12 + NODE_OFF_NEXT]
@@ -2542,7 +2543,7 @@ a64_try_trial_div_while:
     cmp dword ptr [rax + NODE_OFF_KIND], NODE_IF; jne .Latd_eff_done
     cmp dword ptr [rax + NODE_OFF_NEXT], -1; jne .Latd_eff_done
     cmp qword ptr [rax + NODE_OFF_C], -1; jne .Latd_eff_done
-    # Cond of next if must be `d * d > n`, and body must not reference d!
+    # A trailing greater-than comparison can use the usual widened loop.
     mov r8, qword ptr [rax + NODE_OFF_A]; cmp r8, -1; je .Latd_eff_done
     shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_BINARY; jne .Latd_eff_done
@@ -2567,14 +2568,15 @@ a64_try_trial_div_while:
     mov edi, 12; call a64_emit_bcond_ph; push rax    # [S3] b.gt slow64
 
     # Peel d == 2 fast check (catches ALL 50% even numbers in 1 cycle tst with ZERO udiv!)
-    # If xD == 2: if xN < 4 -> done (2, 3 are prime); if (xN & 1) == 0 -> break at d=2; else xD = 3!
+    # If xD == 2: if xN < 4 -> done (2, 3 are prime); if (xN & 1) == 0 -> break at d=2; else advance by the source step.
     mov edi, r14d; shl edi, 5; or edi, 0xF100081F; call a64_emit32 # cmp xD, #2
     mov edi, 1; call a64_emit_bcond_ph; push rax     # b.ne .after_peel2 (or slow64 if eff_step==2 && step==1!)
     mov edi, r15d; shl edi, 5; or edi, 0xF100101F; call a64_emit32 # cmp xN, #4
     mov edi, 11; call a64_emit_bcond_ph; push rax    # b.lt .peel_done_2 (need patch to .done!)
     mov edi, r15d; shl edi, 5; or edi, 0xF240001F; call a64_emit32 # tst xN, #1
     mov edi, 0; call a64_emit_bcond_ph; push rax     # b.eq .peel_hit_2
-    mov edi, 0xD2800060; or edi, r14d; call a64_emit32 # mov xD, #3
+    mov edi, ebx; add edi, 2; shl edi, 5
+    or edi, 0xD2800000; or edi, r14d; call a64_emit32 # mov xD, #(2 + source step)
     # If eff_step==2 was promoted from step==1, non-2 entry must take slow64 (not skip even divisors!)
     mov eax, dword ptr [rsp + 48 + 24]
     cmp eax, dword ptr [rsp + 48 + 8]
@@ -2663,6 +2665,19 @@ a64_try_trial_div_while:
     mov edi, 0x34000002; call a64_emit32
     mov edi, ebx; shl edi, 10; mov eax, r14d; shl eax, 5
     or edi, eax; or edi, r14d; or edi, 0x91000000; call a64_emit32
+    # Both ordinary fast exits need the first out-of-range source
+    # counter. Hits, early exits and the scalar fallback already have it.
+    cmp ebx, dword ptr [rsp + 96 + 8]
+    je .Latd_tail_done
+    mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rip + g_code_len]
+    call a64_patch_b19                      # [D1] also reaches correction
+    mov qword ptr [rsp + 8], 0
+    mov edi, r14d; shl edi, 5; or edi, 0xD1000403; call a64_emit32 # sub x3, xD, #1
+    mov edi, 0x9B037C65; call a64_emit32    # mul x5, x3, x3
+    mov edi, r15d; shl edi, 16; or edi, 0xEB0000BF; call a64_emit32 # cmp x5, xN
+    mov edi, r14d; shl edi, 16; or edi, r14d
+    or edi, 0x9A80C060; call a64_emit32     # csel xD, x3, xD, gt
+.Latd_tail_done:
     call a64_emit_b_ph; push rax            # [D2]
     # .hit2: Stack has D2(+0), H2(+8), D1(+16), BRK1(+24)... + 80 = 104 bytes!
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19 # [H2]
@@ -2736,8 +2751,8 @@ a64_try_trial_div_while:
     pop rdi; test edi, edi; jz 33f; mov rsi, r13; call a64_patch_b26 # [BRK2]
 33: pop rdi; mov rsi, r13; call a64_patch_b26        # [D2]
     add rsp, 8                                       # discard [H2]
-    pop rdi; mov rsi, r13; call a64_patch_b19        # [D1]
-    pop rdi; test edi, edi; jz 34f; mov rsi, r13; call a64_patch_b26 # [BRK1]
+    pop rdi; test edi, edi; jz 35f; mov rsi, r13; call a64_patch_b19 # [D1]
+35: pop rdi; test edi, edi; jz 34f; mov rsi, r13; call a64_patch_b26 # [BRK1]
 34: add rsp, 16                                      # discard T1, P3H
     pop rdi; mov rsi, r13; call a64_patch_b19        # [P3D]
     add rsp, 8                                       # discard P2H

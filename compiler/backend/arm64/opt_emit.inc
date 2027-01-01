@@ -1533,24 +1533,6 @@ a64_is_f64_zero:
 9:  xor eax, eax
     ret
 
-# a64_is_f64_mul(rdi=node_idx) -> eax (1 if NODE_BINARY TOK_STAR TY_F64)
-a64_is_f64_mul:
-    cmp rdi, -1
-    je 9f
-    mov rax, rdi
-    shl rax, NODE_SHIFT
-    add rax, qword ptr [rip + g_nodes]
-    cmp dword ptr [rax + NODE_OFF_KIND], NODE_BINARY
-    jne 9f
-    cmp dword ptr [rax + NODE_OFF_EXTRA], TOK_STAR
-    jne 9f
-    cmp dword ptr [rax + NODE_OFF_AUX], TY_F64
-    jne 9f
-    mov eax, 1
-    ret
-9:  xor eax, eax
-    ret
-
 # a64_emit_fexpr_into(rdi=node_idx, esi=dst_dreg, edx=tmp_base)
 # Evaluates TY_F64 node into d<dst_dreg> using only temps d<tmp_base>..d6.
 a64_emit_fexpr_into:
@@ -1801,11 +1783,11 @@ a64_emit_fexpr_into:
 .Lafe_chk_neg0:
     # Special: 0.0 - x -> fneg
     cmp ebx, TOK_MINUS
-    jne .Lafe_chk_fma
+    jne .Lafe_bin_std
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call a64_is_f64_zero
     test eax, eax
-    jz .Lafe_chk_fma
+    jz .Lafe_bin_std
     mov rdi, qword ptr [r12 + NODE_OFF_B]
     call a64_try_freg
     cmp eax, 0
@@ -1822,123 +1804,8 @@ a64_emit_fexpr_into:
     call a64_emit32
     jmp .Lafe_ret
 
-.Lafe_chk_fma:
-    # FMA fusion when tmp_base <= 4 and all 3 operands are pure FP trees:
-    #   (a*b) + c  -> fmadd  d<dst>, dA, dB, dC  (0x1F400000)
-    #   c + (a*b)  -> fmadd  d<dst>, dA, dB, dC  (0x1F400000)
-    #   c - (a*b)  -> fmsub  d<dst>, dA, dB, dC  (0x1F408000)
-    #   (a*b) - c  -> fnmsub d<dst>, dA, dB, dC  (0x1F608000)
-    cmp r14d, 4
-    ja .Lafe_bin_std
-    cmp ebx, TOK_PLUS
-    je .Lafe_fma_plus
-    cmp ebx, TOK_MINUS
-    jne .Lafe_bin_std
-    # Check c - (a * b) -> fmsub
-    mov rdi, qword ptr [r12 + NODE_OFF_B]
-    call a64_is_f64_mul
-    test eax, eax
-    jz .Lafe_fma_sub_lhs
-    mov rax, qword ptr [r12 + NODE_OFF_B]
-    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    mov rdi, qword ptr [rax + NODE_OFF_A]
-    mov rsi, qword ptr [rax + NODE_OFF_B]
-    mov rdx, qword ptr [r12 + NODE_OFF_A]
-    mov ecx, 0x1F408000                     # fmsub
-    jmp .Lafe_try_emit_fma
-.Lafe_fma_sub_lhs:
-    # Check (a * b) - c -> fnmsub
-    mov rdi, qword ptr [r12 + NODE_OFF_A]
-    call a64_is_f64_mul
-    test eax, eax
-    jz .Lafe_bin_std
-    mov rax, qword ptr [r12 + NODE_OFF_A]
-    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    mov rdi, qword ptr [rax + NODE_OFF_A]
-    mov rsi, qword ptr [rax + NODE_OFF_B]
-    mov rdx, qword ptr [r12 + NODE_OFF_B]
-    mov ecx, 0x1F608000                     # fnmsub
-    jmp .Lafe_try_emit_fma
-.Lafe_fma_plus:
-    mov rdi, qword ptr [r12 + NODE_OFF_A]
-    call a64_is_f64_mul
-    test eax, eax
-    jz .Lafe_fma_plus_rhs
-    mov rax, qword ptr [r12 + NODE_OFF_A]
-    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    mov rdi, qword ptr [rax + NODE_OFF_A]
-    mov rsi, qword ptr [rax + NODE_OFF_B]
-    mov rdx, qword ptr [r12 + NODE_OFF_B]
-    mov ecx, 0x1F400000                     # fmadd
-    jmp .Lafe_try_emit_fma
-.Lafe_fma_plus_rhs:
-    mov rdi, qword ptr [r12 + NODE_OFF_B]
-    call a64_is_f64_mul
-    test eax, eax
-    jz .Lafe_bin_std
-    mov rax, qword ptr [r12 + NODE_OFF_B]
-    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    mov rdi, qword ptr [rax + NODE_OFF_A]
-    mov rsi, qword ptr [rax + NODE_OFF_B]
-    mov rdx, qword ptr [r12 + NODE_OFF_A]
-    mov ecx, 0x1F400000                     # fmadd
-
-.Lafe_try_emit_fma:
-    # rdi=nA, rsi=nB, rdx=nC, ecx=base_opcode
-    sub rsp, 48
-    mov qword ptr [rsp + 0], rdi
-    mov qword ptr [rsp + 8], rsi
-    mov qword ptr [rsp + 16], rdx
-    mov dword ptr [rsp + 24], ecx
-    # Check temp budgets: nA has (7 - r14d), nB has (6 - r14d), nC has (5 - r14d)
-    mov esi, 7; sub esi, r14d; call a64_fexpr_pure
-    test eax, eax; jz .Lafe_fma_abort
-    mov rdi, qword ptr [rsp + 8];  mov esi, 6; sub esi, r14d; call a64_fexpr_pure
-    test eax, eax; jz .Lafe_fma_abort
-    mov rdi, qword ptr [rsp + 16]; mov esi, 5; sub esi, r14d; call a64_fexpr_pure
-    test eax, eax; jz .Lafe_fma_abort
-
-    # Evaluate nA, nB, nC using at most 3 temps starting at r14d (r14d <= 4 => max d6!)
-    mov r15d, r14d                          # next free temp reg
-    mov rdi, qword ptr [rsp + 0]; call a64_try_freg
-    cmp eax, 0; jge 1f
-    mov eax, r15d; inc r15d
-    push rax
-    mov rdi, qword ptr [rsp + 8]; mov esi, eax; mov edx, eax; call a64_emit_fexpr_into
-    pop rax
-1:  mov dword ptr [rsp + 28], eax           # regA
-    # Deduplicate identical field square (e.g. `s.r * s.r`) -> reuse regA with zero second load!
-    mov rdi, qword ptr [rsp + 0]; mov rsi, qword ptr [rsp + 8]
-    call a64_same_simple_field
-    test eax, eax; jz 11f
-    mov eax, dword ptr [rsp + 28]
-    jmp 2f
-11: mov rdi, qword ptr [rsp + 8]; call a64_try_freg
-    cmp eax, 0; jge 2f
-    mov eax, r15d; inc r15d
-    push rax
-    mov rdi, qword ptr [rsp + 16]; mov esi, eax; mov edx, eax; call a64_emit_fexpr_into
-    pop rax
-2:  mov dword ptr [rsp + 32], eax           # regB
-    mov rdi, qword ptr [rsp + 16]; call a64_try_freg
-    cmp eax, 0; jge 3f
-    mov eax, r15d; inc r15d
-    push rax
-    mov rdi, qword ptr [rsp + 24]; mov esi, eax; mov edx, eax; call a64_emit_fexpr_into
-    pop rax
-3:  # eax = regC, [rsp+28]=regA, [rsp+32]=regB, [rsp+24]=base_op
-    mov edi, dword ptr [rsp + 24]
-    mov ecx, dword ptr [rsp + 32]; shl ecx, 16; or edi, ecx  # Rm = regB
-    shl eax, 10; or edi, eax                                 # Ra = regC
-    mov ecx, dword ptr [rsp + 28]; shl ecx, 5;  or edi, ecx  # Rn = regA
-    or edi, r13d                                             # Rd = dst_dreg
-    call a64_emit32
-    add rsp, 48
-    jmp .Lafe_ret
-
-.Lafe_fma_abort:
-    add rsp, 48
-
+# Ordinary f64 operations round separately, including a product used
+# immediately in an addition or subtraction.
 .Lafe_bin_std:
     # Standard f64 binary op: +, -, *, /
     mov rdi, qword ptr [r12 + NODE_OFF_A]; call a64_try_freg; mov r15d, eax # regA or -1
@@ -4817,28 +4684,6 @@ a64_try_peel_div1:
     mov rax, -2
     add rsp, 88
     pop r15; pop r14; pop r13; pop r12; pop rbx; leave; ret
-
-# a64_same_simple_field(rdi=nA_idx, rsi=nB_idx) -> eax (1 if both are identical NODE_FIELD of same NODE_IDENT)
-a64_same_simple_field:
-    cmp rdi, -1; je .Lassf_no
-    cmp rsi, -1; je .Lassf_no
-    mov rax, rdi; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    mov rcx, rsi; shl rcx, NODE_SHIFT; add rcx, qword ptr [rip + g_nodes]
-    cmp dword ptr [rax + NODE_OFF_KIND], NODE_FIELD; jne .Lassf_no
-    cmp dword ptr [rcx + NODE_OFF_KIND], NODE_FIELD; jne .Lassf_no
-    mov edx, dword ptr [rax + NODE_OFF_EXTRA]
-    cmp edx, dword ptr [rcx + NODE_OFF_EXTRA]; jne .Lassf_no
-    mov r8, qword ptr [rax + NODE_OFF_A]; cmp r8, -1; je .Lassf_no
-    mov r9, qword ptr [rcx + NODE_OFF_A]; cmp r9, -1; je .Lassf_no
-    shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
-    shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]
-    cmp dword ptr [r8 + NODE_OFF_KIND], NODE_IDENT; jne .Lassf_no
-    cmp dword ptr [r9 + NODE_OFF_KIND], NODE_IDENT; jne .Lassf_no
-    mov edx, dword ptr [r8 + NODE_OFF_SYM]
-    cmp edx, dword ptr [r9 + NODE_OFF_SYM]; jne .Lassf_no
-    mov eax, 1; ret
-.Lassf_no:
-    xor eax, eax; ret
 
 # a64_try_peel_half_div(rdi=stmt_idx) -> rax (next_stmt_idx after consumed let+if+for_range, or -2)
 # Detects `let v = X; if (v > 1.0) { v = v * 0.5; } else { v = 1.0; }; for (0..N) { v = ... X / v ... }`:
