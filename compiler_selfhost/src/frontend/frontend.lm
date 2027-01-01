@@ -112,6 +112,7 @@ function TK_MORE(): i64     { return 82; }
 function TK_ENDTEXT(): i64  { return 83; }
 function TK_SHREQ(): i64    { return 89; }
 function TK_ANDEQ(): i64    { return 90; }
+function TK_TEST(): i64     { return 91; }
 function TK_LUMA(): i64     { return 87; }
 function TK_XOREQ(): i64    { return 88; }
 function TK_PIPELINE(): i64 { return 86; }
@@ -327,6 +328,12 @@ export function lexSource(ir: i64[], mem: u8[]) {
         // Directives @...
         if (c == 64) {
             i = i + 1;
+            if (i + 4 <= n && srcEqStr(mem, i, 4, "test") &&
+                (i + 4 == n || (!isAlpha(mem[i + 4] as i64) && !isDigit(mem[i + 4] as i64)))) {
+                addTok(ir, TK_TEST(), i, 4, line);
+                i += 4;
+                continue;
+            }
             if (i + 4 <= n && srcEqStr(mem, i, 4, "luma") &&
                 (i + 4 == n || (!isAlpha(mem[i + 4] as i64) && !isDigit(mem[i + 4] as i64)))) {
                 addTok(ir, TK_LUMA(), i, 4, line);
@@ -7423,6 +7430,19 @@ function prescanDecls(ir: i64[], mem: u8[]) {
             i = ir[ST_TOK_POS()];
             continue;
         }
+        // Validate @test before generic declarations are registered and skipped.
+        if (depth == 0 && k == TK_TEST()) {
+            const tag = TOK_BASE() + i * 4;
+            if (i + 4 >= n || ir[tag + 4] != TK_FN() || ir[tag + 8] != TK_IDENT()) {
+                reportAt(ir, mem, ir[tag + 1], "error[E0002]: expected a function after @test");
+                return;
+            }
+            if (ir[tag + 12] != TK_LPAREN() || ir[tag + 16] != TK_RPAREN()) {
+                reportAt(ir, mem, ir[tag + 9], "error[E0002]: @test functions cannot have parameters or type parameters");
+                println("  help: move parameters to a helper and call it from a parameterless test");
+                return;
+            }
+        }
         if (depth == 0 && recordTarget(ir) && genericDecl(ir, i)) {
             i = registerTemplate(ir, i);
             if (ir[ST_ERR_CNT()] != 0) { return; }
@@ -7671,7 +7691,7 @@ export function compileFrontend(ir: i64[], mem: u8[]): i64 {
             if (peekK(ir) == TK_SEMI()) { adv(ir); }
             continue;
         }
-        if (peekK(ir) == TK_PACKED()) { adv(ir); continue; }
+        if (peekK(ir) == TK_PACKED() || peekK(ir) == TK_TEST()) { adv(ir); continue; }
         if (peekK(ir) == TK_ENUM()) {
             while (peekK(ir) != TK_RBRACE() && peekK(ir) != TK_EOF()) { adv(ir); }
             if (peekK(ir) == TK_RBRACE()) { adv(ir); }
