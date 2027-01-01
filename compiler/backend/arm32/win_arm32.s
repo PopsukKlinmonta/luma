@@ -2493,7 +2493,17 @@ wa32_emit_expr:
     jmp .Lwe_ret
 
 .Lwc_os_now_ms:
-    mov edi, WIN_IAT_GET_TICK_CNT64; call wa32_emit_api_call
+    mov edi, 0xB082; mov esi, 0x4668; call wa32_t2  # sub sp, #8; mov r0, sp
+    mov edi, WIN_IAT_SYSTEM_FILETIME; call wa32_emit_api_call
+    mov edi, 0x9800; mov esi, 0x9901; call wa32_t2  # ldr r0, [sp]; ldr r1, [sp, #4]
+    mov edi, 0xB002; mov esi, 0xBF00; call wa32_t2  # add sp, #8; nop
+    mov edi, 2; mov esi, 10000; call wa32_movw
+    mov edi, 3; xor esi, esi; call wa32_movw
+    mov edi, 12; mov esi, 1; call wa32_movw         # unsigned quotient
+    mov edi, WA32_HELPER_DIVMOD64; call wa32_emit_bl_helper
+    mov edi, 2; mov esi, 3; mov rdx, 11644473600000; call wa32_mov_imm64_regs
+    mov edi, 0xEBB0; mov esi, 0x0002; call wa32_t2  # subs.w r0, r0, r2
+    mov edi, 0xEB61; mov esi, 0x0103; call wa32_t2  # sbc.w r1, r1, r3
     jmp .Lwe_ret
 
 .Lwc_os_argc:

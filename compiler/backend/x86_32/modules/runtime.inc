@@ -431,7 +431,17 @@ x32_emit_runtime_helpers:
     add qword ptr [rip + g_code_len], rcx
     rep movsb
     jmp .Lx32h_math64
-1:  mov edi, WIN_IAT_GET_TICK_CNT64; call x32_emit_call_iat
+1:  mov edi, 0x5408EC83; call x32_u32     # sub esp, 8; push esp (stdcall)
+    mov edi, WIN_IAT_SYSTEM_FILETIME; call x32_emit_call_iat
+    # Divide the high word first. Carry its remainder in edx into the
+    # division of the low word, then subtract the epoch in edx:eax.
+    mov edi, 0xB9; call x32_u8; mov edi, 10000; call x32_u32
+    mov edi, 0x0424448B; call x32_u32      # mov eax, [esp+4]
+    mov edi, 0xF1F7D231; call x32_u32      # xor edx, edx; div ecx
+    mov edi, 0x04244489; call x32_u32      # mov [esp+4], eax
+    mov edi, 0x5AF1F758; call x32_u32      # pop eax; div ecx; pop edx
+    mov edi, 0x2D; call x32_u8; mov edi, 0x30B66800; call x32_u32
+    mov edi, 0xDA81; call x32_u16; mov edi, 0xA97; call x32_u32
     mov edi, 0xC3; call x32_u8
 
 .Lx32h_math64:

@@ -265,7 +265,7 @@ SEC_RODATA
 .Lp32_fn_8:     .asciz "DeleteFileA"
 .Lp32_fn_9:     .asciz "GetCommandLineA"
 .Lp32_fn_10:    .asciz "GetEnvironmentVariableA"
-.Lp32_fn_11:    .asciz "GetTickCount64"
+.Lp32_fn_11:    .asciz "GetSystemTimeAsFileTime"
 .Lp32_fn_12:    .asciz "GetLastError"
 .Lp32_fn_13:    .asciz "VirtualAlloc"
 .Lp32_fn_14:    .asciz "VirtualFree"

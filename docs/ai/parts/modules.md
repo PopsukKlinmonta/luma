@@ -205,9 +205,12 @@ variable moves its contents and leaves the source empty. For a
 long-running process, test the actual loop and its memory use. A string
 that escapes a loop can retain storage until the program exits.
 
+On every supported target, `os.nowMs()` returns wall-clock milliseconds
+since 1970-01-01 00:00:00 UTC. System clock adjustments can move it backwards.
+
 The five 32-bit targets support full 64-bit `i64`/`u64` values, `os.sleepMs(ms)`,
 and full-width 64-bit `os.nowMs()` timestamps (`clock_gettime64` on 32-bit Linux
-with 32-bit `clock_gettime` fallback on x86/ARM32, and `GetTickCount64` on
+with 32-bit `clock_gettime` fallback on x86/ARM32, and `GetSystemTimeAsFileTime` on
 Windows x86/ARM32).
 
 ## Files on 32-bit and RISC-V targets

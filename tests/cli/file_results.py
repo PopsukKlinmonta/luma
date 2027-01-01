@@ -2,6 +2,8 @@
 
 import os
 from pathlib import Path
+import platform
+import struct
 import shutil
 import subprocess
 import sys
@@ -172,6 +174,44 @@ def build(luma, root, target, release, source):
         args.append("--release")
     subprocess.run([*args, src, "-o", exe], check=True, timeout=15, stdout=subprocess.DEVNULL)
     return exe
+
+
+def check_windows_clock(luma, root, wine=None):
+    # Include the largest fixed import table too. Adding a longer symbol
+    # must not spill past .idata into the next PE section.
+    host = "windows-arm64" if platform.machine().lower() in ("arm64", "aarch64") else "windows-x86_64"
+    for target in ("windows-x86_64", "windows-arm64"):
+        work = root / ("clock-" + target)
+        work.mkdir()
+        for network in (False, True) if target == "windows-x86_64" else (False,):
+            source = 'import * as os from "os";\n'
+            if network:
+                source += 'import * as net from "net";\n'
+            source += 'function main() { println(os.nowMs());'
+            if network:
+                source += ' if (os.argc() > 8) { net.close(3); }'
+            source += ' }\n'
+            for release in (False, True):
+                exe = build(luma, work, target, release, source)
+                data = exe.read_bytes()
+                section = data.index(b".idata\0")
+                used, _, size, pos = struct.unpack_from("<4I", data, section + 8)
+                assert used <= size
+                imports = data[pos:pos + size]
+                assert b"GetSystemTimeAsFileTime\0" in imports
+                if network:
+                    assert b"ws2_32.dll\0" in imports.lower()
+                    assert b"WSAStartup\0" in imports
+                if wine and target == "windows-x86_64":
+                    cmd = [wine, exe]
+                elif sys.platform == "win32" and target == host:
+                    cmd = [exe]
+                else:
+                    continue
+                before = time.time_ns() // 1000000
+                stamp = int(subprocess.check_output(cmd, cwd=work, timeout=30))
+                after = time.time_ns() // 1000000
+                assert before - 1000 <= stamp <= after + 1000, (target, before, stamp, after)
 
 
 def check_windows_sharing(luma, root):
@@ -372,7 +412,6 @@ function main() {
 
 
 def check_64bit_time_and_math(luma, work, target, runner, live):
-    linux = target in LINUX
     source = r"""import * as os from "os";
 
 struct Counter { total: i64, mask: u64 }
@@ -392,7 +431,8 @@ function main() {
     const t0 = os.nowMs();
     os.sleepMs(25);
     const t1 = os.nowMs();
-    // TIME_CHECK
+    println(t0);
+    println(t0 > 1700000000000);
     println(t1 >= t0 + 10);
     println(t1 - t0 < 5000);
 
@@ -481,7 +521,7 @@ function main() {
     sb.append(um.toString());
     println(sb.toString());
 }
-""".replace("// TIME_CHECK", "println(t0 > 1700000000000);" if linux else "println(t0 >= 0);")
+"""
     expected = (
         "true\ntrue\ntrue\n"
         "4294967395\n100\n"
@@ -505,10 +545,14 @@ function main() {
     for release in (False, True):
         exe = build(luma, work, target, release, source)
         if target in WINDOWS:
-            assert b"GetTickCount64\0" in exe.read_bytes(), (target, "missing GetTickCount64")
+            assert b"GetSystemTimeAsFileTime\0" in exe.read_bytes(), (target, "missing GetSystemTimeAsFileTime")
         if live:
             cmd = [runner, exe] if runner else [exe]
+            before = time.time_ns() // 1000000
             output = subprocess.check_output(cmd, cwd=work, timeout=15, encoding="utf-8")
+            after = time.time_ns() // 1000000
+            stamp, output = output.split("\n", 1)
+            assert before - 1000 <= int(stamp) <= after + 1000, (target, before, stamp, after)
             if output != expected:
                 raise AssertionError((target, release, "64bit", expected, output))
     if live:
@@ -579,6 +623,7 @@ function main() { println(make().toString()); }
 
 
 def exercise(luma, root):
+    check_windows_clock(luma, root)
     check_windows_sharing(luma, root)
     windows = sys.platform == "win32"
     targets = ["windows-x86"] if windows else [*LINUX, *WINDOWS]

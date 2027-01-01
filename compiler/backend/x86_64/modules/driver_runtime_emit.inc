@@ -1464,7 +1464,7 @@ x86_64_codegen:
     jmp .Lcg_fo_ex2
 .Lcg_fo_nm_win:
     lea rdi, [rip + .Lwin_os_nm_start]; mov esi, .Lwin_os_nm_end - .Lwin_os_nm_start; call emit_bytes
-    lea edi, [r13 + .Lwonm_p_gtc - .Lwin_os_nm_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_TICK_CNT64; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwonm_p_time - .Lwin_os_nm_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_SYSTEM_FILETIME; xor ecx, ecx; call patch_add
 
 .Lcg_fo_ex2:
     bt rbx, HELPER_OS_EXIT

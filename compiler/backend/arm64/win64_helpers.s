@@ -388,9 +388,15 @@ a64_win_emit_fs_os_helpers:
     jnc .Lw64_ex2
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_OS_NOW_MS * 8], rax
-    mov edi, 0xA9BF7BFD; call a64_emit32
-    mov edi, WIN_IAT_GET_TICK_CNT64; call a64_emit_win_call
-    mov edi, 0xA8C17BFD; call a64_emit32
+    mov edi, 0xA9BE7BFD; call a64_emit32  # stp x29, x30, [sp, #-32]!
+    mov edi, 0x910043E0; call a64_emit32  # add x0, sp, #16
+    mov edi, WIN_IAT_SYSTEM_FILETIME; call a64_emit_win_call
+    mov edi, 0xF9400BE0; call a64_emit32  # ldr x0, [sp, #16]
+    mov edi, 1; mov esi, 10000; call a64_mov_imm64
+    mov edi, 0x9AC10800; call a64_emit32  # udiv x0, x0, x1
+    mov edi, 1; mov rsi, 11644473600000; call a64_mov_imm64
+    mov edi, 0xCB010000; call a64_emit32  # sub x0, x0, x1
+    mov edi, 0xA8C27BFD; call a64_emit32  # ldp x29, x30, [sp], #32
     mov edi, 0xD65F03C0; call a64_emit32
 
     # --- HELPER_OS_EXIT(x0=code) ---

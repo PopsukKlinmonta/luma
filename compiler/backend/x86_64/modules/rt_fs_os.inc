@@ -997,15 +997,23 @@ win64_split_args:
     ret
 .Lwin_os_ev_end:
 
-# os.nowMs() on Windows: GetTickCount64()
+# FILETIME is in 100 ns ticks since 1601. Use the space above the
+# 32-byte Windows home area for the eight-byte result.
 .Lwin_os_nm_start:
     push rbp
     mov rbp, rsp
     and rsp, -16
-    sub rsp, 32
+    sub rsp, 48
+    lea rcx, [rsp + 32]
     .byte 0xFF, 0x15
     .long 0
-.Lwonm_p_gtc:
+.Lwonm_p_time:
+    mov rax, qword ptr [rsp + 32]
+    xor edx, edx
+    mov ecx, 10000
+    div rcx
+    mov rcx, 11644473600000
+    sub rax, rcx
     mov rsp, rbp
     pop rbp
     ret

@@ -620,13 +620,12 @@ pe64_emit_imports:
     call .Lpw_dll
     PE_TEST_NET
     jz 1f
-    lea r15d, [r10 + 16]
+    # .Lpw_dll advances r15d past the aligned, terminated name.
     mov edx, WIN_IAT_WSA_STARTUP
     lea rsi, [rip + .Lpe_ws2_dll]
     mov ecx, 10
     call .Lpw_dll
-1:  lea r15d, [r10 + 32]
-    xor edx, edx
+1:  xor edx, edx
     lea r9, [rip + .Lpe_k32_names]
     mov r10d, WIN_IAT_K32_WIN64_CNT
     call .Lpw_fixed_names
@@ -724,7 +723,7 @@ SEC_RODATA
 .Lpe_fn_8:      .asciz "DeleteFileA"
 .Lpe_fn_9:      .asciz "GetCommandLineA"
 .Lpe_fn_10:     .asciz "GetEnvironmentVariableA"
-.Lpe_fn_11:     .asciz "GetTickCount64"
+.Lpe_fn_11:     .asciz "GetSystemTimeAsFileTime"
 .Lpe_fn_12:     .asciz "GetLastError"
 .Lpe_fn_13:     .asciz "VirtualAlloc"
 .Lpe_fn_14:     .asciz "VirtualFree"

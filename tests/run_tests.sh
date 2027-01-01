@@ -2586,7 +2586,7 @@ import struct, sys
 expected = [
     "ExitProcess", "GetStdHandle", "WriteFile", "CreateFileA", "ReadFile",
     "CloseHandle", "GetFileSize", "GetFileAttributesA", "DeleteFileA",
-    "GetCommandLineA", "GetEnvironmentVariableA", "GetTickCount64", "GetLastError",
+    "GetCommandLineA", "GetEnvironmentVariableA", "GetSystemTimeAsFileTime", "GetLastError",
     "VirtualAlloc", "VirtualFree"
 ]
 for idx, path in enumerate(sys.argv[1:]):
@@ -3701,7 +3701,7 @@ mach, nsec, _, _, _, opt_sz, chars = struct.unpack_from("<HHIIIHH", pe, 0x44)
 assert mach == 0x014C and nsec == 3 and opt_sz == 224 and (chars & 0x0103) == 0x0103
 assert struct.unpack_from("<H", pe, 0x58)[0] == 0x010B
 assert struct.unpack_from("<I", pe, 0x74)[0] == 0x00400000
-assert b"kernel32.dll\0" in pe and b"CreateFileA\0" in pe and b"GetCommandLineA\0" in pe and b"GetTickCount64\0" in pe
+assert b"kernel32.dll\0" in pe and b"CreateFileA\0" in pe and b"GetCommandLineA\0" in pe and b"GetSystemTimeAsFileTime\0" in pe
 assert bytes.fromhex("3d00100000761081ec00100000850424") in pe
 PY
 if command -v as >/dev/null 2>&1; then
@@ -3780,7 +3780,7 @@ assert pe64[:2] == b"MZ" and pe64[0x40:0x44] == b"PE\0\0"
 assert struct.unpack_from("<H", pe64, 0x44)[0] == 0xAA64
 assert struct.unpack_from("<H", pe64, 0x58)[0] == 0x020B
 assert struct.unpack_from("<Q", pe64, 0xA0)[0] >= 0x400000
-for sym in [b"kernel32.dll\0", b"ExitProcess\0", b"CreateFileA\0", b"CreateDirectoryA\0", b"SetCurrentDirectoryA\0", b"CreateProcessA\0"]:
+for sym in [b"kernel32.dll\0", b"ExitProcess\0", b"CreateFileA\0", b"CreateDirectoryA\0", b"SetCurrentDirectoryA\0", b"CreateProcessA\0", b"GetSystemTimeAsFileTime\0"]:
     assert sym in pe64, f"win-arm64 missing {sym}"
 
 # Verify Windows ARM32 PE32 (0x01C4 ARMNT Thumb-2) + build ELF32 wrapper for live qemu-arm exec
@@ -3789,7 +3789,7 @@ assert pe32[:2] == b"MZ" and pe32[0x40:0x44] == b"PE\0\0"
 assert struct.unpack_from("<H", pe32, 0x44)[0] == 0x01C4
 assert struct.unpack_from("<H", pe32, 0x58)[0] == 0x010B
 assert struct.unpack_from("<I", pe32, 0xA0)[0] >= 0x400000
-for sym in [b"kernel32.dll\0", b"ExitProcess\0", b"CreateFileA\0", b"CreateDirectoryA\0", b"SetCurrentDirectoryA\0", b"CreateProcessA\0", b"GetTickCount64\0"]:
+for sym in [b"kernel32.dll\0", b"ExitProcess\0", b"CreateFileA\0", b"CreateDirectoryA\0", b"SetCurrentDirectoryA\0", b"CreateProcessA\0", b"GetSystemTimeAsFileTime\0"]:
     assert sym in pe32, f"win-arm32 missing {sym}"
 
 # Wrap .text + fake ExitProcess + GetCommandLineA stubs in ELF32 ARM Thumb for live qemu-arm execution
@@ -3819,7 +3819,7 @@ img[s1 : s1 + 12] = struct.pack("<HHHHHH",
     0xF240 | (((lo >> 11) & 1) << 10) | ((lo >> 12) & 15), (((lo >> 8) & 7) << 12) | (lo & 255),
     0xF2C0 | (((hi >> 11) & 1) << 10) | ((hi >> 12) & 15), (((hi >> 8) & 7) << 12) | (hi & 255),
     0x4770, 0xBF00)
-# Stub 2 (GetTickCount64 -> returns 0x0000019A_12345678 = 1761242011256 in r1:r0)
+# Stub 2 stores FILETIME via r0 and leaves a fractional millisecond to truncate.
 def movw(reg, imm16):
     return (0xF240 | (((imm16 >> 11) & 1) << 10) | ((imm16 >> 12) & 15),
             (((imm16 >> 8) & 7) << 12) | (reg << 8) | (imm16 & 255))
@@ -3827,8 +3827,11 @@ def movt(reg, imm16):
     return (0xF2C0 | (((imm16 >> 11) & 1) << 10) | ((imm16 >> 12) & 15),
             (((imm16 >> 8) & 7) << 12) | (reg << 8) | (imm16 & 255))
 s2 = i_rva + 0x660
-img[s2 : s2 + 20] = struct.pack("<HHHHHHHHHH",
-    *movw(0, 0x5678), *movt(0, 0x1234), *movw(1, 0x019A), *movt(1, 0x0000), 0x4770, 0xBF00)
+ticks = (1761242011256 + 11644473600000) * 10000 + 9999
+img[s2 : s2 + 24] = struct.pack("<12H",
+    *movw(1, ticks & 65535), *movt(1, (ticks >> 16) & 65535),
+    *movw(2, (ticks >> 32) & 65535), *movt(2, ticks >> 48),
+    0x6001, 0x6042, 0x4770, 0xBF00)
 struct.pack_into("<I", img, i_rva + 0 * 4, (base + s0) | 1)
 struct.pack_into("<I", img, i_rva + 9 * 4, (base + s1) | 1)
 struct.pack_into("<I", img, i_rva + 11 * 4, (base + s2) | 1)
