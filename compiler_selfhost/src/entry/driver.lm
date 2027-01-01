@@ -49,9 +49,33 @@ function writeStrToBuf(buf: u8[], off: i64, s: str): i64 {
     return off + n;
 }
 
-function writeTemplateProject(projName: str) {
+function templatePath(buf: u8[], root: str, file: str): str {
+    let n = writeStrToBuf(buf, 0, root);
+    n = writeStrToBuf(buf, n, "/");
+    n = writeStrToBuf(buf, n, file);
+    buf[n] = 0;
+    return hostBytesToStr(buf, 0, n);
+}
+
+function writeTemplateProject(root: str, projName: str) {
+    // Use explicit paths so failure to enter a directory can never redirect
+    // writes into the caller's working directory. Check both before writing.
+    let manifestBuf: u8[512] = [0; 512];
+    let sourceBuf: u8[512] = [0; 512];
+    let dirBuf: u8[512] = [0; 512];
+    const manifest = templatePath(manifestBuf, root, "luma.toml");
+    const source = templatePath(sourceBuf, root, "src/main.lm");
+    const dir = templatePath(dirBuf, root, "src");
+    if (fs.exists(manifest) || fs.exists(source)) {
+        println("error: luma.toml or src/main.lm already exists");
+        os.exit(1);
+    }
+    if (!fs.exists(dir)) { fs.mkdir(dir); }
     let tmp: u8[2048] = [0; 2048];
-    fs.mkdir("src");
+    if (!fs.exists(templatePath(tmp, root, "src/."))) {
+        println("error: cannot create src directory");
+        os.exit(1);
+    }
 
     // luma.toml
     let p: i64 = 0;
@@ -64,14 +88,20 @@ function writeTemplateProject(projName: str) {
     p = writeStrToBuf(tmp, p, "\"\n\n[build]\ntarget = \"");
     p = writeStrToBuf(tmp, p, hostTargetName());
     p = writeStrToBuf(tmp, p, "\"\n");
-    fs.writeBytes("luma.toml", tmp, p);
+    if (fs.writeBytes(manifest, tmp, p) != p) {
+        println("error: could not write luma.toml");
+        os.exit(1);
+    }
 
     // src/main.lm
     p = 0;
     p = writeStrToBuf(tmp, p, "function main() {\n    println(\"Hello from ");
     p = writeStrToBuf(tmp, p, projName);
     p = writeStrToBuf(tmp, p, "!\");\n}\n");
-    fs.writeBytes("src/main.lm", tmp, p);
+    if (fs.writeBytes(source, tmp, p) != p) {
+        println("error: could not write src/main.lm");
+        os.exit(1);
+    }
 }
 
 // Parse `target = "..."` from luma.toml bytes in buf[0..n) -> target ID or -1
@@ -583,7 +613,7 @@ export function runCliFastPath() {
         os.exit(0);
     }
     if (cmd == "init") {
-        writeTemplateProject("luma_app");
+        writeTemplateProject(".", "luma_app");
         println("Initialized Luma project in current directory (luma.toml, src/main.lm)");
         os.exit(0);
     }
@@ -593,9 +623,16 @@ export function runCliFastPath() {
             os.exit(1);
         }
         const pname = os.argStr(2);
+        if (argc != 3 || pname.len() == 0 || pname.len() > 240 || fs.exists(pname)) {
+            println("error: expected a new project directory (usage: luma new <name>)");
+            os.exit(1);
+        }
         fs.mkdir(pname);
-        os.chdir(pname);
-        writeTemplateProject(pname);
+        if (!fs.exists(pname)) {
+            println("error: cannot create project directory");
+            os.exit(1);
+        }
+        writeTemplateProject(pname, pname);
         print("Created Luma project '");
         print(pname);
         println("' (luma.toml, src/main.lm)");

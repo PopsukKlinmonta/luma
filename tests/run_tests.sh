@@ -4024,6 +4024,11 @@ if python3 -B "$ROOT/tests/cli/selfhost_runtime.py" "$TMP/rebuilt" --full "$LUMA
 else
     fail "Self-hosted runtime traps"
 fi
+if python3 -B "$ROOT/tests/cli/build_safety.py" --selfhost "$TMP/rebuilt"; then
+    ok "Self-hosted init and new preserve existing projects"
+else
+    fail "Self-hosted project creation safety"
+fi
 if python3 -B "$ROOT/tests/cli/selfhost_diagnostics.py" "$TMP/rebuilt" --full "$LUMA"; then
     ok "Self-hosted diagnostic and safety error codes match the full compiler"
 else
