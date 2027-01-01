@@ -22,7 +22,9 @@
     .byte 0xFF, 0x15; .long 0
 .Lwtl_p_opt:
     mov word ptr [rsp + 48], 2
-    mov eax, r12d; xchg al, ah; mov word ptr [rsp + 50], ax
+    mov eax, r12d
+    .byte 0x86, 0xe0                        # xchg al, ah (canonical encoding)
+    mov word ptr [rsp + 50], ax
     mov dword ptr [rsp + 52], r13d
     mov qword ptr [rsp + 56], 0
     mov rcx, rbx; lea rdx, [rsp + 48]; mov r8d, 16
@@ -71,7 +73,9 @@
     mov rbx, rax
     cmp rbx, -1; je .Lwtc_fail
     mov word ptr [rsp + 48], 2
-    mov eax, r12d; xchg al, ah; mov word ptr [rsp + 50], ax
+    mov eax, r12d
+    .byte 0x86, 0xe0                        # xchg al, ah (canonical encoding)
+    mov word ptr [rsp + 50], ax
     mov dword ptr [rsp + 52], r13d
     mov qword ptr [rsp + 56], 0
     mov rcx, rbx; lea rdx, [rsp + 48]; mov r8d, 16
@@ -161,7 +165,9 @@
     .byte 0xFF, 0x15; .long 0
 .Lwub_p_opt:
     mov word ptr [rsp + 48], 2
-    mov eax, r12d; xchg al, ah; mov word ptr [rsp + 50], ax
+    mov eax, r12d
+    .byte 0x86, 0xe0                        # xchg al, ah (canonical encoding)
+    mov word ptr [rsp + 50], ax
     mov dword ptr [rsp + 52], r13d
     mov qword ptr [rsp + 56], 0
     mov rcx, rbx; lea rdx, [rsp + 48]; mov r8d, 16
@@ -444,7 +450,7 @@ X64_POLL fbsd, 2
         mov word ptr [rsp], 0x0002
     .endif
     mov eax, r13d
-    xchg al, ah
+    .byte 0x86, 0xe0                        # xchg al, ah (canonical encoding)
     mov word ptr [rsp + 2], ax
     mov dword ptr [rsp + 4], r14d
     mov qword ptr [rsp + 8], 0

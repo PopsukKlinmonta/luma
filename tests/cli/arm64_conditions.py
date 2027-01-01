@@ -25,6 +25,15 @@ class HostConditions(unittest.TestCase):
                 result = Translator(host, {}, {}).translate_lines(lines)
                 self.assertIn(f"{text}\n    .p2align 2\nresume:", result)
 
+    def test_statement_after_macro_invocation(self):
+        source = r""".macro emit value
+mov r8d, \value
+call encode
+.endm
+1: emit 0; jmp done"""
+        self.assertEqual([line.strip() for line in expand(source)],
+                         ["1:", "mov r8d, 0", "call encode", "jmp done"])
+
     def test_x86_runtime_macros(self):
         source = r""".macro read_file is_mac
 .if !\is_mac

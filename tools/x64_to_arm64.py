@@ -460,6 +460,10 @@ class Preprocessor:
                     if first in self.macros:
                         if lbl_pfx.strip():
                             out.append(lbl_pfx.strip())
+                        # A statement after the invocation must run after the
+                        # whole expansion, even if the last operand occurs early.
+                        call, *tail = split_semis(rest)
+                        toks = call.split(None, 1)
                         arg_str = toks[1] if len(toks) > 1 else ""
                         call_args = split_args(arg_str) if arg_str else []
                         params, body = self.macros[first]
@@ -479,7 +483,7 @@ class Preprocessor:
                                 bl2 = bl2.replace(f"\\{pn}\\()", val)
                                 bl2 = re.sub(r"\\" + re.escape(pn) + r"(?![A-Za-z0-9_])", lambda _, v=val: v, bl2)
                             exp_body.append(bl2)
-                        out.extend(self._process_lines(exp_body, cur_file))
+                        out.extend(self._process_lines(exp_body + tail, cur_file))
                         continue
 
             out.append(raw)

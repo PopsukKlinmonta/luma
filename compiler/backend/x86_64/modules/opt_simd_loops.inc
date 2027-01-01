@@ -3802,11 +3802,13 @@ cg_try_range_lcg:
     dec rcx
     jz .Llcg_pow_end
 .Llcg_bit:
-    shr rcx, 1
-    jnc .Llcg_square
+    # The ARM64 host's logical shift does not set the x86 carry flag.
+    test ecx, 1
+    jz .Llcg_square
     imul eax, edx
     add eax, esi
 .Llcg_square:
+    shr rcx, 1
     mov edi, esi
     imul esi, edx
     add esi, edi                            # f(f(x)) = A²*x + A*B + B

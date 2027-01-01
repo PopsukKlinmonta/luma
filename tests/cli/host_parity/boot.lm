@@ -1,0 +1,4 @@
+function main() {
+    println("one");
+    println("two");
+}

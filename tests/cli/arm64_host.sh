@@ -9,6 +9,8 @@ cp -R "$root"/{Makefile,VERSION,compiler,tools} "$tmp/"
 cd "$tmp"
 make -j4 HOST_ARCH=aarch64 AS="clang -c --target=aarch64-linux-gnu" LD=ld.lld
 compiler=(qemu-aarch64 ./build/luma)
+python3 "$root/tests/cli/host_parity.py" --write reference.json "$root/build/luma"
+python3 "$root/tests/cli/host_parity.py" --compare reference.json "${compiler[@]}"
 python3 "$root/tests/cli/arm64_runtime.py" ./build/luma
 python3 "$root/tests/cli/busy_output.py" "${compiler[@]}"
 printf 'sample file' > sample

@@ -2481,7 +2481,7 @@
     test r8b, 127
     jz .Llscf_v128
     vmovdqa ymm0, ymmword ptr [r12 + rcx]
-    vpcmpeqb ymm1, ymm0, ymm11
+    vpcmpeqb ymm1, ymm11, ymm0
     vpmovmskb edx, ymm1
     test edx, edx
     jnz .Llscf_tail_avx2
@@ -2500,9 +2500,9 @@
     vmovdqa ymm7, ymmword ptr [r12 + rcx + 64]
     vmovdqa ymm9, ymmword ptr [r12 + rcx + 96]
     vpminub ymm1, ymm0, ymm5
-    vpminub ymm6, ymm7, ymm9
+    vpminub ymm6, ymm9, ymm7
     vpminub ymm1, ymm1, ymm6
-    vpcmpeqb ymm1, ymm1, ymm11
+    vpcmpeqb ymm1, ymm11, ymm1
     vpmovmskb edx, ymm1
     test edx, edx
     jnz .Llscf_tail_avx2
@@ -2520,7 +2520,7 @@
     vpandn ymm10, ymm10, ymm4
     vpxor ymm0, ymm0, ymm1
     vpxor ymm5, ymm5, ymm6
-    vpxor ymm7, ymm7, ymm8
+    vpxor ymm7, ymm8, ymm7
     vpxor ymm9, ymm9, ymm10
     vmovdqu ymmword ptr [rax + rcx], ymm0
     vmovdqu ymmword ptr [rax + rcx + 32], ymm5

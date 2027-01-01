@@ -1253,7 +1253,8 @@
     call .Lmth_atan2_fn
     movq rax, xmm0; ret
 
-.p2align 3
+# This template is copied to an arbitrary offset in the target. Host section
+# alignment would change its bytes without aligning the target's scalar loads.
 .Lmth_sign:     .quad 0x8000000000000000
 .Lmth_two52:    .quad 0x4330000000000000
 .Lmth_two54:    .quad 0x4350000000000000

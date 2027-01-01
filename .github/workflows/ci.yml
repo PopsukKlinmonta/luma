@@ -36,6 +36,14 @@ jobs:
           ./build/luma examples/scripts/hello.lm
           python3 tests/cli/readme.py
           (cd compiler_selfhost && ../build/luma check)
+      - name: Record Linux x86-64 target files for the macOS comparison
+        run: python3 tests/cli/host_parity.py --write "$RUNNER_TEMP/host-parity.json" build/luma
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-parity-linux
+          path: ${{ runner.temp }}/host-parity.json
+          if-no-files-found: error
+          retention-days: 1
 
   linux-x86_64:
     name: Linux x86_64 (Full Compiler, Tests & Examples)
@@ -74,7 +82,7 @@ jobs:
           ./build/luma -vV
           readelf -d build/luma | grep -q "There is no dynamic section"
 
-      - name: Verify x86 file operations built by the Linux ARM64 compiler
+      - name: Compare Linux ARM64 and x86-64 compiler output for all targets
         run: bash tests/cli/arm64_host.sh
 
       - name: Check interrupted Linux sleeps on x86-64 and ARM64
@@ -241,6 +249,7 @@ jobs:
         run: python examples/healthcheck/tests/integration.py --luma ./build/luma.exe
 
   macos-x86_64:
+    needs: distribution
     name: macOS (Full Compiler & Live Apple Silicon / x86_64 Examples)
     runs-on: macos-15
     timeout-minutes: 25
@@ -263,6 +272,15 @@ jobs:
         run: |
           make clean && make
           ./build/luma -vV
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: host-parity-linux
+          path: ${{ runner.temp }}
+      - name: Compare macOS ARM64 and Linux x86-64 compiler output for all targets
+        run: |
+          test "$(uname -m)" = arm64
+          python3 tests/cli/host_parity.py --compare "$RUNNER_TEMP/host-parity.json" build/luma
 
       - name: Verify runnable and build-only examples on real macOS (native ARM64 default)
         run: |

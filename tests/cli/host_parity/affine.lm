@@ -1,0 +1,8 @@
+function main() {
+    let s: i64 = 7;
+    for (const i of 0..10) { s = (s * 5 + 3) & 511; }
+    println(s);
+    let t: i64 = 1;
+    for (const i of 0..33) { t = (t * 9 + 5) & 2047; }
+    println(t);
+}

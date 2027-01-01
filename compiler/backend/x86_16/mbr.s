@@ -274,7 +274,7 @@ mbr_codegen:
     out dx, al
     jmp 1b
 2:
-    ret
+    .byte 0xC3                     # 16-bit near return on every host assembler
 .Lmbr16_puts_end:
 .code64
 
