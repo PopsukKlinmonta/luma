@@ -1,0 +1,119 @@
+function branch16(x: i64): i64 {
+    if (x != 1 && x != 2 && x != 3 && x != 4 && x != 5 &&
+        x != 6 && x != 7 && x != 8 && x != 9 && x != 10 &&
+        x != 11 && x != 12 && x != 13 && x != 14 && x != 15 &&
+        x != 16) {
+        return 1;
+    } else {
+        return 0;
+    }
+}
+
+function loops16(start: i64) {
+    let w = start;
+    while (w != 1 && w != 2 && w != 3 && w != 4 && w != 5 &&
+        w != 6 && w != 7 && w != 8 && w != 9 && w != 10 &&
+        w != 11 && w != 12 && w != 13 && w != 14 && w != 15 &&
+        w != 16) {
+        w = w + 16;
+    }
+    println(w);
+    let count = 0;
+    for (let i = start; i != 1 && i != 2 && i != 3 && i != 4 && i != 5 &&
+        i != 6 && i != 7 && i != 8 && i != 9 && i != 10 &&
+        i != 11 && i != 12 && i != 13 && i != 14 && i != 15 &&
+        i != 16; i = i + 16) {
+        count += 1;
+    }
+    println(count);
+}
+
+function branch17(x: i64): i64 {
+    if (x != 1 && x != 2 && x != 3 && x != 4 && x != 5 &&
+        x != 6 && x != 7 && x != 8 && x != 9 && x != 10 &&
+        x != 11 && x != 12 && x != 13 && x != 14 && x != 15 &&
+        x != 16 && x != 17) {
+        return 1;
+    } else {
+        return 0;
+    }
+}
+
+function loops17(start: i64) {
+    let w = start;
+    while (w != 1 && w != 2 && w != 3 && w != 4 && w != 5 &&
+        w != 6 && w != 7 && w != 8 && w != 9 && w != 10 &&
+        w != 11 && w != 12 && w != 13 && w != 14 && w != 15 &&
+        w != 16 && w != 17) {
+        w = w + 17;
+    }
+    println(w);
+    let count = 0;
+    for (let i = start; i != 1 && i != 2 && i != 3 && i != 4 && i != 5 &&
+        i != 6 && i != 7 && i != 8 && i != 9 && i != 10 &&
+        i != 11 && i != 12 && i != 13 && i != 14 && i != 15 &&
+        i != 16 && i != 17; i = i + 17) {
+        count += 1;
+    }
+    println(count);
+}
+
+function branch40(x: i64): i64 {
+    if (x != 1 && x != 2 && x != 3 && x != 4 && x != 5 &&
+        x != 6 && x != 7 && x != 8 && x != 9 && x != 10 &&
+        x != 11 && x != 12 && x != 13 && x != 14 && x != 15 &&
+        x != 16 && x != 17 && x != 18 && x != 19 && x != 20 &&
+        x != 21 && x != 22 && x != 23 && x != 24 && x != 25 &&
+        x != 26 && x != 27 && x != 28 && x != 29 && x != 30 &&
+        x != 31 && x != 32 && x != 33 && x != 34 && x != 35 &&
+        x != 36 && x != 37 && x != 38 && x != 39 && x != 40) {
+        return 1;
+    } else {
+        return 0;
+    }
+}
+
+function loops40(start: i64) {
+    let w = start;
+    while (w != 1 && w != 2 && w != 3 && w != 4 && w != 5 &&
+        w != 6 && w != 7 && w != 8 && w != 9 && w != 10 &&
+        w != 11 && w != 12 && w != 13 && w != 14 && w != 15 &&
+        w != 16 && w != 17 && w != 18 && w != 19 && w != 20 &&
+        w != 21 && w != 22 && w != 23 && w != 24 && w != 25 &&
+        w != 26 && w != 27 && w != 28 && w != 29 && w != 30 &&
+        w != 31 && w != 32 && w != 33 && w != 34 && w != 35 &&
+        w != 36 && w != 37 && w != 38 && w != 39 && w != 40) {
+        w = w + 40;
+    }
+    println(w);
+    let count = 0;
+    for (let i = start; i != 1 && i != 2 && i != 3 && i != 4 && i != 5 &&
+        i != 6 && i != 7 && i != 8 && i != 9 && i != 10 &&
+        i != 11 && i != 12 && i != 13 && i != 14 && i != 15 &&
+        i != 16 && i != 17 && i != 18 && i != 19 && i != 20 &&
+        i != 21 && i != 22 && i != 23 && i != 24 && i != 25 &&
+        i != 26 && i != 27 && i != 28 && i != 29 && i != 30 &&
+        i != 31 && i != 32 && i != 33 && i != 34 && i != 35 &&
+        i != 36 && i != 37 && i != 38 && i != 39 && i != 40; i = i + 40) {
+        count += 1;
+    }
+    println(count);
+}
+
+function main() {
+    println(branch16(0));
+    println(branch16(1));
+    println(branch16(8));
+    println(branch16(16));
+    loops16(0);
+    println(branch17(0));
+    println(branch17(1));
+    println(branch17(8));
+    println(branch17(17));
+    loops17(0);
+    println(branch40(0));
+    println(branch40(1));
+    println(branch40(20));
+    println(branch40(40));
+    loops40(0);
+}

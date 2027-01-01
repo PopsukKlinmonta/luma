@@ -898,11 +898,10 @@ a64_try_shifted_ireg:
     call a64_try_if_icsel
     test eax, eax
     jnz .Las_ret
-    sub rsp, 72                             # [rsp+0..63]=u32 false_offs[16], [rsp+64]=cnt
-    mov qword ptr [rsp + 64], 0
+    sub rsp, 8                             # pending false branch chain
+    mov qword ptr [rsp], 0
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     mov rsi, rsp
-    lea rdx, [rsp + 64]
     call a64_emit_branch_false
     mov rdi, qword ptr [r12 + NODE_OFF_B]
     call a64_emit_block
@@ -911,32 +910,22 @@ a64_try_shifted_ireg:
     call a64_emit_b_ph
     mov r14, rax                            # b -> end
     mov r15, qword ptr [rip + g_code_len]
-    xor ebx, ebx
-1:  cmp rbx, qword ptr [rsp + 64]
-    jae 2f
-    mov edi, dword ptr [rsp + rbx * 4]
+    mov rdi, rsp
     mov rsi, r15
-    call a64_patch_b19
-    inc rbx
-    jmp 1b
+    call a64_patch_false
 2:  mov rdi, qword ptr [r12 + NODE_OFF_C]
     call a64_emit_stmt
     mov edi, r14d
     mov rsi, qword ptr [rip + g_code_len]
     call a64_patch_b26
-    add rsp, 72
+    add rsp, 8
     jmp .Las_ret
 .Las_if_noelse:
     mov r15, qword ptr [rip + g_code_len]
-    xor ebx, ebx
-3:  cmp rbx, qword ptr [rsp + 64]
-    jae 4f
-    mov edi, dword ptr [rsp + rbx * 4]
+    mov rdi, rsp
     mov rsi, r15
-    call a64_patch_b19
-    inc rbx
-    jmp 3b
-4:  add rsp, 72
+    call a64_patch_false
+4:  add rsp, 8
     jmp .Las_ret
 
 .Las_while:
@@ -945,7 +934,7 @@ a64_try_shifted_ireg:
     call a64_try_while_opt
     test eax, eax
     jnz .Las_ret
-1:  sub rsp, 72
+1:  sub rsp, 8
     inc qword ptr [rip + a64_loop_depth]
     call a64_mark_loop_strings
     mov dword ptr [rbp - 48], eax
@@ -964,13 +953,12 @@ a64_try_shifted_ireg:
     call a64_emit_block
     mov r13, qword ptr [rip + g_code_len]   # .Lcond (continue target!)
     mov edi, r14d; mov rsi, r13; call a64_patch_b26
-    mov qword ptr [rsp + 72], 0
+    mov qword ptr [rsp + 8], 0
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     lea rsi, [rsp + 8]
-    lea rdx, [rsp + 72]
     call a64_emit_branch_false
     # If single branch at end of condition, invert it to branch directly back to .Lbody!
-    cmp qword ptr [rsp + 72], 1
+    cmp dword ptr [rsp + 12], 1
     jne .Las_while_rot_multi
     mov eax, dword ptr [rsp + 8]
     lea rcx, [rax + 4]
@@ -998,10 +986,9 @@ a64_try_shifted_ireg:
     call a64_emit_b_ph
     mov edi, eax; mov esi, ebx; call a64_patch_b26
     mov r15, qword ptr [rip + g_code_len]
-    xor ebx, ebx
-11: cmp rbx, qword ptr [rsp + 72]; jae .Las_while_rot_done
-    mov edi, dword ptr [rsp + 8 + rbx * 4]; mov rsi, r15; call a64_patch_b19
-    inc rbx; jmp 11b
+    lea rdi, [rsp + 8]
+    mov rsi, r15
+    call a64_patch_false
 .Las_while_rot_end:
     mov r15, qword ptr [rip + g_code_len]
 .Las_while_rot_done:
@@ -1009,7 +996,7 @@ a64_try_shifted_ireg:
     test eax, eax; jz 12f
     call a64_hoist_rand_exit
     mov r15, qword ptr [rip + g_code_len]
-12: add rsp, 72
+12: add rsp, 8
     mov rdi, r13
     mov rsi, qword ptr [rip + a64_cnt_offs]
     mov rdx, qword ptr [rip + a64_cnt_depths]
@@ -1025,10 +1012,9 @@ a64_try_shifted_ireg:
 .Las_while_unrot:
     mov r13, qword ptr [rip + g_code_len]   # continue target
     call a64_rewind_loop_strings
-    mov qword ptr [rsp + 64], 0
+    mov qword ptr [rsp], 0
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     mov rsi, rsp
-    lea rdx, [rsp + 64]
     call a64_emit_branch_false
     mov rdi, qword ptr [r12 + NODE_OFF_B]
     call a64_emit_block
@@ -1037,15 +1023,10 @@ a64_try_shifted_ireg:
     mov esi, r13d
     call a64_patch_b26
     mov r15, qword ptr [rip + g_code_len]   # end
-    xor ebx, ebx
-1:  cmp rbx, qword ptr [rsp + 64]
-    jae 2f
-    mov edi, dword ptr [rsp + rbx * 4]
+    mov rdi, rsp
     mov rsi, r15
-    call a64_patch_b19
-    inc rbx
-    jmp 1b
-2:  add rsp, 72
+    call a64_patch_false
+2:  add rsp, 8
     mov rdi, r13
     mov rsi, qword ptr [rip + a64_cnt_offs]
     mov rdx, qword ptr [rip + a64_cnt_depths]
@@ -1070,7 +1051,7 @@ a64_try_shifted_ireg:
     cmp rdi, -1
     je 1f
     call a64_emit_stmt
-1:  sub rsp, 72
+1:  sub rsp, 8
     inc qword ptr [rip + a64_loop_depth]
     call a64_mark_loop_strings
     mov dword ptr [rbp - 48], eax
@@ -1091,12 +1072,11 @@ a64_try_shifted_ireg:
     call a64_emit_stmt
 10: mov r13, qword ptr [rip + g_code_len]   # .Lcond
     mov edi, r14d; mov rsi, r13; call a64_patch_b26
-    mov qword ptr [rsp + 64], 0
+    mov qword ptr [rsp], 0
     mov rdi, qword ptr [r12 + NODE_OFF_B]
     mov rsi, rsp
-    lea rdx, [rsp + 64]
     call a64_emit_branch_false
-    cmp qword ptr [rsp + 64], 1
+    cmp dword ptr [rsp + 4], 1
     jne .Las_for_rot_multi
     mov eax, dword ptr [rsp]
     lea rcx, [rax + 4]
@@ -1118,14 +1098,13 @@ a64_try_shifted_ireg:
     call a64_emit_b_ph
     mov edi, eax; mov esi, ebx; call a64_patch_b26
     mov rbx, qword ptr [rip + g_code_len]
-    xor r14d, r14d
-12: cmp r14, qword ptr [rsp + 64]; jae .Las_for_rot_done
-    mov edi, dword ptr [rsp + r14 * 4]; mov rsi, rbx; call a64_patch_b19
-    inc r14; jmp 12b
+    mov rdi, rsp
+    mov rsi, rbx
+    call a64_patch_false
 .Las_for_rot_end:
     mov rbx, qword ptr [rip + g_code_len]
 .Las_for_rot_done:
-    add rsp, 72
+    add rsp, 8
     mov rdi, r15
     mov rsi, qword ptr [rip + a64_cnt_offs]
     mov rdx, qword ptr [rip + a64_cnt_depths]
@@ -1142,12 +1121,11 @@ a64_try_shifted_ireg:
     mov r13, qword ptr [rip + g_code_len]   # cond top
     cmp dword ptr [rbp - 48], 0; jz 5f
     call a64_rewind_loop_strings
-5:  mov qword ptr [rsp + 64], 0
+5:  mov qword ptr [rsp], 0
     mov rdi, qword ptr [r12 + NODE_OFF_B]
     cmp rdi, -1
     je 2f
     mov rsi, rsp
-    lea rdx, [rsp + 64]
     call a64_emit_branch_false
 2:  mov rdi, qword ptr [r12 + NODE_OFF_D]
     call a64_emit_block
@@ -1161,15 +1139,10 @@ a64_try_shifted_ireg:
     mov esi, r13d
     call a64_patch_b26
     mov rbx, qword ptr [rip + g_code_len]   # end (for break)
-    xor r14d, r14d
-4:  cmp r14, qword ptr [rsp + 64]
-    jae 41f
-    mov edi, dword ptr [rsp + r14 * 4]
+    mov rdi, rsp
     mov rsi, rbx
-    call a64_patch_b19
-    inc r14
-    jmp 4b
-41: add rsp, 72
+    call a64_patch_false
+41: add rsp, 8
     mov rdi, r15
     mov rsi, qword ptr [rip + a64_cnt_offs]
     mov rdx, qword ptr [rip + a64_cnt_depths]

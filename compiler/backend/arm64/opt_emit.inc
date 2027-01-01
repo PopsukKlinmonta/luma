@@ -1959,8 +1959,36 @@ a64_emit_fcmp_pair:
     call a64_emit32
     pop r13; pop r12; pop rbx; ret
 
-# a64_emit_branch_false(rdi=cond_idx, rsi=patch_buf_u32, rdx=patch_cnt_ptr)
-# Emits branch(es) to jump when cond is FALSE, appending insn_offs into patch_buf (cap 16).
+# a64_patch_false(rdi=&{u32 last, u32 count}, rsi=target)
+# Each pending B.cond or CBZ/CBNZ stores the distance back to its
+# predecessor in its unused imm19 field. Read the link before patching.
+a64_patch_false:
+    mov r8d, dword ptr [rdi + 4]
+    test r8d, r8d
+    jz .Lapf_done
+    mov edi, dword ptr [rdi]
+    mov r9, qword ptr [rip + g_code_buf]
+.Lapf_next:
+    mov edx, dword ptr [r9 + rdi]
+    mov eax, edx
+    shr eax, 5
+    and eax, 0x7FFFF
+    shl eax, 2
+    mov ecx, esi
+    sub ecx, edi
+    shr ecx, 2
+    and ecx, 0x7FFFF
+    shl ecx, 5
+    and edx, 0xFF00001F
+    or edx, ecx
+    mov dword ptr [r9 + rdi], edx
+    sub edi, eax
+    dec r8d
+    jnz .Lapf_next
+.Lapf_done:
+    ret
+
+# a64_emit_branch_false(rdi=cond_idx, rsi=&{u32 last, u32 count})
 a64_emit_branch_false:
     push rbp
     mov rbp, rsp
@@ -1970,8 +1998,7 @@ a64_emit_branch_false:
     push r14
     push r15
 
-    mov r13, rsi                            # patch_buf
-    mov r14, rdx                            # patch_cnt_ptr
+    mov r13, rsi                            # pending false branches
     cmp rdi, -1
     je .Labf_fb
     mov r12, rdi
@@ -1988,16 +2015,11 @@ a64_emit_branch_false:
     # Short-circuit `a && b` -> both false paths jump directly to false target!
     cmp ebx, TOK_AND
     jne .Labf_bin_cmp
-    mov rcx, qword ptr [r14]
-    cmp rcx, 14
-    jae .Labf_fb
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     mov rsi, r13
-    mov rdx, r14
     call a64_emit_branch_false
     mov rdi, qword ptr [r12 + NODE_OFF_B]
     mov rsi, r13
-    mov rdx, r14
     call a64_emit_branch_false
     jmp .Labf_ret
 
@@ -2080,7 +2102,7 @@ a64_emit_branch_false:
     imul eax, esi
     dec r8d
     jnz 104b
-    push rax                                # inverse; r14 holds the branch patch count pointer
+    push rax                                # inverse
     mov eax, 0xFFFFFFFF
     xor edx, edx
     div r10d
@@ -2223,11 +2245,18 @@ a64_emit_branch_false:
     call a64_emit_cbz_ph
 
 .Labf_rec:
-    mov rcx, qword ptr [r14]
-    cmp rcx, 16
-    jae .Labf_ret
-    mov dword ptr [r13 + rcx * 4], eax
-    inc qword ptr [r14]
+    cmp dword ptr [r13 + 4], 0
+    je .Labf_first
+    mov ecx, eax
+    sub ecx, dword ptr [r13]
+    shr ecx, 2
+    shl ecx, 5
+    and ecx, 0x00FFFFE0
+    mov rdx, qword ptr [rip + g_code_buf]
+    or dword ptr [rdx + rax], ecx
+.Labf_first:
+    mov dword ptr [r13], eax
+    inc dword ptr [r13 + 4]
 
 .Labf_ret:
     pop r15; pop r14; pop r13; pop r12; pop rbx
@@ -4606,8 +4635,8 @@ a64_emit_unrolled_body:
 a64_try_peel_div1:
     push rbp; mov rbp, rsp
     push rbx; push r12; push r13; push r14; push r15
-    sub rsp, 88
-    # [rsp+0..63]=false_offs[16], [rsp+64]=false_cnt, [rsp+72]=v_id, [rsp+80]=trip_cnt
+    sub rsp, 24
+    # [rsp]=false chain, [rsp+8]=v_id, [rsp+16]=trip_cnt
     mov r12, rdi; shl r12, NODE_SHIFT; add r12, qword ptr [rip + g_nodes]
     cmp dword ptr [r12 + NODE_OFF_KIND], NODE_IF; jne .Latpd_no
     mov r14, qword ptr [r12 + NODE_OFF_B]
@@ -4621,7 +4650,7 @@ a64_try_peel_div1:
     cmp dword ptr [rax + NODE_OFF_KIND], NODE_FOR_RANGE; jne .Latpd_no
     mov rdi, rax; call a64_can_unroll_range
     cmp eax, 2; jl .Latpd_no
-    mov dword ptr [rsp + 80], eax           # trip_count >= 2
+    mov dword ptr [rsp + 16], eax           # trip_count >= 2
     # Loop body must be a single statement (so v == 1.0 holds throughout iteration 0's RHS!)
     mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     mov rax, qword ptr [rax + NODE_OFF_C]; cmp rax, -1; je .Latpd_no
@@ -4646,14 +4675,14 @@ a64_try_peel_div1:
     cmp dword ptr [rax + NODE_OFF_KIND], NODE_FLOAT; jne .Latpd_no
     movabs rcx, 0x3FF0000000000000          # 1.0
     cmp qword ptr [rax + NODE_OFF_A], rcx; jne .Latpd_no
-    mov dword ptr [rsp + 72], ebx           # v_id
+    mov dword ptr [rsp + 8], ebx           # v_id
 
     # Emit: if (cond) { then; iter0; } else { v = 1.0; iter0_with_div1_fold; } + (N-1) hoisted unrolled iters!
     mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     mov r13, rax                            # NODE_FOR_RANGE ptr
-    mov qword ptr [rsp + 64], 0
+    mov qword ptr [rsp], 0
     mov rdi, qword ptr [r12 + NODE_OFF_A]
-    mov rsi, rsp; lea rdx, [rsp + 64]
+    mov rsi, rsp
     call a64_emit_branch_false
     # then branch: original then + iteration 0
     mov rdi, qword ptr [r12 + NODE_OFF_B]; call a64_emit_block
@@ -4661,28 +4690,27 @@ a64_try_peel_div1:
     call a64_emit_b_ph; mov r14, rax        # b -> rest
     # Patch false branches to else
     mov r15, qword ptr [rip + g_code_len]
-    xor ebx, ebx
-1:  cmp rbx, qword ptr [rsp + 64]; jae 2f
-    mov edi, dword ptr [rsp + rbx * 4]; mov esi, r15d; call a64_patch_b19
-    inc rbx; jmp 1b
+    mov rdi, rsp
+    mov rsi, r15
+    call a64_patch_false
 2:  # else branch: v = 1.0 + iteration 0 with a64_div1_var = v_id!
     mov rdi, qword ptr [r12 + NODE_OFF_C]; call a64_emit_block
-    mov eax, dword ptr [rsp + 72]; mov dword ptr [rip + a64_div1_var], eax
+    mov eax, dword ptr [rsp + 8]; mov dword ptr [rip + a64_div1_var], eax
     mov rdi, qword ptr [r13 + NODE_OFF_C]; call a64_emit_block
     mov qword ptr [rip + a64_div1_var], -1
     # Patch b -> rest
     mov edi, r14d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b26
     # Emit remaining (N - 1) unrolled iterations with hoisted d6 constant!
     mov rdi, qword ptr [r13 + NODE_OFF_C]
-    mov esi, dword ptr [rsp + 80]; dec esi
+    mov esi, dword ptr [rsp + 16]; dec esi
     call a64_emit_unrolled_body
 
     movsxd rax, dword ptr [r13 + NODE_OFF_NEXT]
-    add rsp, 88
+    add rsp, 24
     pop r15; pop r14; pop r13; pop r12; pop rbx; leave; ret
 .Latpd_no:
     mov rax, -2
-    add rsp, 88
+    add rsp, 24
     pop r15; pop r14; pop r13; pop r12; pop rbx; leave; ret
 
 # a64_try_peel_half_div(rdi=stmt_idx) -> rax (next_stmt_idx after consumed let+if+for_range, or -2)
@@ -4693,11 +4721,11 @@ a64_try_peel_div1:
 a64_try_peel_half_div:
     push rbp; mov rbp, rsp
     push rbx; push r12; push r13; push r14; push r15
-    sub rsp, 104
-    # [rsp+0..63]=false_offs[16], [rsp+64]=false_cnt, [rsp+72]=v_id, [rsp+76]=X_id, [rsp+80]=trip_cnt, [rsp+88]=s0_ptr
+    sub rsp, 40
+    # [rsp]=false chain, [rsp+8]=v_id, [rsp+12]=X_id, [rsp+16]=trip_cnt, [rsp+24]=s0_ptr
     mov rax, rdi; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     cmp dword ptr [rax + NODE_OFF_KIND], NODE_LET; jne .Latphd_no
-    mov qword ptr [rsp + 88], rax
+    mov qword ptr [rsp + 24], rax
     mov ebx, dword ptr [rax + NODE_OFF_SYM] # v_id
     cmp ebx, A64_MAX_VARS; jae .Latphd_no
     mov rcx, qword ptr [rip + a64_var_loc]; cmp dword ptr [rcx + rbx * 4], 32; jl .Latphd_no
@@ -4708,8 +4736,8 @@ a64_try_peel_half_div:
     cmp r8d, ebx; je .Latphd_no
     cmp r8d, A64_MAX_VARS; jae .Latphd_no
     cmp dword ptr [rcx + r8 * 4], 32; jl .Latphd_no
-    mov dword ptr [rsp + 72], ebx
-    mov dword ptr [rsp + 76], r8d
+    mov dword ptr [rsp + 8], ebx
+    mov dword ptr [rsp + 12], r8d
 
     # S1 must be `if (v > 1.0) { v = v * 0.5; } else { v = 1.0; }`
     movsxd r12, dword ptr [rax + NODE_OFF_NEXT]; cmp r12, -1; je .Latphd_no
@@ -4774,7 +4802,7 @@ a64_try_peel_half_div:
     cmp dword ptr [r13 + NODE_OFF_KIND], NODE_FOR_RANGE; jne .Latphd_no
     mov rdi, r13; call a64_can_unroll_range
     cmp eax, 2; jl .Latphd_no
-    mov dword ptr [rsp + 80], eax
+    mov dword ptr [rsp + 16], eax
     mov rax, qword ptr [r13 + NODE_OFF_C]; cmp rax, -1; je .Latphd_no
     shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     cmp dword ptr [rax + NODE_OFF_KIND], NODE_BLOCK; jne .Latphd_no
@@ -4784,42 +4812,41 @@ a64_try_peel_half_div:
     cmp dword ptr [rax + NODE_OFF_KIND], NODE_ASSIGN; jne .Latphd_no
 
     # Emit S0 (`let v = X`), then peeled if/else + hoisted (N - 1) unrolled iterations!
-    mov rdi, qword ptr [rsp + 88]
+    mov rdi, qword ptr [rsp + 24]
     sub rdi, qword ptr [rip + g_nodes]; shr rdi, NODE_SHIFT
     call a64_emit_stmt
-    mov qword ptr [rsp + 64], 0
+    mov qword ptr [rsp], 0
     mov rdi, qword ptr [r12 + NODE_OFF_A]
-    mov rsi, rsp; lea rdx, [rsp + 64]
+    mov rsi, rsp
     call a64_emit_branch_false
     # then branch: v = v * 0.5 + iteration 0 with X / v -> 2.0!
     mov rdi, qword ptr [r12 + NODE_OFF_B]; call a64_emit_block
-    mov eax, dword ptr [rsp + 76]; mov dword ptr [rip + a64_div2_num], eax
-    mov eax, dword ptr [rsp + 72]; mov dword ptr [rip + a64_div2_den], eax
+    mov eax, dword ptr [rsp + 12]; mov dword ptr [rip + a64_div2_num], eax
+    mov eax, dword ptr [rsp + 8]; mov dword ptr [rip + a64_div2_den], eax
     mov rdi, qword ptr [r13 + NODE_OFF_C]; call a64_emit_block
     mov qword ptr [rip + a64_div2_num], -1
     mov qword ptr [rip + a64_div2_den], -1
     call a64_emit_b_ph; mov r14, rax
     # Patch false branches to else
     mov r15, qword ptr [rip + g_code_len]
-    xor ebx, ebx
-1:  cmp rbx, qword ptr [rsp + 64]; jae 2f
-    mov edi, dword ptr [rsp + rbx * 4]; mov esi, r15d; call a64_patch_b19
-    inc rbx; jmp 1b
+    mov rdi, rsp
+    mov rsi, r15
+    call a64_patch_false
 2:  # else branch: v = 1.0 + iteration 0 with X / v -> X!
     mov rdi, qword ptr [r12 + NODE_OFF_C]; call a64_emit_block
-    mov eax, dword ptr [rsp + 72]; mov dword ptr [rip + a64_div1_var], eax
+    mov eax, dword ptr [rsp + 8]; mov dword ptr [rip + a64_div1_var], eax
     mov rdi, qword ptr [r13 + NODE_OFF_C]; call a64_emit_block
     mov qword ptr [rip + a64_div1_var], -1
     mov edi, r14d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b26
     # Emit remaining (N - 1) unrolled iterations with hoisted constant in d6!
     mov rdi, qword ptr [r13 + NODE_OFF_C]
-    mov esi, dword ptr [rsp + 80]; dec esi
+    mov esi, dword ptr [rsp + 16]; dec esi
     call a64_emit_unrolled_body
 
     movsxd rax, dword ptr [r13 + NODE_OFF_NEXT]
-    add rsp, 104
+    add rsp, 40
     pop r15; pop r14; pop r13; pop r12; pop rbx; leave; ret
 .Latphd_no:
     mov rax, -2
-    add rsp, 104
+    add rsp, 40
     pop r15; pop r14; pop r13; pop r12; pop rbx; leave; ret
