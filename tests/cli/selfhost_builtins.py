@@ -39,9 +39,11 @@ def test(compiler, runner, work):
     host = version.split("(", 1)[1].split(",", 1)[0]
     binary = work / ("calls.exe" if host.startswith("windows-") else "calls")
 
-    def compile_case(target, mode, error=None):
+    def compile_case(target, mode, error=None, release=False):
         binary.unlink(missing_ok=True)
         cmd = [compiler, mode, "--target", target, source]
+        if release:
+            cmd.append("--release")
         if mode == "build":
             cmd.extend(["-o", binary])
         result = subprocess.run(cmd, cwd=work, capture_output=True, text=True, timeout=10)
@@ -155,6 +157,24 @@ function main() {
         for name, want in (("empty", b""), ("short", b"A\0B"), ("bounded", b"A\0B" + bytes(5))):
             assert (work / name).read_bytes() == want, (target, name)
             (work / name).unlink()
+
+    # A leftover result per void call exhausts an 8 MiB stack. Also use
+    # the result of an ordinary call, which must still push a value.
+    source.write_text("""function mark(buf: i64[], i: i64) { buf[i & 3] = i; }
+function last(buf: i64[]): i64 { return buf[3]; }
+function main() {
+    let buf: i64[4] = [0; 4];
+    for (let i: i64 = 0; i < 3000000; i = i + 1) { mark(buf, i); }
+    println(last(buf));
+}
+""")
+    for target, prefix in systems:
+        if prefix and not shutil.which(prefix[0]):
+            continue
+        for release in (False, True):
+            compile_case(target, "build", release=release)
+            lines = subprocess.check_output([*prefix, binary], cwd=work, timeout=30).splitlines()
+            assert lines == [b"2999999"], (target, release, lines)
 
     if host == "linux-x86_64":
         # Reuse ordinary files only for same-size writes. Exercise both

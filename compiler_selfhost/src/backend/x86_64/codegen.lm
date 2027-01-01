@@ -2551,7 +2551,7 @@ export function codegenX32(ir: i64[], mem: u8[]) {
             const po = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);
             addPatch(ir, po, PAT_FN(), a, 0);
             if (b > 0) { emit8(ir, mem, 0x81); emit8(ir, mem, 0xC4); emit32(ir, mem, b * 4); }
-            emit8(ir, mem, 0x50);
+            if (ir[FN_BASE(ir) + a * 6 + 2] != 0) { emit8(ir, mem, 0x50); }
         } else if (op == OP_RET()) {
             if (a != 0) { emit8(ir, mem, 0x58); }
             else { emit8(ir, mem, 0x31); emit8(ir, mem, 0xC0); }

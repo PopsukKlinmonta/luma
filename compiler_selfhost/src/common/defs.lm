@@ -315,7 +315,7 @@ export function OP_GE(): i64         { return 24; }
 export function OP_LABEL(): i64      { return 25; }  // a=lblId
 export function OP_JMP(): i64        { return 26; }  // a=lblId
 export function OP_JZ(): i64         { return 27; }  // a=lblId
-export function OP_CALL(): i64       { return 28; }  // a=fnId, b=nArgWords
+export function OP_CALL(): i64       { return 28; }  // a=fnId, b=nArgWords. Only non-void calls push a result.
 export function OP_RET(): i64        { return 29; }  // a=hasVal
 export function OP_POP(): i64        { return 30; }
 export function OP_PRINT_INT(): i64  { return 31; }

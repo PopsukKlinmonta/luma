@@ -529,7 +529,7 @@ export function codegenRiscv(ir: i64[], mem: u8[]) {
             const po = ir[ST_CODE_LEN()]; rvTransfer(ir, mem, 1);
             addPatch(ir, po, PAT_FN(), a, 0);
             if (b > 0) { rvAddi(ir, mem, (2 << 5) | 2, b * ws); }
-            rvPushA0(ir, mem, wsf3);
+            if (ir[FN_BASE(ir) + a * 6 + 2] != 0) { rvPushA0(ir, mem, wsf3); }
         } else if (op == OP_RET()) {
             if (a != 0) { rvPopReg(ir, mem, 10, wsf3); }
             else { rvAddi(ir, mem, 10 << 5, 0); }

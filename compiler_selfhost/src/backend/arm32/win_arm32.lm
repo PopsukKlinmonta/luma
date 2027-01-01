@@ -414,7 +414,7 @@ export function codegenWA32(ir: i64[], mem: u8[]) {
             const po = ir[ST_CODE_LEN()]; t2Emit(ir, mem, 0xF000, 0xD000);
             addPatch(ir, po, PAT_FN(), a, 1);
             if (b > 0) { t2MovImm32(ir, mem, 12, b * 4); t2Emit(ir, mem, 0xEB0D, 0x0D0C); }
-            t2PushR0(ir, mem);
+            if (ir[FN_BASE(ir) + a * 6 + 2] != 0) { t2PushR0(ir, mem); }
         } else if (op == OP_RET()) {
             if (a != 0) { t2PopReg(ir, mem, 0); }
             else { t2Emit(ir, mem, 0xF04F, 0x0000); }
