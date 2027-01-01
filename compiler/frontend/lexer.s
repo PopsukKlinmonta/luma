@@ -307,11 +307,13 @@ lexer_run:
     jmp .Llc_loop
 
 .Lblock_comment:
+    mov r8d, r15d                       # keep the location of /*
+    mov r9d, ebx
     add r14, 2
     add ebx, 2
 .Lbc_loop:
     cmp r14, r13
-    jae .Llex_eof
+    jae .Lbc_unclosed
     movzx eax, byte ptr [r12 + r14]
     cmp al, 10                          # '\n'
     jne .Lbc_not_nl
@@ -324,7 +326,7 @@ lexer_run:
     jne .Lbc_next
     lea rcx, [r14 + 1]
     cmp rcx, r13
-    jae .Llex_eof
+    jae .Lbc_unclosed
     cmp byte ptr [r12 + rcx], '/'
     jne .Lbc_next
     add r14, 2
@@ -334,6 +336,21 @@ lexer_run:
     inc r14
     inc ebx
     jmp .Lbc_loop
+
+.Lbc_unclosed:
+    mov edi, r8d
+    mov esi, r9d
+    mov edx, 2
+    lea rcx, [rip + .Lerr_lex_code]
+    lea r8, [rip + .Lerr_comment_title]
+    lea r9, [rip + .Lerr_comment_cause]
+    push 0
+    push 0
+    lea rax, [rip + .Lerr_comment_help]
+    push rax
+    call diag_report_loc
+    add rsp, 24
+    jmp .Llex_fail
 
 .Lnot_comment:
     cmp al, '"'
@@ -1234,6 +1251,9 @@ SEC_RODATA
 .Lerr_lex_title: .asciz "unexpected character in source file"
 .Lerr_lex_cause: .asciz "the lexer encountered a character that is not valid Luma syntax"
 .Lerr_lex_help:  .asciz "remove or replace this character; check docs/ai/grammar.ebnf for valid tokens"
+.Lerr_comment_title: .asciz "unterminated block comment"
+.Lerr_comment_cause: .asciz "reached end of file before the end of the comment"
+.Lerr_comment_help:  .asciz "close the comment with '*/'"
 .Lerr_str_title: .asciz "unterminated string literal"
 .Lerr_str_cause: .asciz "reached end of line or file before closing '\"'"
 .Lerr_str_help:  .asciz "add a closing double quote '\"' to terminate the string"

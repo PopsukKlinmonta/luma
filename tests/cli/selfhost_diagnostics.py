@@ -89,6 +89,15 @@ def variants(compiler, work, full=False):
                 actual = actual[0]
             assert actual == code, (mode, source, code, actual)
 
+    # Do not add a newline. Exercise EOF on both sides of the final '*'.
+    for tail in ("/*", "/* text\nnext", "/* text\nnext *"):
+        src.write_text("println(1);\n  " + tail)
+        for mode in ("check", "build"):
+            actual = compile_case(compiler, work, src, mode, detailed=True)
+            assert actual == ("E0001", "unterminated block comment", src, 2, 3), (tail, actual)
+    src.write_text("println(1); /* done */")
+    for mode in ("check", "build"):
+        assert compile_case(compiler, work, src, mode, b"1\n") is None
     for literal in (
         "0b", "0B2", "0b_1", "0b1_", "0b1__0", "0b10z",
         "0o", "0O8", "0o_7", "0o7_", "0o7__1", "0o10x",

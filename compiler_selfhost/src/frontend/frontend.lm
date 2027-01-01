@@ -303,7 +303,7 @@ export function lexSource(ir: i64[], mem: u8[]) {
                 continue;
             }
             if (c2 == 42) {
-                const cLine = line;
+                const commentStart = i;
                 let closed = false;
                 i = i + 2;
                 while (i + 1 < n) {
@@ -316,7 +316,8 @@ export function lexSource(ir: i64[], mem: u8[]) {
                     i = i + 1;
                 }
                 if (!closed) {
-                    reportErr(ir, "E0001", "unterminated block comment", "close the comment with '*/'", cLine);
+                    reportAt(ir, mem, commentStart, "error[E0001]: unterminated block comment");
+                    println("  help: close the comment with '*/'");
                     break;
                 }
                 continue;
