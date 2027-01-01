@@ -77,7 +77,8 @@
     mov edi, 0xCB0902A2; call a64_emit32    # sub x2, x21, x9
     mov edi, 63; mov esi, 3; call a64_emit_syscall_checked
     mov edi, 0xF100001F; call a64_emit32    # cmp x0, #0
-    mov edi, 13; call a64_emit_bcond_ph; mov r15, rax # b.le read_done
+    mov edi, 11; call a64_emit_bcond_ph; push rax     # [3] b.lt read_error
+    mov edi, 0; call a64_emit_bcond_ph; mov r15, rax  # b.eq read_done (EOF)
     mov edi, 0xF94003E9; call a64_emit32    # ldr x9, [sp]
     mov edi, 0x8B000129; call a64_emit32    # add x9, x9, x0
     mov edi, 0xF90003E9; call a64_emit32    # str x9, [sp]
@@ -93,6 +94,13 @@
     mov edi, 0xF900027F; call a64_emit32    # str xzr, [x19, #0]
     mov edi, 0xF9000676; call a64_emit32    # str x22, [x19, #8]
     call a64_emit_b_ph; mov r13, rax        # b rf_ret
+    # A failed read must discard any partial result. Preserve -errno
+    # across close, which returns a separate status in x0.
+    pop rdi; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19  # [3]
+    mov edi, 0xF90007E0; call a64_emit32    # str x0, [sp, #8]
+    mov edi, 0xAA1403E0; call a64_emit32    # mov x0, x20
+    mov edi, 57; mov esi, 6; call a64_emit_syscall_checked
+    mov edi, 0xF94007E0; call a64_emit32    # ldr x0, [sp, #8]
     # err_neg:
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b26  # [2]
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19  # [1]

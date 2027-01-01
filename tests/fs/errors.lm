@@ -5,10 +5,19 @@ function main() {
     let buf: u8[4] = [1; 4];
     const path = os.argStr(1);
     const op = os.argStr(2);
-    if (op == "read") {
+    if (op == "empty") {
+        switch (fs.readFile(path)) {
+            case ok(text): { assert(text.len() == 0); }
+            case err(_): { panic("empty file read failed"); }
+        }
+        assert(fs.readBytes(path, buf) == 0);
+    } else if (op == "read" || op == "directory") {
         switch (fs.readFile(path)) {
             case ok(_): { panic("unexpected readFile success: " + path); }
-            case err(e): { assert(e > 0); }
+            case err(e): {
+                assert(e > 0);
+                if (op == "directory") { assert(e == 21); }
+            }
         }
         const n = fs.readBytes(path, buf);
         if (n >= 0) { panic("readBytes(" + path + ") returned " + n.toString()); }

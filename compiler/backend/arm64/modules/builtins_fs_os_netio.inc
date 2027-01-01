@@ -94,27 +94,15 @@
     mov edi, 0xAA0D03E0; call a64_emit32    # mov x0, x13 (fd)
     mov edi, 0x8B0E0161; call a64_emit32    # add x1, x11, x14
     mov edi, 0xCB0E0182; call a64_emit32    # sub x2, x12, x14
-    cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
-    je 120f
-    cmp qword ptr [rip + g_target], TARGET_FREEBSD_ARM64
-    jne 12f
-120:
-    mov edi, 63; mov esi, 3; call a64_emit_syscall # BSD read / Darwin read_nocancel
-    mov edi, 2; call a64_emit_bcond_ph; push rax # [2] b.cs close
-    jmp 13f
-12: mov edi, 0xD28007E8; call a64_emit32    # mov x8, #63 (read)
-    mov edi, 0xD4000001; call a64_emit32    # svc #0
-    xor eax, eax; push rax                  # [2] unused
-13: mov edi, 0xF100001F; call a64_emit32    # cmp x0, #0
+    mov edi, 63; mov esi, 3; call a64_emit_syscall_checked
+    mov edi, 0xF100001F; call a64_emit32    # cmp x0, #0
+    mov edi, 0x9A8EB00E; call a64_emit32    # csel x14, x0, x14, lt (return -errno or total)
     mov edi, 13; call a64_emit_bcond_ph; mov r15, rax # b.le close
     mov edi, 0x8B0001CE; call a64_emit32    # add x14, x14, x0
     mov edi, 0xEB0C01DF; call a64_emit32    # cmp x14, x12
     mov edi, 3; call a64_emit_bcond_ph      # b.lo rd_loop (not taken on single-shot read!)
     mov edi, eax; mov esi, r13d; call a64_patch_b19
-    pop rax
-    test rax, rax; jz 14f
-    mov edi, eax; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
-14: mov edi, r14d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, r14d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
     mov edi, r15d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
     mov edi, 0xAA0D03E0; call a64_emit32    # mov x0, x13 (fd)
     mov edi, 57; mov esi, 6; call a64_emit_syscall # close / close_nocancel

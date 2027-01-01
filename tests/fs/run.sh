@@ -44,6 +44,18 @@ fi
 ./errors . write
 if [[ -c /dev/full ]]; then ./errors /dev/full write; fi
 ./errors . read
+: > empty
+./errors empty empty
+if command -v qemu-aarch64 >/dev/null; then
+    for mode in debug release; do
+        flags=()
+        if [[ $mode == release ]]; then flags+=(--release); fi
+        "$luma" build --target linux-arm64 "${flags[@]}" "$src/errors.lm" -o arm-errors
+        qemu-aarch64 ./arm-errors / directory
+        qemu-aarch64 ./arm-errors missing read
+        qemu-aarch64 ./arm-errors empty empty
+    done
+fi
 
 # Force a short write followed by EFBIG. A previous suffix must not survive.
 for file in short-text short-bytes short-exec; do printf WXYZ > "$file"; done
