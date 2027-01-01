@@ -206,9 +206,16 @@ x86_64_codegen:
     mov edi, 0xC0; call emit_u8
 
 .Lcg_uefi_epilogue:
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [rip + g_helper_offs + HELPER_UEFI_EXIT * 8], r13
+    or qword ptr [rip + g_used_helpers2], HBIT2_UEFI_RESET
     lea rdi, [rip + .Lrt_uefi_exit_start]
     mov esi, .Lrt_uefi_exit_end - .Lrt_uefi_exit_start
     call emit_bytes
+    lea edi, [r13 + .Lue_exit_rsp - .Lrt_uefi_exit_start - 4]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_RSP; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lue_exit_reset - .Lrt_uefi_exit_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_RESET; xor ecx, ecx; call patch_add
     jmp .Lcg_emit_fns
 
 .Lcg_win64_entry:
@@ -608,8 +615,8 @@ x86_64_codegen:
     call emit_bytes
     lea edi, [r13 + (.Lutr_p_write - .Lrt_uefi_trap_start - 4)]
     mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; xor ecx, ecx; call patch_add
-    lea edi, [r13 + (.Lutr_p_rsp - .Lrt_uefi_trap_start - 4)]
-    mov esi, PATCH_DATA; mov edx, UEFI_DATA_RSP; xor ecx, ecx; call patch_add
+    lea edi, [r13 + (.Lutr_p_exit - .Lrt_uefi_trap_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_EXIT; xor ecx, ecx; call patch_add
     cmp qword ptr [rip + g_mod_count], 1
     jbe .Lcg_utrap_one
     # Multi-file build: path arrives in r9 from the file's trap entry
@@ -684,8 +691,8 @@ x86_64_codegen:
     call emit_bytes
     lea edi, [r13 + (.Lupn_p_write - .Lrt_uefi_panic_start - 4)]
     mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; xor ecx, ecx; call patch_add
-    lea edi, [r13 + (.Lupn_p_rsp - .Lrt_uefi_panic_start - 4)]
-    mov esi, PATCH_DATA; mov edx, UEFI_DATA_RSP; xor ecx, ecx; call patch_add
+    lea edi, [r13 + (.Lupn_p_exit - .Lrt_uefi_panic_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_EXIT; xor ecx, ecx; call patch_add
 .Lcg_uh9:
     test rbx, HBIT_UEFI_WRITE
     jz .Lcg_uh10
@@ -804,6 +811,8 @@ x86_64_codegen:
     call emit_bytes
     lea edi, [r13 + .Lusy_p_imgh - .Lrt_uefi_sys_start - 4]
     mov esi, PATCH_DATA; mov edx, UEFI_DATA_IMGH; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lusy_p_retire - .Lrt_uefi_sys_start - 4]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_CONOUT; xor ecx, ecx; call patch_add
     lea edi, [r13 + .Lusy_p_systab - .Lrt_uefi_sys_start - 4]
     mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
 .Lcg_uh20:
@@ -1523,6 +1532,8 @@ x86_64_codegen:
     jmp .Lcg_cv_free
 .Lcg_cv_grow_uefi:
     lea rdi, [rip + .Luefi_vec_grow_start]; mov esi, .Luefi_vec_grow_end - .Luefi_vec_grow_start; call emit_bytes
+    lea edi, [r13 + .Luvg_p_exit - .Luefi_vec_grow_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_EXIT; xor ecx, ecx; call patch_add
     lea edi, [r13 + .Luvg_p_systab - .Luefi_vec_grow_start - 4]; mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; xor ecx, ecx; call patch_add
     jmp .Lcg_cv_free
 .Lcg_cv_grow_win:

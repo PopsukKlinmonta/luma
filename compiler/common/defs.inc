@@ -613,7 +613,7 @@
 .equ UEFI_DATA_IMGH,        0       # EFI_HANDLE ImageHandle
 .equ UEFI_DATA_SYSTAB,      8       # EFI_SYSTEM_TABLE *SystemTable
 .equ UEFI_DATA_CONOUT,      16      # EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut
-.equ UEFI_DATA_RSP,         24      # saved rsp/sp inside efi_entry (for clean trap exit)
+.equ UEFI_DATA_RSP,         24      # saved rsp/sp, cleared on successful ExitBootServices
 .equ UEFI_DATA_VENDOR,      64      # 128-byte UTF-8 FirmwareVendor cache (NUL-terminated)
 .equ UEFI_DATA_SIZE,        256     # virtual size of .data section
 
@@ -720,6 +720,7 @@
 .equ HELPER_UEFI_VAR,       98
 .equ HELPER_PROD_EXT,       99
 .equ HELPER_STR_EVAC,       100
+.equ HELPER_UEFI_EXIT,      101     # x64 shared return or shutdown after handover
 .equ HBIT2_UEFI_VENDOR,     1
 .equ HBIT2_UEFI_MEM,        2
 .equ HBIT2_UEFI_CONCTL,     4

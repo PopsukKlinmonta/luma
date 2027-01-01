@@ -1492,6 +1492,11 @@ PYEOF
     else
         fail "QEMU UEFI Tier 4 GOP/pages/RTC/ExitBootServices test failed"
     fi
+    if python3 -B "$ROOT/tests/cli/uefi_handover.py" "$LUMA" "$OVMF_CODE" "$OVMF_VARS" "$AAVMF_CODE" "$AAVMF_VARS"; then
+        ok "UEFI handover, console retirement, collection cleanup and guest shutdown on both targets"
+    else
+        fail "UEFI post-handover behavior"
+    fi
 fi
 
 # 14f. UEFI Tier 5 ESP write/dir/binary, GOP modes, console geometry, watchdog, NVRAM vars, configTable, freestanding guards, and pure stdlib (x86_64 + AArch64)

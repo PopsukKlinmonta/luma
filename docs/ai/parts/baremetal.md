@@ -23,6 +23,27 @@
   - **NVRAM Variables & Secure Boot (`RuntimeServices`)**: `uefi.getVar(name): str?`, `uefi.setVar(name, value): bool`, `uefi.deleteVar(name): bool` (persistent `NV|BS|RT` variables under Luma's vendor GUID; empty string round-trips as `""` rather than deleting), `uefi.secureBoot(): bool` (reads `EFI_GLOBAL_VARIABLE_GUID` `"SecureBoot"`).
   - **Kernel Handover & Protocols (`unsafe`-gated, `E0101`)**: `uefi.allocatePages(pages): i64`, `uefi.freePages(addr, pages)`, `uefi.exitBootServices(): i64` (fetches memory map + retries `ExitBootServices`), `uefi.locateProtocol(guidLo, guidHi): i64`, `uefi.configTable(guidLo, guidHi): i64`.
   - **RTC Clock (`RuntimeServices->GetTime`)**: `uefi.timeYear()`, `uefi.timeMonth()`, `uefi.timeDay()`, `uefi.timeHour()`, `uefi.timeMinute()`, `uefi.timeSecond()`.
+
+After a successful `uefi.exitBootServices()`, the loader owns the machine.
+Prepare pages, file data, collection capacity and framebuffer information
+before making the call. Check the returned status. The following rules
+apply when it is zero.
+
+- Use ordinary computation, existing storage and direct memory access to
+  regions you own. The RTC functions and `uefi.shutdown()` and
+  `uefi.reboot()` use RuntimeServices. Keep those services mapped.
+- Calls to `print` and `println` produce no firmware console output.
+  Avoid input, timers, filesystem and protocol helpers, page allocation,
+  watchdog operations, and any other function requiring BootServices.
+- Dropping an existing collection clears its descriptor and leaves the
+  backing pages to the loader. A push that fits the existing capacity
+  needs no allocation. Any operation requiring a new pool allocation,
+  including collection growth, can no longer proceed.
+- The runtime requests shutdown on allocation beyond capacity, a panic,
+  a checked runtime error or a return from `main`. If the reset service
+  returns, execution stops in a loop. Transfer control to your kernel
+  explicitly if it should keep running.
+
 - Example builds & QEMU boot (`tools/run_uefi_qemu.sh` auto-detects x86_64 vs AArch64 from the PE header):
   ```bash
   luma build --target uefi examples/uefi_hello/src/main.lm -o app.efi

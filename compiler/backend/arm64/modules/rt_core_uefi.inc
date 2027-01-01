@@ -671,8 +671,25 @@ a64_emit_trap_helper:
     leave
     ret
 
-# a64_emit_uefi_epilogue(): restore AAPCS64 callee-saved x19..x30 and return to UEFI
+# A saved entry stack is valid until a successful ExitBootServices.
+# x8 = saved sp on success. After handover only RuntimeServices remain.
+a64_emit_uefi_require_boot:
+    push rbx
+    mov rbx, qword ptr [rip + g_code_len]
+    mov edi, 0x90000008; call a64_emit32    # adrp x8, data_page
+    mov edi, ebx; mov esi, PATCH_DATA; xor edx, edx; xor ecx, ecx; call patch_add
+    mov edi, 0xF9400D08; call a64_emit32    # ldr x8, [x8, #24] (UEFI_DATA_RSP)
+    mov edi, 0xB5000088; call a64_emit32    # cbnz x8, +16
+    mov edi, 0xD2800040; call a64_emit32    # mov x0, #2 (EfiResetShutdown)
+    mov edi, HELPER_UEFI_RESET; mov esi, HBIT2_UEFI_RESET; call a64_emit_bl_helper2
+    mov edi, 0x14000000; call a64_emit32    # b . if firmware returns
+    pop rbx
+    ret
+
+# Restore AAPCS64 callee-saved x19..x30 and return to UEFI.
 a64_emit_uefi_epilogue:
+    call a64_emit_uefi_require_boot
+    mov edi, 0x9100011F; call a64_emit32    # mov sp, x8
     mov edi, 0xA94573FB; call a64_emit32    # ldp x27, x28, [sp, #80]
     mov edi, 0xA9446BF9; call a64_emit32    # ldp x25, x26, [sp, #64]
     mov edi, 0xA94363F7; call a64_emit32    # ldp x23, x24, [sp, #48]
@@ -712,19 +729,12 @@ a64_emit_stderr_abort:
     mov edi, 0xD2800CA0; call a64_emit32    # mov x0, #101
     mov edi, WIN_IAT_EXIT_PROCESS
     jmp a64_emit_win_call
-1:  push rbx
-    mov edi, HELPER_UEFI_WRITE
+1:  mov edi, HELPER_UEFI_WRITE
     mov esi, HBIT_UEFI_WRITE
     call a64_emit_bl_helper                 # bl __rt_uefi_write(x1=ptr, x2=len)
-    mov rbx, qword ptr [rip + g_code_len]
-    mov edi, 0x90000008; call a64_emit32    # adrp x8, data_page
-    mov edi, ebx; mov esi, PATCH_DATA; xor edx, edx; xor ecx, ecx; call patch_add
-    mov edi, 0xF9400D09; call a64_emit32    # ldr x9, [x8, #24] (UEFI_DATA_RSP)
-    mov edi, 0x9100013F; call a64_emit32    # mov sp, x9
     xor edi, edi
     mov rsi, 0x8000000000000015             # EFI_ABORTED
     call a64_mov_imm64
-    pop rbx
     jmp a64_emit_uefi_epilogue
 
 # a64_emit_uefi_write_helper(): emits __rt_uefi_write(x1=utf8_ptr, x2=byte_len)
@@ -2412,7 +2422,14 @@ a64_emit_uefi_sys_helper:
     mov edi, 0xF94007E1; call a64_emit32    # ldr x1, [sp, #8] (mapKey)
     mov edi, 0xF9407708; call a64_emit32    # ldr x8, [x24, #0xE8] (ExitBootServices)
     mov edi, 0xD63F0100; call a64_emit32    # blr x8
-    xor edi, edi; call a64_emit_cbz_ph; mov qword ptr [rbp - 96], rax   # ok -> done
+    # Only a successful ExitBootServices retires ConOut and the entry stack.
+    mov edi, 0xB50000A0; call a64_emit32    # cbnz x0, +20 (retry)
+    mov r14, qword ptr [rip + g_code_len]
+    mov edi, 0x90000008; call a64_emit32    # adrp x8, data_page
+    mov edi, r14d; mov esi, PATCH_DATA; xor edx, edx; xor ecx, ecx; call patch_add
+    mov edi, 0xF900091F; call a64_emit32    # str xzr, [x8, #16]
+    mov edi, 0xF9000D1F; call a64_emit32    # str xzr, [x8, #24]
+    call a64_emit_b_ph; mov qword ptr [rbp - 96], rax  # ok -> done
     mov edi, 0xF10006B5; call a64_emit32    # subs x21, x21, #1
     mov edi, 1; call a64_emit_bcond_ph; mov r14, rax
     mov edi, r14d; mov rsi, r13; call a64_patch_b19
@@ -2453,7 +2470,7 @@ a64_emit_uefi_sys_helper:
     mov edi, dword ptr [rbp - 64];  call a64_patch_b26
     mov edi, dword ptr [rbp - 80];  call a64_patch_b19
     mov edi, dword ptr [rbp - 88];  call a64_patch_b19
-    mov edi, dword ptr [rbp - 96];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 96];  call a64_patch_b26
     mov edi, dword ptr [rbp - 104]; call a64_patch_b26
     mov edi, dword ptr [rbp - 112]; call a64_patch_b26
     mov edi, dword ptr [rbp - 136]; call a64_patch_b26

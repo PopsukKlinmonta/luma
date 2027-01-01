@@ -1038,8 +1038,14 @@
     sub rsp, 48                             # [rsp+0..31] MS x64 shadow, [rsp+32] new_raw out
     mov r12, rdi
     mov r13, rdx
-    mov rax, qword ptr [rip + .Luvg_p_systab]
+    lea rax, [rip + .Luvg_p_systab]
 .Luvg_p_systab:
+    # No allocator after handover. Never return to a push without room.
+    cmp qword ptr [rax + UEFI_DATA_RSP - UEFI_DATA_SYSTAB], 0
+    jne 2f
+    .byte 0xE9; .long 0             # jmp HELPER_UEFI_EXIT
+.Luvg_p_exit:
+2:  mov rax, qword ptr [rax]
     mov rbx, qword ptr [rax + 0x60]         # SystemTable->BootServices
     mov rax, qword ptr [r12 + 16]
     shl rax, 1
@@ -1118,11 +1124,15 @@
     push rax
     and rsp, -16
     sub rsp, 32
-    mov rax, qword ptr [rip + .Luvf_p_systab]
+    lea rax, [rip + .Luvf_p_systab]
 .Luvf_p_systab:
+    cmp qword ptr [rax + UEFI_DATA_RSP - UEFI_DATA_SYSTAB], 0
+    je .Luvf_done
+    mov rax, qword ptr [rax]
     mov rax, qword ptr [rax + 0x60]         # SystemTable->BootServices
     lea rcx, [rsi - 16]
     call qword ptr [rax + 0x48]             # BootServices->FreePool
+.Luvf_done:
     lea rsp, [rbp - 8]
     pop rax
     pop rbp

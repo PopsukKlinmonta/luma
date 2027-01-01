@@ -374,6 +374,10 @@
     mov edi, 0xF9400809; call a64_emit32    # ldr x9, [x0, #16] (cap)
     mov edi, 0xEB01013F; call a64_emit32    # cmp x9, x1
     mov edi, 2; call a64_emit_bcond_ph; push rax # [1] b.hs ret
+    cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
+    jne 1f
+    call a64_emit_uefi_require_boot
+1:
     mov edi, 0xA9BF7BFD; call a64_emit32    # stp x29, x30, [sp, #-16]!
     mov edi, 0xA9BF53F3; call a64_emit32    # stp x19, x20, [sp, #-16]!
     mov edi, 0xA9BF5BF5; call a64_emit32    # stp x21, x22, [sp, #-16]!
@@ -868,6 +872,8 @@
     mov edi, 0x90000008; call a64_emit32    # adrp x8, data_page
     mov edi, r14d; mov esi, PATCH_DATA; xor edx, edx; xor ecx, ecx; call patch_add
     mov edi, 0xF9400509; call a64_emit32    # ldr x9, [x8, #8] (SystemTable)
+    mov edi, 0xF9400D0A; call a64_emit32    # ldr x10, [x8, #24] (UEFI_DATA_RSP)
+    mov edi, 0xB400008A; call a64_emit32    # cbz x10, +16 (skip FreePool)
     mov edi, 0xF940312A; call a64_emit32    # ldr x10, [x9, #0x60] (BootServices)
     mov edi, 0xF9402548; call a64_emit32    # ldr x8, [x10, #0x48] (FreePool)
     mov edi, 0xD63F0100; call a64_emit32    # blr x8

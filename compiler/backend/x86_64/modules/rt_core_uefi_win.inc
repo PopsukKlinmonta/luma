@@ -515,19 +515,9 @@
     sub rdx, rsi
     .byte 0xE8; .long 0
 .Lupn_p_write:
-    mov rsp, qword ptr [rip + .Lupn_p_rsp]
-.Lupn_p_rsp:
-    mov rax, 0x8000000000000015
-    add rsp, 8
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rsi
-    pop rdi
-    pop rbp
-    pop rbx
-    ret
+    mov rax, 0x8000000000000015     # EFI_ABORTED
+    .byte 0xE9; .long 0             # jmp HELPER_UEFI_EXIT
+.Lupn_p_exit:
 .Lupn_pfx: .asciz "error: panic: "
 .Lrt_uefi_panic_end:
 
@@ -554,6 +544,16 @@
 .Lrt_uefi_entry_end:
 
 .Lrt_uefi_exit_start:
+    # Main, panic and traps all arrive here with the EFI status in rax.
+    mov r11, qword ptr [rip + .Lue_exit_rsp]
+.Lue_exit_rsp:
+    test r11, r11
+    jnz 1f
+    mov edi, 2                      # EfiResetShutdown
+    .byte 0xE8; .long 0
+.Lue_exit_reset:
+    jmp .Lue_exit_reset             # firmware must not return
+1:  mov rsp, r11
     add rsp, 8
     pop r15
     pop r14
@@ -1755,7 +1755,15 @@
     mov rdx, qword ptr [rbp - 56]           # mapKey
     call qword ptr [rbx + 0xE8]             # ExitBootServices
     test rax, rax
-    jz .Lusy_done
+    jnz .Lusy_retry
+    # Only a completed handover retires ConOut and the entry stack.
+    # Keep SystemTable for RuntimeServices, including ResetSystem.
+    lea rcx, [rip + .Lusy_p_retire]
+.Lusy_p_retire:
+    mov qword ptr [rcx], rax
+    mov qword ptr [rcx + UEFI_DATA_RSP - UEFI_DATA_CONOUT], rax
+    jmp .Lusy_done
+.Lusy_retry:
     dec r14d
     jnz .Lusy_ebs_try
     jmp .Lusy_done
@@ -2530,19 +2538,9 @@
     .byte 0xE8
     .long 0                         # patched to HELPER_UEFI_WRITE
 .Lutr_p_write:
-    mov rsp, qword ptr [rip + .Lutr_p_rsp]
-.Lutr_p_rsp:
     mov rax, 0x8000000000000015     # EFI_ABORTED
-    add rsp, 8
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rsi
-    pop rdi
-    pop rbp
-    pop rbx
-    ret
+    .byte 0xE9; .long 0             # jmp HELPER_UEFI_EXIT
+.Lutr_p_exit:
 .Lutr_cat:
     lodsb
     test al, al
