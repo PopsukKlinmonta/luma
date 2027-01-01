@@ -25,13 +25,22 @@ def build(args, directory, source):
     return programs
 
 
-def timed_run(directory, cmd, expected):
+def timed_run(directory, cmd, expected, *, timeout=60):
     with subprocess.Popen(cmd, cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
-        timer = threading.Timer(60, child.kill)
+        expired = threading.Event()
+
+        def stop():
+            if child.poll() is None:
+                expired.set()
+                child.kill()
+
+        timer = threading.Timer(timeout, stop)
         timer.start()
         try:
-            if child.stdout.readline().strip() != b"ready":
-                raise RuntimeError(f"{cmd}: setup failed")
+            ready = child.stdout.readline()
+            if ready.strip() != b"ready":
+                status = f" (exit {child.wait()})" if not ready else ""
+                raise RuntimeError(f"{cmd}: setup failed{status}")
             start = time.perf_counter_ns()
             child.stdin.write(b"go\n")
             child.stdin.flush()
@@ -42,5 +51,8 @@ def timed_run(directory, cmd, expected):
             return elapsed
         finally:
             timer.cancel()
+            timer.join()
             if child.poll() is None:
                 child.kill()
+            if expired.is_set():
+                raise TimeoutError(f"{cmd}: benchmark timeout after {timeout} seconds") from None
