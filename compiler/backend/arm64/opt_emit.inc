@@ -4198,17 +4198,17 @@ a64_try_if_fcsel:
     mov ecx, dword ptr [rax + NODE_OFF_KIND]
     cmp ecx, NODE_IDENT; je 11f
     cmp ecx, NODE_FLOAT; jne .Laif_no
-11: # Also ensure cond operands are pure FP trees (so a64_emit_fcmp_pair only uses d0..d1!)
+11: # Check each operand independently. The pair can use d2 as scratch.
     mov rdi, qword ptr [r12 + NODE_OFF_A]; mov esi, 2; call a64_fexpr_pure
     test eax, eax; jz .Laif_no
     mov rdi, qword ptr [r12 + NODE_OFF_B]; mov esi, 2; call a64_fexpr_pure
     test eax, eax; jz .Laif_no
 
-    # Emit: e1 -> d2, e2 -> d3, fcmp (uses d0..d1), fcsel d<v>, d2, d3, cond!
-    mov rdi, qword ptr [r14 + NODE_OFF_A]; mov esi, 2; mov edx, 2; call a64_emit_fexpr_into
-    mov rdi, qword ptr [r15 + NODE_OFF_A]; mov esi, 3; mov edx, 3; call a64_emit_fexpr_into
+    # Compare before d2/d3 become live. The two leaf loads preserve NZCV.
     mov rdi, qword ptr [r12 + NODE_OFF_A]; mov rsi, qword ptr [r12 + NODE_OFF_B]
     call a64_emit_fcmp_pair
+    mov rdi, qword ptr [r14 + NODE_OFF_A]; mov esi, 2; mov edx, 2; call a64_emit_fexpr_into
+    mov rdi, qword ptr [r15 + NODE_OFF_A]; mov esi, 3; mov edx, 3; call a64_emit_fexpr_into
     # fcsel d<r13d>, d2, d3, <ebx>
     mov edi, 0x1E600C00
     or edi, (3 << 16)                       # Rm = d3
@@ -4240,7 +4240,7 @@ a64_is_f64_guard_ret:
     mov edi, dword ptr [rax + NODE_OFF_EXTRA]; call a64_fcmp_cond_code
     cmp eax, 0; jl .Laigr_fail
     push rax                                # cond code
-    # Check cond operands fit in d0..d1
+    # Check the expression budget for each comparison operand.
     mov rax, qword ptr [r12]
     mov rdi, qword ptr [rax + NODE_OFF_A]; mov esi, 2; call a64_fexpr_pure
     test eax, eax; jz .Laigr_fail_p
@@ -4302,16 +4302,17 @@ a64_try_fcsel_ret_chain:
     movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
     mov rdi, r15; mov esi, 4; call a64_fexpr_nodiv_pure
     test eax, eax; jz .Lafrc_no
-    # Emit 1-guard branchless fcsel: d2 = expr1, d3 = expr2 (or pinned dReg!), fcmp, fcsel d0, d2, rm, cc1
+    # The comparison can overwrite d2. The pure result expressions use
+    # only loads, moves and FP arithmetic, which preserve the condition flags.
+    mov rax, qword ptr [rsp + 0]
+    mov rdi, qword ptr [rax + NODE_OFF_A]; mov rsi, qword ptr [rax + NODE_OFF_B]
+    call a64_emit_fcmp_pair
     mov rdi, qword ptr [rsp + 8]; mov esi, 2; mov edx, 2; call a64_emit_fexpr_into
     mov rdi, r15; call a64_try_freg
     cmp eax, 0; jge 1f
     mov rdi, r15; mov esi, 3; mov edx, 3; call a64_emit_fexpr_into
     mov eax, 3
 1:  mov r14d, eax                           # Rm
-    mov rax, qword ptr [rsp + 0]
-    mov rdi, qword ptr [rax + NODE_OFF_A]; mov rsi, qword ptr [rax + NODE_OFF_B]
-    call a64_emit_fcmp_pair
     mov edi, 0x1E600C00 | (2 << 5) | 0
     shl r14d, 16; or edi, r14d              # Rm
     mov ecx, dword ptr [rsp + 32]; shl ecx, 12; or edi, ecx

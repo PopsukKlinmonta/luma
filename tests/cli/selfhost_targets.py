@@ -16,6 +16,8 @@ MACOS_REJECTIONS = (
      "net_strings"),
     ("E0302", "unknown struct method",
      "struct_methods"),
+    ("E0401", "unknown property or method access",
+     "float_select"),
     ("E0501", "enum declarations",
      "enums_switch optionals_result structs tail_aggregates vec_opt_agg"),
     ("E0501", "mutable vector parameter on this target",
