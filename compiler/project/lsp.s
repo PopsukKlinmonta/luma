@@ -6,7 +6,7 @@
 
 .equ LSP_IN_CAP,        524288          # 512 KiB max incoming JSON-RPC message
 .equ LSP_DOC_CAP,       524288          # 512 KiB open document source buffer
-.equ LSP_OUT_CAP,       2 * LSP_DOC_CAP + 4096  # escaped formatting edit plus JSON envelope
+.equ LSP_OUT_CAP,       6 * LSP_DOC_CAP + 4096  # escaped formatting edit plus JSON envelope
 .equ LSP_RBUF_CAP,      4096            # 4 KiB stdin read buffer
 .equ LSP_CACHE_CAP,     8388608         # 8 MiB for open URIs and source text
 .equ LSP_URI_CAP,       2048
@@ -2255,8 +2255,16 @@ lsp_out_json_str:
 3:  mov edi, '\\'; call lsp_out_ch; mov edi, 'n'; call lsp_out_ch; jmp 8f
 4:  mov edi, '\\'; call lsp_out_ch; mov edi, 'r'; call lsp_out_ch; jmp 8f
 5:  mov edi, '\\'; call lsp_out_ch; mov edi, 't'; call lsp_out_ch; jmp 8f
-6:  # Control char -> space
-    mov edi, ' '; call lsp_out_ch
+6:  # Encode other control bytes as \u00XX without changing string literals.
+    lea rdi, [rip + .Ls_control_escape]; call lsp_out_cstr
+    movzx eax, byte ptr [r12 + rbx]
+    shr eax, 4
+    lea rcx, [rip + .Ls_hex_digits]
+    movzx edi, byte ptr [rcx + rax]; call lsp_out_ch
+    movzx eax, byte ptr [r12 + rbx]
+    and eax, 15
+    lea rcx, [rip + .Ls_hex_digits]
+    movzx edi, byte ptr [rcx + rax]; call lsp_out_ch
 8:  inc rbx; jmp 1b
 9:  mov edi, '"'; call lsp_out_ch
     pop r13; pop r12; pop rbx; ret
@@ -2309,6 +2317,7 @@ SEC_RODATA
 .Ls_cl_lower:   .ascii "content-length:"
 .Ls_cl_hdr:     .ascii "Content-Length: "
 .Ls_file_pfx:   .ascii "file://"
+.Ls_control_escape: .asciz "\\u00"
 .Ls_hex_digits: .ascii "0123456789ABCDEF"
 .Ls_default_path:.asciz "<lsp>.lm"
 .Ls_e0000:      .asciz "E0000"

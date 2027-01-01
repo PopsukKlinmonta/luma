@@ -114,6 +114,15 @@ def check_documents(proc, root):
     assert not update("didChange", a, alpha + "\ud800")
     assert request("formatting", a) == []
 
+    # JSON-escaped control bytes must survive a format-on-save edit. Form
+    # feeds take two input bytes each and can expand to six in the reply.
+    for payload in ("\f\x01\x1b\b", "\f" * 180_000):
+        text = 'function main(){println("' + payload + '");}'
+        assert not update("didOpen", a, text)
+        edit, = request("formatting", a)
+        assert '"' + payload + '"' in edit["newText"]
+        assert not update("didClose", a)
+
     # A range ending before the first CR leaves part of the original file
     # behind when the editor applies the replacement.
     assert not update("didOpen", a, 'function main() {\r    println("é");\r}')
@@ -184,7 +193,7 @@ println(identity(true));
     # A location repeats the entire URI. Oversized lists must leave the
     # JSON-RPC stream usable for the next request.
     large = "file:///" + "a" * 1700 + ".lm"
-    assert not update("didOpen", large, "const x = 3;\n" + "println(x);\n" * 700)
+    assert not update("didOpen", large, "const x = 3;\n" + "println(x);\n" * 1900)
     assert request("references", large, 6) is None
     assert request("definition", large, 8, line=2) == location(large, 0, 6, 1)
     assert not update("didClose", large)
