@@ -1,4 +1,4 @@
-import { recvBytes, tcpConnect, send, close } from "net";
+import { recvBytes, tcpConnect, sendBytes, close } from "net";
 import * as os from "os";
 
 function receive(fd: i64, data: u8[]): i64 {
@@ -16,7 +16,9 @@ function main() {
     assert(recvBytes(-1, data) < 0);
     assert(receive(fd, data) == 1);
     assert(data[0] == 90 && data[1] == 33 && data[2] == 33);
-    assert(send(fd, "Y") == 1);
+    data[0] = 89;
+    assert(sendBytes(fd, data, 0) == 0);
+    assert(sendBytes(fd, data, 1) == 1);
     v.push(0);
     v.push(0);
     let expected: u8[5] = [97, 0, 255, 100, 101];

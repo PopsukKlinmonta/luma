@@ -2316,6 +2316,12 @@ sema_cache_loop_len:
 .Lse_bi_net:
     mov dword ptr [r12 + NODE_OFF_SYM], eax
     mov ebx, eax                            # builtin id
+    mov eax, dword ptr [rip + g_target]
+    cmp eax, TARGET_WINDOWS_X64;   je .Lsbn_windows
+    cmp eax, TARGET_WINDOWS_ARM64; je .Lsbn_windows
+    cmp eax, TARGET_WINDOWS_X86;   je .Lsbn_windows
+    cmp eax, TARGET_WINDOWS_ARM32; je .Lsbn_windows
+.Lse_builtin_args:
     mov r13d, dword ptr [r12 + NODE_OFF_EXTRA] # argc
     mov r14, qword ptr [r12 + NODE_OFF_A]   # arg0
     cmp ebx, BUILTIN_FS_OPEN_READ;  je .Lsbf_stream_open

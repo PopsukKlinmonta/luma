@@ -369,7 +369,7 @@ X64_UDP_RAW fbsd, 2
 1:
 .Lx64_wu64be_end:
 
-.Lwin_rvb:
+.Lwin_socket_bytes:
     xor eax, eax
     test rdx, rdx; jz 1f
     dec rax
@@ -378,11 +378,11 @@ X64_UDP_RAW fbsd, 2
     and rsp, -16; sub rsp, 32
     mov rcx, rdi; mov r8d, edx; mov rdx, rsi; xor r9d, r9d
     .byte 0xFF, 0x15; .long 0
-.Lwin_rvb_recv:
+.Lwin_socket_bytes_call:
     movsxd rax, eax
     leave
 1:
-.Lwin_rvb_end:
+.Lwin_socket_bytes_end:
 
 # net.waitReadable(fd, timeoutMs) returns a readiness count or a negative
 # error. Reject values that would truncate to another fd or an infinite wait.

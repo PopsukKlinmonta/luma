@@ -158,7 +158,7 @@
 # Receive into the caller's mutable buffer. No trailing NUL or ring slot.
 .Lcc_net_recv_bytes:
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
-    je 1f
+    je .Lcc_win_socket_bytes
     lea rdi, [rip + .Llin_rvb]
     mov esi, .Llin_rvb_end - .Llin_rvb
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
@@ -172,13 +172,19 @@
     mov esi, .Lmac_rvb_end - .Lmac_rvb
 2:  call emit_bytes
     jmp .Lce_ret
-1:  or qword ptr [rip + g_used_helpers2], HBIT2_NET_RECV_BYTES
+# WinSock send and recv share the buffer, length and flags ABI.
+.Lcc_win_socket_bytes:
+    or qword ptr [rip + g_used_helpers2], HBIT2_NET_SOCKET_BYTES
     mov r13, qword ptr [rip + g_code_len]
-    lea rdi, [rip + .Lwin_rvb]
-    mov esi, .Lwin_rvb_end - .Lwin_rvb
+    lea rdi, [rip + .Lwin_socket_bytes]
+    mov esi, .Lwin_socket_bytes_end - .Lwin_socket_bytes
     call emit_bytes
-    lea edi, [r13 + .Lwin_rvb_recv - .Lwin_rvb - 4]
-    mov esi, PATCH_IAT; mov edx, WIN_IAT_RECV; xor ecx, ecx; call patch_add
+    lea edi, [r13 + .Lwin_socket_bytes_call - .Lwin_socket_bytes - 4]
+    mov edx, WIN_IAT_RECV
+    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_NET_SEND_BYTES
+    jne 1f
+    mov edx, WIN_IAT_SEND
+1:  mov esi, PATCH_IAT; xor ecx, ecx; call patch_add
     jmp .Lce_ret
 
 .Lcc_fs_write_bytes:
@@ -209,6 +215,8 @@
     jmp .Lce_ret
 
 .Lcc_net_send_bytes:
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcc_win_socket_bytes
     lea rdi, [rip + .Llin_snb]
     mov esi, .Llin_snb_end - .Llin_snb
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64

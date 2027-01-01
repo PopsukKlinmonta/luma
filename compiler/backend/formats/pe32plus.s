@@ -210,7 +210,7 @@ pe32plus_emit:
 .macro PE_TEST_NET
     test qword ptr [rip + g_used_helpers], PE_NET_BITS
     jnz 91f
-    test qword ptr [rip + g_used_helpers2], HBIT2_NET_WAIT | HBIT2_NET_RECV_BYTES
+    test qword ptr [rip + g_used_helpers2], HBIT2_NET_WAIT | HBIT2_NET_SOCKET_BYTES
 91:
 .endm
 

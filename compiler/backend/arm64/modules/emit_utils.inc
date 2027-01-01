@@ -282,7 +282,18 @@ a64_mov_imm64:
 
 # a64_emit_syscall(edi=linux_num, esi=bsd_num): load syscall reg and emit svc
 a64_emit_syscall:
-    push rbx
+    # Never write a Linux trap into a Windows executable, even if a
+    # future builtin bypasses the target check in semantic analysis.
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    jne 1f
+    cmp qword ptr [rip + g_err_count], 0
+    jne 2f
+    inc qword ptr [rip + g_err_count]
+    mov edi, STDERR_FD
+    lea rsi, [rip + .La64_win_syscall_err]
+    call write_cstr
+2:  ret
+1:  push rbx
     cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
     je .Laes_mac
     cmp qword ptr [rip + g_target], TARGET_FREEBSD_ARM64

@@ -706,6 +706,7 @@ SEC_RODATA
 .La64_t_panic:  .ascii "error: panic: "
 .La64_spi_inv:  .ascii "invalid integer"
 .La64_spi_ovf:  .ascii "integer overflow"
+.La64_win_syscall_err: .asciz "error[E0501]: unsupported system call in Windows ARM64 code generation\n"
 .La64_asm_err:  .asciz "error[E0501]: unknown or unsupported inline asm instruction for ARM64\n"
 .Laa_s_nop:     .asciz "nop"
 .Laa_s_wfi:     .asciz "wfi"

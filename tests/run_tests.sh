@@ -1948,6 +1948,11 @@ else
 fi
 
 # 17. Built-in "net" module (TCP/UDP/HTTP, `import * as net`, `import { ... } from "net"`, `strEq`)
+if python3 -B "$ROOT/tests/net/windows_targets.py" "$LUMA"; then
+    ok "Windows socket and process diagnostics, WinSock imports and PE code sections"
+else
+    fail "Windows socket or process target checks"
+fi
 if python3 "$ROOT/tests/net/native_link.py" "$LUMA"; then
     ok "Hosted Linux socket calls with native dependencies and direct object linking"
 else

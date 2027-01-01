@@ -1,4 +1,39 @@
 # compiler/sema/modules/builtins_net.inc — Builtins: net (TCP/UDP/epoll/kqueue/peer)
+# Check the operation before dispatching to signatures shared with fs,
+# sync and os. Pure byte helpers do not require a socket implementation.
+.Lsbn_windows:
+    cmp ebx, BUILTIN_OS_KILL;        je .Lsbn_no_windows_api
+    cmp ebx, BUILTIN_NET_SHUTDOWN;   je .Lsbn_no_windows_api
+    cmp ebx, BUILTIN_NET_UDP_RECV_FROM;  je .Lsbn_no_windows_api
+    cmp ebx, BUILTIN_NET_UDP_SEND_BYTES; je .Lsbn_no_windows_api
+    cmp ebx, BUILTIN_NET_UDP_RECV_BATCH; je .Lsbn_no_windows_api
+    cmp ebx, BUILTIN_NET_UDP_SEND_BATCH; je .Lsbn_no_windows_api
+    lea ecx, [rbx - BUILTIN_NET_SET_NONBLOCK]
+    cmp ecx, BUILTIN_NET_EPOLL_WAIT - BUILTIN_NET_SET_NONBLOCK
+    jbe .Lsbn_no_windows_api
+    lea ecx, [rbx - BUILTIN_NET_RESOLVE]
+    cmp ecx, BUILTIN_NET_UDP_RECV6 - BUILTIN_NET_RESOLVE
+    jbe .Lsbn_no_windows_api
+    # Only Windows x64 has WinSock helpers. waitReadable and recvBytes
+    # have their own target diagnostics below.
+    cmp eax, TARGET_WINDOWS_X64; je .Lse_builtin_args
+    cmp ebx, BUILTIN_NET_SEND_BYTES; je .Lsbn_no_windows_api
+    cmp ebx, BUILTIN_NET_TCP_LISTEN_REUSE; je .Lsbn_no_windows_api
+    lea ecx, [rbx - BUILTIN_NET_TCP_LISTEN]
+    cmp ecx, BUILTIN_NET_UDP_RECV - BUILTIN_NET_TCP_LISTEN
+    ja .Lse_builtin_args
+.Lsbn_no_windows_api:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_fsos_code]
+    lea rdx, [rip + .Le_win_api_title]
+    lea rcx, [rip + .Le_win_api_cause]
+    lea r8, [rip + .Le_win_api_help]
+    xor r9d, r9d
+    push qword ptr [rip + g_cur_fn_tok]
+    call diag_report_tok
+    add rsp, 8
+    jmp .Lse_builtin_args
+
 # (port: i64) OR (ip: str, port: i64) -> i64
 .Lsbn_listen_bind:
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
