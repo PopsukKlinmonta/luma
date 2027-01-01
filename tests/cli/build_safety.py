@@ -97,7 +97,7 @@ def check_module_sizes(compiler, root):
     assert result.returncode == 0
 
 
-def run(luma):
+def run(luma, selfhost=False):
     compiler = str(Path(luma).resolve())
     default = "a.exe" if os.name == "nt" else "a.out"
     failures = []
@@ -153,27 +153,27 @@ def run(luma):
     check("symlink", link=os.symlink)
     check("luma.toml", project=True)
     check("src/main.lm", project=True)
-    check("main.lm", "--obj")
+    check("mbr-hardlink", "--target", "mbr", link=os.link)
+    check("mbr-symlink", "--target", "mbr", link=os.symlink)
+    if not selfhost:
+        check("main.lm", "--obj")
     check(default, link=os.link, implicit=True)
     check("a.exe", "--target", "windows-x86_64", link=os.link, implicit=True)
-    if sys.platform == "linux" and platform.machine() in ("x86_64", "amd64") and shutil.which("cc"):
+    if not selfhost and sys.platform == "linux" and platform.machine() in ("x86_64", "amd64") and shutil.which("cc"):
         check("main.lm", "-lm")
     check(default, replace=True)
     with tempfile.TemporaryDirectory() as tmp:
-        check_new(compiler, Path(tmp), failures)
-    with tempfile.TemporaryDirectory() as tmp:
-        check_module_sizes(compiler, Path(tmp))
+        check_new(compiler, Path(tmp), failures, selfhost)
+    if not selfhost:
+        with tempfile.TemporaryDirectory() as tmp:
+            check_module_sizes(compiler, Path(tmp))
     if failures:
         raise AssertionError("\n".join(failures))
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--selfhost":
-        failures = []
-        with tempfile.TemporaryDirectory() as tmp:
-            check_new(Path(sys.argv[2]).resolve(), Path(tmp), failures, selfhost=True)
-        if failures:
-            raise AssertionError("\n".join(failures))
+        run(sys.argv[2], selfhost=True)
         sys.exit(0)
     if len(sys.argv) != 2:
         sys.exit(f"usage: {sys.argv[0]} LUMA")

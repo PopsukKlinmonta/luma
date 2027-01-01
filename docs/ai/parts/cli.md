@@ -181,7 +181,13 @@ partway through, inspect the reported path before retrying.
 
 `luma build` refuses to overwrite the main source, imported modules or the
 current `luma.toml` and loaded dependency manifests, including through symbolic or hard links. Use `-o` to
-choose the output. Native linking with `-l`, `-L`, `--link` or `--lib`
+choose the output. The self-hosted compiler compares the existing output
+with the input bytes because its filesystem API lacks file identity queries.
+It also refuses identical copies and files with the same first 4096 bytes
+as a manifest of at least that size. Choose a different output path if this
+happens.
+
+Native linking with `-l`, `-L`, `--link` or `--lib`
 requires a Linux x86_64 host and target. The CLI and manifest share a limit
 of 64 linker arguments. `--link` takes a file path. Linker response files
 and extra output options in `-Wl,...` are rejected. `--obj` emits a

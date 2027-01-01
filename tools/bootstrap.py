@@ -57,6 +57,17 @@ import { runDriverWithArenas } from "./entry/driver.lm";
     text, calls = re.subn(r"codegen(?:A64|A32|WA32|Riscv)\(ir, mem(?:, release)?\);", "os.exit(1);", text)
     if (modules, calls) != (3, 4):
         raise SystemExit("Unrecognized backend list for 0.10.12")
+    # The bridge only builds stage 1. Keep project scaffolding and help
+    # text out of the 0.10.12 token arena, retaining input protection.
+    for start, end in (("function writeStrToBuf(", "function parseTomlTarget("),
+                       ("function printHelp(", "function resetCompilerState("),
+                       ("export function runCliFastPath(", "export function runDriverWithArenas(")):
+        before, marker, rest = text.partition(start)
+        _, after, rest = rest.partition(end)
+        if not marker or not after:
+            raise SystemExit(f"Unrecognized legacy driver section {start}")
+        text = before + end + rest
+    text = text.replace("    runCliFastPath();", "")
     # The legacy token arena also needs the 32-bit and boot-sector emitters
     # omitted. These share a source file with the 64-bit emitter.
     x86 = dest / "backend/x86_64/codegen.lm"

@@ -7,7 +7,7 @@ import { hostDefaultTarget, hostTargetName, hostReadLine, hostBytesToStr } from 
 import {
     TGT_LINUX_X64, TGT_LINUX_A64, TGT_LINUX_A32, TGT_LINUX_X86, TGT_RISCV64, TGT_RISCV32,
     TGT_MACOS_A64, TGT_MACOS_X64, TGT_WIN_X64, TGT_WIN_X86, TGT_WIN_A64, TGT_WIN_A32, TGT_MBR,
-    isTargetWin, MEM_SRC, SRC_MAX, initArenaLayout, patchCode32, ST_LARGE, ST_RETRY, ST_CODE_LEN, ST_RO_LEN,
+    isTargetWin, MEM_SRC, SRC_MAX, initArenaLayout, readCode32, patchCode32, ST_LARGE, ST_RETRY, ST_CODE_LEN, ST_RO_LEN,
     ST_SRC_LEN, ST_OUT_LEN, ST_TARGET, ST_MAIN_FN, ST_ERR_CNT
 } from "../common/defs.lm";
 import { rememberFile, printSite, reserveFiles, prepareLocations } from "../common/locations.lm";
@@ -570,6 +570,64 @@ function runBatchCheck(ir: i64[], mem: u8[], tgt: i64) {
     }
 }
 
+function outputName(tgt: i64, path: str): str {
+    if (path.len() != 0) { return path; }
+    if (tgt == TGT_MBR()) { return "boot.bin"; }
+    if (isTargetWin(tgt)) { return "a.exe"; }
+    return "a.out";
+}
+
+function refuseOverwrite(path: str) {
+    print("error: refusing to overwrite build input '");
+    print(path);
+    println("'");
+    os.exit(1);
+}
+
+// Self-hosted fs has no device/inode query. Compare the destination with
+// the bytes just loaded, before the lexer changes them. This also protects
+// aliases through hard links and symlinks. An identical copy is protected too.
+function protectInputs(mem: u8[], scratch: u8[], limit: i64, path: str) {
+    if (!fs.exists(path)) { return; }
+    const n = fs.readBytes(path, scratch);
+    if (n < 0) { refuseOverwrite(path); return; }
+    if (n < limit) {
+        if (mem.len() > 65536) {
+            const base = limit + 513;
+            const stop = base + 4 + readCode32(mem, base);
+            let start = 0;
+            for (let file = base + 4; file < stop; file += 8 + readCode32(mem, file + 4)) {
+                const end = readCode32(mem, file);
+                // The loader appends a newline to each source.
+                if (end - start == n + 1 && bufEq0(mem, scratch, start, n)) {
+                    refuseOverwrite(path);
+                    return;
+                }
+                start = end;
+            }
+        } else {
+            // Compact hosts have no file table. An input starts at offset
+            // zero or after a separator, and ends at a separator.
+            for (let start = 0; start + n < limit; start += 1) {
+                if ((start == 0 || mem[start - 1] == 10) && mem[start + n] == 10 &&
+                    bufEq0(mem, scratch, start, n)) {
+                    refuseOverwrite(path);
+                    return;
+                }
+            }
+        }
+    }
+    if (fs.exists("luma.toml")) {
+        // Compare up to one manifest buffer, conservatively refusing a
+        // matching prefix if the manifest fills the buffer.
+        let manifest: u8[4096] = [0; 4096];
+        const size = fs.readBytes("luma.toml", manifest);
+        if (size < 0 || ((size == n || (size == 4096 && n >= size)) && bufEq0(manifest, scratch, 0, size))) {
+            refuseOverwrite(path);
+        }
+    }
+}
+
 function writeBinaryOutput(out: u8[], outLen: i64, modeAndTgt: i64, outPathIn: str) {
     const mode = modeAndTgt >> 8;
     const tgt = modeAndTgt & 255;
@@ -581,6 +639,7 @@ function writeBinaryOutput(out: u8[], outLen: i64, modeAndTgt: i64, outPathIn: s
             tmpBin = ".luma_tmp_run.exe";
             runCmd = ".luma_tmp_run.exe";
         }
+        if (fs.exists(tmpBin)) { refuseOverwrite(tmpBin); return; }
         const rw = fs.writeExec(tmpBin, out, outLen);
         if (rw != outLen) {
             println("error: failed to write temporary executable");
@@ -591,12 +650,7 @@ function writeBinaryOutput(out: u8[], outLen: i64, modeAndTgt: i64, outPathIn: s
         os.exit(rc);
     }
 
-    let outPath = outPathIn;
-    if (outPath.len() == 0) {
-        if (tgt == TGT_MBR()) { outPath = "boot.bin"; }
-        else if (isTargetWin(tgt)) { outPath = "a.exe"; }
-        else { outPath = "a.out"; }
-    }
+    const outPath = outputName(tgt, outPathIn);
 
     let wrote: i64 = 0;
     if (tgt == TGT_MBR()) {
@@ -754,6 +808,18 @@ export function parseDriverCli64(fileArgIdx: i64[]): i64 {
 // Load sources into mem using caller-provided ephemeral scratch buffer.
 // Returns >=0 packed (totalSrc<<8)|tgt, -1 fatal error, -2 tier overflow.
 export function loadSourcesForTier(mem: u8[], scratch: u8[], fileArgIdx: i64[], flagsPacked: i64, maxSrc: i64): i64 {
+    const loaded = loadTierFiles(mem, scratch, fileArgIdx, flagsPacked, maxSrc);
+    const mode = (flagsPacked >> 8) & 255;
+    if (loaded >= 0 && mode != 1 && mode != 3) {
+        let requested = "";
+        if (fileArgIdx[66] >= 0) { requested = os.argStr(fileArgIdx[66]); }
+        const path = outputName(loaded & 255, requested);
+        protectInputs(mem, scratch, maxSrc, path);
+    }
+    return loaded;
+}
+
+function loadTierFiles(mem: u8[], scratch: u8[], fileArgIdx: i64[], flagsPacked: i64, maxSrc: i64): i64 {
     const fileCnt = fileArgIdx[64];
     const maxAndLarge = (maxSrc << 1) | 1;
     if (fileCnt == 1) {
@@ -928,6 +994,10 @@ export function runDriverWithArenas(ir: i64[], mem: u8[], out: u8[]) {
     }
     if (mode == 3) {
         tgt = hostDefaultTarget();
+    } else if (mode != 1) {
+        const path = outputName(tgt, outPath);
+        if (isLarge == 0) { protectInputs(mem, out, totalSrc, path); }
+        else { protectInputs(mem, out, maxSrc, path); }
     }
 
     ir[ST_SRC_LEN()] = totalSrc;
