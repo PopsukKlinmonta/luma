@@ -186,6 +186,10 @@ who can connect to the port can see the counts.
 
 Give one watcher exclusive use of the directory. Reserve `health.json` and
 `.health-*.tmp` for the watcher. Keep config files, inputs and logs elsewhere.
+The watcher rejects matching status, config and stop paths even with extra
+slashes or `./`. Keep them distinct when using links or `..` components.
+After a crash, remove leftover `.health-*.tmp` directories only while the
+watcher is stopped. A restart leaves earlier staging directories alone.
 The watcher stages the summary, then renames it over `health.json`. If it
 cannot publish, it exits with code 1. Without `--state-dir` it writes only
 to stdout.

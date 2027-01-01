@@ -2,6 +2,26 @@ import { execute, schedule, watch, fail } from "./checks";
 import { decimal } from "./rules";
 import * as os from "os";
 
+// Compare the common spellings of the same path without changing the
+// path passed to the OS. Links and parent components need filesystem
+// information, so the state directory must still be private to the watcher.
+function pathKey(path: str): str {
+    let key = ".";
+    if (path.len() > 0 && (path[0] == 47 || path[0] == 92)) { key = ""; }
+    let start = 0;
+    let i = 0;
+    while (i <= path.len()) {
+        if (i == path.len() || path[i] == 47 || path[i] == 92) {
+            if (i > start && (i != start + 1 || path[start] != 46)) {
+                key = key + "/" + path.slice(start, i);
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    return key;
+}
+
 function main() {
     let json = false;
     let validate = false;
@@ -58,8 +78,16 @@ function main() {
     if (config.len() == 0) { fail(json, 0, "missing config path, see --help"); }
     if (interval != 0) {
         if (validate) { fail(json, 0, "cannot combine --check and --watch-ms"); }
-        if (dir.len() != 0 && (config == dir + "/health.json" || stop == dir + "/health.json")) {
-            fail(json, 0, "health.json is reserved for the status file");
+        const configKey = pathKey(config);
+        const stopKey = pathKey(stop);
+        if (stop.len() != 0 && configKey == stopKey) {
+            fail(json, 0, "stop file must differ from the config");
+        }
+        if (dir.len() != 0) {
+            const status = pathKey(dir + "/health.json");
+            if (configKey == status || (stop.len() != 0 && stopKey == status)) {
+                fail(json, 0, "health.json is reserved for the status file");
+            }
         }
         watch(config, json, schedule(window, interval, timeout), stop, dir);
         return;

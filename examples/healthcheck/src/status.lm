@@ -9,7 +9,9 @@ export function encode(at: i64, total: i64, failed: i64): str {
 
 export function publish(dir: str, total: i64, failed: i64): bool {
     // Don't truncate a leftover file or follow a pre-existing symlink.
-    const staging = dir + "/.health-" + os.pid().toString() + ".tmp";
+    // A restarted watcher can reuse a PID after a crash. Keep mkdir
+    // exclusive and leave any earlier staging directory untouched.
+    const staging = dir + "/.health-" + os.pid().toString() + "-" + os.nowMs().toString() + ".tmp";
     switch (fs.mkdir(staging)) {
         case err(_): return false;
         case ok(_): {}

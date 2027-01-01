@@ -80,7 +80,10 @@ def exercise(root, watcher, server):
                 slow.sendall(REQUEST)
                 with socket.create_connection(addr, timeout=3) as gone:
                     gone.sendall(REQUEST[:9])
-                with subprocess.Popen([*watcher, "--watch-ms", "100", "--window-ms", "40",
+                # Reuse the PID of a watcher that left a staging directory.
+                restart = ["sh", "-ec", 'mkdir "$1/.health-$$.tmp" && shift && exec "$@"',
+                           "restart", root]
+                with subprocess.Popen([*restart, *watcher, "--watch-ms", "100", "--window-ms", "40",
                                        "--json", "--stop-file", stop, "--state-dir", root, config],
                                       stdout=subprocess.DEVNULL) as proc:
                     try:
@@ -106,6 +109,8 @@ def exercise(root, watcher, server):
                         assert after["at_ms"] > sample["at_ms"]
                         stop.touch()
                         assert proc.wait(timeout=3) == 0
+                        # The old staging directory must still be empty.
+                        (root / f".health-{proc.pid}.tmp").rmdir()
                         assert not list(root.glob(".health-*.tmp"))
                     finally:
                         if proc.poll() is None:

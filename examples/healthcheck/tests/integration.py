@@ -59,9 +59,25 @@ def exercise(command, root):
     for args in (["--watch-ms", "0"], ["--watch-ms", "86400001"], ["--timeout-ms", "5"],
                  ["--state-dir", "reports"], ["--watch-ms", "5", "--state-dir", ""],
                  ["--watch-ms", "5", "--state-dir", "reports", "--stop-file", "reports/health.json"],
+                 ["--watch-ms", "5", "--state-dir", "reports/", "--stop-file", "reports/health.json"],
+                 ["--watch-ms", "5", "--state-dir", "./reports", "--stop-file", "reports/health.json"],
+                 ["--watch-ms", "5", "--state-dir", "reports", "--stop-file", "./reports//./health.json"],
+                 ["--watch-ms", "5", "--stop-file", "./" + relative],
                  ["--stop-file", "stop"], ["--watch-ms", "5", "--check"],
                  ["--watch-ms", "5", "--timeout-ms", "-1"], ["--watch-ms", "5", "--stop-file", ""]):
         assert "error" in report(*args, code=2)
+
+    reports = root / "reports"
+    reports.mkdir(exist_ok=True)
+    reserved = reports / "health.json"
+    original = b"web min-bytes 1 health.json\n"
+    reserved.write_bytes(original)
+    for directory in ("reports/", "./reports", "reports/./", "reports//"):
+        result = invoke("--json", "--watch-ms", "5", "--state-dir", directory,
+                        "reports/health.json", code=2)
+        assert "reserved" in json.loads(result)["error"]
+        assert reserved.read_bytes() == original
+    reserved.unlink()
 
     state.write_bytes(b"not-ready")
     count.write_bytes(b"0")
