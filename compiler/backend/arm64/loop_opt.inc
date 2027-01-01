@@ -3844,6 +3844,7 @@ a64_try_radix_hist_loop:
     mov eax, dword ptr [r15 + NODE_OFF_AUX]; movzx edx, al
     cmp edx, TY_ARRAY_BASE; jb .Larh_no
     shr eax, 16; cmp eax, 256; jb .Larh_no
+    mov dword ptr [rsp + 20], eax           # actual high table length
     mov eax, dword ptr [r15 + NODE_OFF_SYM]; mov dword ptr [rsp + 12], eax # high_var
     mov r8, qword ptr [r15 + NODE_OFF_B]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_INT; jne .Larh_no
@@ -3865,39 +3866,43 @@ a64_try_radix_hist_loop:
     mov edi, dword ptr [rsp + 12]; mov esi, 7; call a64_lea_var
     mov edi, 8; mov esi, dword ptr [rsp + 0]; shr esi, 1; call a64_mov_imm64
 
-    mov r13, qword ptr [rip + g_code_len]
-    mov edi, 0xA8C104A0; call a64_emit32    # ldp x0, x1, [x5], #16
-    # Check both x0 and x1 fit in 0..65535 (so item>>8 is in 0..255!) with ONE `orr; cmp`!
     cmp qword ptr [rip + g_no_bounds_checks], 0; jne 10f
-    mov edi, 0xAA010002; call a64_emit32    # orr x2, x0, x1
-    mov edi, 0x9348FC42; call a64_emit32    # asr x2, x2, #8
-    mov edi, 0xF104005F; call a64_emit32    # cmp x2, #256
-    mov edi, 2; call a64_emit_bcond_ph
-    mov edi, eax; mov esi, 2; mov edx, 0xFF; mov ecx, 256; call a64_record_trap_idx
-10: # Item 0:
+    mov edi, 9; mov esi, dword ptr [rsp + 20]; call a64_mov_imm64
+10: mov r13, qword ptr [rip + g_code_len]
+    mov edi, 0xA8C104A0; call a64_emit32    # ldp x0, x1, [x5], #16
+    # Preserve the source order even when more than one operation traps.
     mov edi, 0x92401C02; call a64_emit32    # and x2, x0, #255
-    mov edi, 0xD348FC03; call a64_emit32    # lsr x3, x0, #8
-    mov edi, 0xF86278C4; call a64_emit32    # ldr x4, [x6, x2, lsl #3]
-    mov edi, 0x91000484; call a64_emit32    # add x4, x4, #1
-    mov edi, 0xF82278C4; call a64_emit32    # str x4, [x6, x2, lsl #3]
-    mov edi, 0xF86378E4; call a64_emit32    # ldr x4, [x7, x3, lsl #3]
-    mov edi, 0x91000484; call a64_emit32    # add x4, x4, #1
-    mov edi, 0xF82378E4; call a64_emit32    # str x4, [x7, x3, lsl #3]
-    # Item 1:
+    mov edi, 0x9348FC03; call a64_emit32    # asr x3, x0, #8
+    call .Larh_item
     mov edi, 0x92401C22; call a64_emit32    # and x2, x1, #255
-    mov edi, 0xD348FC23; call a64_emit32    # lsr x3, x1, #8
-    mov edi, 0xF86278C4; call a64_emit32    # ldr x4, [x6, x2, lsl #3]
-    mov edi, 0x91000484; call a64_emit32    # add x4, x4, #1
-    mov edi, 0xF82278C4; call a64_emit32    # str x4, [x6, x2, lsl #3]
-    mov edi, 0xF86378E4; call a64_emit32    # ldr x4, [x7, x3, lsl #3]
-    mov edi, 0x91000484; call a64_emit32    # add x4, x4, #1
-    mov edi, 0xF82378E4; call a64_emit32    # str x4, [x7, x3, lsl #3]
+    mov edi, 0x9348FC23; call a64_emit32    # asr x3, x1, #8
+    call .Larh_item
     mov edi, 0xF1000508; call a64_emit32    # subs x8, x8, #1
     mov edi, 1; call a64_emit_bcond_ph
     mov edi, eax; mov esi, r13d; call a64_patch_b19
 
     mov eax, 1
     add rsp, 48; pop r15; pop r14; pop r13; pop rbx; leave; ret
+# x2 and x3 are the low and high indices for a single input item.
+.Larh_item:
+    mov edi, 0xF86278C4; call a64_emit32    # ldr x4, [x6, x2, lsl #3]
+    mov rdi, r14; call a64_set_loc
+    call .Larh_inc
+    mov edi, 0xF82278C4; call a64_emit32    # str x4, [x6, x2, lsl #3]
+    mov rdi, r15; call a64_set_loc
+    cmp qword ptr [rip + g_no_bounds_checks], 0; jne 1f
+    mov edi, 0xEB09007F; call a64_emit32    # cmp x3, x9
+    mov edi, 2; call a64_emit_bcond_ph
+    mov edi, eax; mov esi, 3; mov edx, 9; xor ecx, ecx; call a64_record_trap_idx
+1:  mov edi, 0xF86378E4; call a64_emit32    # ldr x4, [x7, x3, lsl #3]
+    call .Larh_inc
+    mov edi, 0xF82378E4; jmp a64_emit32     # str x4, [x7, x3, lsl #3]
+.Larh_inc:
+    mov edi, 0xB1000484; call a64_emit32    # adds x4, x4, #1
+    cmp qword ptr [rip + g_no_ovf_checks], 0; jne 1f
+    mov edi, 6; mov esi, TRAP_OVERFLOW; call a64_emit_bcond_trap
+1:  ret
+
 .Larh_no:
     xor eax, eax
     add rsp, 48; pop r15; pop r14; pop r13; pop rbx; leave; ret
@@ -4428,6 +4433,8 @@ a64_try_radix_scatter_loop:
     mov eax, dword ptr [r13 + NODE_OFF_AUX]; movzx edx, al
     cmp edx, TY_ARRAY_BASE; jb .Lars_no
     shr eax, 16; cmp eax, 256; jb .Lars_no
+    mov dword ptr [rsp + 36], eax
+    mov qword ptr [rsp + 40], r13           # counter assignment
     mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 12], eax # cnt_v
     mov r8, qword ptr [r13 + NODE_OFF_A]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_IDENT; jne .Lars_no
@@ -4467,7 +4474,10 @@ a64_try_radix_scatter_loop:
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_IDENT; jne .Lars_no
     mov eax, dword ptr [rsp + 24]; cmp dword ptr [r8 + NODE_OFF_SYM], eax; jne .Lars_no
 
-    # --- Emit 8-Insn Backward-Walking Fused Radix Scatter Loop! ---
+    mov rdi, qword ptr [rsp + 40]; call a64_set_loc
+    cmp dword ptr [rsp + 4], 0; je 9f
+    mov edi, 3; mov esi, dword ptr [rsp + 36]; call a64_mov_imm64
+9:  mov r15, r13                            # destination assignment
     # x5 = &src[N-1], x6 = &cnt[0], x7 = &dst[0], x8 = N, x9 = dst_len
     mov edi, dword ptr [rsp + 8];  mov esi, 5; call a64_lea_var
     mov eax, dword ptr [rsp + 0]; dec eax; shl eax, 3
@@ -4485,11 +4495,14 @@ a64_try_radix_scatter_loop:
     jmp 11f
 10: mov edi, 0x9348FC01; call a64_emit32            # asr x1, x0, #8
     cmp qword ptr [rip + g_no_bounds_checks], 0; jne 11f
-    mov edi, 0xF104003F; call a64_emit32            # cmp x1, #256
+    mov edi, 0xEB03003F; call a64_emit32            # cmp x1, x3 (cnt_len)
     mov edi, 2; call a64_emit_bcond_ph
-    mov edi, eax; mov esi, 1; mov edx, 0xFF; mov ecx, 256; call a64_record_trap_idx
+    mov edi, eax; mov esi, 1; mov edx, 3; xor ecx, ecx; call a64_record_trap_idx
 11: mov edi, 0xF86178C2; call a64_emit32            # ldr x2, [x6, x1, lsl #3]
-    mov edi, 0xD1000442; call a64_emit32            # sub x2, x2, #1
+    mov edi, 0xF1000442; call a64_emit32            # subs x2, x2, #1
+    cmp qword ptr [rip + g_no_ovf_checks], 0; jne 13f
+    mov edi, 6; mov esi, TRAP_OVERFLOW; call a64_emit_bcond_trap
+13: mov rdi, r15; call a64_set_loc
     mov edi, 0xF82178C2; call a64_emit32            # str x2, [x6, x1, lsl #3]
     cmp qword ptr [rip + g_no_bounds_checks], 0; jne 12f
     mov edi, 0xEB09005F; call a64_emit32            # cmp x2, x9 (dst_len)

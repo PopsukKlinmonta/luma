@@ -3609,6 +3609,11 @@ else
     fail "ARM64 assembly conditions"
 fi
 
+if python3 -B "$ROOT/tests/cli/arm64_overflow.py" "$LUMA"; then
+    ok "ARM64 loop overflow and wrapping behavior"
+else
+    fail "ARM64 loop overflow or wrapping behavior"
+fi
 if python3 -B "$ROOT/tests/cli/arm64_strings.py" "$LUMA"; then
     ok "ARM64 string hash overflow, wrapping and index checks"
 else
