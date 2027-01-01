@@ -233,6 +233,18 @@ function main() {
         check(f'@luma("{requirement}") println(1);', output=b"1\n")
     check('// @luma("99.0")\nprintln("@luma");', output=b"@luma\n")
 
+    util = work / "util"
+    util.mkdir(exist_ok=True)
+    triple = "export function triple(n: i64): i64 { return n * 3; }"
+    (work / "triple.lm").write_text(triple)
+    (util / "triple.lm").write_text(triple)
+    for suffix in ('\n"./triple.lm"', '"./triple.lm"', '/* here */ "triple"',
+                   '// next\n"triple.lm"', ' "util/triple.lm"'):
+        check('import { triple } from' + suffix + ';\nprintln(triple(5));', output=b"15\n")
+    check('println(`read from "./missing" done`);', output=b'read from "./missing" done\n')
+    check('function quote(): str { return `one "`; }\n'
+          'import { triple } from "triple"; println(triple(7));', output=b"21\n")
+
     module = work / "module.lm"
     module.unlink(missing_ok=True)
     entry = 'import { one } from "./module";\nprintln(one());'
