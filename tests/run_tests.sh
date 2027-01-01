@@ -1193,6 +1193,10 @@ function main() {
     uefi.sleepMs(20);
     println("WAITKEY_READY");
     print("WAITKEY="); println(uefi.waitKey());
+    println("UP_READY");
+    print("UP_CODE="); println(uefi.waitKey());
+    println("ESC_READY");
+    print("ESC_CODE="); println(uefi.waitKey());
     uefi.enableCursor(true);
     uefi.setColor(7, 0);
     println("SHUTTING_DOWN");
@@ -1233,7 +1237,8 @@ def run_one(arch, efi):
         tty.setraw(sfd)
         p = subprocess.Popen(cmd, stdin=sfd, stdout=sfd, stderr=subprocess.DEVNULL)
         os.close(sfd)
-        buf, last_send, t0 = b"", 0.0, time.time()
+        buf, t0 = b"", time.time()
+        keys = [("WAITKEY_READY", b"q"), ("UP_READY", b"\x1b[A"), ("ESC_READY", b"\x1b")]
         while time.time() - t0 < 45:
             r, _, _ = select.select([mfd], [], [], 0.1)
             if r:
@@ -1244,9 +1249,9 @@ def run_one(arch, efi):
                 except OSError:
                     break
             clean = ansi_re.sub("", buf.decode("latin1").replace("\r", ""))
-            if "WAITKEY_READY" in clean and "WAITKEY=113" not in clean and (time.time() - last_send) >= 0.5:
-                os.write(mfd, b"q")
-                last_send = time.time()
+            if keys and keys[0][0] in clean:
+                _, key = keys.pop(0)
+                os.write(mfd, key)
             if p.poll() is not None:
                 break
         try:
@@ -1257,7 +1262,7 @@ def run_one(arch, efi):
         os.close(mfd)
         txt = ansi_re.sub("", buf.decode("latin1").replace("\r", ""))
         assert rc == 0, f"{arch} did not power off cleanly: rc={rc} out={txt[-300:]!r}"
-        for pat in ("TIER2_START", "READKEY=-1", "WAITKEY=113", "SHUTTING_DOWN"):
+        for pat in ("TIER2_START", "READKEY=-1", "WAITKEY=113", "UP_CODE=65537", "ESC_CODE=65559", "SHUTTING_DOWN"):
             assert pat in txt, f"{arch} missing {pat} in {txt[-300:]!r}"
     finally:
         shutil.rmtree(esp, ignore_errors=True)

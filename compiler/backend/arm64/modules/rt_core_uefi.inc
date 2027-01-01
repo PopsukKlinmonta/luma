@@ -1245,7 +1245,7 @@ a64_emit_uefi_conctl_helper:
     leave
     ret
 
-# a64_emit_uefi_key_helper(): __rt_uefi_key(x0=blocking 0/1) -> x0 = UnicodeChar or (ScanCode << 16) or -1
+# a64_emit_uefi_key_helper(): __rt_uefi_key(x0=blocking 0/1) -> x0 = UnicodeChar or (0x10000 | ScanCode) or -1
 a64_emit_uefi_key_helper:
     push rbp
     mov rbp, rsp
@@ -1306,7 +1306,7 @@ a64_emit_uefi_key_helper:
     xor edi, edi; call a64_emit_cbnz_ph     # cbnz x0, .Ldone
     mov qword ptr [rbp - 48], rax
     mov edi, 0x794003E0; call a64_emit32    # ldrh w0, [sp, #0] (ScanCode)
-    mov edi, 0xD370BC00; call a64_emit32    # lsl x0, x0, #16
+    mov edi, 0xB2700000; call a64_emit32    # orr x0, x0, #0x10000
     call a64_emit_b_ph
     mov qword ptr [rbp - 56], rax
 

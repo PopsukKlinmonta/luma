@@ -879,7 +879,7 @@
     ret
 .Lrt_uefi_conctl_end:
 
-# __rt_uefi_key(edi=blocking 0/1) -> rax = UnicodeChar or (ScanCode << 16) or -1
+# __rt_uefi_key(edi=blocking 0/1) -> rax = UnicodeChar or (0x10000 | ScanCode) or -1
 .Lrt_uefi_key_start:
     push rbp
     mov rbp, rsp
@@ -920,7 +920,7 @@
     test eax, eax
     jnz .Luk_done
     movzx eax, word ptr [rsp + 32]          # ScanCode
-    shl eax, 16
+    or eax, 0x10000
     jmp .Luk_done
 .Luk_none:
     mov rax, -1
