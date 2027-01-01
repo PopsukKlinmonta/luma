@@ -138,6 +138,12 @@ def check_copy(tmp, release):
     exe = tmp / "copy"
     build(ROOT / "examples/scripts/stream_copy.lm", exe, release)
     src, dst = tmp / "large", tmp / "copied"
+    original = b"keep these bytes\x00\xff"
+    src.write_bytes(original)
+    for args in ([], [src], [src, src]):
+        result = subprocess.run([exe, *args], capture_output=True, timeout=5)
+        assert result.returncode == 2 and b"different files" in result.stdout, result
+        assert src.read_bytes() == original
     block = bytes(range(256)) * 4096
     with src.open("wb") as out:
         for _ in range(64):

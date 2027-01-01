@@ -5,8 +5,11 @@ import * as os from "os";
 import { copy } from "../../std/io/stream.lm";
 
 function main() {
-    if (os.argc() != 3) {
+    // This catches identical arguments. Alternate spellings and links can
+    // still name the same file, so callers must use distinct files.
+    if (os.argc() != 3 || os.argStr(1) == os.argStr(2)) {
         println("usage: luma stream_copy.lm SOURCE DESTINATION");
+        println("SOURCE and DESTINATION must be different files");
         os.exit(2);
     }
     const input = fs.openRead(os.argStr(1));
