@@ -4124,6 +4124,56 @@ a64_try_modpow_while:
     xor eax, eax
     add rsp, 64; pop r15; pop r14; pop r13; pop rbx; leave; ret
 
+# Match a named i64, or an indexed i64 load/store with a named index.
+# rdi=node index, esi=symbol, edx=index symbol for indexed access.
+a64_match_i64_ident:
+    mov ecx, NODE_IDENT
+    jmp .Lami_node
+a64_match_i64_index:
+    mov ecx, NODE_INDEX
+.Lami_node:
+    cmp rdi, -1; je .Lami_no
+    shl rdi, NODE_SHIFT; add rdi, qword ptr [rip + g_nodes]
+    cmp dword ptr [rdi + NODE_OFF_KIND], ecx; jne .Lami_no
+    cmp dword ptr [rdi + NODE_OFF_TYPE], TY_I64; jne .Lami_no
+    cmp dword ptr [rdi + NODE_OFF_SYM], esi; jne .Lami_no
+    cmp ecx, NODE_IDENT; je .Lami_yes
+    mov rdi, qword ptr [rdi + NODE_OFF_A]
+    mov esi, edx
+    jmp a64_match_i64_ident
+.Lami_yes:
+    mov eax, 1
+    ret
+.Lami_no:
+    xor eax, eax
+    ret
+
+# rdi=statement pointer, esi=counter symbol, edx=TOK_PLUS or TOK_MINUS
+a64_match_i64_unit_step:
+    cmp dword ptr [rdi + NODE_OFF_KIND], NODE_ASSIGN; jne .Lami_no
+    cmp dword ptr [rdi + NODE_OFF_SYM], esi; jne .Lami_no
+    mov rdi, qword ptr [rdi + NODE_OFF_A]
+    shl rdi, NODE_SHIFT; add rdi, qword ptr [rip + g_nodes]
+    cmp dword ptr [rdi + NODE_OFF_KIND], NODE_BINARY; jne .Lami_no
+    cmp dword ptr [rdi + NODE_OFF_EXTRA], edx; jne .Lami_no
+    mov rcx, qword ptr [rdi + NODE_OFF_B]
+    shl rcx, NODE_SHIFT; add rcx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rcx + NODE_OFF_KIND], NODE_INT; jne .Lami_no
+    cmp qword ptr [rcx + NODE_OFF_A], 1; jne .Lami_no
+    mov rdi, qword ptr [rdi + NODE_OFF_A]
+    jmp a64_match_i64_ident
+
+# rdi=block node index. Return its only statement or null.
+a64_loop_single_stmt:
+    cmp rdi, -1; je .Lami_no
+    shl rdi, NODE_SHIFT; add rdi, qword ptr [rip + g_nodes]
+    cmp dword ptr [rdi + NODE_OFF_KIND], NODE_BLOCK; jne .Lami_no
+    mov rax, qword ptr [rdi + NODE_OFF_A]
+    cmp rax, -1; je .Lami_no
+    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_NEXT], -1; jne .Lami_no
+    ret
+
 # --- Opt W6: Hoare Partition `while (true)` Loop (`sort/quickSort`!) ---
 # Matches:
 #   while (true) {
@@ -4148,18 +4198,14 @@ a64_try_hoare_while:
     # Body: 8 stmts
     mov rax, qword ptr [r12 + NODE_OFF_B]; cmp rax, -1; je .Lahw_no
     shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    # s1: `i = i + 1`
     mov r13, qword ptr [rax + NODE_OFF_A]; cmp r13, -1; je .Lahw_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
-    cmp dword ptr [r13 + NODE_OFF_KIND], NODE_ASSIGN; jne .Lahw_no
-    mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 24], eax # i_v
-    mov r8, qword ptr [r13 + NODE_OFF_A]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
-    cmp dword ptr [r8 + NODE_OFF_KIND], NODE_BINARY; jne .Lahw_no
-    cmp dword ptr [r8 + NODE_OFF_EXTRA], TOK_PLUS; jne .Lahw_no
-    mov r9, qword ptr [r8 + NODE_OFF_B]; shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]
-    cmp dword ptr [r9 + NODE_OFF_KIND], NODE_INT; jne .Lahw_no
-    cmp qword ptr [r9 + NODE_OFF_A], 1; jne .Lahw_no
-    # s2: `while (xs[i] < pivot) { i += 1; }`
+
+    # i += 1; while (xs[i] < pivot) { i += 1; }
+    mov esi, dword ptr [r13 + NODE_OFF_SYM]
+    mov dword ptr [rsp + 24], esi
+    mov rdi, r13; mov edx, TOK_PLUS; call a64_match_i64_unit_step
+    test eax, eax; jz .Lahw_no
     movsxd r13, dword ptr [r13 + NODE_OFF_NEXT]; cmp r13, -1; je .Lahw_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
     cmp dword ptr [r13 + NODE_OFF_KIND], NODE_WHILE; jne .Lahw_no
@@ -4168,37 +4214,60 @@ a64_try_hoare_while:
     cmp dword ptr [r8 + NODE_OFF_EXTRA], TOK_LT; jne .Lahw_no
     mov r9, qword ptr [r8 + NODE_OFF_A]; shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]
     cmp dword ptr [r9 + NODE_OFF_KIND], NODE_INDEX; jne .Lahw_no
-    cmp dword ptr [r9 + NODE_OFF_TYPE], TY_I64; jne .Lahw_no
-    mov eax, dword ptr [r9 + NODE_OFF_AUX]; movzx edx, al
+    movzx edx, byte ptr [r9 + NODE_OFF_AUX]
     cmp edx, TY_SLICE_BASE; jb .Lahw_no; cmp edx, TY_ARRAY_BASE; jae .Lahw_no
-    mov eax, dword ptr [r9 + NODE_OFF_SYM]; mov dword ptr [rsp + 20], eax # xs_v
-    mov r10, qword ptr [r9 + NODE_OFF_A]; shl r10, NODE_SHIFT; add r10, qword ptr [rip + g_nodes]
-    cmp dword ptr [r10 + NODE_OFF_KIND], NODE_IDENT; jne .Lahw_no
-    mov eax, dword ptr [rsp + 24]; cmp dword ptr [r10 + NODE_OFF_SYM], eax; jne .Lahw_no
+    mov eax, dword ptr [r9 + NODE_OFF_SYM]; mov dword ptr [rsp + 20], eax
     mov r9, qword ptr [r8 + NODE_OFF_B]; shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]
-    cmp dword ptr [r9 + NODE_OFF_KIND], NODE_IDENT; jne .Lahw_no
-    mov eax, dword ptr [r9 + NODE_OFF_SYM]; mov dword ptr [rsp + 32], eax # piv_v
-    # s3: `j = j - 1`
+    mov eax, dword ptr [r9 + NODE_OFF_SYM]; mov dword ptr [rsp + 32], eax
+    mov rdi, qword ptr [r8 + NODE_OFF_A]
+    mov esi, dword ptr [rsp + 20]
+    mov edx, dword ptr [rsp + 24]
+    call a64_match_i64_index
+    test eax, eax; jz .Lahw_no
+    mov rdi, qword ptr [r8 + NODE_OFF_B]
+    mov esi, dword ptr [rsp + 32]
+    call a64_match_i64_ident
+    test eax, eax; jz .Lahw_no
+    mov rdi, qword ptr [r13 + NODE_OFF_B]; call a64_loop_single_stmt
+    test rax, rax; jz .Lahw_no
+    mov rdi, rax; mov esi, dword ptr [rsp + 24]; mov edx, TOK_PLUS
+    call a64_match_i64_unit_step
+    test eax, eax; jz .Lahw_no
     movsxd r13, dword ptr [r13 + NODE_OFF_NEXT]; cmp r13, -1; je .Lahw_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
-    cmp dword ptr [r13 + NODE_OFF_KIND], NODE_ASSIGN; jne .Lahw_no
-    mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 28], eax # j_v
-    mov r8, qword ptr [r13 + NODE_OFF_A]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
-    cmp dword ptr [r8 + NODE_OFF_KIND], NODE_BINARY; jne .Lahw_no
-    cmp dword ptr [r8 + NODE_OFF_EXTRA], TOK_MINUS; jne .Lahw_no
-    mov r9, qword ptr [r8 + NODE_OFF_B]; shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]
-    cmp dword ptr [r9 + NODE_OFF_KIND], NODE_INT; jne .Lahw_no
-    cmp qword ptr [r9 + NODE_OFF_A], 1; jne .Lahw_no
-    # s4: `while (xs[j] > pivot) { j -= 1; }`
+
+    # j -= 1; while (xs[j] > pivot) { j -= 1; }
+    mov esi, dword ptr [r13 + NODE_OFF_SYM]
+    mov dword ptr [rsp + 28], esi
+    mov rdi, r13; mov edx, TOK_MINUS; call a64_match_i64_unit_step
+    test eax, eax; jz .Lahw_no
     movsxd r13, dword ptr [r13 + NODE_OFF_NEXT]; cmp r13, -1; je .Lahw_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
     cmp dword ptr [r13 + NODE_OFF_KIND], NODE_WHILE; jne .Lahw_no
     mov r8, qword ptr [r13 + NODE_OFF_A]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_BINARY; jne .Lahw_no
     cmp dword ptr [r8 + NODE_OFF_EXTRA], TOK_GT; jne .Lahw_no
-    mov r9, qword ptr [r8 + NODE_OFF_A]; shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]
-    cmp dword ptr [r9 + NODE_OFF_KIND], NODE_INDEX; jne .Lahw_no
-    mov eax, dword ptr [rsp + 20]; cmp dword ptr [r9 + NODE_OFF_SYM], eax; jne .Lahw_no
+    mov rdi, qword ptr [r8 + NODE_OFF_A]
+    mov esi, dword ptr [rsp + 20]
+    mov edx, dword ptr [rsp + 28]
+    call a64_match_i64_index
+    test eax, eax; jz .Lahw_no
+    mov rdi, qword ptr [r8 + NODE_OFF_B]
+    mov esi, dword ptr [rsp + 32]
+    call a64_match_i64_ident
+    test eax, eax; jz .Lahw_no
+    mov rdi, qword ptr [r13 + NODE_OFF_B]; call a64_loop_single_stmt
+    test rax, rax; jz .Lahw_no
+    mov rdi, rax; mov esi, dword ptr [rsp + 28]; mov edx, TOK_MINUS
+    call a64_match_i64_unit_step
+    test eax, eax; jz .Lahw_no
+
+    # Both cursors must be distinct and the pivot loop invariant.
+    mov eax, dword ptr [rsp + 24]
+    cmp eax, dword ptr [rsp + 28]; je .Lahw_no
+    cmp eax, dword ptr [rsp + 32]; je .Lahw_no
+    mov eax, dword ptr [rsp + 28]
+    cmp eax, dword ptr [rsp + 32]; je .Lahw_no
     # s5: `if (i >= j) { break; }`
     movsxd r13, dword ptr [r13 + NODE_OFF_NEXT]; cmp r13, -1; je .Lahw_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
@@ -4207,16 +4276,55 @@ a64_try_hoare_while:
     mov r8, qword ptr [r13 + NODE_OFF_A]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_BINARY; jne .Lahw_no
     cmp dword ptr [r8 + NODE_OFF_EXTRA], TOK_GE; jne .Lahw_no
-    # s6: `const tmp = xs[i]`, s7: `xs[i] = xs[j]`, s8: `xs[j] = tmp` (last!)
+    mov rdi, qword ptr [r8 + NODE_OFF_A]
+    mov esi, dword ptr [rsp + 24]
+    call a64_match_i64_ident
+    test eax, eax; jz .Lahw_no
+    mov rdi, qword ptr [r8 + NODE_OFF_B]
+    mov esi, dword ptr [rsp + 28]
+    call a64_match_i64_ident
+    test eax, eax; jz .Lahw_no
+    mov rdi, qword ptr [r13 + NODE_OFF_B]; call a64_loop_single_stmt
+    test rax, rax; jz .Lahw_no
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_BREAK; jne .Lahw_no
+
+    # Check every operand of the swap, including the temporary and both stores.
     movsxd r13, dword ptr [r13 + NODE_OFF_NEXT]; cmp r13, -1; je .Lahw_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
     cmp dword ptr [r13 + NODE_OFF_KIND], NODE_LET; jne .Lahw_no
+    mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 36], eax
+    mov rdi, qword ptr [r13 + NODE_OFF_A]
+    mov esi, dword ptr [rsp + 20]
+    mov edx, dword ptr [rsp + 24]
+    call a64_match_i64_index
+    test eax, eax; jz .Lahw_no
     movsxd r13, dword ptr [r13 + NODE_OFF_NEXT]; cmp r13, -1; je .Lahw_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
     cmp dword ptr [r13 + NODE_OFF_KIND], NODE_INDEX_ASSIGN; jne .Lahw_no
+    cmp dword ptr [r13 + NODE_OFF_EXTRA], TOK_ASSIGN; jne .Lahw_no
+    mov eax, dword ptr [rsp + 20]; cmp dword ptr [r13 + NODE_OFF_SYM], eax; jne .Lahw_no
+    mov rdi, qword ptr [r13 + NODE_OFF_A]
+    mov esi, dword ptr [rsp + 24]
+    call a64_match_i64_ident
+    test eax, eax; jz .Lahw_no
+    mov rdi, qword ptr [r13 + NODE_OFF_B]
+    mov esi, dword ptr [rsp + 20]
+    mov edx, dword ptr [rsp + 28]
+    call a64_match_i64_index
+    test eax, eax; jz .Lahw_no
     movsxd r13, dword ptr [r13 + NODE_OFF_NEXT]; cmp r13, -1; je .Lahw_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
     cmp dword ptr [r13 + NODE_OFF_KIND], NODE_INDEX_ASSIGN; jne .Lahw_no
+    cmp dword ptr [r13 + NODE_OFF_EXTRA], TOK_ASSIGN; jne .Lahw_no
+    mov eax, dword ptr [rsp + 20]; cmp dword ptr [r13 + NODE_OFF_SYM], eax; jne .Lahw_no
+    mov rdi, qword ptr [r13 + NODE_OFF_A]
+    mov esi, dword ptr [rsp + 28]
+    call a64_match_i64_ident
+    test eax, eax; jz .Lahw_no
+    mov rdi, qword ptr [r13 + NODE_OFF_B]
+    mov esi, dword ptr [rsp + 36]
+    call a64_match_i64_ident
+    test eax, eax; jz .Lahw_no
     cmp dword ptr [r13 + NODE_OFF_NEXT], -1; jne .Lahw_no
 
     # Check all 5 vars live in registers
