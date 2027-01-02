@@ -1,0 +1,68 @@
+// The comparison may need the same temporary registers as either result.
+struct Point { x: f64, y: f64, z: f64 }
+
+function left(p: Point, limit: f64): f64 {
+    let v = 0.0;
+    if (p.x * p.y + p.z > limit) { v = 10.0; } else { v = 20.0; }
+    return v;
+}
+
+function leftGuard(p: Point, limit: f64): f64 {
+    if (p.x * p.y + p.z > limit) { return 10.0; }
+    return 20.0;
+}
+
+function right(p: Point): f64 {
+    let v = 0.0;
+    if (p.z < p.x * p.y) { v = 10.0; } else { v = 20.0; }
+    return v;
+}
+
+function rightGuard(p: Point): f64 {
+    if (p.z < p.x * p.y) { return 10.0; }
+    return 20.0;
+}
+
+function calculated(p: Point, fallback: f64): f64 {
+    if (p.z < p.x * p.y) { return p.x + p.y * p.z; }
+    return fallback;
+}
+
+function simple(p: Point, limit: f64): f64 {
+    let v = 0.0;
+    if (p.x > limit) { v = 10.0; } else { v = 20.0; }
+    return v;
+}
+
+function main() {
+    const p = Point { x: 2.0, y: 4.0, z: 1.5 };
+    const q = Point { x: 2.0, y: 4.0, z: 9.0 };
+    println(left(p, 5.0));
+    println(leftGuard(p, 5.0));
+    println(right(p));
+    println(simple(p, 1.0));
+    println(rightGuard(p));
+    println(left(p, 10.0));
+    println(leftGuard(p, 10.0));
+    println(right(q));
+    println(rightGuard(q));
+    println(calculated(p, 30.0));
+    println(calculated(q, 30.0));
+    println(dotAfter(3));
+}
+
+function dotAfter(rows: i64): f64 {
+    let a = [0.0; 16];
+    let b = [0.0; 16];
+    for (const t of 0..16) { a[t] = (t % 5) as f64; b[t] = (t % 3) as f64; }
+    let total = 0.0;
+    let dot = 77.0;
+    for (const i of 0..rows) {
+        for (const j of 0..4) {
+            dot = 0.0;
+            for (const k of 0..4) { dot += a[i * 4 + k] * b[k * 4 + j]; }
+            total += dot;
+        }
+    }
+    return total * 1000.0 + dot;
+}

@@ -19,6 +19,23 @@ def build(cc, root, *flags):
     return exe
 
 
+def check_write_offsets(cc, root):
+    if not shutil.which("qemu-aarch64"):
+        return
+    src = root / "write_bounds.lm"
+    out = root / "write_bounds"
+    for order in ("LE", "BE"):
+        src.write_text('import * as net from "net";\n'
+                       'function main() { let buf: u8[8] = [0; 8]; '
+                       f'net.writeU16{order}(buf, -1, 1); }}\n')
+        for flags in ([], ["--release"]):
+            subprocess.run([cc, "build", "--target", "linux-arm64", *flags, src, "-o", out],
+                           check=True, stdout=subprocess.DEVNULL, timeout=15)
+            run = subprocess.run(["qemu-aarch64", out], cwd=root, capture_output=True,
+                                 text=True, timeout=5)
+            assert run.returncode == 101 and "index -1, length 8" in run.stderr, (order, flags, run)
+
+
 def check_equal_ranges(cc, root):
     (root / "receiver.lm").write_text('''import * as net from "net";
 function main() {
@@ -561,6 +578,7 @@ def main():
         for attempts in (0, 1, 64, 128, "auto"):
             check_receives(cc, root, attempts)
         check_equal_ranges(cc, root)
+        check_write_offsets(cc, root)
         check_lengths(cc, root)
         check_direct_lengths(cc, root)
         check_auto(cc, root)

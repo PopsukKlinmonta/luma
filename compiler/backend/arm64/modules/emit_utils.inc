@@ -947,7 +947,13 @@ a64_flush_traps:
     mov eax, r14d; and eax, 0xFF             # idx_reg (0..31 or 0xFE=already x1)
     # If len_reg == 1, copy x1 -> x2 BEFORE overwriting x1!
     cmp ecx, 1; jne 50f
-    push rax
+    cmp eax, 2; jne 49f
+    # The offset and length are already in x2 and x1, respectively.
+    mov edi, 9; mov esi, 2; call a64_mov_rr
+    mov edi, 2; mov esi, 1; call a64_mov_rr
+    mov edi, 1; mov esi, 9; call a64_mov_rr
+    jmp .Laft_no_regfix
+49: push rax
     mov edi, 2; mov esi, 1; call a64_mov_rr
     pop rax
     mov ecx, 2

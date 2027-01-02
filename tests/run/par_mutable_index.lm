@@ -1,0 +1,30 @@
+// A chunk boundary can land in the middle of the seven-element stride.
+function weight(value: i64): i64 {
+    let k = 0;
+    while (k < value % 5) { k += 1; }
+    return k;
+}
+
+function skip(n: i64): i64 {
+    let sum = 0;
+    for (let i of 0..n) {
+        sum += weight(i) + i;
+        i += 6;
+    }
+    return sum;
+}
+
+function unmodified(n: i64): i64 {
+    let sum = 0;
+    for (let i of 0..n) {
+        let local = weight(i);
+        local += i;
+        sum += local;
+    }
+    return sum;
+}
+
+function main() {
+    println(skip(20000));
+    println(unmodified(20000));
+}

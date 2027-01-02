@@ -1,0 +1,78 @@
+function slice_u8(xs: u8[], n: i64) {
+    const zero: u8 = 0;
+    for (const i of 0..n) { xs[i] += 0; }
+    for (const i of 0..n) { xs[i] += zero; }
+    for (const i of 0..n) { xs[i] -= 0; }
+    for (const i of 0..n) { xs[i] -= zero; }
+    for (const i of 0..n) { xs[i] |= 0; }
+    for (const i of 0..n) { xs[i] |= zero; }
+    for (const i of 0..n) { xs[i] ^= 0; }
+    for (const i of 0..n) { xs[i] ^= zero; }
+    for (const i of 0..n) { xs[i] <<= 0; }
+    for (const i of 0..n) { xs[i] <<= zero; }
+    for (const i of 0..n) { xs[i] >>= 0; }
+    for (const i of 0..n) { xs[i] >>= zero; }
+}
+
+function array_u8() {
+    const n = 5;
+    const zero: u8 = 0;
+    let xs: u8[5] = [11, 12, 13, 14, 15];
+    for (const i of 0..n) { xs[i] += 0; }
+    for (const i of 0..n) { xs[i] += zero; }
+    for (const i of 0..n) { xs[i] -= 0; }
+    for (const i of 0..n) { xs[i] -= zero; }
+    for (const i of 0..n) { xs[i] |= 0; }
+    for (const i of 0..n) { xs[i] |= zero; }
+    for (const i of 0..n) { xs[i] ^= 0; }
+    for (const i of 0..n) { xs[i] ^= zero; }
+    for (const i of 0..n) { xs[i] <<= 0; }
+    for (const i of 0..n) { xs[i] <<= zero; }
+    for (const i of 0..n) { xs[i] >>= 0; }
+    for (const i of 0..n) { xs[i] >>= zero; }
+    println(xs[3]);
+    slice_u8(xs, n);
+    println(xs[3]);
+}
+
+function slice_i64(xs: i64[], n: i64) {
+    const zero = 0;
+    for (const i of 0..n) { xs[i] += 0; }
+    for (const i of 0..n) { xs[i] += zero; }
+    for (const i of 0..n) { xs[i] -= 0; }
+    for (const i of 0..n) { xs[i] -= zero; }
+    for (const i of 0..n) { xs[i] |= 0; }
+    for (const i of 0..n) { xs[i] |= zero; }
+    for (const i of 0..n) { xs[i] ^= 0; }
+    for (const i of 0..n) { xs[i] ^= zero; }
+    for (const i of 0..n) { xs[i] <<= 0; }
+    for (const i of 0..n) { xs[i] <<= zero; }
+    for (const i of 0..n) { xs[i] >>= 0; }
+    for (const i of 0..n) { xs[i] >>= zero; }
+}
+
+function array_i64() {
+    const n = 5;
+    const zero = 0;
+    let xs: i64[5] = [11, 12, 13, 14, 15];
+    for (const i of 0..n) { xs[i] += 0; }
+    for (const i of 0..n) { xs[i] += zero; }
+    for (const i of 0..n) { xs[i] -= 0; }
+    for (const i of 0..n) { xs[i] -= zero; }
+    for (const i of 0..n) { xs[i] |= 0; }
+    for (const i of 0..n) { xs[i] |= zero; }
+    for (const i of 0..n) { xs[i] ^= 0; }
+    for (const i of 0..n) { xs[i] ^= zero; }
+    for (const i of 0..n) { xs[i] <<= 0; }
+    for (const i of 0..n) { xs[i] <<= zero; }
+    for (const i of 0..n) { xs[i] >>= 0; }
+    for (const i of 0..n) { xs[i] >>= zero; }
+    println(xs[3]);
+    slice_i64(xs, n);
+    println(xs[3]);
+}
+
+function main() {
+    array_u8();
+    array_i64();
+}

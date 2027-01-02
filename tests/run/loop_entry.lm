@@ -1,0 +1,51 @@
+function find(xs: readonly i64[], target: i64, last: i64): i64 {
+    let lo = 0;
+    let hi = last;
+    while (lo <= hi) {
+        const mid = lo + (hi - lo) / 2;
+        const v = xs[mid];
+        if (v == target) { return mid; }
+        if (v < target) { lo = mid + 1; } else { hi = mid - 1; }
+    }
+    return -1;
+}
+
+function part(a: i64[], left: i64, right: i64, start: i64, pivot: i64): i64 {
+    let p = start;
+    for (const i of left..right) {
+        if (a[i] < pivot) {
+            const tmp = a[i];
+            a[i] = a[p];
+            a[p] = tmp;
+            p += 1;
+        }
+    }
+    return p;
+}
+
+function fill(seed: i64): i64 {
+    let a: i64[8] = [0; 8];
+    let state = seed;
+    for (const i of 0..8) {
+        state = (state * 5 + 1) & 1023;
+        a[i] = state;
+    }
+    return a[0] * 10000 + a[7];
+}
+
+function main() {
+    const xs = [10, 20, 30, 40, 50];
+    for (const j of 4..6) {
+        println(find(xs, 20, j));
+        println(find(xs, 50, j));
+        println(find(xs, 5, j));
+    }
+    let a = [1, 2, 9, 9, 9, 9];
+    println(part(a, 0, 2, 3, 5));
+    // No element qualifies, so the source never reads a[p].
+    println(part(a, 0, 3, -1, 5));
+    println(part(a, 0, 2, 0, 5));
+    for (const x of a) { println(x); }
+    const seeds = [7, -9, 3000000000];
+    for (const x of seeds) { println(fill(x)); }
+}
