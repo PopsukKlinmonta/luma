@@ -109,11 +109,16 @@
     je 15f
     cmp eax, 25
     jb 1f
+    cmp eax, BUILTIN_NET_UDP_RECV6 - BUILTIN_PROD_BASE
+    jbe 15f
     cmp eax, 46
     ja 1f
-15: call .Lsbf_check_net
+    call .Lsbf_check_net
     jmp 2f
-1:  call .Lsbf_check_alloc
+15: call .Lsbf_check_posix
+    jmp 2f
+1:  mov edi, TMASK_FULL64_ALLOC & ~(1<<TARGET_WINDOWS_ARM64)
+    call .Lsbf_check_mask
 2:  mov eax, ebx
     sub eax, BUILTIN_PROD_BASE
     lea r15, [rip + .Lprod_sema_tab]

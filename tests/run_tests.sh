@@ -2349,6 +2349,11 @@ fi # group: arm64_freebsd_ts
 
 if should_run_group "net_stdlib_fs_os_ffi"; then
 # 17. Built-in "net" module (TCP/UDP/HTTP, `import * as net`, `import { ... } from "net"`, `strEq`)
+if python3 -B "$ROOT/tests/net/windows_targets.py" "$LUMA"; then
+    ok "Windows API diagnostics, WinSock imports and ARM64 helper calls"
+else
+    fail "Windows API diagnostics, WinSock imports and ARM64 helper calls"
+fi
 if python3 "$ROOT/tests/net/native_link.py" "$LUMA"; then
     ok "Hosted Linux socket calls with native dependencies and direct object linking"
 else
@@ -4542,6 +4547,11 @@ if python3 -B "$ROOT/tests/cli/selfhost_runtime.py" "$TMP/rebuilt" --full "$LUMA
     ok "Self-hosted runtime traps match the full compiler"
 else
     fail "Self-hosted runtime traps"
+fi
+if python3 -B "$ROOT/tests/cli/build_safety.py" --selfhost "$TMP/rebuilt"; then
+    ok "Self-hosted new, init and run preserve existing files"
+else
+    fail "Self-hosted new, init and run preserve existing files"
 fi
 if python3 -B "$ROOT/tests/cli/selfhost_diagnostics.py" "$TMP/rebuilt" --full "$LUMA"; then
     ok "Self-hosted diagnostic and safety error codes match the full compiler"

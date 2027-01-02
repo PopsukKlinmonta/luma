@@ -2458,6 +2458,18 @@ sema_cache_loop_len:
     mov ebx, eax                            # builtin id
     mov r13d, dword ptr [r12 + NODE_OFF_EXTRA] # argc
     mov r14, qword ptr [r12 + NODE_OFF_A]   # arg0
+    # These runtime bundles have no Windows ARM64 implementation.
+    # Reject them in check, before reaching the emitter's missing-helper guard.
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    jne .Lse_builtin_switch
+    cmp ebx, BUILTIN_OS_CPU_COUNT
+    je .Lse_win_arm64_unavailable
+    lea ecx, [rbx - BUILTIN_CRYPTO_SHA256]
+    cmp ecx, BUILTIN_CRYPTO_MD5_B - BUILTIN_CRYPTO_SHA256
+    ja .Lse_builtin_switch
+.Lse_win_arm64_unavailable:
+    call .Lsbf_freestand
+.Lse_builtin_switch:
     SWITCH_BUILTIN ebx
     CASE ebx, BUILTIN_FS_OPEN_READ, .Lsbf_stream_open
     CASE ebx, BUILTIN_FS_OPEN_WRITE, .Lsbf_stream_open

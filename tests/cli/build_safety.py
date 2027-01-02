@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 
-def check_new(compiler, root, failures):
+def check_new(compiler, root, failures, selfhost=False):
     def invoke(cwd, *args):
         return subprocess.run([compiler, *args], cwd=cwd, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, errors="replace", timeout=15)
@@ -33,6 +33,7 @@ def check_new(compiler, root, failures):
         if path.is_file():
             marker = b"//" if path.suffix == ".lm" else b"#"
             path.write_bytes(path.read_bytes() + b"\n" + marker + b" user edits\n")
+    assert (demo / "luma.toml").is_file() and (demo / "src/main.lm").is_file()
     reject("demo")
     (root / "file").write_bytes(b"keep me")
     reject("file")
@@ -44,6 +45,26 @@ def check_new(compiler, root, failures):
     reject("incomplete", "--template")
     reject("first", "second")
     reject("too-long-" + "x" * 232)
+
+    if selfhost:
+        for name in ["luma.toml", "src/main.lm", "src"]:
+            folder = root / ("init-" + name.replace("/", "-"))
+            target = folder / name
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"preserve these bytes\x00")
+            before = snapshot()
+            result = invoke(folder, "init")
+            if result.returncode != 1 or before != snapshot():
+                failures.append(f"init over {name}: exit {result.returncode}\n{result.stdout}")
+        fresh = root / "fresh"
+        fresh.mkdir()
+        invoke(fresh, "init").check_returncode()
+        run_path = fresh / (".luma_tmp_run.exe" if os.name == "nt" else ".luma_tmp_run")
+        run_path.write_bytes(b"existing run file")
+        result = invoke(fresh, "run", "src/main.lm")
+        assert result.returncode == 1 and run_path.read_bytes() == b"existing run file", result
+        assert (fresh / "src/main.lm").is_file() and (fresh / "luma.toml").is_file()
+        return
 
     (root / "nested").mkdir()
     lib = root / "nested" / "demo_lib"
@@ -164,6 +185,13 @@ def run(luma):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--selfhost":
+        failures = []
+        with tempfile.TemporaryDirectory() as tmp:
+            check_new(Path(sys.argv[2]).resolve(), Path(tmp), failures, selfhost=True)
+        if failures:
+            raise AssertionError("\n".join(failures))
+        sys.exit(0)
     if len(sys.argv) != 2:
         sys.exit(f"usage: {sys.argv[0]} LUMA")
     run(sys.argv[1])

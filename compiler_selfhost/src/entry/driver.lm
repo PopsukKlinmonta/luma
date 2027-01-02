@@ -89,7 +89,7 @@ function writeTemplateProject(projName: str) {
     if (!fs.exists("src")) {
         fs.mkdir("src");
     }
-    if (!fs.exists("src")) {
+    if (!fs.exists("src/.")) {
         println("error: cannot create 'src' directory");
         os.exit(1);
     }
@@ -1028,6 +1028,7 @@ function writeBinaryOutput(hdr: i64[], mem: u8[], out: u8[], modeAndTgt: i64, ou
             tmpBin = ".luma_tmp_run.exe";
             runCmd = ".luma_tmp_run.exe";
         }
+        if (fs.exists(tmpBin)) { refuseOverwrite(tmpBin); }
         const rw = fs.writeExec(tmpBin, out, outLen);
         if (rw != outLen) {
             println("error: failed to write temporary executable");
@@ -1280,6 +1281,10 @@ export function runCliFastPath() {
             os.exit(1);
         }
         const pname = os.argStr(2);
+        if (argc != 3 || pname.len() == 0 || pname.len() > 240) {
+            println("error: expected a new project directory (usage: luma new <name>)");
+            os.exit(1);
+        }
         if (fs.exists(pname)) {
             print("error: cannot create project directory '");
             print(pname);
