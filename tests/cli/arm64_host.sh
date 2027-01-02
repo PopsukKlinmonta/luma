@@ -7,6 +7,15 @@ trap 'rm -rf "$tmp"' EXIT
 # The Makefile generates host-specific includes under build/gen.
 cp -R "$root"/{Makefile,VERSION,compiler,tools} "$tmp/"
 cd "$tmp"
+# Long conditional branches must not intercept local numeric jumps.
+python3 -B - <<'PYTHON'
+from tools.x64_to_arm64 import Translator
+
+code = Translator("linux", {}, {}).translate_lines([
+    "cmp rax, 0", "je 1f", "jne external_fn", "1:", "ret",
+])
+assert code.count("\n1:") == 1 and "b.eq 1f" in code, code
+PYTHON
 make -j4 HOST_ARCH=aarch64 AS="clang -c --target=aarch64-linux-gnu" LD=ld.lld
 compiler=(qemu-aarch64 ./build/luma)
 python3 "$root/tests/cli/host_parity.py" --write reference.json "$root/build/luma"

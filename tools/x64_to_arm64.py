@@ -1708,9 +1708,11 @@ class Translator:
                 self.emit(f"    b.{cc} {nm}")
             else:
                 inv = {"eq":"ne","ne":"eq","lt":"ge","ge":"lt","le":"gt","gt":"le","lo":"hs","hs":"lo","hi":"ls","ls":"hi","mi":"pl","pl":"mi","vs":"vc","vc":"vs"}[cc]
-                self.emit(f"    b.{inv} 1f")
+                # Source branches to 1f/1b must skip translator-generated labels.
+                skip = self.fresh_lbl("jcc")
+                self.emit(f"    b.{inv} {skip}")
                 self.emit(f"    b {nm}")
-                self.emit("1:")
+                self.emit(f"{skip}:")
             return last_flag_src
 
         # --- SETcc ---
