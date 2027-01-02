@@ -1,0 +1,11 @@
+// Cross the signed boundary and stop at the inclusive u64 maximum.
+function show(start: u64, end: u64) {
+    for (const i of start..=end) { println(i); }
+    for (const j of start..end) { println(j); }
+}
+function main() {
+    show(9223372036854775807, 9223372036854775808);
+    show(u64.MAX, u64.MAX);
+    show(u64.MAX, 0);
+    for (const i of 0..u64.MAX) { println(i); break; }
+}

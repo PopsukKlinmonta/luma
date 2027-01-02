@@ -9371,7 +9371,7 @@ function parseStmtOpt(ir: i64[], mem: u8[], needSemi: bool) {
                 }
                 // Range loop `for (const i of start..[=]end)` — bottom-tested with constant-end folding!
                 const rangeStart = ir[ST_IR_CNT()];
-                parseExpr(ir, mem);
+                const startTy = parseExpr(ir, mem);
                 const fromIR = IR_BASE(ir) + rangeStart * 3;
                 const knownStart = ir[ST_IR_CNT()] == rangeStart + 1 && ir[fromIR] == OP_PUSH_INT();
                 let isInc: i64 = 0;
@@ -9383,7 +9383,12 @@ function parseStmtOpt(ir: i64[], mem: u8[], needSemi: bool) {
                 emitIR(ir, OP_STORE(), slot, 0);
                 const bound = ir[ST_TOK_POS()];
                 const endStart = ir[ST_IR_CNT()];
-                parseExpr(ir, mem);
+                const endTy = parseExpr(ir, mem);
+                let cmpU: i64 = 0;
+                if (startTy == TY_U64() || endTy == TY_U64()) {
+                    cmpU = 1;
+                    ir[SYM_BASE(ir) + sid * 8 + 3] = TY_U64();
+                }
                 const simpleBound = ir[ST_TOK_POS()] == bound + 1;
                 const endIrCnt = ir[ST_IR_CNT()] - endStart;
                 let endIsConst = false;
@@ -9421,10 +9426,15 @@ function parseStmtOpt(ir: i64[], mem: u8[], needSemi: bool) {
                 let single = false;
                 if (knownStart && endIsConst) {
                     const begin = ir[fromIR + 1];
-                    empty = begin > endConstVal || (begin == endConstVal && isInc == 0);
+                    // Match the runtime comparison when only one bound has bit 63 set.
+                    let ascending = begin < endConstVal;
+                    if (cmpU != 0 && (begin < 0) != (endConstVal < 0)) {
+                        ascending = begin >= 0;
+                    }
+                    empty = !ascending && (begin != endConstVal || isInc == 0);
                     if (isMut == 0) {
                         single = (isInc != 0 && begin == endConstVal) ||
-                            (isInc == 0 && begin < endConstVal && begin + 1 == endConstVal);
+                            (isInc == 0 && ascending && begin +% 1 == endConstVal);
                     }
                 }
                 if (empty) {
@@ -9457,8 +9467,8 @@ function parseStmtOpt(ir: i64[], mem: u8[], needSemi: bool) {
                 emitIR(ir, OP_LOAD(), slot, 0);
                 if (endIsConst) { emitIR(ir, OP_PUSH_INT(), endConstVal, 0); }
                 else { emitIR(ir, OP_LOAD(), endSlot, 0); }
-                if (isInc != 0) { emitIR(ir, OP_LE(), 0, 0); }
-                else { emitIR(ir, OP_LT(), 0, 0); }
+                if (isInc != 0) { emitIR(ir, OP_LE(), cmpU, 0); }
+                else { emitIR(ir, OP_LT(), cmpU, 0); }
                 emitIR(ir, OP_NOT(), 0, 0);
                 emitIR(ir, OP_JZ(), lBody, 0);
                 emitIR(ir, OP_LABEL(), lEnd, 0);
