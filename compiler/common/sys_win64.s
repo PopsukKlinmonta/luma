@@ -272,7 +272,9 @@ sys_write:
     mov dword ptr [rbp - 40], 0             # written
     mov rcx, rbx                            # hFile
     mov rdx, r12                            # lpBuffer
-    mov r8d, r13d                           # nNumberOfBytesToWrite
+    mov r8d, 0x7FFFFFFF                     # cap per WriteFile call
+    cmp r13, r8
+    cmovb r8, r13
     lea r9,  [rbp - 40]                     # lpNumberOfBytesWritten
     mov qword ptr [rsp + 32], 0             # lpOverlapped
     call WriteFile
@@ -307,7 +309,7 @@ sys_read:
     mov rdi, qword ptr [rbp - 8]
     mov rsi, qword ptr [rbp - 16]
     call w64_ensure_committed
-    test eax, eax; js 9f
+    test rax, rax; js 9f
     mov rcx, qword ptr [rbp - 32]
     mov rdx, qword ptr [rbp - 8]
     mov r8d, dword ptr [rbp - 16]
@@ -451,7 +453,7 @@ sys_replace_mode:
     cmp dword ptr [rbp - 96 + 40], 1; jne 1f # nNumberOfLinks == 1
     xor eax, eax
     jmp 2f
-1:  mov eax, -1
+1:  mov rax, -1
 2:  lea rsp, [rbp - 24]
     pop r13; pop r12; pop rbx
     leave; ret
@@ -461,9 +463,9 @@ sys_replace_mode:
 sys_rename:
     push rbp; mov rbp, rsp
     sub rsp, 48; and rsp, -16
+    mov qword ptr [rbp - 8], rsi
     call w64_path
     test eax, eax; jz 1f
-    mov qword ptr [rbp - 8], rsi
     mov rsi, rcx
     lea rdi, [rip + w64_temp]
     mov ecx, eax
@@ -478,10 +480,16 @@ sys_rename:
     test eax, eax; jz 1f
     xor eax, eax
     leave; ret
-1:  mov eax, -1
+1:  call GetLastError
+    mov eax, eax                            # zero-extend DWORD before full-width negate
+    test rax, rax
+    jz 2f
+    neg rax
+    leave; ret
+2:  mov rax, -1
     leave; ret
 
-# sys_open(rdi=path, rsi=flags, rdx=mode) -> rax (fd 3..63 or -1)
+# sys_open(rdi=path, rsi=flags, rdx=mode) -> rax (fd 3..63 or negative error)
 .global sys_open
 sys_open:
     push rbp; mov rbp, rsp
@@ -504,7 +512,7 @@ sys_open:
 2:  mov qword ptr [rsp + 40], 0x80          # FILE_ATTRIBUTE_NORMAL
     mov qword ptr [rsp + 48], 0
     call CreateFileW
-    cmp rax, -1; je 9f
+    cmp rax, -1; je 7f
     lea rcx, [rip + w64_fds]
     mov edx, 3
 3:  cmp edx, W64_MAX_FDS; jge 8f
@@ -513,6 +521,11 @@ sys_open:
 4:  mov qword ptr [rcx + rdx * 8], rax
     mov eax, edx
     leave; ret
+7:  cmp esi, O_WCX; jne 9f
+    call GetLastError
+    cmp eax, 80; je 71f                     # ERROR_FILE_EXISTS
+    cmp eax, 183; jne 9f                    # ERROR_ALREADY_EXISTS
+71: mov rax, -17; leave; ret                # -EEXIST for atomic temp-file retry
 8:  mov rcx, rax; call CloseHandle
 9:  mov rax, -1; leave; ret
 
@@ -576,7 +589,7 @@ w64_commit_handler:
     xor eax, eax                            # EXCEPTION_CONTINUE_SEARCH
     leave; ret
 
-# w64_ensure_committed(rdi=buf, rsi=len) -> eax (0 ok, -1 err)
+# w64_ensure_committed(rdi=buf, rsi=len) -> rax (0 ok, -1 err)
 # Commits pages overlapping [buf, buf+len) if buf lies inside a reserved arena (#99).
 w64_ensure_committed:
     push rbp; mov rbp, rsp
@@ -606,7 +619,7 @@ w64_ensure_committed:
     call VirtualAlloc
     test rax, rax; jz 9f
 0:  xor eax, eax; leave; ret
-9:  mov eax, -1; leave; ret
+9:  mov rax, -1; leave; ret
 
 # sys_mmap_anon(rdi=size) -> rax (ptr or -1)
 # Reserves virtual address space with MEM_RESERVE (0 commit charge) and commits

@@ -1491,6 +1491,12 @@ cg_par_accept_var_ok:
     cmp byte ptr [rcx + rdi], 0; jne .Lpav_no
     mov rcx, qword ptr [rip + cg_local_len]
     cmp dword ptr [rcx + rdi * 4], 0; jne .Lpav_no
+    mov rcx, qword ptr [rip + cg_case_buf]
+    cmp dword ptr [rcx + rdi * 4], 0; jne .Lpav_no
+    mov rcx, qword ptr [rip + cg_read_buf]
+    cmp dword ptr [rcx + rdi * 4], 0; jne .Lpav_no
+    mov rcx, qword ptr [rip + cg_wrap_buf]
+    cmp dword ptr [rcx + rdi * 4], 0; jne .Lpav_no
     mov rcx, qword ptr [rip + cg_var_loc]
     mov eax, dword ptr [rcx + rdi * 4]
     cmp eax, -0x1000000; je .Lpav_yes

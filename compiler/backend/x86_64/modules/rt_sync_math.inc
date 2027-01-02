@@ -587,11 +587,33 @@ X64_SYNC_ATOMICS \pfx
     mov rax, rbx
     add rsp, 56; pop r14; pop r13; pop r12; pop rbx; ret
 .Lws_tramp:
-    push rbx; push rdi; push rsi            # MS x64 callee-saved + 16B align (3 pushes = 24B)
+    push rbx; push rdi; push rsi            # MS x64 callee-saved + 16B align (3 pushes = 24B -> rsp % 16 == 0)
+    sub rsp, 160                            # save MS x64 nonvolatile xmm6..xmm15 (10*16B, keeps rsp % 16 == 0)
+    movups xmmword ptr [rsp + 0], xmm6
+    movups xmmword ptr [rsp + 16], xmm7
+    movups xmmword ptr [rsp + 32], xmm8
+    movups xmmword ptr [rsp + 48], xmm9
+    movups xmmword ptr [rsp + 64], xmm10
+    movups xmmword ptr [rsp + 80], xmm11
+    movups xmmword ptr [rsp + 96], xmm12
+    movups xmmword ptr [rsp + 112], xmm13
+    movups xmmword ptr [rsp + 128], xmm14
+    movups xmmword ptr [rsp + 144], xmm15
     mov rbx, rcx                            # MS x64 arg1 = tcb
     X64_SYNC_LOAD_ARGS rbx, 8
     call qword ptr [rbx + 0]
     mov qword ptr [rbx + 16], rax
+    movups xmm6, xmmword ptr [rsp + 0]
+    movups xmm7, xmmword ptr [rsp + 16]
+    movups xmm8, xmmword ptr [rsp + 32]
+    movups xmm9, xmmword ptr [rsp + 48]
+    movups xmm10, xmmword ptr [rsp + 64]
+    movups xmm11, xmmword ptr [rsp + 80]
+    movups xmm12, xmmword ptr [rsp + 96]
+    movups xmm13, xmmword ptr [rsp + 112]
+    movups xmm14, xmmword ptr [rsp + 128]
+    movups xmm15, xmmword ptr [rsp + 144]
+    add rsp, 160
     pop rsi; pop rdi; pop rbx
     ret
 .Lws_sp_sync:

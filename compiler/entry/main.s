@@ -1666,10 +1666,25 @@ run_one_test_file:
 
 .Lerr_write_out:
     # Name the output file and diagnose why write_entire_file failed (#301)
-    mov r12, rax                            # return code (-errno on Linux, -1 on macOS/FreeBSD/Windows)
+    mov r12, rax                            # return code (-errno on Linux, -GetLastError()/-1 on Windows)
     mov edi, STDERR_FD; lea rsi, [rip + .Lerr_wout1]; call write_cstr
     mov edi, STDERR_FD; mov rsi, qword ptr [rip + m_out_file]; call write_cstr
     mov edi, STDERR_FD; lea rsi, [rip + .Lerr_wout2]; call write_cstr
+.if HOST_WIN64
+    # On Windows, replacing/opening a directory returns ERROR_ACCESS_DENIED (5),
+    # so check is_dir_path before mapping Win32 error codes.
+    mov rdi, qword ptr [rip + m_out_file]
+    call is_dir_path
+    test eax, eax
+    jnz .Lewo_eisdir
+    cmp r12, -2;   je .Lewo_enoent          # ERROR_FILE_NOT_FOUND
+    cmp r12, -3;   je .Lewo_enoent          # ERROR_PATH_NOT_FOUND
+    cmp r12, -5;   je .Lewo_eacces          # ERROR_ACCESS_DENIED
+    cmp r12, -19;  je .Lewo_erofs           # ERROR_WRITE_PROTECT
+    cmp r12, -32;  je .Lewo_eacces          # ERROR_SHARING_VIOLATION
+    cmp r12, -33;  je .Lewo_eacces          # ERROR_LOCK_VIOLATION
+    cmp r12, -112; je .Lewo_enospc          # ERROR_DISK_FULL
+.else
     # Check Linux -errno first
     cmp r12, -2;  je .Lewo_enoent
     cmp r12, -13; je .Lewo_eacces
@@ -1683,7 +1698,8 @@ run_one_test_file:
     call is_dir_path
     test eax, eax
     jnz .Lewo_eisdir
-    # Extract parent directory (before last '/') and test if it exists
+.endif
+    # Extract parent directory (before last separator) and test if it exists
     mov rsi, qword ptr [rip + m_out_file]
     mov rdi, rsi
     call cstr_len
@@ -1693,7 +1709,13 @@ run_one_test_file:
     jz .Lewo_eacces
     dec rcx
     cmp byte ptr [rsi + rcx], '/'
-    jne .Lewo_find_slash
+    je .Lewo_slash_found
+.if HOST_WIN64
+    cmp byte ptr [rsi + rcx], 92            # '\'
+    je .Lewo_slash_found
+.endif
+    jmp .Lewo_find_slash
+.Lewo_slash_found:
     test rcx, rcx
     jz .Lewo_eacces
     cmp rcx, 511

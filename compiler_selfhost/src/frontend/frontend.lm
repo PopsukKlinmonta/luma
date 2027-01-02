@@ -9433,7 +9433,10 @@ function parseStmtOpt(ir: i64[], mem: u8[], needSemi: bool) {
                 const endStart = ir[ST_IR_CNT()];
                 const endTy = parseExpr(ir, mem);
                 let cmpU: i64 = 0;
-                if (startTy == TY_U64() && endTy == TY_U64()) { cmpU = 1; }
+                if (startTy == TY_U64() || endTy == TY_U64()) {
+                    cmpU = 1;
+                    ir[SYM_BASE(ir) + sid * 8 + 3] = TY_U64();
+                }
                 const endIrCnt = ir[ST_IR_CNT()] - endStart;
                 let endIsConst = false;
                 let endConstVal: i64 = 0;

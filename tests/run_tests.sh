@@ -1138,6 +1138,298 @@ if echo "$SHA_OUT" | grep -qF "6908ea464973b93d4f1923ff16be9949cbebdf25933a3b291
 else
     fail "Native x86_64 crypto.sha256 / hmacSha256 / md5 regression check failed"
 fi
+
+OVMF_CODE=""
+OVMF_VARS=""
+for pair in \
+    "/usr/share/edk2/x64/OVMF_CODE.4m.fd:/usr/share/edk2/x64/OVMF_VARS.4m.fd" \
+    "/usr/share/edk2-ovmf/x64/OVMF_CODE.4m.fd:/usr/share/edk2-ovmf/x64/OVMF_VARS.4m.fd" \
+    "/usr/share/OVMF/OVMF_CODE_4M.fd:/usr/share/OVMF/OVMF_VARS_4M.fd" \
+    "/usr/share/OVMF/OVMF_CODE.fd:/usr/share/OVMF/OVMF_VARS.fd" \
+    "/usr/share/edk2/x64/OVMF_CODE.fd:/usr/share/edk2/x64/OVMF_VARS.fd"; do
+    c="${pair%%:*}"
+    v="${pair##*:}"
+    if [ -r "$c" ] && [ -r "$v" ]; then
+        OVMF_CODE="$c"
+        OVMF_VARS="$v"
+        break
+    fi
+done
+
+AAVMF_CODE=""
+AAVMF_VARS=""
+for pair in \
+    "/usr/share/edk2/aarch64/QEMU_EFI.fd:/usr/share/edk2/aarch64/QEMU_VARS.fd" \
+    "/usr/share/edk2/aarch64/QEMU_EFI-silent-pflash.raw:/usr/share/edk2/aarch64/vars-template-pflash.raw" \
+    "/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd:/usr/share/AAVMF/AAVMF_VARS.fd" \
+    "/usr/share/AAVMF/AAVMF_CODE.fd:/usr/share/AAVMF/AAVMF_VARS.fd" \
+    "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd:"; do
+    c="${pair%%:*}"
+    v="${pair##*:}"
+    if [ -r "$c" ] && { [ -z "$v" ] || [ -r "$v" ]; }; then
+        AAVMF_CODE="$c"
+        AAVMF_VARS="$v"
+        break
+    fi
+done
+
+if command -v python3 >/dev/null 2>&1 \
+   && command -v qemu-system-x86_64 >/dev/null 2>&1 && [ -n "$OVMF_CODE" ] \
+   && command -v qemu-system-aarch64 >/dev/null 2>&1 && [ -n "$AAVMF_CODE" ] \
+   && command -v mkfs.vfat >/dev/null 2>&1 && command -v mcopy >/dev/null 2>&1 && command -v mmd >/dev/null 2>&1 && command -v mtype >/dev/null 2>&1; then
+    cat > "$TMP/uefi_t5.lm" <<'EOF'
+import * as uefi from "uefi";
+import rand from "rand";
+import crypto from "crypto";
+import encoding from "encoding";
+import json from "json";
+import regex from "regex";
+import path from "path";
+import math from "math";
+import os from "os";
+
+function failUefi(msg: str) {
+    println("T5_FAIL:" + msg);
+    uefi.shutdown();
+}
+
+function chk(cond: bool, msg: str) {
+    if (!cond) { failUefi(msg); }
+}
+
+function main() {
+    // Console geometry & watchdog
+    const cols = uefi.consoleCols();
+    const rows = uefi.consoleRows();
+    chk(cols >= 40 && rows >= 15, "con_geom");
+    chk(uefi.setWatchdog(0), "wdog_0");
+    chk(!uefi.setWatchdog(-1), "wdog_neg");
+    println("T5_CON_WDOG=OK");
+
+    // GOP mode enumeration & switching
+    const gmc = uefi.gopModeCount();
+    const cur = uefi.gopMode();
+    chk(gmc >= 1 && cur >= 0 && cur < gmc, "gop_cnt");
+    chk(uefi.gopModeWidth(cur) == uefi.gopWidth() && uefi.gopModeHeight(cur) == uefi.gopHeight(), "gop_cur_dims");
+    chk(uefi.gopModeWidth(-1) == 0 && uefi.gopModeHeight(gmc + 5) == 0 && !uefi.gopSetMode(-1), "gop_oob");
+    if (gmc > 1) {
+        let nextM: i64 = 0;
+        if (cur == 0) { nextM = 1; }
+        const ew = uefi.gopModeWidth(nextM);
+        const eh = uefi.gopModeHeight(nextM);
+        chk(uefi.gopSetMode(nextM), "gop_set");
+        chk(uefi.gopMode() == nextM && uefi.gopWidth() == ew && uefi.gopHeight() == eh, "gop_switched");
+    }
+    uefi.gopFillRect(0, 0, 8, 8, 0x00224466);
+    println("T5_GOP_MODES=OK");
+
+    // ESP mkdir, writeFile, truncate overwrite, empty write, binary bytes, listDir, removeFile
+    chk(uefi.mkdir("/t5dir"), "mkdir");
+    chk(uefi.writeFile("/t5dir/a.txt", "longer-initial-content"), "write_long");
+    chk(uefi.fileSize("/t5dir/a.txt") == 22, "size_long");
+    chk(uefi.writeFile("/t5dir/a.txt", "short"), "write_short");
+    chk(uefi.fileSize("/t5dir/a.txt") == 5, "size_short");
+    const aTxt = uefi.readFile("/t5dir/a.txt");
+    chk(aTxt != null && aTxt == "short", "read_short");
+    chk(uefi.writeFile("/t5dir/e.txt", ""), "write_empty");
+    chk(uefi.fileSize("/t5dir/e.txt") == 0, "size_empty");
+    const wbuf: u8[6] = [0xDE, 0x00, 0xAD, 0xFF, 0x00, 0x42];
+    chk(uefi.writeFileBytes("/t5dir/b.bin", wbuf, 6) == 6, "write_bytes");
+    let rbuf: u8[8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    chk(uefi.readFileBytes("/t5dir/b.bin", rbuf) == 6, "read_bytes");
+    chk(rbuf[0] == 0xDE && rbuf[1] == 0x00 && rbuf[3] == 0xFF && rbuf[5] == 0x42, "bytes_match");
+    chk(uefi.readFileBytes("/t5dir/nope.bin", rbuf) == -1, "read_bytes_miss");
+    const entries = uefi.listDir("/t5dir");
+    let foundA = false;
+    let foundB = false;
+    let foundDot = false;
+    for (let i: i64 = 0; i < entries.len(); i++) {
+        const name = entries[i];
+        if (name == "a.txt") { foundA = true; }
+        if (name == "b.bin") { foundB = true; }
+        if (name == "." || name == "..") { foundDot = true; }
+    }
+    chk(foundA && foundB && !foundDot, "list_dir");
+    chk(uefi.removeFile("/t5dir/e.txt") && !uefi.fileExists("/t5dir/e.txt"), "remove_file");
+    println("T5_ESP_RW=OK");
+
+    // NVRAM variables & Secure Boot
+    chk(!uefi.secureBoot(), "secboot_false");
+    chk(uefi.getVar("LumaT5") == null, "var_init_null");
+    chk(uefi.setVar("LumaT5", "val-1"), "var_set");
+    const v1 = uefi.getVar("LumaT5");
+    chk(v1 != null && v1 == "val-1", "var_get");
+    chk(uefi.setVar("LumaT5", ""), "var_set_empty");
+    const v2 = uefi.getVar("LumaT5");
+    chk(v2 != null && v2 == "", "var_get_empty");
+    chk(uefi.deleteVar("LumaT5") && uefi.getVar("LumaT5") == null, "var_del");
+    chk(uefi.setVar("LumaT5Persist", "REBOOT_OK"), "var_persist_set");
+    println("T5_NVRAM=OK");
+
+    // Configuration table (ACPI 2.0 RSDP / SMBIOS)
+    let acpi: i64 = 0;
+    let smbios: i64 = 0;
+    let z: i64 = 1;
+    unsafe {
+        acpi = uefi.configTable(0x11D3E4F18868E871, -0x7E77C3387FFFDD44);
+        smbios = uefi.configTable(0x11D32D88EB9D2D31, 0x4DC13F279000169A);
+        z = uefi.configTable(0, 0);
+    }
+    chk(z == 0 && (acpi != 0 || smbios != 0), "cfg_table");
+    if (acpi != 0) {
+        let m0: u8 = 0; let m1: u8 = 0; let m2: u8 = 0;
+        unsafe {
+            m0 = memRead8(acpi + 0);
+            m1 = memRead8(acpi + 1);
+            m2 = memRead8(acpi + 2);
+        }
+        chk(m0 == 82 && m1 == 83 && m2 == 68, "acpi_rsdp_magic");
+    }
+    println("T5_CFGTAB=OK");
+
+    // Pure stdlib on UEFI (rand.seed/i64, Vec.sum, crypto.sha256, encoding, json, regex, path, math, strMark)
+    rand.seed(77);
+    const r1 = rand.u64();
+    const r2 = rand.i64();
+    rand.seed(77);
+    chk(rand.u64() == r1 && rand.i64() == r2, "rand_det");
+    let nums = Vec<i64>.new();
+    for (let i: i64 = 1; i <= 50; i++) { nums.push(i); }
+    chk(nums.sum() == 1275, "vec_sum");
+    chk(crypto.sha256("luma-uefi") == "6908ea464973b93d4f1923ff16be9949cbebdf25933a3b2915a38f7019005a43", "sha256");
+    chk(encoding.base64Encode("Luma") == "THVtYQ==", "b64");
+    const jv = json.getInt("{\"k\":99}", "k");
+    chk(jv != null && jv == 99, "json");
+    chk(regex.test("^[a-z]+$", "uefi") && path.join("/a", "b") == "/a/b" && math.sqrt(81.0) == 9.0, "re_path_math");
+    let mark: i64[2] = [0, 0];
+    os.strMark(mark);
+    const tmpStr = "a" + "b";
+    chk(tmpStr == "ab", "str_mark");
+    os.strRewind(mark);
+    println("T5_STDLIB=OK");
+    uefi.shutdown();
+}
+EOF
+    cat > "$TMP/uefi_t5_boot2.lm" <<'EOF'
+import * as uefi from "uefi";
+function main() {
+    const v = uefi.getVar("LumaT5Persist");
+    if (v != null && v == "REBOOT_OK") {
+        println("T5_BOOT2_NVRAM=OK");
+        const _ = uefi.deleteVar("LumaT5Persist");
+    } else {
+        println("T5_BOOT2_NVRAM=FAIL");
+    }
+    uefi.shutdown();
+}
+EOF
+    "$LUMA" build --target uefi --release "$TMP/uefi_t5.lm" -o "$TMP/uefi_t5_x64.efi" >/dev/null
+    "$LUMA" build --target uefi-arm64 --release "$TMP/uefi_t5.lm" -o "$TMP/uefi_t5_a64.efi" >/dev/null
+    "$LUMA" build --target uefi "$TMP/uefi_t5_boot2.lm" -o "$TMP/uefi_t5_b2_x64.efi" >/dev/null
+    "$LUMA" build --target uefi-arm64 "$TMP/uefi_t5_boot2.lm" -o "$TMP/uefi_t5_b2_a64.efi" >/dev/null
+    if python3 - "$TMP/uefi_t5_x64.efi" "$TMP/uefi_t5_a64.efi" "$TMP/uefi_t5_b2_x64.efi" "$TMP/uefi_t5_b2_a64.efi" "$OVMF_CODE" "$OVMF_VARS" "$AAVMF_CODE" "$AAVMF_VARS" <<'PYEOF'
+import os, re, shutil, subprocess, sys, tempfile
+
+x64_efi, a64_efi, x64_b2, a64_b2, ovmf_c, ovmf_v, aavmf_c, aavmf_v = sys.argv[1:9]
+PREBOOT_STALL_RE = re.compile(
+    r"^(?:UEFI firmware \(version [^\r\n]+\)\r?\n)?(?:\x1b\[[0-9;=?]*[A-Za-z]|\s)*$"
+)
+
+def run_qemu(arch, img, vars_fd, label):
+    if arch == "x64":
+        cmd = ["qemu-system-x86_64", "-machine", "q35", "-m", "256M",
+               "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
+               "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_c}",
+               "-drive", f"if=pflash,format=raw,file={vars_fd}",
+               "-drive", f"file={img},format=raw,if=virtio", "-net", "none"]
+        if os.access("/dev/kvm", os.R_OK | os.W_OK):
+            cmd.insert(1, "-enable-kvm")
+        else:
+            cmd[1:1] = ["-cpu", "max"]
+    else:
+        cmd = ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a72", "-m", "256M",
+               "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
+               "-device", "ramfb"]
+        if os.path.getsize(aavmf_c) == 67108864:
+            cmd += ["-drive", f"if=pflash,format=raw,readonly=on,file={aavmf_c}"]
+            if vars_fd:
+                cmd += ["-drive", f"if=pflash,format=raw,file={vars_fd}"]
+        else:
+            cmd += ["-bios", aavmf_c]
+        cmd += ["-drive", f"file={img},format=raw,if=virtio", "-net", "none"]
+    for attempt in (1, 2):
+        try:
+            res = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45)
+            out = res.stdout.decode("latin1").replace("\r", "")
+            if attempt == 1 and res.returncode != 0 and PREBOOT_STALL_RE.match(out):
+                sys.stderr.write(f"UEFI firmware stalled before booting {label}; retrying once\n")
+                continue
+            return res.returncode, out
+        except subprocess.TimeoutExpired as exc:
+            out = (exc.stdout or b"").decode("latin1").replace("\r", "")
+            if attempt == 1 and PREBOOT_STALL_RE.match(out):
+                sys.stderr.write(f"UEFI firmware stalled before booting {label}; retrying once\n")
+                continue
+            return -1, out
+    return -1, ""
+
+def test_arch(arch, efi1, efi2):
+    d = tempfile.mkdtemp()
+    try:
+        img = f"{d}/esp.img"
+        boot_rel = "EFI/BOOT/BOOTX64.EFI" if arch == "x64" else "EFI/BOOT/BOOTAA64.EFI"
+        subprocess.run(["dd", "if=/dev/zero", f"of={img}", "bs=1M", "count=16"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["mkfs.vfat", "-F", "16", "-n", "LUMAT5", img], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["mmd", "-i", img, "::/EFI", "::/EFI/BOOT"], check=True)
+        subprocess.run(["mcopy", "-i", img, efi1, f"::/{boot_rel}"], check=True)
+        vars_src = ovmf_v if arch == "x64" else aavmf_v
+        vars_fd = ""
+        if vars_src and os.path.exists(vars_src):
+            vars_fd = f"{d}/vars.fd"
+            shutil.copy2(vars_src, vars_fd)
+
+        rc1, out1 = run_qemu(arch, img, vars_fd, f"tier5_{arch}_boot1")
+        assert rc1 == 0, f"{arch} boot1 rc={rc1}\n{out1}"
+        assert "T5_FAIL:" not in out1, f"{arch} failed:\n{out1}"
+        for pat in ("T5_CON_WDOG=OK", "T5_GOP_MODES=OK", "T5_ESP_RW=OK", "T5_NVRAM=OK", "T5_CFGTAB=OK", "T5_STDLIB=OK"):
+            assert pat in out1, f"{arch} missing {pat} in:\n{out1}"
+
+        # Host-side FAT verification
+        a_out = subprocess.run(["mtype", "-i", img, "::/t5dir/a.txt"], capture_output=True, text=True, check=True).stdout
+        assert a_out == "short", f"{arch} FAT a.txt={a_out!r}"
+        b_out = subprocess.run(["mtype", "-i", img, "::/t5dir/b.bin"], capture_output=True, check=True).stdout
+        assert b_out == bytes([0xDE, 0x00, 0xAD, 0xFF, 0x00, 0x42]), f"{arch} FAT b.bin={b_out!r}"
+        assert subprocess.run(["mtype", "-i", img, "::/t5dir/e.txt"], capture_output=True).returncode != 0
+
+        # Boot #2 NVRAM cold-reboot persistence check
+        if vars_fd:
+            subprocess.run(["mcopy", "-o", "-i", img, efi2, f"::/{boot_rel}"], check=True)
+            rc2, out2 = run_qemu(arch, img, vars_fd, f"tier5_{arch}_boot2")
+            assert rc2 == 0 and "T5_BOOT2_NVRAM=OK" in out2, f"{arch} boot2 NVRAM persist failed:\n{out2}"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+test_arch("x64", x64_efi, x64_b2)
+test_arch("a64", a64_efi, a64_b2)
+PYEOF
+    then
+        ok "QEMU x86_64 + AArch64 UEFI Tier 5 ESP R/W/dir/binary, GOP modes, console geom, watchdog, NVRAM persistence, configTable & stdlib"
+    else
+        fail "QEMU UEFI Tier 5 comprehensive test failed"
+    fi
+else
+    MISSING_T5=""
+    for tool in python3 qemu-system-x86_64 qemu-system-aarch64 mkfs.vfat mcopy mmd mtype; do
+        command -v "$tool" >/dev/null 2>&1 || MISSING_T5="${MISSING_T5:+$MISSING_T5, }$tool"
+    done
+    [ -n "$OVMF_CODE" ] || MISSING_T5="${MISSING_T5:+$MISSING_T5, }OVMF_CODE"
+    [ -n "$AAVMF_CODE" ] || MISSING_T5="${MISSING_T5:+$MISSING_T5, }AAVMF_CODE"
+    if [ "${CI:-}" = "true" ] || [ "${LUMA_REQUIRE_TOOLS:-0}" = "1" ]; then
+        fail "UEFI Tier 5 boot test missing required tools in CI: $MISSING_T5"
+    else
+        skip "UEFI Tier 5 boot test (missing: $MISSING_T5)"
+    fi
+fi
 fi # group: uefi
 
 if should_run_group "arm64_freebsd_ts"; then
@@ -1149,19 +1441,28 @@ else
     fail "linux-arm64 ELF64 header invalid"
 fi
 
-for mode in debug release; do
-    flags=()
-    if [ "$mode" = release ]; then flags=(--release); fi
-    case_path="$ROOT/tests/run/arm64/vec_sum_inclusive"
-    if "$LUMA" build --target linux-arm64 "${flags[@]}" "$case_path.lm" -o "$TMP/a64_sum" >/dev/null &&
-       readelf -h "$TMP/a64_sum" | grep -q "AArch64" &&
-       "$LUMA" build "${flags[@]}" "$case_path.lm" -o "$TMP/host_sum" >/dev/null &&
-       "$TMP/host_sum" | cmp - "$case_path.out"; then
-        ok "ARM64/host inclusive vector sum at i64.MAX ($mode)"
-    else
-        fail "ARM64/host inclusive vector sum at i64.MAX ($mode)"
-    fi
-done
+if [ "$(uname -m)" = "aarch64" ] || command -v qemu-aarch64 >/dev/null 2>&1; then
+    for mode in debug release; do
+        flags=()
+        if [ "$mode" = release ]; then flags=(--release); fi
+        case_path="$ROOT/tests/run/arm64/vec_sum_inclusive"
+        if "$LUMA" build --target linux-arm64 ${flags[@]+"${flags[@]}"} "$case_path.lm" -o "$TMP/a64_sum" >/dev/null &&
+           readelf -h "$TMP/a64_sum" | grep -q "AArch64" &&
+           if [ "$(uname -m)" = "aarch64" ]; then
+               timeout 15 "$TMP/a64_sum" | cmp - "$case_path.out"
+           else
+               timeout 15 qemu-aarch64 "$TMP/a64_sum" | cmp - "$case_path.out"
+           fi; then
+            ok "ARM64 inclusive vector sum at i64.MAX ($mode)"
+        else
+            fail "ARM64 inclusive vector sum at i64.MAX ($mode)"
+        fi
+    done
+elif [ "${CI:-}" = "true" ] || [ "${LUMA_REQUIRE_TOOLS:-0}" = "1" ]; then
+    fail "ARM64 inclusive vector sum at i64.MAX requires native aarch64 or qemu-aarch64 in CI"
+else
+    skip "ARM64 inclusive vector sum at i64.MAX (missing: qemu-aarch64)"
+fi
 
 "$LUMA" build --target macos-arm64 "$ROOT/examples/scripts/sort.lm" -o "$TMP/sort_mac_arm64" >/dev/null
 "$LUMA" build --target macos-x86_64 "$ROOT/examples/scripts/sort.lm" -o "$TMP/sort_mac_x64" >/dev/null

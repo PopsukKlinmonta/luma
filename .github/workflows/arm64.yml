@@ -82,6 +82,19 @@ jobs:
           python3 tests/cli/selfhost_release.py build/arm64 --target linux-arm64
           python3 tests/cli/selfhost_listen.py build/arm64
           python3 tests/sync/request_lifetime.py build/arm64 --selfhost
+      - name: Verify #668 ARM64 inclusive vector sum natively (debug and release)
+        run: |
+          set -o pipefail
+          TMP_SUM="$(mktemp -d)"
+          trap 'rm -rf "$TMP_SUM"' EXIT
+          for spec in "debug" "release:--release" "debug-single-core:--single-core" "release-single-core:--release --single-core"; do
+            name="${spec%%:*}"
+            flags="${spec#*:}"
+            if [ "$name" = "$flags" ]; then flags=""; fi
+            # shellcheck disable=SC2086
+            ./build/luma build --target linux-arm64 $flags tests/run/arm64/vec_sum_inclusive.lm -o "$TMP_SUM/a64_sum_$name"
+            timeout 15 "$TMP_SUM/a64_sum_$name" | cmp - tests/run/arm64/vec_sum_inclusive.out
+          done
       - name: Smoke-test luma new, run and test on native Linux ARM64
         run: |
           LUMA_BIN="$PWD/build/luma"

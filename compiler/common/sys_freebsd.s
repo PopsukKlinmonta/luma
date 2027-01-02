@@ -485,10 +485,15 @@ sys_getpid:
     ret
 
 # Spawn fixed host tools (git, cc) via PATH search without a shell (unused sys_spawn_tar removed, #296).
+# sys_spawn_git strips ambient Git hook env vars (#160) and forces files ref format (#165).
 .global sys_spawn_git
 sys_spawn_git:
+    mov eax, 1
+    jmp .Lfscc_common
 .global sys_spawn_cc
 sys_spawn_cc:
+    xor eax, eax
+.Lfscc_common:
     push rbp
     mov rbp, rsp
     sub rsp, 544                        # [rbp-528]: path buf (512B), [rbp-536]: status
@@ -496,6 +501,7 @@ sys_spawn_cc:
     push r12
     push r13
     mov r12, rdi                        # argv
+    mov ebx, eax                        # 1 for git, 0 for cc
 
     mov eax, FBSD_SYS_FORK
     syscall
@@ -503,8 +509,67 @@ sys_spawn_cc:
     test edx, edx
     jz .Lfscc_parent
 
-    # Child: scan g_envp for "PATH="
+    # Child: sanitize environment and scan envp for "PATH="
     mov r13, qword ptr [rip + g_envp]
+    test ebx, ebx
+    jz .Lfscc_not_git
+    # Build a filtered child envp with ambient Git repo overrides removed (#160)
+    # and GIT_DEFAULT_REF_FORMAT=files appended (#165).
+    xor ecx, ecx
+    test r13, r13
+    jz .Lfscc_git_alloc
+.Lfscc_git_cnt:
+    cmp qword ptr [r13 + rcx * 8], 0
+    je .Lfscc_git_alloc
+    inc rcx
+    jmp .Lfscc_git_cnt
+.Lfscc_git_alloc:
+    lea rdi, [rcx * 8 + 16]             # kept entries + GIT_DEFAULT_REF_FORMAT=files + NULL
+    call sys_mmap_anon
+    test rax, rax
+    js .Lfscc_missing
+    mov r10, rax                        # new envp base
+    mov r9, rax                         # write cursor
+    test r13, r13
+    jz .Lfscc_git_append
+    mov r8, r13                         # read cursor
+.Lfscc_git_loop:
+    mov rax, qword ptr [r8]
+    add r8, 8
+    test rax, rax
+    jz .Lfscc_git_append
+    lea rdi, [rip + .Lfgit_strip_env]
+.Lfscc_git_chk_pref:
+    cmp byte ptr [rdi], 0
+    je .Lfscc_git_keep
+    mov rsi, rax
+.Lfscc_git_cmp_ch:
+    mov dl, byte ptr [rdi]
+    test dl, dl
+    jz .Lfscc_git_loop                  # matched a stripped prefix -> skip entry
+    cmp dl, byte ptr [rsi]
+    jne .Lfscc_git_skip_pref
+    inc rdi
+    inc rsi
+    jmp .Lfscc_git_cmp_ch
+.Lfscc_git_skip_pref:
+    inc rdi
+    cmp byte ptr [rdi - 1], 0
+    jne .Lfscc_git_skip_pref
+    jmp .Lfscc_git_chk_pref
+.Lfscc_git_keep:
+    mov qword ptr [r9], rax
+    add r9, 8
+    jmp .Lfscc_git_loop
+.Lfscc_git_append:
+    lea rax, [rip + .Lfgit_ref_files]
+    mov qword ptr [r9], rax
+    mov qword ptr [r9 + 8], 0
+    mov qword ptr [rip + g_envp], r10
+    mov r13, r10
+    jmp .Lfscc_env_loop
+
+.Lfscc_not_git:
     test r13, r13
     jz .Lfscc_fallbacks
 .Lfscc_env_loop:
@@ -671,6 +736,15 @@ sys_spawn_path:
     ret
 
 SEC_RODATA
+.Lfgit_strip_env:
+    .asciz "GIT_INDEX_FILE="
+    .asciz "GIT_OBJECT_DIRECTORY="
+    .asciz "GIT_ALTERNATE_OBJECT_DIRECTORIES="
+    .asciz "GIT_COMMON_DIR="
+    .asciz "GIT_DEFAULT_REF_FORMAT="
+    .byte 0
+.Lfgit_ref_files:
+    .asciz "GIT_DEFAULT_REF_FORMAT=files"
 .Lfcc_fb1:      .asciz "/usr/bin/cc"
 .Lfcc_fb2:      .asciz "/usr/local/bin/cc"
 .Lftmp_pref:    .asciz "/tmp/luma_run_"

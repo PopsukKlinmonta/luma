@@ -663,13 +663,15 @@ X64_FS_HELPERS .Lmac, 1
     jmp 8f
 7:  .byte 0xFF, 0x15; .long 0
 .Lwfrf_p_gle:
-8:  mov qword ptr [r12], 1
+8:  mov eax, eax
+    mov qword ptr [r12], 1
     mov qword ptr [r12 + 8], rax
     cmp rbx, -1; je 9f
 6:  mov rcx, rbx
     mov rbx, -1
     .byte 0xFF, 0x15; .long 0
 .Lwfrf_p_ch:
+    cmp qword ptr [r12], 0; jne 9f
     test eax, eax; jz 7b
 9:  mov rax, r12
     lea rsp, [rbp - 32]
@@ -734,13 +736,15 @@ X64_FS_HELPERS .Lmac, 1
     jmp 8f
 7:  .byte 0xFF, 0x15; .long 0
 .Lwfwf_p_gle:
-8:  mov qword ptr [r12], 1
+8:  mov eax, eax
+    mov qword ptr [r12], 1
     mov qword ptr [r12 + 8], rax
     cmp rbx, -1; je 9f
 6:  mov rcx, rbx
     mov rbx, -1
     .byte 0xFF, 0x15; .long 0
 .Lwfwf_p_ch:
+    cmp qword ptr [r12], 0; jne 9f
     test eax, eax; jz 7b
 9:  mov rax, r12
     lea rsp, [rbp - 40]
@@ -889,6 +893,7 @@ X64_FS_HELPERS .Lmac, 1
 71: mov rax, rdi; jmp 9f
 8:  .byte 0xFF, 0x15; .long 0
 .Lwfraw_p_gle:
+    mov eax, eax                            # zero-extend 32-bit DWORD before neg rax
     cmp rbx, -1; je 82f                     # no open handle (WIN_PATH / CreateFileW / CloseHandle)
     test r14, r14; jnz 81f                  # write mode: ERROR_BROKEN_PIPE is an error
     cmp eax, 109; je 7b                     # ERROR_BROKEN_PIPE is EOF on read
@@ -948,6 +953,7 @@ X64_FS_HELPERS .Lmac, 1
 1:  .byte 0xFF, 0x15
     .long 0
 .Lwfrm_p_gle:
+    mov eax, eax
     mov qword ptr [r12], 1
     mov qword ptr [r12 + 8], rax
 9:  mov rax, r12
@@ -1279,6 +1285,7 @@ X64_FS_PATH_HELPER .Lmac, 1
     jmp 9f
 5:  .byte 0xFF, 0x15; .long 0
 .Lwfpo_p_gle:
+    mov eax, eax
     mov qword ptr [r12], 1
     mov qword ptr [r12 + 8], rax
 9:  mov rax, r12
@@ -1435,6 +1442,7 @@ X64_FS_STAT_HELPER .Lmac, 1
     jmp 9f
 8:  .byte 0xFF, 0x15; .long 0
 .Lwfso_p_gle:
+    mov eax, eax
     cmp rbx, -1; je 82f
     test eax, eax; jz 4b                    # 0xFFFFFFFF with GetLastError()==0 is a valid size
     mov qword ptr [r12], 1
@@ -1862,6 +1870,7 @@ X64_FS_LD_HELPER .Lmac, .Lm, 1
     sub rsp, 32
     .byte 0xFF, 0x15; .long 0
 .Lwom_p_pid:
+    mov eax, eax
     leave
     ret
 1:  test rdi, rdi

@@ -223,6 +223,113 @@ def check_open_file(exe, path, access, expected):
         close(handle)
 
 
+def check_windows_failed_replacement(luma, root):
+    # Verify failed file replacement returns an error on Windows (and when targeting
+    # an existing directory on any host) and cleans up compiler temp files.
+    work = root / "failed_replace"
+    work.mkdir()
+    trivial = work / "trivial.lm"
+    trivial.write_text("function main() { println(1); }\n", encoding="utf-8")
+    existing_dir = work / "out_dir"
+    existing_dir.mkdir()
+    host_target = "windows-x86_64" if sys.platform == "win32" else None
+    dir_cmd = [luma, "build", trivial, "-o", existing_dir]
+    if host_target:
+        dir_cmd = [luma, "build", "--target", host_target, trivial, "-o", existing_dir]
+    dir_res = subprocess.run(dir_cmd, capture_output=True, timeout=15)
+    assert dir_res.returncode != 0, ("expected build to fail on directory output", dir_res)
+    assert existing_dir.is_dir()
+    stray = [p.name for p in work.iterdir() if p.name.startswith(".luma_tmp_")]
+    assert not stray, ("stray temp files after failed directory output", stray)
+
+    source = r"""
+import * as fs from "fs";
+function main() {
+    switch (fs.rename("stage.tmp", "locked.dat")) {
+        case ok(_): { println(100); }
+        case err(e): { if (e > 0) { println(1); } else { println(101); } }
+    }
+    switch (fs.rename("stage.tmp", "target_dir")) {
+        case ok(_): { println(200); }
+        case err(e): { if (e > 0) { println(2); } else { println(201); } }
+    }
+    switch (fs.writeFile("locked.dat", "overwrite")) {
+        case ok(_): { println(300); }
+        case err(e): { if (e > 0) { println(3); } else { println(301); } }
+    }
+    switch (fs.writeFile("target_dir", "overwrite")) {
+        case ok(_): { println(400); }
+        case err(e): { if (e > 0) { println(4); } else { println(401); } }
+    }
+    let buf: u8[2] = [65, 66];
+    const raw = fs.writeBytes("locked.dat", buf, 2);
+    if (raw < 0) { println(5); } else { println(500); }
+}
+"""
+    rt_work = work / "rt"
+    rt_work.mkdir()
+    built = []
+    for target in ("windows-x86", "windows-x86_64", "windows-arm64"):
+        for release in (False, True):
+            tdir = rt_work / f"{target}-{int(release)}"
+            tdir.mkdir()
+            exe = build(luma, tdir, target, release, source)
+            if sys.platform == "win32" and target in ("windows-x86", "windows-x86_64"):
+                built.append((target, release, tdir, exe))
+
+    if sys.platform != "win32":
+        return
+
+    import ctypes
+    from ctypes import wintypes as win
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = [win.LPCWSTR, win.DWORD, win.DWORD, win.LPVOID, win.DWORD, win.DWORD, win.HANDLE]
+    create.restype = win.HANDLE
+    close = kernel.CloseHandle
+    close.argtypes = [win.HANDLE]
+    close.restype = win.BOOL
+
+    # (a) Compiler atomic replacement (write_entire_file -> sys_rename -> MoveFileExW)
+    # onto a file held open without FILE_SHARE_DELETE/FILE_SHARE_WRITE must fail
+    # non-zero, leave the original target intact, and unlink its temp file.
+    locked_out = work / "locked.exe"
+    locked_out.write_bytes(b"keep-original")
+    handle = create(str(locked_out), 0x80000000, 1, None, 3, 0x80, None)  # GENERIC_READ, FILE_SHARE_READ only
+    if handle == win.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        res = subprocess.run([luma, "build", "--target", "windows-x86_64", trivial, "-o", locked_out],
+                             capture_output=True, timeout=15)
+        assert res.returncode != 0, ("compiler build succeeded over locked file!", res)
+        assert locked_out.read_bytes() == b"keep-original", "locked target was modified"
+        stray = [p.name for p in work.iterdir() if p.name.startswith(".luma_tmp_")]
+        assert not stray, ("stray temp files left after failed rename", stray)
+    finally:
+        close(handle)
+
+    # (b) Compiled Luma programs calling fs.rename / fs.writeFile / fs.writeBytes
+    # onto a locked file or existing directory must report errors, never ok/0.
+    for target, release, tdir, exe in built:
+        stage = tdir / "stage.tmp"
+        locked_dat = tdir / "locked.dat"
+        target_dir = tdir / "target_dir"
+        stage.write_bytes(b"staged")
+        locked_dat.write_bytes(b"original")
+        target_dir.mkdir(exist_ok=True)
+        h = create(str(locked_dat), 0x80000000, 1, None, 3, 0x80, None)
+        if h == win.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            out = subprocess.check_output([exe], cwd=tdir, timeout=10, text=True)
+            assert out == "1\n2\n3\n4\n5\n", (target, release, out)
+            assert locked_dat.read_bytes() == b"original", (target, release, "locked.dat modified")
+            assert stage.read_bytes() == b"staged", (target, release, "stage.tmp disappeared")
+        finally:
+            close(h)
+
+
 def check_text(luma, work, target, release, live):
     source = Path(__file__).with_name("portable_text.lm").read_text(encoding="utf-8")
     exe = build(luma, work, target, release, source)
@@ -545,6 +652,7 @@ function main() { println(make().toString()); }
 
 def exercise(luma, root):
     check_windows_sharing(luma, root)
+    check_windows_failed_replacement(luma, root)
     windows = sys.platform == "win32"
     targets = ["windows-x86"] if windows else [*LINUX, *WINDOWS]
     for target in targets:

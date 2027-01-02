@@ -160,6 +160,9 @@ opt_run:
     shl rax, NODE_SHIFT
     add rax, qword ptr [rip + g_nodes]
     mov rdi, qword ptr [rax + NODE_OFF_B]   # body block
+    mov rbx, rdi
+    call opt_scan_addr_of
+    mov rdi, rbx
     call opt_fold_prop
     inc r12
     jmp .Lo1_loop
@@ -218,6 +221,11 @@ opt_run:
     mov rdi, qword ptr [rip + opt_vconst_flag]
     call mem_zero
 2:
+    mov eax, dword ptr [r13 + FN_OFF_NODE]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    mov rdi, qword ptr [rax + NODE_OFF_B]
+    call opt_scan_addr_of
 
     mov r14d, dword ptr [r13 + FN_OFF_NPARAMS]
     cmp r14d, 8
@@ -235,10 +243,12 @@ opt_run:
     mov r8, qword ptr [rip + opt_pstate]
     cmp byte ptr [r8 + rax], 1
     jne .Lo2_p_next
-    # Param rbx is constant across all call sites
+    # Param rbx is constant across all call sites (skip if address-taken)
+    mov r8, qword ptr [rip + opt_vconst_flag]
+    cmp byte ptr [r8 + rbx], 0
+    jne .Lo2_p_next
     mov r9, qword ptr [rip + opt_pval]
     mov rdx, qword ptr [r9 + rax * 8]
-    mov r8, qword ptr [rip + opt_vconst_flag]
     mov byte ptr [r8 + rbx], 1
     mov r9, qword ptr [rip + opt_vconst_val]
     mov qword ptr [r9 + rbx * 8], rdx
@@ -344,6 +354,135 @@ opt_run:
     leave
     ret
 
+# opt_scan_addr_of(rdi=node_idx) - Pre-scan a function body and mark every
+# variable passed to addrOf(v) with opt_vconst_flag[v] = 2 ("address-taken")
+# so constant propagation never folds reads of v anywhere in the function
+# (including before addrOf(v) in loops).
+opt_scan_addr_of:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+
+    cmp rdi, -1
+    je .Losao_ret
+
+    mov r12, rdi
+    shl r12, NODE_SHIFT
+    add r12, qword ptr [rip + g_nodes]
+    mov eax, dword ptr [r12 + NODE_OFF_KIND]
+
+    cmp eax, NODE_BLOCK;        je .Losao_list_a
+    cmp eax, NODE_CALL;         je .Losao_call
+    cmp eax, NODE_LET;          je .Losao_a
+    cmp eax, NODE_ASSIGN;       je .Losao_a
+    cmp eax, NODE_RETURN;       je .Losao_a
+    cmp eax, NODE_EXPR_STMT;    je .Losao_a
+    cmp eax, NODE_IF;           je .Losao_abc
+    cmp eax, NODE_WHILE;        je .Losao_ab
+    cmp eax, NODE_FOR;          je .Losao_abcd
+    cmp eax, NODE_FOR_RANGE;    je .Losao_abc
+    cmp eax, NODE_INDEX;        je .Losao_a
+    cmp eax, NODE_INDEX_ASSIGN; je .Losao_ab
+    cmp eax, NODE_FIELD;        je .Losao_a
+    cmp eax, NODE_FIELD_INIT;   je .Losao_a
+    cmp eax, NODE_OPT_WRAP;     je .Losao_a
+    cmp eax, NODE_RES_OK;       je .Losao_a
+    cmp eax, NODE_RES_ERR;      je .Losao_a
+    cmp eax, NODE_TRY_OP;       je .Losao_a
+    cmp eax, NODE_COALESCE;     je .Losao_ab
+    cmp eax, NODE_TRY;          je .Losao_ab
+    cmp eax, NODE_METHOD;       je .Losao_method
+    cmp eax, NODE_CALL_IND;     je .Losao_method
+    cmp eax, NODE_FIELD_ASSIGN; je .Losao_ab
+    cmp eax, NODE_ARRAY_LIT;    je .Losao_list_a
+    cmp eax, NODE_STRUCT_LIT;   je .Losao_list_a
+    cmp eax, NODE_FOR_EACH;     je .Losao_c
+    cmp eax, NODE_SWITCH;       je .Losao_switch
+    cmp eax, NODE_MATCH;        je .Losao_switch
+    cmp eax, NODE_AWAIT;        je .Losao_a
+    cmp eax, NODE_SLICE_EXPR;   je .Losao_abc
+    cmp eax, NODE_CASE;         je .Losao_c
+    cmp eax, NODE_ENUM_VAL;     je .Losao_list_a
+    cmp eax, NODE_UNARY;        je .Losao_a
+    cmp eax, NODE_CAST;         je .Losao_a
+    cmp eax, NODE_BINARY;       je .Losao_ab
+    jmp .Losao_ret
+
+.Losao_call:
+    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_ADDR_OF
+    jne .Losao_list_a
+    mov rbx, qword ptr [r12 + NODE_OFF_A]
+    cmp rbx, -1; je .Losao_ret
+    mov rax, rbx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_IDENT
+    jne .Losao_list_a
+    mov ecx, dword ptr [rax + NODE_OFF_SYM]
+    cmp ecx, dword ptr [rip + opt_var_limit]
+    jae .Losao_list_a
+    mov r8, qword ptr [rip + opt_vconst_flag]
+    mov byte ptr [r8 + rcx], 2
+.Losao_list_a:
+    mov rbx, qword ptr [r12 + NODE_OFF_A]
+.Losao_la_loop:
+    cmp rbx, -1; je .Losao_ret
+    mov rdi, rbx; call opt_scan_addr_of
+    mov rax, rbx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
+    jmp .Losao_la_loop
+
+.Losao_a:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call opt_scan_addr_of
+    jmp .Losao_ret
+
+.Losao_ab:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call opt_scan_addr_of
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; call opt_scan_addr_of
+    jmp .Losao_ret
+
+.Losao_abc:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call opt_scan_addr_of
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; call opt_scan_addr_of
+    mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_scan_addr_of
+    jmp .Losao_ret
+
+.Losao_abcd:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call opt_scan_addr_of
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; call opt_scan_addr_of
+    mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_scan_addr_of
+    mov rdi, qword ptr [r12 + NODE_OFF_D]; call opt_scan_addr_of
+    jmp .Losao_ret
+
+.Losao_c:
+    mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_scan_addr_of
+    jmp .Losao_ret
+
+.Losao_switch:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call opt_scan_addr_of
+    mov rbx, qword ptr [r12 + NODE_OFF_B]
+1:  cmp rbx, -1; je 2f
+    mov rdi, rbx; call opt_scan_addr_of
+    mov rax, rbx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
+    jmp 1b
+2:  mov rdi, qword ptr [r12 + NODE_OFF_C]; call opt_scan_addr_of
+    jmp .Losao_ret
+
+.Losao_method:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call opt_scan_addr_of
+    mov rbx, qword ptr [r12 + NODE_OFF_B]
+1:  cmp rbx, -1; je .Losao_ret
+    mov rdi, rbx; call opt_scan_addr_of
+    mov rax, rbx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
+    jmp 1b
+
+.Losao_ret:
+    pop r12
+    pop rbx
+    leave
+    ret
+
 # opt_fold_prop(rdi=node_idx) - Constant Folding + Immutable Var Substitution
 opt_fold_prop:
     push rbp
@@ -401,7 +540,7 @@ opt_fold_prop:
 
 .Lofp_call:
     # Never fold a direct identifier argument of addrOf(v) into NODE_INT (issue #518),
-    # and invalidate constant propagation for v since writes through addrOf(v) mutate it (#761).
+    # and keep v marked address-taken (2) since writes through addrOf(v) mutate it (#761).
     cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_ADDR_OF
     jne .Lofp_list_a
     mov rbx, qword ptr [r12 + NODE_OFF_A]
@@ -413,7 +552,7 @@ opt_fold_prop:
     cmp ecx, dword ptr [rip + opt_var_limit]
     jae .Lofp_ret
     mov r8, qword ptr [rip + opt_vconst_flag]
-    mov byte ptr [r8 + rcx], 0
+    mov byte ptr [r8 + rcx], 2
     jmp .Lofp_ret
 .Lofp_list_a:
     mov rbx, qword ptr [r12 + NODE_OFF_A]
@@ -444,8 +583,10 @@ opt_fold_prop:
     mov ecx, dword ptr [r12 + NODE_OFF_SYM]
     cmp ecx, dword ptr [rip + opt_var_limit]
     jae .Lofp_ret
-    mov rdx, qword ptr [rax + NODE_OFF_A]
     mov r8, qword ptr [rip + opt_vconst_flag]
+    cmp byte ptr [r8 + rcx], 0
+    jne .Lofp_ret
+    mov rdx, qword ptr [rax + NODE_OFF_A]
     mov byte ptr [r8 + rcx], 1
     mov r9, qword ptr [rip + opt_vconst_val]
     mov qword ptr [r9 + rcx * 8], rdx
@@ -3104,6 +3245,9 @@ opt_inline_leaf_calls:
     shl rax, NODE_SHIFT
     add rax, qword ptr [rip + g_nodes]
     mov rdi, qword ptr [rax + NODE_OFF_B]
+    mov rbx, rdi
+    call opt_scan_addr_of
+    mov rdi, rbx
     call opt_fold_prop
 .Loil_fn_next:
     inc r12

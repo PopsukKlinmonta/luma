@@ -138,18 +138,41 @@ Lxstr_slash:
     dispatch.append("cmp edx, 11\nje split_next")
     # rdi points to a local cursor. Return one independent part per call,
     # setting the cursor to null once the final (possibly empty) part is read.
+    # An empty delimiter splits one UTF-8 codepoint at a time (#644).
     bodies.append("""
 split_next:
     mov r8, [rdi]
     xor ecx, ecx
     cmp byte ptr [rsi], 0
     jne split_scan
-    cmp byte ptr [r8], 0
+    movzx eax, byte ptr [r8]
+    test al, al
     je split_end
-    inc ecx
-    cmp byte ptr [r8+1], 0
+    mov edx, 1
+    cmp eax, 0xC0
+    jb split_utf8_len
+    cmp eax, 0xF8
+    jae split_utf8_len
+    mov edx, 2
+    cmp eax, 0xE0
+    jb split_utf8_len
+    mov edx, 3
+    cmp eax, 0xF0
+    jb split_utf8_len
+    mov edx, 4
+split_utf8_len:
+    mov ecx, 1
+split_utf8_step:
+    cmp rcx, rdx
+    jae split_utf8_done
+    cmp byte ptr [r8+rcx], 0
     je split_end
-    lea rax, [r8+1]
+    inc rcx
+    jmp split_utf8_step
+split_utf8_done:
+    cmp byte ptr [r8+rcx], 0
+    je split_end
+    lea rax, [r8+rcx]
     jmp split_copy
 split_scan:
     cmp byte ptr [r8+rcx], 0

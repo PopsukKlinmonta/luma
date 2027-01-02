@@ -196,7 +196,10 @@ _luma_x64_regex_start:
     # Allocate 12296 bytes (12288 context + 8 alignment), probing every 4KB guard page
     sub rsp, 4096; mov qword ptr [rsp], 0
     sub rsp, 4096; mov qword ptr [rsp], 0
-    sub rsp, 4104; mov qword ptr [rsp], 0
+    sub rsp, 4096
+    mov qword ptr [rsp], 0
+    sub rsp, 8
+    mov qword ptr [rsp], 0
     mov rbx, rsp
 
     mov qword ptr [rbx + 10240], rdi # op

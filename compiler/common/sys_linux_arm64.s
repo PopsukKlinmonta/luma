@@ -516,35 +516,184 @@ run_elf_in_memory:
     ret
 
 // sys_spawn_git / sys_spawn_cc / sys_spawn_path (unused sys_spawn_tar removed, #296)
+// Searches PATH without a shell, strips ambient Git hook env vars (#160), and forces files ref format (#165).
 .global sys_spawn_git
 sys_spawn_git:
+    mov w9, #1
+    b .Lscc_common
 .global sys_spawn_cc
 sys_spawn_cc:
+    mov w9, #0
+.Lscc_common:
     stp x19, x20, [x28, #-16]!
-    str x30, [x28, #-8]!
-    sub x28, x28, #16
-    mov x20, x1
+    stp x21, x22, [x28, #-16]!
+    stp x23, x30, [x28, #-16]!
+    sub x28, x28, #544                // +0..511: path buf (512B), +512: status
+    mov x20, x1                       // argv
+    mov w21, w9                       // 1 for git, 0 for cc
+
     mov x0, #SIGCHLD
     mov x1, #0; mov x2, #0; mov x3, #0; mov x4, #0
     mov x8, #L64_CLONE
     svc #0
     cmp x0, #0
-    b.lt 8f
-    b.ne 1f
-    ldr x0, [x20]
-    mov x1, x20
+    b.lt .Lscc_err
+    b.ne .Lscc_parent
+
+    // Child: sanitize environment and scan envp for "PATH="
     adrp x9, g_envp
     add x9, x9, :lo12:g_envp
-    ldr x2, [x9]
+    ldr x22, [x9]                     // child envp
+    cbz w21, .Lscc_env_scan
+
+    // Build a filtered child envp with ambient Git repo overrides removed (#160)
+    // and GIT_DEFAULT_REF_FORMAT=files appended (#165).
+    mov x9, #0
+    cbz x22, .Lscc_git_alloc
+.Lscc_git_cnt:
+    ldr x10, [x22, x9, lsl #3]
+    cbz x10, .Lscc_git_alloc
+    add x9, x9, #1
+    b .Lscc_git_cnt
+.Lscc_git_alloc:
+    lsl x1, x9, #3
+    add x1, x1, #16                   // kept entries + GIT_DEFAULT_REF_FORMAT=files + NULL
+    bl sys_mmap_anon
+    cmp x0, #0
+    b.lt .Lscc_missing
+    mov x23, x0                       // new envp base
+    mov x11, x0                       // write cursor
+    cbz x22, .Lscc_git_append
+    mov x12, x22                      // read cursor
+.Lscc_git_loop:
+    ldr x10, [x12], #8
+    cbz x10, .Lscc_git_append
+    adrp x13, .Lgit_strip_env
+    add x13, x13, :lo12:.Lgit_strip_env
+.Lscc_git_chk_pref:
+    ldrb w14, [x13]
+    cbz w14, .Lscc_git_keep
+    mov x15, x10
+.Lscc_git_cmp_ch:
+    ldrb w14, [x13]
+    cbz w14, .Lscc_git_loop           // matched a stripped prefix -> skip entry
+    ldrb w16, [x15]
+    cmp w14, w16
+    b.ne .Lscc_git_skip_pref
+    add x13, x13, #1
+    add x15, x15, #1
+    b .Lscc_git_cmp_ch
+.Lscc_git_skip_pref:
+    ldrb w14, [x13], #1
+    cbnz w14, .Lscc_git_skip_pref
+    b .Lscc_git_chk_pref
+.Lscc_git_keep:
+    str x10, [x11], #8
+    b .Lscc_git_loop
+.Lscc_git_append:
+    adrp x10, .Lgit_ref_files
+    add x10, x10, :lo12:.Lgit_ref_files
+    str x10, [x11]
+    str xzr, [x11, #8]
+    mov x22, x23                      // use filtered envp
+
+.Lscc_env_scan:
+    cbz x22, .Lscc_fallbacks
+    mov x19, x22
+.Lscc_env_loop:
+    ldr x9, [x19], #8
+    cbz x9, .Lscc_fallbacks
+    ldrb w10, [x9]
+    cmp w10, #'P'
+    b.ne .Lscc_env_loop
+    ldrb w10, [x9, #1]
+    cmp w10, #'A'
+    b.ne .Lscc_env_loop
+    ldrb w10, [x9, #2]
+    cmp w10, #'T'
+    b.ne .Lscc_env_loop
+    ldrb w10, [x9, #3]
+    cmp w10, #'H'
+    b.ne .Lscc_env_loop
+    ldrb w10, [x9, #4]
+    cmp w10, #'='
+    b.ne .Lscc_env_loop
+
+    add x19, x9, #5                   // start of PATH value
+.Lscc_dir_loop:
+    ldrb w10, [x19]
+    cbz w10, .Lscc_fallbacks
+    mov x11, x28                      // path buf (512B)
+    mov x12, #0                       // dir length
+.Lscc_copy_dir:
+    ldrb w10, [x19]
+    cbz w10, .Lscc_try_dir
+    cmp w10, #':'
+    b.eq .Lscc_try_dir_colon
+    cmp x12, #500
+    b.hs .Lscc_skip_rest
+    strb w10, [x11, x12]
+    add x12, x12, #1
+    add x19, x19, #1
+    b .Lscc_copy_dir
+.Lscc_skip_rest:
+    add x19, x19, #1
+    ldrb w10, [x19]
+    cbz w10, .Lscc_fallbacks
+    cmp w10, #':'
+    b.ne .Lscc_skip_rest
+    add x19, x19, #1
+    b .Lscc_dir_loop
+.Lscc_try_dir_colon:
+    add x19, x19, #1
+.Lscc_try_dir:
+    cbz x12, .Lscc_dir_loop
+    mov w10, #'/'
+    strb w10, [x11, x12]
+    add x13, x11, x12
+    add x13, x13, #1
+    add x14, x28, #512
+    ldr x15, [x20]                    // argv[0]
+1:  cmp x13, x14
+    b.hs .Lscc_missing
+    ldrb w10, [x15], #1
+    strb w10, [x13], #1
+    cbnz w10, 1b
+    mov x0, x28
+    mov x1, x20
+    mov x2, x22
     mov x8, #L64_EXECVE
     svc #0
+    b .Lscc_dir_loop
+
+.Lscc_fallbacks:
+    ldr x10, [x20]
+    ldrb w10, [x10]
+    cmp w10, #'c'
+    b.ne .Lscc_missing
+    adrp x0, .Lcc_fb1
+    add x0, x0, :lo12:.Lcc_fb1
+    mov x1, x20
+    mov x2, x22
+    mov x8, #L64_EXECVE
+    svc #0
+    adrp x0, .Lcc_fb2
+    add x0, x0, :lo12:.Lcc_fb2
+    mov x1, x20
+    mov x2, x22
+    mov x8, #L64_EXECVE
+    svc #0
+.Lscc_missing:
     mov x0, #127
     mov x8, #L64_EXIT_GROUP
     svc #0
     brk #1
-1:  mov w19, w0
+
+.Lscc_parent:
+    mov w19, w0
+    str wzr, [x28, #512]
 2:  mov w0, w19
-    mov x1, x28
+    add x1, x28, #512
     mov x2, #0
     mov x3, #0
     mov x8, #L64_WAIT4
@@ -552,15 +701,18 @@ sys_spawn_cc:
     cmp x0, #-4
     b.eq 2b
     cmp x0, #0
-    b.lt 8f
-    ldr w0, [x28]
+    b.lt .Lscc_err
+    ldr w0, [x28, #512]
     tst w0, #0x7F
-    b.ne 8f
+    b.ne .Lscc_err
     ubfx w0, w0, #8, #8
-    b 9f
-8:  mov w0, #-1
-9:  add x28, x28, #16
-    ldr x30, [x28], #8
+    b .Lscc_ret
+.Lscc_err:
+    mov w0, #-1
+.Lscc_ret:
+    add x28, x28, #544
+    ldp x23, x30, [x28], #16
+    ldp x21, x22, [x28], #16
     ldp x19, x20, [x28], #16
     ret
 
@@ -636,6 +788,16 @@ sys_spawn_path:
     ret
 
 .section .rodata
+.Lgit_strip_env:
+    .asciz "GIT_INDEX_FILE="
+    .asciz "GIT_OBJECT_DIRECTORY="
+    .asciz "GIT_ALTERNATE_OBJECT_DIRECTORIES="
+    .asciz "GIT_COMMON_DIR="
+    .asciz "GIT_DEFAULT_REF_FORMAT="
+    .byte 0
+.Lgit_ref_files: .asciz "GIT_DEFAULT_REF_FORMAT=files"
+.Lcc_fb1:        .asciz "/usr/bin/cc"
+.Lcc_fb2:        .asciz "/run/current-system/sw/bin/cc"
 .Lmemfd_name: .asciz "luma_run"
 .Lempty_str:  .asciz ""
 .Llerr_memfd: .asciz "error: failed to create in-memory executable (memfd_create errno "
