@@ -400,6 +400,16 @@ else
 fi
 
 # 7. Cargo-style workflow: luma new, luma build, luma build --release, luma run, luma check
+if python3 -B "$ROOT/tests/cli/output_failure.py" "$LUMA"; then
+    ok "Failed builds preserve existing files and remove incomplete output"
+else
+    fail "Build output cleanup"
+fi
+if python3 -B "$ROOT/tests/cli/arm64_overflow.py" "$LUMA"; then
+    ok "ARM64 loop overflow and wrapping behavior"
+else
+    fail "ARM64 loop overflow or wrapping behavior"
+fi
 if python3 "$ROOT/tests/cli/build_safety.py" "$LUMA"; then
     ok "build and new preserve existing projects, source files and output aliases"
 else

@@ -1,0 +1,16 @@
+function main() {
+    let keys = [0; 6];
+    let lowBytes = [0; 256];
+    let highBytes = [0; 256];
+    for (const k of 0..6) { keys[k] = k * 256 + 3; }
+    highBytes[2] = i64.MAX;
+    for (const k of 0..6) {
+        const key = keys[k];
+        lowBytes[key & 255] += 1;
+        highBytes[key >> 8] += 1;
+    }
+    println(lowBytes[3]);
+    println(highBytes[2]);
+}
+// expect-error: integer overflow at hist_max.lm:10:9
+// expect-release: integer overflow in function 'main' (defined at hist_max.lm:1)
