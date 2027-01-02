@@ -96,6 +96,39 @@ function main() {
 """, [hashlib.sha256(b"abc").hexdigest(), "0", hashlib.md5(b"a").hexdigest()])
 
 
+def rand_and_json_arm64_regressions(compiler, root):
+    # #221: rand.u64() loop with string concat & owned Vec must not use the pure-loop fast path
+    # #618: json.minify >4KiB string must survive strAlloc call without clobbering v28/v29 on ARM64
+    src = """import * as rand from "rand";
+import * as json from "json";
+function main() {
+    rand.seed(42);
+    let out = Vec<str>.new();
+    for (let i: i64 = 0; i < 6; i++) {
+        const r = rand.u64();
+        out.push("v" + i.toString() + ":" + ((r & 1) as i64).toString());
+    }
+    println(out.len());
+    println(out[0]);
+    println(out[5]);
+    const big = "{ \\"k\\" : \\"" + "a".repeat(5000) + "\\" , \\"n\\" : 7 }";
+    const m = json.minify(big);
+    println(m.len());
+    println(m.startsWith("{\\"k\\":\\"aaa"));
+    println(m.endsWith("\\",\\"n\\":7}"));
+}
+"""
+    # Compute expected output from x86_64 reference or deterministic values
+    # Verify exact consistency between x86_64 and linux-arm64 (debug & release)
+    p = root / "rand_json_ref.lm"
+    p.write_text(src, encoding="utf-8")
+    ref_bin = root / "rand_json_ref"
+    subprocess.run([compiler, "build", "--target", "x86_64", p, "-o", ref_bin], check=True, timeout=30, stdout=subprocess.DEVNULL)
+    ref_out = subprocess.run([ref_bin], capture_output=True, text=True, check=True, timeout=10).stdout.splitlines()
+    assert ref_out[0] == "6" and ref_out[3] == "5014" and ref_out[4] == "true" and ref_out[5] == "true", f"unexpected ref: {ref_out}"
+    check_program(compiler, root, "rand_json_regressions", src, ref_out)
+
+
 def main():
     compiler = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory() as tmp:
@@ -103,6 +136,7 @@ def main():
         hashes(compiler, root)
         byte_counts(compiler, root)
         buffer_arguments(compiler, root)
+        rand_and_json_arm64_regressions(compiler, root)
 
 
 if __name__ == "__main__":
