@@ -1,0 +1,233 @@
+// Regression test for GHSA-wh74-m8xq-7mm9:
+// ARM64 inline trailing-branch trimming must not drop a trailing return branch
+// when an earlier branch inside the inlined body already targets the offset past it.
+
+struct Box { hits: i64 }
+
+function markIf(mut b: Box, v: i64) {
+    if (v == 0) {
+        b.hits = b.hits + 100;
+        return;
+    }
+}
+
+function skipElse(mut b: Box, v: i64) {
+    if (v == 0) {
+        b.hits = b.hits + 100;
+    } else {
+        return;
+    }
+}
+
+function markElseIf(mut b: Box, v: i64) {
+    if (v == 1) {
+        b.hits = b.hits + 10;
+    } else if (v == 2) {
+        b.hits = b.hits + 20;
+        return;
+    }
+}
+
+function markSwitch(mut b: Box, v: i64) {
+    switch (v) {
+        case 1:
+            b.hits = b.hits + 3;
+            break;
+        case 2:
+            b.hits = b.hits + 5;
+            return;
+    }
+}
+
+function markLoop(mut b: Box, v: i64) {
+    if (v == 0) {
+        b.hits = b.hits + 1;
+        return;
+    }
+}
+
+function plainVoid(mut b: Box, v: i64) {
+    b.hits = b.hits + v;
+    return;
+}
+
+function plainVal(x: i64): i64 {
+    return x + 1;
+}
+
+function earlyAndPlain(mut b: Box, v: i64) {
+    if (v == 0) {
+        b.hits = b.hits + 50;
+        return;
+    }
+    b.hits = b.hits + 1;
+    return;
+}
+
+function doubleTrailingRet(mut b: Box, v: i64) {
+    if (v == 0) {
+        b.hits = b.hits + 7;
+        return;
+    }
+    return;
+}
+
+function nestedOuter(mut b: Box, v: i64) {
+    if (v == 1) {
+        plainVoid(b, 4);
+        return;
+    }
+}
+
+function andIfRet(mut b: Box, u: i64, v: i64) {
+    if (u == 1 && v == 2) {
+        b.hits = b.hits + 10;
+        return;
+    }
+}
+
+function orElseRet(mut b: Box, u: i64, v: i64) {
+    if (u == 1 || v == 2) {
+        b.hits = b.hits + 20;
+    } else {
+        return;
+    }
+}
+
+function rangeIfRet(mut b: Box, v: i64) {
+    for (const i of 0..3) {
+        if (i == v) {
+            b.hits = b.hits + 30 + i;
+            return;
+        }
+    }
+}
+
+function nestedElseIfRet(mut b: Box, u: i64, v: i64) {
+    if (u == 0) {
+        b.hits = b.hits + 1;
+    } else {
+        if (v == 0) {
+            b.hits = b.hits + 2;
+            return;
+        }
+    }
+}
+
+function main() {
+    // 1 & 2: if-return and else-return before n = n + k
+    let b = Box { hits: 0 };
+    let n = 0;
+    markIf(b, 1);
+    n = n + 7;
+    skipElse(b, 0);
+    n = n + 20;
+    println(n);
+    println(b.hits);
+
+    // 3: while loop counter update after inlined if-return
+    let lb = Box { hits: 0 };
+    let i = 0;
+    while (i < 5) {
+        markLoop(lb, i);
+        i = i + 1;
+    }
+    println(i);
+    println(lb.hits);
+
+    // 4: else-if trailing return
+    let eb = Box { hits: 0 };
+    let en = 0;
+    markElseIf(eb, 0);
+    en = en + 11;
+    markElseIf(eb, 1);
+    en = en + 13;
+    markElseIf(eb, 2);
+    en = en + 17;
+    println(en);
+    println(eb.hits);
+
+    // 5: switch trailing return
+    let sb = Box { hits: 0 };
+    let sn = 0;
+    markSwitch(sb, 0);
+    sn = sn + 2;
+    markSwitch(sb, 1);
+    sn = sn + 4;
+    markSwitch(sb, 2);
+    sn = sn + 8;
+    println(sn);
+    println(sb.hits);
+
+    // 6: plain trailing returns (void & value), early+plain, double return, nested inline
+    let pb = Box { hits: 0 };
+    let pn = 0;
+    plainVoid(pb, 6);
+    pn = plainVal(pn);
+    pn = pn + 9;
+    earlyAndPlain(pb, 0);
+    pn = pn + 3;
+    earlyAndPlain(pb, 1);
+    pn = pn + 4;
+    doubleTrailingRet(pb, 1);
+    pn = pn + 5;
+    doubleTrailingRet(pb, 0);
+    pn = pn + 6;
+    nestedOuter(pb, 0);
+    pn = pn + 7;
+    nestedOuter(pb, 1);
+    pn = pn + 8;
+    println(pn);
+    println(pb.hits);
+
+    // 7: short-circuit &&/||, unrolled range loop, nested else-if-return, break/continue after inline
+    let ab = Box { hits: 0 };
+    let an = 0;
+    andIfRet(ab, 0, 2);
+    an = an + 1;
+    andIfRet(ab, 1, 0);
+    an = an + 2;
+    andIfRet(ab, 1, 2);
+    an = an + 4;
+    orElseRet(ab, 0, 2);
+    an = an + 8;
+    orElseRet(ab, 0, 0);
+    an = an + 16;
+    rangeIfRet(ab, 9);
+    an = an + 32;
+    rangeIfRet(ab, 2);
+    an = an + 64;
+    nestedElseIfRet(ab, 0, 1);
+    an = an + 128;
+    nestedElseIfRet(ab, 1, 1);
+    an = an + 256;
+    nestedElseIfRet(ab, 1, 0);
+    an = an + 512;
+
+    let brkCnt = 0;
+    let k = 0;
+    while (k < 10) {
+        brkCnt = brkCnt + 1;
+        if (k == 2) {
+            markIf(ab, 1);
+            break;
+        }
+        k = k + 1;
+    }
+
+    let contCnt = 0;
+    let m = 0;
+    while (m < 5) {
+        m = m + 1;
+        if (m == 3) {
+            markIf(ab, 1);
+            continue;
+        }
+        contCnt = contCnt + 1;
+    }
+
+    println(an);
+    println(ab.hits);
+    println(brkCnt);
+    println(contCnt);
+}

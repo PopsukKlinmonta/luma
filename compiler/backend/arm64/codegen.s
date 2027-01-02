@@ -21,6 +21,7 @@ SEC_BSS
 .p2align 3
 a64_icsel_heavy:    .quad 0                     # an arm of the checked `if` divides
 a64_far_branch:     .quad 0                     # a branch or address did not reach its target
+a64_max_patch_target: .quad 0                   # highest code offset targeted by a64_patch_b19/b26
 a64_var_off:        .quad 0                     # i32 positive byte offset below x29
 a64_str_cache_off:  .quad 0                     # offset below x29, or zero
 a64_frame_sz:       .quad 0

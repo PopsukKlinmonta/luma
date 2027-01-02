@@ -4092,7 +4092,8 @@ a64_try_inline_body:
     mov rdi, qword ptr [r14 + NODE_OFF_B]
     call a64_emit_block
 
-    # Patch all inline return branches to current g_code_len (and trim trailing dead `b +4`!)
+    # Patch all inline return branches to current g_code_len (and trim trailing dead `b +4`
+    # only when no patched branch already targets past it!)
     mov r14, qword ptr [rip + a64_inl_ret_cnt]
     test r14, r14; jz .Latib_restore
     lea rcx, [rip + a64_inl_ret_offs]
@@ -4100,6 +4101,8 @@ a64_try_inline_body:
     mov r15, qword ptr [rip + g_code_len]
     sub r15, 4
     cmp eax, r15d; jne .Latib_patch_go
+    cmp r15, qword ptr [rip + a64_max_patch_target]
+    jb .Latib_patch_go
     mov qword ptr [rip + g_code_len], r15   # drop redundant trailing `b .+4`!
     dec r14
 .Latib_patch_go:
