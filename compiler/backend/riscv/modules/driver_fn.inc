@@ -21,8 +21,9 @@ riscv64_codegen:
     mov qword ptr [rip + rv_brk_cnt], 0
     mov qword ptr [rip + rv_cnt_cnt], 0
     call cg_detect_prog_mt
-    call rv_check_collection_escapes
     mov qword ptr [rip + rv_scope_active], 0
+    mov qword ptr [rip + rv_fn_has_drop], 0
+    mov qword ptr [rip + rv_drop_cnt], 0
     mov qword ptr [rip + rv_try_frame], 0
     mov qword ptr [rip + rv_trap_cnt], 0
 
@@ -186,31 +187,8 @@ riscv64_codegen:
     leave
     ret
 
-# The shared loop analysis tracks escaped strings. Collection backing also
-# uses the arena here, so skip rewinds if the program moves an owning handle
-# through assignment or returns one from a function.
-rv_check_collection_escapes:
-    mov qword ptr [rip + rv_scope_safe], 0
-    mov rsi, qword ptr [rip + g_nodes]
-    mov rdx, rsi
-    mov rcx, qword ptr [rip + g_node_count]
-1:  test rcx, rcx; jz 4f
-    mov eax, dword ptr [rdx + NODE_OFF_KIND]
-    cmp eax, NODE_ASSIGN; je 2f
-    cmp eax, NODE_RETURN; jne 3f
-2:  mov rax, qword ptr [rdx + NODE_OFF_A]
-    cmp rax, -1; je 3f
-    shl rax, NODE_SHIFT
-    movzx eax, byte ptr [rsi + rax + NODE_OFF_TYPE]
-    cmp eax, TY_SB; jb 3f
-    cmp eax, TY_SET; jbe 5f
-3:  add rdx, NODE_SIZE; dec rcx; jmp 1b
-4:  mov qword ptr [rip + rv_scope_safe], 1
-5:  ret
-
 rv_mark_loop:
     xor eax, eax
-    cmp qword ptr [rip + rv_scope_safe], 0; je 1f
     cmp qword ptr [rip + rv_scope_active], 0; jne 1f
     cmp qword ptr [rip + rv_try_frame], 0; jne 1f
     mov rdi, r12
@@ -231,28 +209,10 @@ rv_mark_loop:
     RV64_SD RV_T1, RV_SP, 24
     RV64_SD RV_SP, RV_T0, 24
     WORDS_END
-    lea rdi, [rip + rv_scope_locals]; mov esi, RV_SCOPE_VARS; call mem_zero
     mov qword ptr [rip + rv_scope_active], 1
     mov eax, 1
     ret
 1:  xor eax, eax
-    ret
-
-# Pass the address of an owning descriptor in a3, or zero if its storage
-# belongs to this iteration. Calls into other frames use the address check
-# in the allocator. Unknown receivers conservatively keep their capacity.
-rv_emit_growth_owner:
-    cmp qword ptr [rip + rv_scope_active], 0; je 1f
-    mov rax, qword ptr [r12 + NODE_OFF_A]
-    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    cmp dword ptr [rax + NODE_OFF_KIND], NODE_IDENT; jne 1f
-    mov eax, dword ptr [rax + NODE_OFF_SYM]
-    cmp eax, RV_SCOPE_VARS; jae 1f
-    lea rcx, [rip + rv_scope_locals]
-    cmp byte ptr [rcx + rax], 0; je 1f
-    RV64_ADDI RV_A3, RV_ZERO, 0
-    ret
-1:  RV64_ADDI RV_A3, RV_A0, 0
     ret
 
 # --- Function Emitter ---
@@ -261,6 +221,19 @@ rv_emit_epilogue:
     call rv_emit_frame_sp
     mov edi, HELPER_STR_SCOPE; call rv_emit_call_helper
 1:
+    cmp qword ptr [rip + rv_fn_has_drop], 0; je .Lrvepi_done
+    push rbx; push r12
+    call rv_push_a0
+    mov rax, qword ptr [rip + rv_cur_fn_idx]
+    shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
+    movzx r12d, word ptr [rax + FN_OFF_NVARS]
+    xor ebx, ebx
+2:  cmp ebx, r12d; jae 4f
+    mov edi, ebx; call rv_emit_drop_var
+    inc ebx; jmp 2b
+4:  mov edi, RV_A0; call rv_pop
+    pop r12; pop rbx
+.Lrvepi_done:
     WORDS
     RV_I 0x13, 0, RV_SP, RV_S0, 0 # mv sp, s0
     RV_I 0x03, 3, RV_RA, RV_SP, 8 # ld ra, 8(sp)
@@ -404,6 +377,37 @@ rv_emit_fn:
     jmp rv_store_var
 
 .Lrvf_body:
+    mov qword ptr [rip + rv_fn_has_drop], 0
+    mov qword ptr [rip + rv_drop_cnt], 0
+    movzx r14d, word ptr [r12 + FN_OFF_NVARS]
+    xor ebx, ebx
+1:  cmp ebx, r14d; jae 3f
+    mov rcx, qword ptr [rip + rv_cur_vmeta]
+    mov eax, dword ptr [rcx + rbx * 4]
+    test eax, VMETA_BYREF; jnz 2f
+    movzx edx, al
+    cmp edx, TY_SB; jb 10f
+    cmp edx, TY_SLICE_BASE; jae 10f
+    mov qword ptr [rip + rv_fn_has_drop], 1
+    mov edi, ebx; mov esi, RV_T0; call rv_lea_var
+    WORDS
+    RV64_SD RV_ZERO, RV_T0, 0
+    RV64_SD RV_ZERO, RV_T0, 8
+    RV64_SD RV_ZERO, RV_T0, 16
+    WORDS_END
+    jmp 2f
+10: mov edi, eax; call rv_res_col_mask
+    test eax, eax; jz 2f
+    mov qword ptr [rip + rv_fn_has_drop], 1
+    mov edi, ebx; mov esi, RV_T0; call rv_lea_var
+    WORDS
+    RV64_SD RV_ZERO, RV_T0, 0
+    RV64_SD RV_ZERO, RV_T0, 8
+    RV64_SD RV_ZERO, RV_T0, 16
+    RV64_SD RV_ZERO, RV_T0, 24
+    WORDS_END
+2:  inc ebx; jmp 1b
+3:
     mov rdi, qword ptr [r13 + NODE_OFF_B]
     call rv_emit_block
     RV_I 0x13, 0, RV_A0, 0, 0

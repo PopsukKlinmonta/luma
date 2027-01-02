@@ -4259,6 +4259,11 @@ if timeout 120s python3 tests/fs/string_arena.py "$LUMA"; then
 else
     fail "Request string lifetimes"
 fi
+if timeout 120s python3 tests/fs/riscv_collections.py "$LUMA"; then
+    ok "RISC-V 64 Vec and StringBuilder buffers are reclaimed on growth and scope exit"
+else
+    fail "RISC-V 64 collection lifetimes"
+fi
 
 if timeout 45s python3 -B tests/sync/request_lifetime.py "$LUMA"; then
     ok "Concurrent workers retain request data and release sockets and stacks"

@@ -19,13 +19,16 @@ rv_emit_runtime_helpers:
 4:  bt rbx, HELPER_STR_SPLIT; jnc 5f
     bts rbx, HELPER_STR_LEN
     bts rbx, HELPER_STR_ALLOC
+    bts rbx, HELPER_VEC_GROW
+    bts rbx, HELPER_VEC_FREE
 5:  bt rbx, HELPER_SB_APPEND; jnc 6f
     bts rbx, HELPER_STR_LEN
     bts rbx, HELPER_VEC_GROW
+    bts rbx, HELPER_VEC_FREE
 6:  bt rbx, HELPER_VEC_PUSH; jnc 3f
     bts rbx, HELPER_VEC_GROW
-3:  bt rbx, HELPER_VEC_GROW; jc 1f
-    bt rbx, HELPER_SB_TO_STR; jc 1f
+    bts rbx, HELPER_VEC_FREE
+3:  bt rbx, HELPER_SB_TO_STR; jc 1f
     bt rbx, HELPER_STR_SLICE; jc 1f
     bt rbx, HELPER_STR_TRIM; jc 1f
     bt rbx, HELPER_STR_CONCAT; jc 1f
@@ -33,8 +36,158 @@ rv_emit_runtime_helpers:
 1:  bts rbx, HELPER_STR_ALLOC
 2:  mov qword ptr [rip + g_used_helpers], rbx
 
+    # HELPER_VEC_FREE(a0=&desc): release collection buffer and zero descriptor.
+    # Also exposes internal ptr-only entry at [rbp - 16] for growth paths.
+    bt rbx, HELPER_VEC_FREE; jnc .Lrvh_vgrow
+    cmp qword ptr [rip + g_bss_size], 0x62000; jae 1f
+    mov qword ptr [rip + g_bss_size], 0x62000
+1:  mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_VEC_FREE * 8], rax
+    WORDS
+    RV64_LD RV_T0, RV_A0, 0
+    RV64_SD RV_ZERO, RV_A0, 0
+    RV64_SD RV_ZERO, RV_A0, 8
+    RV64_SD RV_ZERO, RV_A0, 16
+    RV64_ADDI RV_A0, RV_T0, 0
+    WORDS_END
+    mov rax, qword ptr [rip + g_code_len]; mov qword ptr [rbp - 16], rax
+    WORDS
+    RV64_B 1, RV_A0, RV_ZERO, 8
+    .long 0x00008067
+    RV64_ADDI RV_A0, RV_A0, -16
+    RV64_LD RV_A1, RV_A0, 0
+    WORDS_END
+    mov edi, RV_T0; mov esi, PATCH_BSS; mov edx, 0x61000; call rv_emit_adr
+    mov edi, RV_T1; mov esi, 4096; call rv_li
+    mov edi, 7; mov esi, RV_A1; mov edx, RV_T1; call rv_emit_b_long; push rax
+    # Sub-page small block (64..2048 B): push onto size-class free list.
+    WORDS
+    RV64_ADDI RV_T2, RV_ZERO, 64
+    RV64_ADDI RV_T3, RV_ZERO, 0
+    RV64_B 0, RV_A1, RV_T2, 16
+    RV_I 0x13, 1, RV_T2, RV_T2, 1
+    RV64_ADDI RV_T3, RV_T3, 8
+    RV64_B 0, RV_ZERO, RV_ZERO, -12
+    RV64_ADD RV_T4, RV_T0, RV_T3
+    RV64_LD RV_T5, RV_T4, 0
+    RV64_SD RV_T5, RV_A0, 8
+    RV64_SD RV_A0, RV_T4, 0
+    .long 0x00008067
+    WORDS_END
+    pop rdi; mov rsi, qword ptr [rip + g_code_len]; call rv_patch_j
+    # Page-aligned mapping: keep largest <= 4 MiB in 1-slot cache, munmap rest.
+    mov edi, RV_T1; mov esi, 4194304; call rv_li
+    WORDS
+    RV64_B 6, RV_T1, RV_A1, 40
+    RV64_LD RV_T2, RV_T0, 0x40
+    RV64_LD RV_T3, RV_T0, 0x48
+    RV64_B 7, RV_T3, RV_A1, 28
+    RV64_SD RV_A0, RV_T0, 0x40
+    RV64_SD RV_A1, RV_T0, 0x48
+    RV64_ADDI RV_A0, RV_T2, 0
+    RV64_ADDI RV_A1, RV_T3, 0
+    RV64_B 1, RV_A0, RV_ZERO, 8
+    .long 0x00008067
+    RV64_ADDI RV_A7, RV_ZERO, 215 # munmap
+    .long 0x00000073
+    .long 0x00008067
+    WORDS_END
+
+    # HELPER_VEC_GROW(a0=byte_size) -> a0=data_ptr with 16-byte header at a0-16.
+.Lrvh_vgrow:
+    bt rbx, HELPER_VEC_GROW; jnc .Lrvh_vpush
+    cmp qword ptr [rip + g_bss_size], 0x62000; jae 1f
+    mov qword ptr [rip + g_bss_size], 0x62000
+1:  mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_VEC_GROW * 8], rax
+    mov edi, RV_T4; mov rsi, 0x7FFFFFFFFFFFEFF0; call rv_li
+    RV64_B 7, RV_T4, RV_A0, 8
+    lea rdi, [rbp - 4]; call riscv_link_exit
+    RV64_ADDI RV_T1, RV_A0, 16
+    mov edi, RV_T0; mov esi, PATCH_BSS; mov edx, 0x61000; call rv_emit_adr
+    mov edi, RV_T2; mov esi, 2048; call rv_li
+    mov edi, 6; mov esi, RV_T2; mov edx, RV_T1; call rv_emit_b_long; push rax
+    # Sub-page slab classes 64..2048 B
+    WORDS
+    RV64_ADDI RV_T2, RV_ZERO, 64
+    RV64_ADDI RV_T3, RV_ZERO, 0
+    RV64_B 7, RV_T2, RV_T1, 16
+    RV_I 0x13, 1, RV_T2, RV_T2, 1
+    RV64_ADDI RV_T3, RV_T3, 8
+    RV64_B 0, RV_ZERO, RV_ZERO, -12
+    RV64_ADD RV_T4, RV_T0, RV_T3
+    RV64_LD RV_A0, RV_T4, 0
+    RV64_B 0, RV_A0, RV_ZERO, 20
+    RV64_LD RV_T5, RV_A0, 8
+    RV64_SD RV_T5, RV_T4, 0
+    RV64_ADDI RV_A0, RV_A0, 16
+    .long 0x00008067
+    RV64_LD RV_A0, RV_T0, 0x30
+    RV64_LD RV_T5, RV_T0, 0x38
+    RV64_ADD RV_T6, RV_A0, RV_T2
+    RV64_B 6, RV_T5, RV_T6, 20
+    RV64_SD RV_T6, RV_T0, 0x30
+    RV64_SD RV_T2, RV_A0, 0
+    RV64_ADDI RV_A0, RV_A0, 16
+    .long 0x00008067
+    RV64_ADDI RV_A0, RV_ZERO, 0
+    WORDS_END
+    mov edi, RV_A1; mov esi, 16384; call rv_li
+    WORDS
+    RV64_ADDI RV_A2, RV_ZERO, 3
+    RV64_ADDI RV_A3, RV_ZERO, 34
+    RV64_ADDI RV_A4, RV_ZERO, -1
+    RV64_ADDI RV_A5, RV_ZERO, 0
+    RV64_ADDI RV_A7, RV_ZERO, 222 # mmap
+    .long 0x00000073
+    RV64_B 4, RV_ZERO, RV_A0, 8
+    WORDS_END
+    lea rdi, [rbp - 8]; call riscv_link_exit
+    mov edi, RV_T5; mov esi, 16384; call rv_li
+    WORDS
+    RV64_ADD RV_T5, RV_A0, RV_T5
+    RV64_ADD RV_T6, RV_A0, RV_T2
+    RV64_SD RV_T6, RV_T0, 0x30
+    RV64_SD RV_T5, RV_T0, 0x38
+    RV64_SD RV_T2, RV_A0, 0
+    RV64_ADDI RV_A0, RV_A0, 16
+    .long 0x00008067
+    WORDS_END
+    # Page-aligned mapping (> 2048 B)
+    pop rdi; mov rsi, qword ptr [rip + g_code_len]; call rv_patch_j
+    mov edi, RV_T2; mov esi, 4095; call rv_li
+    WORDS
+    RV64_ADD RV_T1, RV_T1, RV_T2
+    RV_I 0x13, 4, RV_T2, RV_T2, -1
+    RV_R 0x33, 7, 0, RV_T2, RV_T1, RV_T2
+    RV64_LD RV_A0, RV_T0, 0x40
+    RV64_B 0, RV_A0, RV_ZERO, 36
+    RV64_LD RV_T3, RV_T0, 0x48
+    RV64_B 6, RV_T3, RV_T2, 28
+    RV_I 0x13, 1, RV_T4, RV_T2, 2
+    RV64_B 6, RV_T4, RV_T3, 20
+    RV64_SD RV_ZERO, RV_T0, 0x40
+    RV64_SD RV_ZERO, RV_T0, 0x48
+    RV64_ADDI RV_A0, RV_A0, 16
+    .long 0x00008067
+    RV64_ADDI RV_A0, RV_ZERO, 0
+    RV64_ADDI RV_A1, RV_T2, 0
+    RV64_ADDI RV_A2, RV_ZERO, 3
+    RV64_ADDI RV_A3, RV_ZERO, 34
+    RV64_ADDI RV_A4, RV_ZERO, -1
+    RV64_ADDI RV_A5, RV_ZERO, 0
+    RV64_ADDI RV_A7, RV_ZERO, 222 # mmap
+    .long 0x00000073
+    RV64_B 4, RV_ZERO, RV_A0, 8
+    WORDS_END
+    lea rdi, [rbp - 8]; call riscv_link_exit
+    WORDS
+    RV64_SD RV_T2, RV_A0, 0
+    RV64_ADDI RV_A0, RV_A0, 16
+    .long 0x00008067
+    WORDS_END
+
     # Push one element by copying its complete value. Scalars and aggregates
     # have the same interface: a0=descriptor, a1=source, a2=byte stride.
+.Lrvh_vpush:
     bt rbx, HELPER_VEC_PUSH; jnc .Lrvh_set
     mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_VEC_PUSH * 8], rax
     RV64_LD RV_T0, RV_A0, 8
@@ -62,18 +215,31 @@ rv_emit_runtime_helpers:
     mov edi, HELPER_VEC_GROW; call rv_emit_call_helper
     WORDS
     RV64_LD RV_T0, RV_SP, 0
-    RV64_LD RV_A1, RV_SP, 8
     RV64_LD RV_A2, RV_SP, 16
     RV64_LD RV_T1, RV_SP, 24
-    RV64_LD RV_RA, RV_SP, 40
-    RV64_ADDI RV_SP, RV_SP, 48
     RV64_LD RV_T2, RV_T0, 0
     RV64_SD RV_A0, RV_T0, 0
     RV64_SD RV_T1, RV_T0, 16
+    RV64_SD RV_T2, RV_SP, 32
     RV64_LD RV_T3, RV_T0, 8
     RV_R 0x33, 0, 1, RV_T3, RV_T3, RV_A2
     RV64_COPY RV_A0, RV_T2, RV_T3
-    RV64_ADDI RV_A0, RV_T0, 0
+    RV64_LD RV_A1, RV_SP, 8
+    RV64_COPY RV_A0, RV_A1, RV_A2
+    RV64_LD RV_T1, RV_T0, 8
+    RV64_ADDI RV_T1, RV_T1, 1
+    RV64_SD RV_T1, RV_T0, 8
+    RV64_LD RV_A0, RV_SP, 32
+    WORDS_END
+    mov edi, RV_RA
+    mov rsi, qword ptr [rbp - 16]
+    sub rsi, qword ptr [rip + g_code_len]
+    call riscv_encode_jal
+    mov edi, eax; call rv_emit32
+    WORDS
+    RV64_LD RV_RA, RV_SP, 40
+    RV64_ADDI RV_SP, RV_SP, 48
+    .long 0x00008067
     WORDS_END
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call rv_patch_j
     WORDS
@@ -174,39 +340,47 @@ rv_emit_runtime_helpers:
     WORDS_END
 .Lrvh_parse_done:
 
-    # A split of n bytes yields at most n+1 pointers and 2n+1 bytes of
-    # NUL-terminated fields. Keep the output in one checked allocation.
+    # A split of n bytes yields at most n+1 pointers in collection storage
+    # and 2n+1 bytes of NUL-terminated fields in the string arena.
     bt rbx, HELPER_STR_SPLIT; jnc .Lrvh_split_done
     mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_STR_SPLIT * 8], rax
     WORDS
-    RV64_ADDI RV_SP, RV_SP, -48
-    RV64_SD RV_RA, RV_SP, 40
+    RV64_ADDI RV_SP, RV_SP, -64
+    RV64_SD RV_RA, RV_SP, 48
     RV64_SD RV_A0, RV_SP, 0
     RV64_SD RV_A1, RV_SP, 8
     RV64_SD RV_A2, RV_SP, 16
+    RV64_ADDI RV_A0, RV_A2, 0
     WORDS_END
+    mov edi, HELPER_VEC_FREE; call rv_emit_call_helper
+    RV64_LD RV_A0, RV_SP, 0
     mov edi, HELPER_STR_LEN; call rv_emit_call_helper
     WORDS
     RV64_ADDI RV_A0, RV_A0, 1
     RV64_SD RV_A0, RV_SP, 24
-    RV64_ADDI RV_T1, RV_ZERO, 10
+    RV64_ADDI RV_T1, RV_ZERO, 8
     RV_R 0x33, 3, 1, RV_T2, RV_A0, RV_T1
     RV64_B 0, RV_T2, RV_ZERO, 8
     WORDS_END
     lea rdi, [rbp - 4]; call riscv_link_exit
-    RV_R 0x33, 0, 1, RV_A0, RV_A0, RV_T1
+    RV64_ADD RV_A0, RV_A0, RV_A0
     mov edi, HELPER_STR_ALLOC; call rv_emit_call_helper
+    WORDS
+    RV64_SD RV_A0, RV_SP, 32
+    RV64_LD RV_A0, RV_SP, 24
+    RV_I 0x13, 1, RV_A0, RV_A0, 3
+    WORDS_END
+    mov edi, HELPER_VEC_GROW; call rv_emit_call_helper
     WORDS
     RV64_LD RV_T0, RV_SP, 0
     RV64_LD RV_T1, RV_SP, 8
     RV64_LD RV_T2, RV_SP, 16
     RV64_LD RV_T3, RV_SP, 24
-    RV64_LD RV_RA, RV_SP, 40
-    RV64_ADDI RV_SP, RV_SP, 48
     RV64_SD RV_A0, RV_T2, 0
     RV64_SD RV_T3, RV_T2, 16
-    RV_I 0x13, 1, RV_T3, RV_T3, 3
-    RV64_ADD RV_T3, RV_T3, RV_A0 # field bytes
+    RV64_LD RV_T3, RV_SP, 32 # field bytes
+    RV64_LD RV_RA, RV_SP, 48
+    RV64_ADDI RV_SP, RV_SP, 64
     RV64_ADDI RV_T4, RV_A0, 0 # output pointers
     RV64_LBU RV_T5, RV_T1, 0
     RV64_B 1, RV_T5, RV_ZERO, 40 # start field
@@ -294,8 +468,16 @@ rv_emit_runtime_helpers:
     RV64_LD RV_T3, RV_SP, 24
     RV64_SD RV_T3, RV_T0, 16
     RV64_SD RV_A0, RV_T0, 0
+    RV64_SD RV_T2, RV_SP, 24
     RV64_COPY RV_A0, RV_T2, RV_T1
+    RV64_LD RV_A0, RV_SP, 24
     WORDS_END
+    mov edi, RV_RA
+    mov rsi, qword ptr [rbp - 16]
+    sub rsi, qword ptr [rip + g_code_len]
+    call riscv_encode_jal
+    mov edi, eax; call rv_emit32
+    RV64_LD RV_T0, RV_SP, 0
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call rv_patch_j
     WORDS
     RV64_LD RV_T1, RV_T0, 8
@@ -1008,27 +1190,9 @@ rv_emit_runtime_helpers:
     bt rbx, HELPER_STR_ALLOC; jnc .Lrvh_slen
     cmp qword ptr [rip + g_bss_size], 0x60000; jae 1f
     mov qword ptr [rip + g_bss_size], 0x60000
-1:  mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_VEC_GROW * 8], rax
-    # Buffers owned outside the loop must survive rewinds. a3 is either
-    # zero or a descriptor address, preserved by Set.add and str.len.
-    # Route their capacity growth through a second, persistent cursor.
-    test qword ptr [rip + g_used_helpers2], HBIT2_STR_SCOPE; jz 1f
-    bt rbx, HELPER_VEC_GROW; jnc 1f
+1:  mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_STR_ALLOC * 8], rax
     mov edi, RV_T0; mov esi, PATCH_BSS; mov edx, 0x10000; call rv_emit_adr
-    WORDS
-    RV64_LD RV_T1, RV_T0, 24
-    RV64_B 0, RV_T1, RV_ZERO, 12
-    RV64_B 6, RV_A3, RV_T1, 8
-    RV64_ADDI RV_T0, RV_T0, 32
-    WORDS_END
-    call rv_emit_j_ph; push rax
-    jmp 3f
-1:  push -1
-3:  mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_STR_ALLOC * 8], rax
-    mov edi, RV_T0; mov esi, PATCH_BSS; mov edx, 0x10000; call rv_emit_adr
-    pop rdi; cmp rdi, -1; je 4f
-    mov rsi, qword ptr [rip + g_code_len]; call rv_patch_j
-4:  # Include alignment padding and the slab header in the signed size.
+    # Include alignment padding and the slab header in the signed size.
     WORDS
     RV64_ADDI RV_T4, RV_ZERO, -48
     RV_I 0x13, 5, RV_T4, RV_T4, 1 # srli: INT64_MAX - 23
@@ -1042,11 +1206,8 @@ rv_emit_runtime_helpers:
     RV64_LD RV_T3, RV_T0, 8  # remaining bytes
     WORDS_END
     mov edi, 1; mov esi, RV_T2; call rv_branch_zero; push rax
-    RV_I 0x13, 7, RV_T4, RV_T0, 32
-    mov edi, 1; mov esi, RV_T4; call rv_branch_zero; push rax
     RV64_ADDI RV_T2, RV_T0, 64
     mov edi, RV_T3; mov esi, 0x4ffc0; call rv_li
-    pop rdi; mov rsi, qword ptr [rip + g_code_len]; call rv_patch_j
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call rv_patch_j
     mov edi, 7; mov esi, RV_T3; mov edx, RV_T1; call rv_emit_b_long; push rax
     # mmap(NULL, max(aligned_size, 64 KiB), READ|WRITE, PRIVATE|ANON, -1, 0)
@@ -1345,8 +1506,9 @@ rv_emit_runtime_helpers:
 .Lrvh_done:
     # Safety checks and mmap failures share one Linux stderr/exit_group
     # path. No return through a partially initialized descriptor.
-    bt rbx, HELPER_STR_ALLOC; jnc .Lrvh_cleanup
-    mov edi, dword ptr [rbp - 4]; call riscv_patch_exits
+    bt rbx, HELPER_STR_ALLOC; jc 1f
+    bt rbx, HELPER_VEC_GROW; jnc .Lrvh_cleanup
+1:  mov edi, dword ptr [rbp - 4]; call riscv_patch_exits
     lea rdi, [rip + .Lrv_alloc_ovf]; mov esi, 32; call rv_add_rodata
     mov edi, RV_A1; mov esi, PATCH_RODATA; mov edx, eax; call rv_emit_adr
     RV64_ADDI RV_A2, RV_ZERO, 32
