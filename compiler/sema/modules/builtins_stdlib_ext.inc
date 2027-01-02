@@ -90,7 +90,13 @@
 .Lsbx_prod_ext:
     mov eax, ebx
     sub eax, BUILTIN_PROD_BASE
-    lea r15, [rip + .Lprod_sema_tab]
+    # Ops 25..48 (DNS, IPv6, TLS/DTLS, uuid.v4/v7) require a hosted OS (#569)
+    cmp eax, 25; jb 1f
+    cmp eax, 48; ja 1f
+    push rax
+    call .Lsbf_check_hosted
+    pop rax
+1:  lea r15, [rip + .Lprod_sema_tab]
     lea r15, [r15 + rax * 8]
     movzx ecx, byte ptr [r15 + 0]       # ret_ty
     mov dword ptr [r12 + NODE_OFF_TYPE], ecx
@@ -121,20 +127,13 @@
     cmp eax, -1; je .Lsbx_pe_err
     jmp .Lsbx_pe_next
 .Lsbx_pe_ro8:
-    mov rdi, r13; call sema_expr
-    movzx ecx, al
-    cmp ecx, TY_SLICE_BASE + TY_U8; je .Lsbx_pe_next
-    cmp ecx, TY_MSLICE_BASE + TY_U8; je .Lsbx_pe_next
-    cmp ecx, TY_ARRAY_BASE + TY_U8; je .Lsbx_pe_next
-    cmp ecx, TY_VEC_BASE + TY_U8; je .Lsbx_pe_next
-    jmp .Lsbx_pe_err
+    mov rdi, r13; mov esi, TY_U8; call sema_check_ro_buf
+    cmp eax, -1; je .Lsbx_pe_err
+    jmp .Lsbx_pe_next
 .Lsbx_pe_mu8:
-    mov rdi, r13; call sema_expr
-    movzx ecx, al
-    cmp ecx, TY_MSLICE_BASE + TY_U8; je .Lsbx_pe_next
-    cmp ecx, TY_ARRAY_BASE + TY_U8; je .Lsbx_pe_next
-    cmp ecx, TY_VEC_BASE + TY_U8; je .Lsbx_pe_next
-    jmp .Lsbx_pe_err
+    mov rdi, r13; mov esi, TY_U8; call sema_check_mut_buf
+    cmp eax, -1; je .Lsbx_pe_err
+    jmp .Lsbx_pe_next
 .Lsbx_pe_next:
     mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     movsxd r13, dword ptr [rax + NODE_OFF_NEXT]

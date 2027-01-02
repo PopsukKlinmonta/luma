@@ -6,6 +6,7 @@
     cmp rax, TARGET_KERNEL_C;   je .Lsbf_freestand
     cmp rax, TARGET_KERNEL;     je .Lsbf_freestand
     cmp rax, TARGET_MBR;        je .Lsbf_freestand
+    cmp rax, TARGET_ARM_CM;     je .Lsbf_freestand
     cmp rax, TARGET_UEFI;       je .Lsbf_freestand
     cmp rax, TARGET_UEFI_ARM64; je .Lsbf_freestand
     ret

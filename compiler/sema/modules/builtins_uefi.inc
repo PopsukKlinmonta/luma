@@ -247,12 +247,55 @@
     mov eax, r15d
     jmp .Lse_ret
 
+# uefi.time(out: i64[]): bool — atomic RTC read into out[0..5] = [year, month, day, hour, minute, second]
+.Lsbu_time_all:
+    call .Lsbu_check_uefi
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_BOOL
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14
+    call .Lsbu_check_mut_i64_buf
+    mov eax, TY_BOOL
+    jmp .Lse_ret
+
+# unsafe { uefi.exitBootServicesMap(out: i64[]): i64 } — exit boot services and fill out[0..3] = [ptr, size, descSize, descVer]
+.Lsbu_exit_bs_map:
+    call .Lsbu_check_uefi
+    call .Lsbu_req_unsafe
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp r13d, 1; jne .Lse_arity_err_bi
+    mov rdi, r14
+    call .Lsbu_check_mut_i64_buf
+    mov eax, TY_I64
+    jmp .Lse_ret
+
+# Helper: validate rdi = mutable i64[] / i64[N] / Vec<i64> (enforces FLAG_MUT on arrays/Vecs)
+.Lsbu_check_mut_i64_buf:
+    mov esi, TY_I64
+    call sema_check_mut_buf
+    cmp eax, -1; je 2f
+    ret
+2:  call sema_err_arg
+    ret
+
 # uefi.readFileBytes(path: str, buf: u8[]): i64
 .Lsbu_read_bytes:
     call .Lsbu_check_uefi
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
     cmp r13d, 2; jne .Lse_arity_err_bi
     call sema_r14_want_str
+    cmp eax, -1; je .Lsbn_tyerr
+    jmp .Lsbf_mut_bytes
+
+# uefi.readFileBytesAt(path: str, offset: i64, buf: u8[]): i64
+.Lsbu_read_bytes_at:
+    call .Lsbu_check_uefi
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    cmp r13d, 3; jne .Lse_arity_err_bi
+    call sema_r14_want_str
+    cmp eax, -1; je .Lsbn_tyerr
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd r14, dword ptr [rax + NODE_OFF_NEXT]
+    call sema_r14_want_i64
     cmp eax, -1; je .Lsbn_tyerr
     jmp .Lsbf_mut_bytes
 
