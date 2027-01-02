@@ -462,6 +462,10 @@ tls13_hs_schedule:
     add x1, x23, #928
     add x2, x23, #1008
     bl tls13_set_keys
+    add x0, sp, #32
+    mov w1, #0
+    mov x2, #160
+    bl pe_memset
     ldp x23, x24, [sp, #16]
     ldp x29, x30, [sp], #224
     ret
@@ -491,6 +495,10 @@ tls13_finished_mac:
     mov x3, #32
     mov x4, x24
     bl pe_hmac_sha256_raw
+    add x0, sp, #32
+    mov w1, #0
+    mov x2, #64
+    bl pe_memset
     ldp x23, x24, [sp, #16]
     ldp x29, x30, [sp], #128
     ret
@@ -545,6 +553,10 @@ tls13_app_schedule:
     mov x4, x25
     mov x5, #32
     bl pe_hkdf_expand_label
+    add x0, sp, #48
+    mov w1, #0
+    mov x2, #160
+    bl pe_memset
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
     ldp x29, x30, [sp], #224
@@ -782,6 +794,10 @@ tls_legacy_derive:
     ldr w9, [sp, #148]
     str w9, [x23, #288]
 .Lld_done:
+    add x0, sp, #48
+    mov w1, #0
+    mov x2, #192
+    bl pe_memset
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
     ldp x29, x30, [sp], #256
@@ -1040,7 +1056,13 @@ tls_hs_ssl2_client:
     mov x0, #0
     b 9f
 8:  mov x0, #-1
-9:  ldp x23, x24, [sp, #16]
+9:  mov x23, x0
+    add x0, sp, #32
+    mov w1, #0
+    mov x2, #208
+    bl pe_memset
+    mov x0, x23
+    ldp x23, x24, [sp, #16]
     ldp x29, x30, [sp], #256
     ret
 
@@ -1203,7 +1225,13 @@ tls_hs_ssl2_server:
     mov x0, #0
     b 9f
 8:  mov x0, #-1
-9:  ldp x23, x24, [sp, #16]
+9:  mov x23, x0
+    add x0, sp, #32
+    mov w1, #0
+    mov x2, #208
+    bl pe_memset
+    mov x0, x23
+    ldp x23, x24, [sp, #16]
     ldp x29, x30, [sp], #256
     ret
 
@@ -1783,6 +1811,16 @@ tls_handshake_client:
 .Lhc_err:
     mov x0, #-1
 .Lhc_ret:
+    mov x24, x0
+    add x0, x23, #928       // wipe handshake/master secrets
+    mov w1, #0
+    mov x2, #112
+    bl pe_memset
+    add x0, sp, #64         // wipe ephemeral X25519 priv, shared secret, app secrets
+    mov w1, #0
+    mov x2, #448
+    bl pe_memset
+    mov x0, x24
     ldp x27, x28, [sp, #48]
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
@@ -2286,7 +2324,10 @@ tls_handshake_server:
     strb wzr, [x24, #2]
     mov w9, #0x40
     strb w9, [x24, #3]
-    add x0, x23, #1040      // ed_seed
+    ldr x0, [x23, #2136]    // seed_ptr (srv->ed_seed) or 0 for wrapFd
+    add x9, x23, #1040
+    cmp x0, #0
+    csel x0, x9, x0, eq
     add x1, sp, #272
     mov x2, #130
     add x3, x24, #4
@@ -2454,7 +2495,10 @@ tls_handshake_server:
     strb wzr, [x24, #38]
     mov w9, #64
     strb w9, [x24, #39]
-    add x0, x23, #1040      // ed_seed
+    ldr x0, [x23, #2136]    // seed_ptr (srv->ed_seed) or 0 for wrapFd
+    add x9, x23, #1040
+    cmp x0, #0
+    csel x0, x9, x0, eq
     add x1, sp, #272
     mov x2, #100
     add x3, x24, #40
@@ -2566,6 +2610,17 @@ tls_handshake_server:
 .Lhs_err:
     mov x0, #-1
 .Lhs_ret:
+    mov x24, x0
+    str xzr, [x23, #2136]   // drop seed_ptr
+    add x0, x23, #928       // wipe handshake/master secrets and any per-conn ed_seed
+    mov w1, #0
+    mov x2, #144
+    bl pe_memset
+    add x0, sp, #64         // wipe ephemeral X25519 priv, shared secret, app secrets
+    mov w1, #0
+    mov x2, #512
+    bl pe_memset
+    mov x0, x24
     ldp x27, x28, [sp, #48]
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
@@ -2820,11 +2875,13 @@ tls_app_recv:
     ldr x10, [x23, #40]
     str x9, [x28, #32]
     str x10, [x28, #40]
-    // Copy cert + key from srv (bytes 1040..2135 = 1096 bytes)
-    add x0, x28, #1040
-    add x1, x23, #1040
-    mov x2, #1096
+    // Copy public key + cert from srv (bytes 1072..2135 = 1064 bytes); keep seed only in srv
+    add x0, x28, #1072
+    add x1, x23, #1072
+    mov x2, #1064
     bl pe_memcpy
+    add x9, x23, #1040
+    str x9, [x28, #2136]    // seed_ptr -> srv->ed_seed (cleared when handshake returns)
     mov x0, x28
     bl tls_handshake_server
     cmp x0, #0
@@ -2857,10 +2914,12 @@ tls_app_recv:
     ldr x10, [x23, #40]
     str x9, [x28, #32]
     str x10, [x28, #40]
-    add x0, x28, #1040
-    add x1, x23, #1040
-    mov x2, #1096
+    add x0, x28, #1072
+    add x1, x23, #1072
+    mov x2, #1064
     bl pe_memcpy
+    add x9, x23, #1040
+    str x9, [x28, #2136]    // seed_ptr -> srv->ed_seed (cleared when handshake returns)
     mov x0, x28
     bl tls_handshake_server
     cmp x0, #0

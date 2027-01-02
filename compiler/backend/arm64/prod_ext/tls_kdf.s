@@ -61,6 +61,10 @@ pe_md5_raw:
 
     ldp x10, x11, [sp, #48]
     stp x10, x11, [x26]
+    add x0, sp, #48
+    mov w1, #0
+    mov x2, #80
+    bl pe_memset
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
     ldp x29, x30, [sp], #144
@@ -246,7 +250,19 @@ pe_hmac_sha1_raw:
     mov x1, #84
     mov x2, x27
     bl pe_sha1_raw
+    mov x0, sp
+    mov w1, #0
+    mov x2, #96
+    bl pe_memset
     add sp, sp, #96
+    mov x0, x28
+    mov w1, #0
+    add x2, x26, #64
+    bl pe_memset
+    add x0, sp, #64
+    mov w1, #0
+    mov x2, #192
+    bl pe_memset
 
     ldp x27, x28, [sp, #48]
     ldp x25, x26, [sp, #32]
@@ -326,7 +342,19 @@ pe_hmac_md5_raw:
     mov x1, #80
     mov x2, x27
     bl pe_md5_raw
+    mov x0, sp
+    mov w1, #0
+    mov x2, #96
+    bl pe_memset
     add sp, sp, #96
+    mov x0, x28
+    mov w1, #0
+    add x2, x26, #64
+    bl pe_memset
+    add x0, sp, #64
+    mov w1, #0
+    mov x2, #192
+    bl pe_memset
 
     ldp x27, x28, [sp, #48]
     ldp x25, x26, [sp, #32]
@@ -492,6 +520,10 @@ pe_tls12_prf:
     b .Lprf12_lp
 
 .Lprf12_done:
+    add x0, sp, #64
+    mov w1, #0
+    mov x2, #320
+    bl pe_memset
     ldp x27, x28, [sp, #48]
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
@@ -649,6 +681,10 @@ pe_tls10_prf:
     b .Lp10_sha1
 
 .Lp10_done:
+    add x0, sp, #64
+    mov w1, #0
+    mov x2, #448
+    bl pe_memset
     ldp x27, x28, [sp, #48]
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
@@ -731,6 +767,10 @@ pe_ssl3_prf:
     add x28, x28, #1
     b .Lssl3_lp
 .Lssl3_done:
+    add x0, sp, #64
+    mov w1, #0
+    mov x2, #296
+    bl pe_memset
     ldp x27, x28, [sp, #48]
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
@@ -768,6 +808,10 @@ pe_ed25519_pub_raw:
     mov x0, x24
     add x1, sp, #224
     bl ed_encode
+    add x0, sp, #32
+    mov w1, #0
+    mov x2, #64
+    bl pe_memset
     ldp x23, x24, [sp, #16]
     ldp x29, x30, [sp], #352
     ret
@@ -855,6 +899,10 @@ pe_ed25519_sign_raw:
     add x2, sp, #48
     add x3, sp, #208
     bl ed_sc_muladd
+    add x0, sp, #48
+    mov w1, #0
+    mov x2, #224
+    bl pe_memset
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
     ldp x29, x30, [sp, #0]
@@ -1001,7 +1049,11 @@ pe_tls_setup_cert:
     bl pe_ed25519_sign_raw
     mov x9, #277
     str x9, [x23, #1104]
-9:  ldp x25, x26, [sp, #32]
+9:  add x0, sp, #48
+    mov w1, #0
+    mov x2, #128
+    bl pe_memset
+    ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
     ldp x29, x30, [sp], #192
     ret

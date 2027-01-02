@@ -36,7 +36,10 @@ xtls_get_obj:
 xtls_free_obj:
     cmp rdi, 1; jl 1f
     cmp rdi, 255; ja 1f
+    mov rax, qword ptr [r14 + rdi*8]
     mov qword ptr [r14 + rdi*8], 0
+    test rax, rax; jz 1f
+    mov rdi, rax; xor esi, esi; mov edx, 32768; jmp xpe_memset
 1:  ret
 
 # ============================================================================
@@ -246,6 +249,8 @@ xtls_ssl3_mac:
     lea rdi, [rsp+52]; mov esi, 0x5c; mov edx, 40; call xpe_memset
     lea rdi, [rsp+92]; mov rsi, rsp; mov edx, 20; call xpe_memcpy
     lea rdi, [rsp+32]; mov esi, 80; mov rdx, qword ptr [rsp+168]; call xpe_sha1_raw
+    mov rdi, rbx; xor esi, esi; mov rdx, qword ptr [rsp+160]; add rdx, 80; call xpe_memset
+    mov rdi, rsp; xor esi, esi; mov edx, 112; call xpe_memset
     add rsp, 192; pop r12; pop rbx; pop rbp; ret
 
 # xtls_cbc_mac(rdi=mac_key20, rsi=seq64, rdx=rtype, rcx=ver16, r8=payload, r9=plen, [rsp+8]=out20)
@@ -486,6 +491,7 @@ xtls_send_record:
     mov rcx, qword ptr [rsp+96]; add rcx, 16; add rcx, qword ptr [rsp+80]
     mov dword ptr [rcx], eax
     mov rdi, qword ptr [rsp+96]; mov rsi, qword ptr [rsp+80]; add rsi, 20; lea rdx, [rsp+32]; call xpe_md5_raw
+    mov rdi, qword ptr [rsp+96]; xor esi, esi; mov rdx, qword ptr [rsp+80]; add rdx, 20; call xpe_memset
     mov rax, qword ptr [rsp+80]; add eax, 16; or eax, 0x8000
     xchg al, ah; mov word ptr [r12+0], ax; xchg al, ah
     lea rdi, [r12+2]; lea rsi, [rsp+32]; mov edx, 16; call xpe_memcpy
@@ -701,6 +707,7 @@ xtls_recv_record:
     mov rcx, qword ptr [rsp+136]; add rcx, 16; add rcx, qword ptr [rsp+120]
     mov dword ptr [rcx], eax
     mov rdi, qword ptr [rsp+136]; mov rsi, qword ptr [rsp+120]; add rsi, 20; lea rdx, [rsp+32]; call xpe_md5_raw
+    mov rdi, qword ptr [rsp+136]; xor esi, esi; mov rdx, qword ptr [rsp+120]; add rdx, 20; call xpe_memset
     lea rdi, [rsp+32]; mov rsi, r12; mov edx, 16; call xpe_ct_memcmp
     test eax, eax; jnz .Lxrr_err
     mov rdi, qword ptr [rsp+80]; lea rsi, [r12+16]; mov rdx, qword ptr [rsp+120]; call xpe_memcpy

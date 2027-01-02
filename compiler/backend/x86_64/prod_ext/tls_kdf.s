@@ -32,6 +32,7 @@ xpe_md5_raw:
     movups xmm0, xmmword ptr [rsp+0]
     mov rax, qword ptr [rsp+80]
     movups xmmword ptr [rax], xmm0
+    mov rdi, rsp; xor esi, esi; mov edx, 80; call xpe_memset
     add rsp, 128; pop r12; pop rbx; pop rbp; ret
 
 # .Lxmd5_comp(rdi=blk64, rsi=H[4])
@@ -124,6 +125,8 @@ xpe_hmac_sha1_raw:
     lea rdi, [rbx+64]; mov rsi, qword ptr [rsp+224]; mov rdx, qword ptr [rsp+232]; call xpe_memcpy
     mov rdi, rbx; mov rsi, qword ptr [rsp+232]; add rsi, 64; lea rdx, [rsp+192]; call xpe_sha1_raw
     lea rdi, [rsp+128]; mov esi, 84; mov rdx, qword ptr [rsp+240]; call xpe_sha1_raw
+    mov rdi, rbx; xor esi, esi; mov rdx, qword ptr [rsp+232]; add rdx, 64; call xpe_memset
+    mov rdi, rsp; xor esi, esi; mov edx, 224; call xpe_memset
     add rsp, 320; pop r12; pop rbx; pop rbp; ret
 
 # xpe_hmac_md5_raw(rdi=key, rsi=klen, rdx=data, rcx=dlen, r8=out16)
@@ -149,6 +152,8 @@ xpe_hmac_md5_raw:
     lea rdi, [rbx+64]; mov rsi, qword ptr [rsp+224]; mov rdx, qword ptr [rsp+232]; call xpe_memcpy
     mov rdi, rbx; mov rsi, qword ptr [rsp+232]; add rsi, 64; lea rdx, [rsp+192]; call xpe_md5_raw
     lea rdi, [rsp+128]; mov esi, 80; mov rdx, qword ptr [rsp+240]; call xpe_md5_raw
+    mov rdi, rbx; xor esi, esi; mov rdx, qword ptr [rsp+232]; add rdx, 64; call xpe_memset
+    mov rdi, rsp; xor esi, esi; mov edx, 224; call xpe_memset
     add rsp, 320; pop r12; pop rbx; pop rbp; ret
 
 # ============================================================================
@@ -207,6 +212,7 @@ xpe_aes_cbc:
 .Lxcbc_done:
     mov rax, qword ptr [rsp+240]
     movups xmmword ptr [rax], xmm15
+    mov rdi, rsp; xor esi, esi; mov edx, 240; call xpe_memset
     add rsp, 304; pop r12; pop rbx; pop rbp; ret
 
 # xpe_rc4_init(rdi=ctx260, rsi=key, rdx=klen)
@@ -313,7 +319,8 @@ xpe_tls12_prf:
     mov rdi, qword ptr [rsp+320]; mov rsi, qword ptr [rsp+328]
     mov rdx, rsp; mov ecx, 32; lea r8, [rsp+64]; call xpe_hmac_sha256_raw
     jmp 1b
-9:  add rsp, 416; pop r12; pop rbx; pop rbp; ret
+9:  mov rdi, rsp; xor esi, esi; mov edx, 320; call xpe_memset
+    add rsp, 416; pop r12; pop rbx; pop rbp; ret
 
 # xpe_tls10_prf(rdi=secret, rsi=slen, rdx=label_cstr, rcx=seed, r8=seed_len, r9=out, [rsp+8]=out_len)
 xpe_tls10_prf:
@@ -372,7 +379,8 @@ xpe_tls10_prf:
     mov rdi, qword ptr [rsp+392]; mov rsi, qword ptr [rsp+384]
     mov rdx, rsp; mov ecx, 20; lea r8, [rsp+76]; call xpe_hmac_sha1_raw
     jmp 4b
-9:  add rsp, 448; pop r12; pop rbx; pop rbp; ret
+9:  mov rdi, rsp; xor esi, esi; mov edx, 320; call xpe_memset
+    add rsp, 448; pop r12; pop rbx; pop rbp; ret
 
 # xpe_ssl3_prf(rdi=secret, rsi=slen, rdx=seed, rcx=seed_len, r8=out, r9=out_len)
 xpe_ssl3_prf:
@@ -401,7 +409,8 @@ xpe_ssl3_prf:
 2:  mov rdi, qword ptr [rsp+352]; add rdi, r12
     lea rsi, [rsp+288]; mov rdx, rcx; push rcx; call xpe_memcpy; pop rcx
     add r12, rcx; inc rbx; jmp 1b
-9:  add rsp, 384; pop r12; pop rbx; pop rbp; ret
+9:  mov rdi, rsp; xor esi, esi; mov edx, 304; call xpe_memset
+    add rsp, 384; pop r12; pop rbx; pop rbp; ret
 
 # ============================================================================
 # 5. Ed25519 Raw Wrappers + PEM Decoder + RFC 5280 Self-Signed X.509 Cert Builder
@@ -417,6 +426,7 @@ xpe_ed25519_pub_raw:
     lea rdi, [rsp+64];  call xed_base_pt
     lea rdi, [rsp+192]; lea rsi, [rsp+64]; mov rdx, rsp; call xed_scalarmult
     mov rdi, rbx; lea rsi, [rsp+192]; call xed_encode
+    mov rdi, rsp; xor esi, esi; mov edx, 64; call xpe_memset
     add rsp, 328; pop rbx; pop rbp; ret
 
 # xpe_ed25519_sign_raw(rdi=seed32, rsi=msg, rdx=mlen, rcx=sig64)
@@ -445,6 +455,7 @@ xpe_ed25519_sign_raw:
     mov rdi, rbx; mov rsi, qword ptr [rsp+520]; add rsi, 64; lea rdx, [rsp+96]; xor ecx, ecx; call xpe_sha512_raw
     lea rdi, [rsp+192]; lea rsi, [rsp+96]; call xed_sc_reduce
     mov rdi, qword ptr [rsp+528]; add rdi, 32; lea rsi, [rsp+192]; mov rdx, rsp; lea rcx, [rsp+160]; call xed_sc_muladd
+    mov rdi, rsp; xor esi, esi; mov edx, 224; call xpe_memset
     add rsp, 544; pop r12; pop rbx; pop rbp; ret
 
 # xpe_pem_decode(rdi=pem_cstr, rsi=out, rdx=max_len) -> rax=decoded_len
@@ -500,7 +511,8 @@ xpe_tls_setup_cert:
     lea rdi, [r12+203]; lea rsi, [rip + .Lx509_sig_hdr]; mov edx, 10; call xpe_memcpy
     lea rdi, [rbx+1040]; lea rsi, [r12+4]; mov edx, 199; lea rcx, [r12+213]; call xpe_ed25519_sign_raw
     mov qword ptr [rbx+1104], 277
-9:  add rsp, 160; pop r12; pop rbx; pop rbp; ret
+9:  mov rdi, rsp; xor esi, esi; mov edx, 128; call xpe_memset
+    add rsp, 160; pop r12; pop rbx; pop rbp; ret
 
 .Lx509_tbs_tmpl:
     .byte 0x30,0x81,0xc4,0xa0,0x03,0x02,0x01,0x02,0x02,0x14,0x3b,0xb6,0x7f,0xd8,0x19,0xea

@@ -1167,7 +1167,12 @@ pe_x25519_raw:
     mov x0, #32
     mov x10, #-1
     cmp x9, #0
-    csel x0, x10, x0, eq
+    csel x23, x10, x0, eq
+    add x0, sp, #64
+    mov w1, #0
+    mov x2, #288
+    bl pe_memset
+    mov x0, x23
 
     ldp x27, x28, [sp, #48]
     ldp x25, x26, [sp, #32]

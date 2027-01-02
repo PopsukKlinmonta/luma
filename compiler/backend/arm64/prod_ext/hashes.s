@@ -109,6 +109,11 @@ pe_sha1_raw:
     cmp x10, #5
     b.lo 1b
 
+    add x0, sp, #64
+    mov w1, #0
+    mov x2, #416
+    bl pe_memset
+
     ldp x27, x28, [sp, #48]
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
@@ -355,6 +360,10 @@ pe_sha256_raw:
     rev32 v0.16b, v0.16b
     rev32 v1.16b, v1.16b
     st1 {v0.16b, v1.16b}, [x26]
+
+    movi v4.16b, #0
+    stp q4, q4, [sp, #64]
+    stp q4, q4, [sp, #96]
 
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
@@ -626,6 +635,11 @@ pe_sha512_raw:
     cmp x10, x12
     b.lo 3b
 
+    add x0, sp, #64
+    mov w1, #0
+    mov x2, #832
+    bl pe_memset
+
     ldp x27, x28, [sp, #48]
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
@@ -696,7 +710,13 @@ pe_sha512_raw:
     str q2, [x26, #32]
     cbnz x27, 3f
     str q3, [x26, #48]
-3:  ldp x27, x28, [sp, #48]
+3:  add x0, sp, #128
+    movi v4.16b, #0
+    stp q4, q4, [x0, #0]
+    stp q4, q4, [x0, #32]
+    stp q4, q4, [x0, #64]
+    stp q4, q4, [x0, #96]
+    ldp x27, x28, [sp, #48]
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
     ldp x29, x30, [sp, #0]
@@ -1154,6 +1174,15 @@ pe_hmac_sha256_raw:
     mov x2, x27
     bl pe_sha256_raw
 
+    mov x0, x28
+    mov w1, #0
+    add x2, x26, #64
+    bl pe_memset
+    add x0, sp, #64
+    mov w1, #0
+    mov x2, #160
+    bl pe_memset
+
     ldp x27, x28, [sp, #48]
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
@@ -1233,6 +1262,15 @@ pe_hmac_sha512_raw:
 5:  mov x2, x27
     bl pe_sha512_raw
 
+    mov x0, x28
+    mov w1, #0
+    add x2, x26, #128
+    bl pe_memset
+    add x0, sp, #80
+    mov w1, #0
+    mov x2, #320
+    bl pe_memset
+
     ldp x27, x28, [sp, #48]
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
@@ -1300,6 +1338,10 @@ pe_hkdf_expand_raw:
     b .Lhk_loop
 
 .Lhk_done:
+    add x0, sp, #64
+    mov w1, #0
+    mov x2, #544
+    bl pe_memset
     ldp x27, x28, [sp, #48]
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
