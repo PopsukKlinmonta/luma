@@ -1,0 +1,16 @@
+// expect-error: index out of bounds (index 4, length 4)
+// expect-release: index out of bounds (index 4, length 4)
+function find(xs: readonly i64[], target: i64): i64 {
+    let lo = 0;
+    while (lo <= lo) {
+        const mid = lo + (lo - lo) / 2;
+        const v = xs[mid];
+        if (v == target) { return mid; }
+        if (v < target) { lo = mid + 1; } else { lo = mid - 1; }
+    }
+    return -1;
+}
+function main() {
+    let a = [1, 2, 3, 4];
+    println(find(a, 9223372036854775807));
+}
