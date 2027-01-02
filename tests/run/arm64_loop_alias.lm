@@ -1,0 +1,261 @@
+// Regression tests for ARM64 fast loop matchers when operands alias the same variable
+// or assign to an outer temporary variable.
+
+function fixedPoint(xs: readonly i64[]): i64 {
+    let lo = 0;
+    let hi = xs.len() - 1;
+    while (lo <= hi) {
+        const mid = lo + (hi - lo) / 2;
+        const v = xs[mid];
+        if (v == mid) { return mid; }
+        if (v < mid) { lo = mid + 1; } else { hi = mid - 1; }
+    }
+    return -1;
+}
+
+function bsearchSelfV(xs: readonly i64[]): i64 {
+    let lo = 0;
+    let hi = xs.len() - 1;
+    while (lo <= hi) {
+        const mid = lo + (hi - lo) / 2;
+        const v = xs[mid];
+        if (v == v) { return mid; }
+        if (v < v) { lo = mid + 1; } else { hi = mid - 1; }
+    }
+    return -1;
+}
+
+function bsearchTargetLo(xs: readonly i64[]): i64 {
+    let lo = 0;
+    let hi = xs.len() - 1;
+    while (lo <= hi) {
+        const mid = lo + (hi - lo) / 2;
+        const v = xs[mid];
+        if (v == lo) { return mid; }
+        if (v < lo) { lo = mid + 1; } else { hi = mid - 1; }
+    }
+    return -1;
+}
+
+function bsearchTargetHi(xs: readonly i64[]): i64 {
+    let lo = 0;
+    let hi = xs.len() - 1;
+    while (lo <= hi) {
+        const mid = lo + (hi - lo) / 2;
+        const v = xs[mid];
+        if (v == hi) { return mid; }
+        if (v < hi) { lo = mid + 1; } else { hi = mid - 1; }
+    }
+    return -1;
+}
+
+function belowCount(a: i64[], left: i64, right: i64): i64 {
+    let p = left;
+    for (const i of left..right) {
+        if (a[i] < p) { const tmp = a[i]; a[i] = a[p]; a[p] = tmp; p += 1; }
+    }
+    return p;
+}
+
+function belowIndex(a: i64[], left: i64, right: i64): i64 {
+    let p = left;
+    for (const i of left..right) {
+        if (a[i] < i) { const tmp = a[i]; a[i] = a[p]; a[p] = tmp; p += 1; }
+    }
+    return p;
+}
+
+function partitionOuterTmpPivot(a: i64[], left: i64, right: i64): i64 {
+    let p = left;
+    let tmp = 5;
+    for (const i of left..right) {
+        if (a[i] < tmp) { tmp = a[i]; a[i] = a[p]; a[p] = tmp; p += 1; }
+    }
+    return p * 100 + tmp;
+}
+
+function partitionOuterTmpRead(a: i64[], left: i64, right: i64, pivot: i64): i64 {
+    let p = left;
+    let tmp = -1;
+    for (const i of left..right) {
+        if (a[i] < pivot) { tmp = a[i]; a[i] = a[p]; a[p] = tmp; p += 1; }
+    }
+    return p * 100 + tmp;
+}
+
+function mixState(n: i64): u64 {
+    let state: u64 = 1;
+    for (const i of 0..n) {
+        state = state +% 11400714819323198485;
+        let z: u64 = state;
+        z = (z ^ (z >> 30)) *% 13787848793156543929;
+        z = (z ^ (z >> 27)) *% 10723151780598845931;
+        z = z ^ (z >> 31);
+        state = state ^ z;
+    }
+    return state;
+}
+
+function mixIntoZ(n: i64): u64 {
+    let state: u64 = 7;
+    for (const i of 0..n) {
+        state = state +% 11400714819323198485;
+        let z: u64 = state;
+        z = (z ^ (z >> 30)) *% 13787848793156543929;
+        z = (z ^ (z >> 27)) *% 10723151780598845931;
+        z = z ^ (z >> 31);
+        z = z ^ z;
+    }
+    return state;
+}
+
+function squareTwice(seed: i64, count: i64): i64 {
+    let e = count;
+    let b = seed;
+    while (e > 0) {
+        if (e % 2 == 1) { b = (b * b) % 1000007; }
+        b = (b * b) % 1000007;
+        e = e / 2;
+    }
+    return b;
+}
+
+function modpowExpBase(seed: i64): i64 {
+    let e = seed;
+    let res = 1;
+    while (e > 0) {
+        if (e % 2 == 1) { res = (res * e) % 9; }
+        e = (e * e) % 9;
+        e = e / 2;
+    }
+    return res;
+}
+
+function modpowExpRes(seed: i64, base0: i64): i64 {
+    let e = seed;
+    let b = base0;
+    while (e > 0) {
+        if (e % 2 == 1) { e = (e * b) % 15; }
+        b = (b * b) % 15;
+        e = e / 2;
+    }
+    return b;
+}
+
+function modpowAllSame(seed: i64): i64 {
+    let x = seed;
+    while (x > 0) {
+        if (x % 2 == 1) { x = (x * x) % 13; }
+        x = (x * x) % 13;
+        x = x / 2;
+    }
+    return x;
+}
+
+function countSelfLow() {
+    let a = [0; 256];
+    let high = [0; 256];
+    for (const i of 0..256) { a[i] = 1; }
+    for (const j of 0..4) {
+        const item = a[j];
+        a[item & 255] += 1;
+        high[item >> 8] += 1;
+    }
+    println(a[1]);
+    println(a[2]);
+    println(high[0]);
+}
+
+function countSelfHigh() {
+    let a = [0; 256];
+    let low = [0; 256];
+    for (const i of 0..256) { a[i] = 256; }
+    for (const j of 0..4) {
+        const item = a[j];
+        low[item & 255] += 1;
+        a[item >> 8] += 1;
+    }
+    println(a[1]);
+    println(low[0]);
+    println(low[1]);
+}
+
+function countOuterItem(): i64 {
+    let a = [0; 8];
+    let low = [0; 256];
+    let high = [0; 256];
+    a[0] = 3; a[1] = 257; a[2] = 5; a[3] = 514;
+    let item = -1;
+    for (const j of 0..4) {
+        item = a[j];
+        low[item & 255] += 1;
+        high[item >> 8] += 1;
+    }
+    return item * 100 + low[2] * 10 + high[2];
+}
+
+function countAllSame(): i64 {
+    let a = [0; 256];
+    for (const i of 0..256) { a[i] = 1; }
+    for (const j of 0..4) {
+        const item = a[j];
+        a[item & 255] += 1;
+        a[item >> 8] += 1;
+    }
+    return a[0] * 1000 + a[1] * 100 + a[2] * 10 + a[3];
+}
+
+function countLowEqHigh(): i64 {
+    let a = [0; 4];
+    let cnt = [0; 256];
+    a[0] = 1; a[1] = 257; a[2] = 514; a[3] = 2;
+    for (const j of 0..4) {
+        const item = a[j];
+        cnt[item & 255] += 1;
+        cnt[item >> 8] += 1;
+    }
+    return cnt[0] + cnt[1] * 10 + cnt[2] * 100;
+}
+
+function main() {
+    const a = [-10, -5, 0, 3, 7, 11, 17];
+    const b = [0, 2, 5, 8, 17];
+    const c = [-3, -1, 1, 2, 4, 9];
+    println(fixedPoint(a));
+    println(fixedPoint(b));
+    println(fixedPoint(c));
+    println(bsearchSelfV(b));
+    const d = [-5, -2, -1, 2, 4, 9];
+    println(bsearchTargetLo(d));
+    const e = [0, 1, 2, 3, 4];
+    println(bsearchTargetHi(e));
+
+    let p1 = [9, 0, 1, 2, 9, 3, 9, 4];
+    println(belowCount(p1, 1, 8));
+    for (const x of p1) { print(x); print(" "); }
+    println("");
+    let p2 = [5, 0, 9, 2, 3, 8];
+    println(belowIndex(p2, 0, 6));
+    for (const x of p2) { print(x); print(" "); }
+    println("");
+    let p3 = [4, 6, 3, 7, 2, 1];
+    println(partitionOuterTmpPivot(p3, 0, 6));
+    let p4 = [8, 2, 9, 4, 7];
+    println(partitionOuterTmpRead(p4, 0, 5, 5));
+
+    println(mixState(3));
+    println(mixState(5));
+    println(mixIntoZ(5));
+
+    println(squareTwice(3, 1));
+    println(squareTwice(3, 5));
+    println(modpowExpBase(5));
+    println(modpowExpRes(5, 7));
+    println(modpowAllSame(5));
+
+    countSelfLow();
+    countSelfHigh();
+    println(countOuterItem());
+    println(countAllSame());
+    println(countLowEqHigh());
+}

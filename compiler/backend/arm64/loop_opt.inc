@@ -54,6 +54,33 @@ a64_fr_lookup:
 0:  xor eax, eax
     ret
 
+# a64_ids_distinct(rdi=ptr to i32[], esi=count) -> eax=1 if all pairwise distinct, else 0
+a64_ids_distinct:
+    movsxd rsi, esi
+    xor ecx, ecx
+.Laid_outer:
+    cmp rcx, rsi
+    jge .Laid_ok
+    mov eax, dword ptr [rdi + rcx * 4]
+    lea rdx, [rcx + 1]
+.Laid_inner:
+    cmp rdx, rsi
+    jge .Laid_next
+    mov r8d, dword ptr [rdi + rdx * 4]
+    cmp eax, r8d
+    je .Laid_dup
+    inc rdx
+    jmp .Laid_inner
+.Laid_next:
+    inc rcx
+    jmp .Laid_outer
+.Laid_ok:
+    mov eax, 1
+    ret
+.Laid_dup:
+    xor eax, eax
+    ret
+
 # a64_idx_proven_in_bounds(rdi=idx_node_idx, rsi=arr_len) -> eax=1 if 0 <= idx < arr_len statically!
 a64_idx_proven_in_bounds:
     cmp rdi, -1; je .Lib_no
@@ -2727,15 +2754,13 @@ a64_try_gcd_while:
     mov ebx, dword ptr [r8 + NODE_OFF_SYM]  # b_var
     mov dword ptr [rsp + 12], ebx
 
-    # Body: 3 stmts: (1) let/assign t = a % b; (2) a = b; (3) b = t;
+    # Body: 3 stmts: (1) let t = a % b; (2) a = b; (3) b = t;
     mov rax, qword ptr [r12 + NODE_OFF_B]; cmp rax, -1; je .Lagw_no
     shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     mov r13, qword ptr [rax + NODE_OFF_A]; cmp r13, -1; je .Lagw_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
-    mov eax, dword ptr [r13 + NODE_OFF_KIND]
-    cmp eax, NODE_LET; je 1f
-    cmp eax, NODE_ASSIGN; jne .Lagw_no
-1:  mov eax, dword ptr [r13 + NODE_OFF_SYM]
+    cmp dword ptr [r13 + NODE_OFF_KIND], NODE_LET; jne .Lagw_no
+    mov eax, dword ptr [r13 + NODE_OFF_SYM]
     mov dword ptr [rsp + 16], eax           # t_var
     mov r8, qword ptr [r13 + NODE_OFF_A]; cmp r8, -1; je .Lagw_no
     shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
@@ -2768,10 +2793,13 @@ a64_try_gcd_while:
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_IDENT; jne .Lagw_no
     mov edx, dword ptr [rsp + 16]; cmp dword ptr [r8 + NODE_OFF_SYM], edx; jne .Lagw_no
 
+    # All 3 operands (a, b, t) must be pairwise distinct
+    lea rdi, [rsp + 8]; mov esi, 3; call a64_ids_distinct; test eax, eax; jz .Lagw_no
+
     # Both a and b must be in int registers
-    mov edi, ecx; call a64_var_reg_or_neg; cmp eax, 10; jl .Lagw_no
+    mov edi, dword ptr [rsp + 8]; call a64_var_reg_or_neg; cmp eax, 10; jl .Lagw_no
     mov dword ptr [rsp + 0], eax            # xA
-    mov edi, ebx; call a64_var_reg_or_neg; cmp eax, 10; jl .Lagw_no
+    mov edi, dword ptr [rsp + 12]; call a64_var_reg_or_neg; cmp eax, 10; jl .Lagw_no
     mov dword ptr [rsp + 4], eax            # xB
 
     # --- Emit 32-bit `udiv w` Fast Path (with 64-bit fallback if a or b outside u32)! ---
@@ -3166,6 +3194,12 @@ a64_try_bsearch_while:
     cmp dword ptr [r10 + NODE_OFF_KIND], NODE_INT; jne .Labw_no
     cmp qword ptr [r10 + NODE_OFF_A], 1; jne .Labw_no
 
+    # Require all operand var IDs (lo, hi, mid, v, target, xs.ptr, xs.len) to be pairwise distinct
+    mov dword ptr [rsp + 40], ebx
+    lea eax, [ebx + 1]; mov dword ptr [rsp + 44], eax
+    lea rdi, [rsp + 20]; mov esi, 7; call a64_ids_distinct
+    test eax, eax; jz .Labw_no
+
     # Check all vars live in registers!
     mov edi, dword ptr [rsp + 20]; call a64_var_reg_or_neg; cmp eax, 10; jl .Labw_no
     mov dword ptr [rsp + 0], eax            # xLo
@@ -3430,7 +3464,7 @@ a64_try_lomuto_partition:
     push rbp; mov rbp, rsp
     push rbx; push r13; push r14; push r15
     sub rsp, 64
-    # [0]=xI, [4]=xPtr, [8]=xLen, [12]=xPivot, [16]=xP, [20]=a_var, [24]=p_var, [28]=tmp_var
+    # [0]=xI, [4]=xPtr, [8]=xLen, [12]=xPivot, [16]=xP, [20]=a_var, [24]=p_var, [28]=tmp_var, [32]=piv_var, [36]=i_var, [40]=a_len_var
 
     test dword ptr [r12 + NODE_OFF_EXTRA], 1; jnz .Lalp_no
     mov ebx, dword ptr [r12 + NODE_OFF_SYM] # i_var
@@ -3462,7 +3496,11 @@ a64_try_lomuto_partition:
     mov r10, qword ptr [r9 + NODE_OFF_A]; shl r10, NODE_SHIFT; add r10, qword ptr [rip + g_nodes]
     cmp dword ptr [r10 + NODE_OFF_KIND], NODE_IDENT; jne .Lalp_no
     cmp dword ptr [r10 + NODE_OFF_SYM], ebx; jne .Lalp_no
-    mov rdi, qword ptr [r8 + NODE_OFF_B]; call a64_try_ireg
+    mov r9, qword ptr [r8 + NODE_OFF_B]; cmp r9, -1; je .Lalp_no
+    shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]
+    cmp dword ptr [r9 + NODE_OFF_KIND], NODE_IDENT; jne .Lalp_no
+    mov edi, dword ptr [r9 + NODE_OFF_SYM]; mov dword ptr [rsp + 32], edi # piv_var
+    call a64_var_reg_or_neg
     cmp eax, 10; jl .Lalp_no
     mov dword ptr [rsp + 12], eax           # xPivot
 
@@ -3471,10 +3509,8 @@ a64_try_lomuto_partition:
     mov rax, qword ptr [r13 + NODE_OFF_B]; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     mov r14, qword ptr [rax + NODE_OFF_A]; cmp r14, -1; je .Lalp_no
     shl r14, NODE_SHIFT; add r14, qword ptr [rip + g_nodes]
-    mov eax, dword ptr [r14 + NODE_OFF_KIND]
-    cmp eax, NODE_LET; je 1f
-    cmp eax, NODE_ASSIGN; jne .Lalp_no
-1:  mov eax, dword ptr [r14 + NODE_OFF_SYM]; mov dword ptr [rsp + 28], eax # tmp_var
+    cmp dword ptr [r14 + NODE_OFF_KIND], NODE_LET; jne .Lalp_no
+    mov eax, dword ptr [r14 + NODE_OFF_SYM]; mov dword ptr [rsp + 28], eax # tmp_var
     mov r8, qword ptr [r14 + NODE_OFF_A]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_INDEX; jne .Lalp_no
     mov eax, dword ptr [rsp + 20]; cmp dword ptr [r8 + NODE_OFF_SYM], eax; jne .Lalp_no
@@ -3527,6 +3563,12 @@ a64_try_lomuto_partition:
     mov r9, qword ptr [r8 + NODE_OFF_B]; shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]
     cmp dword ptr [r9 + NODE_OFF_KIND], NODE_INT; jne .Lalp_no
     cmp qword ptr [r9 + NODE_OFF_A], 1; jne .Lalp_no
+
+    # Require all operand var IDs (a, p, tmp, pivot, i, a.len) to be pairwise distinct
+    mov dword ptr [rsp + 36], ebx
+    mov eax, dword ptr [rsp + 20]; inc eax; mov dword ptr [rsp + 40], eax
+    lea rdi, [rsp + 20]; mov esi, 6; call a64_ids_distinct
+    test eax, eax; jz .Lalp_no
 
     # Check a.ptr, a.len, p live in registers
     mov edi, dword ptr [rsp + 20]; call a64_var_reg_or_neg; cmp eax, 10; jl .Lalp_no
@@ -3715,7 +3757,7 @@ a64_try_radix_hist_loop:
     push rbp; mov rbp, rsp
     push rbx; push r13; push r14; push r15
     sub rsp, 48
-    # [0]=N, [4]=a_var, [8]=low_var, [12]=high_var, [16]=item_var
+    # [0]=N, [4]=a_var, [8]=low_var, [12]=high_var, [16]=item_var, [20]=j_var
 
     test dword ptr [r12 + NODE_OFF_EXTRA], 1; jnz .Larh_no
     mov rax, qword ptr [r12 + NODE_OFF_A]; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
@@ -3733,9 +3775,8 @@ a64_try_radix_hist_loop:
     shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     mov r13, qword ptr [rax + NODE_OFF_A]; cmp r13, -1; je .Larh_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
-    mov eax, dword ptr [r13 + NODE_OFF_KIND]
-    cmp eax, NODE_LET; je 1f; cmp eax, NODE_ASSIGN; jne .Larh_no
-1:  mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 16], eax # item_var
+    cmp dword ptr [r13 + NODE_OFF_KIND], NODE_LET; jne .Larh_no
+    mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 16], eax # item_var
     mov r8, qword ptr [r13 + NODE_OFF_A]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_INDEX; jne .Larh_no
     cmp dword ptr [r8 + NODE_OFF_TYPE], TY_I64; jne .Larh_no
@@ -3793,6 +3834,11 @@ a64_try_radix_hist_loop:
     mov r9, qword ptr [r8 + NODE_OFF_B]; shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]
     cmp dword ptr [r9 + NODE_OFF_KIND], NODE_INT; jne .Larh_no
     cmp qword ptr [r9 + NODE_OFF_A], 8; jne .Larh_no
+
+    # Require all operand var IDs (a, low, high, item, j) to be pairwise distinct
+    mov dword ptr [rsp + 20], ebx
+    lea rdi, [rsp + 4]; mov esi, 5; call a64_ids_distinct
+    test eax, eax; jz .Larh_no
 
     # Emit 2x-unrolled hoisted-base dual-histogram loop!
     # x5 = &a[0], x6 = &low[0], x7 = &high[0], x8 = N / 2
@@ -3948,6 +3994,10 @@ a64_try_modpow_while:
     cmp dword ptr [r9 + NODE_OFF_SYM], ebx; jne .Lamp_no
     cmp dword ptr [r10 + NODE_OFF_KIND], NODE_INT; jne .Lamp_no
     cmp qword ptr [r10 + NODE_OFF_A], 2; jne .Lamp_no
+
+    # Require exp, res, base to be three distinct variables
+    lea rdi, [rsp + 24]; mov esi, 3; call a64_ids_distinct
+    test eax, eax; jz .Lamp_no
 
     # All 3 vars must live in regs
     mov edi, dword ptr [rsp + 24]; call a64_var_reg_or_neg; cmp eax, 10; jl .Lamp_no
@@ -4132,6 +4182,7 @@ a64_try_hoare_while:
     movsxd r13, dword ptr [r13 + NODE_OFF_NEXT]; cmp r13, -1; je .Lahw_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
     cmp dword ptr [r13 + NODE_OFF_KIND], NODE_LET; jne .Lahw_no
+    mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 36], eax # tmp_v
     movsxd r13, dword ptr [r13 + NODE_OFF_NEXT]; cmp r13, -1; je .Lahw_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
     cmp dword ptr [r13 + NODE_OFF_KIND], NODE_INDEX_ASSIGN; jne .Lahw_no
@@ -4139,6 +4190,10 @@ a64_try_hoare_while:
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
     cmp dword ptr [r13 + NODE_OFF_KIND], NODE_INDEX_ASSIGN; jne .Lahw_no
     cmp dword ptr [r13 + NODE_OFF_NEXT], -1; jne .Lahw_no
+
+    # All 6 operands (xs, i, j, pivot, tmp, xs.len) must be pairwise distinct
+    mov eax, dword ptr [rsp + 20]; inc eax; mov dword ptr [rsp + 40], eax
+    lea rdi, [rsp + 20]; mov esi, 6; call a64_ids_distinct; test eax, eax; jz .Lahw_no
 
     # Check all 5 vars live in registers
     mov edi, dword ptr [rsp + 24]; call a64_var_reg_or_neg; cmp eax, 10; jl .Lahw_no
@@ -4301,9 +4356,8 @@ a64_try_radix_scatter_loop:
     # s1: `let x = src[(N-1) - m]`
     mov r13, qword ptr [rax + NODE_OFF_A]; cmp r13, -1; je .Lars_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
-    mov eax, dword ptr [r13 + NODE_OFF_KIND]
-    cmp eax, NODE_LET; je 1f; cmp eax, NODE_ASSIGN; jne .Lars_no
-1:  mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 24], eax # x_v
+    cmp dword ptr [r13 + NODE_OFF_KIND], NODE_LET; jne .Lars_no
+    mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 24], eax # x_v
     mov r8, qword ptr [r13 + NODE_OFF_A]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_INDEX; jne .Lars_no
     cmp dword ptr [r8 + NODE_OFF_TYPE], TY_I64; jne .Lars_no
@@ -4325,9 +4379,8 @@ a64_try_radix_scatter_loop:
     # s2: `let u = (x & 255)` or `(x >> 8)`
     movsxd r13, dword ptr [r13 + NODE_OFF_NEXT]; cmp r13, -1; je .Lars_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
-    mov eax, dword ptr [r13 + NODE_OFF_KIND]
-    cmp eax, NODE_LET; je 2f; cmp eax, NODE_ASSIGN; jne .Lars_no
-2:  mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 28], eax # u_v
+    cmp dword ptr [r13 + NODE_OFF_KIND], NODE_LET; jne .Lars_no
+    mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 28], eax # u_v
     mov r8, qword ptr [r13 + NODE_OFF_A]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_BINARY; jne .Lars_no
     mov r9, qword ptr [r8 + NODE_OFF_A]; shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]
@@ -4363,9 +4416,8 @@ a64_try_radix_scatter_loop:
     # s4: `let pos = cnt[u]`
     movsxd r13, dword ptr [r13 + NODE_OFF_NEXT]; cmp r13, -1; je .Lars_no
     shl r13, NODE_SHIFT; add r13, qword ptr [rip + g_nodes]
-    mov eax, dword ptr [r13 + NODE_OFF_KIND]
-    cmp eax, NODE_LET; je 5f; cmp eax, NODE_ASSIGN; jne .Lars_no
-5:  mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 32], eax # pos_v
+    cmp dword ptr [r13 + NODE_OFF_KIND], NODE_LET; jne .Lars_no
+    mov eax, dword ptr [r13 + NODE_OFF_SYM]; mov dword ptr [rsp + 32], eax # pos_v
     mov r8, qword ptr [r13 + NODE_OFF_A]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_INDEX; jne .Lars_no
     mov eax, dword ptr [rsp + 12]; cmp dword ptr [r8 + NODE_OFF_SYM], eax; jne .Lars_no
@@ -4390,6 +4442,13 @@ a64_try_radix_scatter_loop:
     mov r8, qword ptr [r13 + NODE_OFF_B]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
     cmp dword ptr [r8 + NODE_OFF_KIND], NODE_IDENT; jne .Lars_no
     mov eax, dword ptr [rsp + 24]; cmp dword ptr [r8 + NODE_OFF_SYM], eax; jne .Lars_no
+
+    # All 7 operands (x, u, pos, src, cnt, dst, m) must be pairwise distinct
+    mov eax, dword ptr [rsp + 8];  mov dword ptr [rsp + 36], eax
+    mov eax, dword ptr [rsp + 12]; mov dword ptr [rsp + 40], eax
+    mov eax, dword ptr [rsp + 16]; mov dword ptr [rsp + 44], eax
+    mov dword ptr [rsp + 48], ebx
+    lea rdi, [rsp + 24]; mov esi, 7; call a64_ids_distinct; test eax, eax; jz .Lars_no
 
     # --- Emit 8-Insn Backward-Walking Fused Radix Scatter Loop! ---
     # x5 = &src[N-1], x6 = &cnt[0], x7 = &dst[0], x8 = N, x9 = dst_len
@@ -4573,6 +4632,11 @@ a64_try_splitmix_loop:
     mov eax, dword ptr [rsp + 52]; cmp dword ptr [r10 + NODE_OFF_SYM], eax; jne .Lasm_no
     mov eax, dword ptr [rsp + 48]; cmp dword ptr [r11 + NODE_OFF_SYM], eax; jne .Lasm_no
 
+    # Require state, z, acc, i to be pairwise distinct
+    mov eax, dword ptr [r12 + NODE_OFF_SYM]; mov dword ptr [rsp + 56], eax
+    lea rdi, [rsp + 44]; mov esi, 4; call a64_ids_distinct
+    test eax, eax; jz .Lasm_no
+
     # Check state & acc live in registers
     mov edi, dword ptr [rsp + 44]; call a64_var_reg_or_neg; cmp eax, 10; jl .Lasm_no
     mov dword ptr [rsp + 0], eax            # xState
@@ -4736,6 +4800,10 @@ a64_try_strided_u8_fill_while:
     mov eax, dword ptr [rsp + 24]; cmp dword ptr [r9 + NODE_OFF_SYM], eax; jne .Lasu_no
     cmp dword ptr [r10 + NODE_OFF_KIND], NODE_IDENT; jne .Lasu_no
     mov eax, dword ptr [r10 + NODE_OFF_SYM]; mov dword ptr [rsp + 32], eax # p_v
+
+    # All 5 operands (m, limit, p, comp, comp.len) must be pairwise distinct
+    mov eax, dword ptr [rsp + 36]; inc eax; mov dword ptr [rsp + 40], eax
+    lea rdi, [rsp + 24]; mov esi, 5; call a64_ids_distinct; test eax, eax; jz .Lasu_no
 
     # Check all 5 regs
     mov edi, dword ptr [rsp + 24]; call a64_var_reg_or_neg; cmp eax, 10; jl .Lasu_no
