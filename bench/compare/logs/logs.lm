@@ -25,6 +25,6 @@ function main() {
         println(errors);
         println(bytes);
     } catch (e) {
-        panic("cannot read requests.csv");
+        panic("cannot read requests.csv, error " + e.toString());
     }
 }

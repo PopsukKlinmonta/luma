@@ -68,5 +68,5 @@ function main() {
         else if (op == "forward") { println(forward(input, seed)); }
         else if (op == "reverse") { println(reverse(input, seed)); }
         else { panic("unknown case"); }
-    } catch (e) { panic("cannot read input"); }
+    } catch (e) { panic("cannot read input, error " + e.toString()); }
 }
