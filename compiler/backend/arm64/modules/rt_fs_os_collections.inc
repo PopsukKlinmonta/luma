@@ -2312,9 +2312,7 @@
 48: test qword ptr [rip + g_used_helpers2], HBIT2_REGEX_OP
     jz 49f
     call a64_emit_regex_op
-49: cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
-    je 5f
-    bt qword ptr [rip + g_used_helpers2], STDLIB_EXT_BIT
+49: bt qword ptr [rip + g_used_helpers2], STDLIB_EXT_BIT
     jnc 50f
     call a64_emit_stdlib_ext
 50: bt qword ptr [rip + g_used_helpers2], PROD_EXT_BIT

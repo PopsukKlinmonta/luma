@@ -31,8 +31,11 @@ m_link_count:   .quad 0
 g_native_link:  .quad 0         # build/run needs an intermediate ELF object for cc
 m_link_args:    .space LINK_ARG_CAP * 8
 m_cc_argv:      .space (LINK_ARG_CAP + 7) * 8    # cc, object, -o, output, args, -lssl, -lcrypto, NULL
+m_tmp_obj_dir:  .space 96
 m_tmp_obj_path: .space 128
+m_tmp_exe_dir:  .space 96
 m_tmp_exe_path: .space 128
+m_tmp_ld_seq:   .quad 0
 m_tmp_argv:     .space 8 * 8
 m_test_list_buf:.space 65536
 m_test_list_dir:.space 64
@@ -102,7 +105,7 @@ luma_entry:
     call sys_mmap_anon
     test rax, rax
     js 1f
-    add rax, STACK_CAP
+    add rax, STACK_CAP - 4096               # keep a mapped top guard page above initial rsp for libSystem/Rosetta unwinders
     mov rsp, rax
     sub rax, PARSE_STACK
     lea rcx, [rax + PARSE_STACK - BLOCK_STACK]
@@ -1355,24 +1358,29 @@ run_one_test_file:
 2:  test rdx, rdx
     jnz .Lct_one_fail
 
-    # Build /tmp/luma_run_<pid>, link quietly, spawn, unlink
+    # Build private /tmp/luma_ld_<pid>_<seq>/run, link quietly, spawn, cleanup
     call build_tmp_exe_path
+    test eax, eax
+    jnz .Lct_one_fail
     lea rax, [rip + m_tmp_exe_path]
     mov qword ptr [rip + m_out_file], rax
     call link_with_cc_quiet
     test eax, eax
-    jnz .Lct_one_fail
-    lea rdi, [rip + m_tmp_argv]
+    jz 3f
+    call cleanup_tmp_exe_dir
+    jmp .Lct_one_fail
+3:  lea rdi, [rip + m_tmp_argv]
     lea rax, [rip + m_tmp_exe_path]
     mov qword ptr [rdi], rax
     mov qword ptr [rdi + 8], 0
     mov qword ptr [rip + g_run_argv], rdi
     lea rdi, [rip + m_tmp_exe_path]
     call sys_spawn_path
-    push rax
-    lea rdi, [rip + m_tmp_exe_path]
-    call sys_unlink
-    pop rax
+    sub rsp, 16
+    mov qword ptr [rsp], rax
+    call cleanup_tmp_exe_dir
+    mov rax, qword ptr [rsp]
+    add rsp, 16
     cmp eax, -1
     je .Lct_start_err
     test eax, eax
@@ -2337,6 +2345,41 @@ input_in_cwd_tree:
     jne .Liict_no
 
 .Liict_walk_start:
+    # For directory inputs (e.g. `luma test subproj` or `luma test "$PWD"`), probe the
+    # directory itself for CWD identity and nested `luma.toml` before walking parents.
+    mov rdi, rbx
+    call is_dir_path
+    test eax, eax
+    jz .Liict_walk_parents
+    mov rdi, rbx
+    lea rsi, [rsp + 16]
+    call sys_stat_dev_ino
+    test rax, rax
+    js .Liict_self_manifest
+    mov rax, qword ptr [rsp + 16]
+    cmp rax, qword ptr [rsp]
+    jne .Liict_self_manifest
+    mov rax, qword ptr [rsp + 24]
+    cmp rax, qword ptr [rsp + 8]
+    je .Liict_yes
+.Liict_self_manifest:
+    lea rdi, [rip + m_probe_path]
+    mov rsi, rbx
+    mov rcx, r13
+    rep movsb
+    cmp byte ptr [rbx + r13 - 1], '/'
+    je 8f
+    mov byte ptr [rdi], '/'
+    inc rdi
+8:  lea rsi, [rip + g_manifest_path]
+    mov ecx, 10
+    rep movsb
+    lea rdi, [rip + m_probe_path]
+    lea rsi, [rsp + 16]
+    call sys_stat_dev_ino
+    test rax, rax
+    jns .Liict_no
+.Liict_walk_parents:
     mov r12, r13
 .Liict_parent:
     test r12, r12
@@ -2941,21 +2984,33 @@ list_dir_lm_files:
 .endif
 
 .if .Lcan_package
-# build_tmp_exe_path(): populates m_tmp_exe_path with "/tmp/luma_run_<pid>"
-build_tmp_exe_path:
-    lea rdi, [rip + m_tmp_exe_path]
-    lea rsi, [rip + .Ltmp_exe_pref]
-    mov edx, 14
-    call mem_copy
-    call sys_getpid
-    lea rcx, [rip + m_tmp_exe_path + 14]
+# create_private_tmp_dir(rdi=out_buf) -> eax (0 ok, -1 err)
+# Creates an atomic 0700 directory "/tmp/luma_ld_<pid>_<seq>", retrying on -EEXIST.
+create_private_tmp_dir:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
     sub rsp, 32
+    mov r12, rdi
+    call sys_getpid
+    mov r14d, eax
+    xor r13d, r13d                          # mkdir retry counter (0..63)
+.Lcptd_try:
+    mov rdi, r12
+    lea rsi, [rip + .Ltmp_ld_pref]
+    mov edx, 13
+    call mem_copy
+    lea rcx, [r12 + 13]
     lea r8, [rsp + 31]
+    mov eax, r14d
     xor r9d, r9d
 1:  xor edx, edx
     mov r10d, 10
     div r10d
-    add dl, 48
+    add dl, '0'
     dec r8
     mov byte ptr [r8], dl
     inc r9d
@@ -2967,8 +3022,79 @@ build_tmp_exe_path:
     inc rcx
     dec r9d
     jnz 2b
-    add rsp, 32
+    mov byte ptr [rcx], '_'
+    inc rcx
+    mov rax, qword ptr [rip + m_tmp_ld_seq]
+    inc qword ptr [rip + m_tmp_ld_seq]
+    lea r8, [rsp + 31]
+    xor r9d, r9d
+    mov r10, 10
+3:  xor edx, edx
+    div r10
+    add dl, '0'
+    dec r8
+    mov byte ptr [r8], dl
+    inc r9d
+    test rax, rax
+    jnz 3b
+4:  mov al, byte ptr [r8]
+    mov byte ptr [rcx], al
+    inc r8
+    inc rcx
+    dec r9d
+    jnz 4b
     mov byte ptr [rcx], 0
+
+    mov rdi, r12
+    mov esi, 0700
+    call sys_mkdir
+    test rax, rax
+    jz .Lcptd_ok
+    cmp rax, -17                            # -EEXIST
+    jne .Lcptd_err
+    inc r13d
+    cmp r13d, 64
+    jb .Lcptd_try
+.Lcptd_err:
+    mov eax, -1
+    jmp .Lcptd_ret
+.Lcptd_ok:
+    xor eax, eax
+.Lcptd_ret:
+    add rsp, 32
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
+# build_tmp_exe_path() -> eax (0 ok, -1 err): creates private 0700 dir and populates m_tmp_exe_path
+build_tmp_exe_path:
+    push rbp
+    mov rbp, rsp
+    lea rdi, [rip + m_tmp_exe_dir]
+    call create_private_tmp_dir
+    test eax, eax
+    jnz 1f
+    lea rdi, [rip + m_tmp_exe_path]
+    lea rsi, [rip + m_tmp_exe_dir]
+    lea rdx, [rip + .Ltmp_exe_sub]
+    call cstr_concat
+    xor eax, eax
+1:  leave
+    ret
+
+# cleanup_tmp_exe_dir(): unlinks m_tmp_exe_path and removes private m_tmp_exe_dir
+cleanup_tmp_exe_dir:
+    push rbp
+    mov rbp, rsp
+    lea rdi, [rip + m_tmp_exe_path]
+    call sys_unlink
+    lea rdi, [rip + m_tmp_exe_dir]
+    mov eax, SYS_RMDIR
+    syscall
+    leave
     ret
 .endif
 
@@ -3035,17 +3161,22 @@ do_run_mode:
 .Ldrm_linked:
 .if .Lcan_package
     call build_tmp_exe_path
+    test eax, eax
+    jnz .Ldrm_err
     lea rax, [rip + m_tmp_exe_path]
     mov qword ptr [rip + m_out_file], rax
     call link_with_cc_quiet
     test eax, eax
-    jnz .Ldrm_err
-    lea rdi, [rip + m_tmp_exe_path]
+    jz 2f
+    call cleanup_tmp_exe_dir
+    jmp .Ldrm_err
+2:  lea rdi, [rip + m_tmp_exe_path]
     call sys_spawn_path
-    push rax
-    lea rdi, [rip + m_tmp_exe_path]
-    call sys_unlink
-    pop rax
+    sub rsp, 16
+    mov qword ptr [rsp], rax
+    call cleanup_tmp_exe_dir
+    mov rax, qword ptr [rsp]
+    add rsp, 16
     cmp eax, -1
     jne 1f
     mov eax, 1
@@ -3075,46 +3206,24 @@ link_with_cc_quiet:
 .Llwc_body:
     push rax                                # quiet flag (0=print summary, 1=quiet)
 
-    # Build "/tmp/luma_link_<pid>.o"
-    call sys_getpid
-    mov r12d, eax
-    lea rdi, [rip + m_tmp_obj_path]
-    lea rsi, [rip + .Ltmp_obj_pref]
-    mov edx, 15
-    call mem_copy
-    lea rcx, [rip + m_tmp_obj_path + 15]
-    sub rsp, 32
-    lea r8, [rsp + 31]
-    mov eax, r12d
-    xor r9d, r9d
-1:  xor edx, edx
-    mov r10d, 10
-    div r10d
-    add dl, '0'
-    dec r8
-    mov byte ptr [r8], dl
-    inc r9d
+    # Create private 0700 temp directory "/tmp/luma_ld_<pid>_<seq>" and place "link.o" inside
+    lea rdi, [rip + m_tmp_obj_dir]
+    call create_private_tmp_dir
     test eax, eax
-    jnz 1b
-2:  mov al, byte ptr [r8]
-    mov byte ptr [rcx], al
-    inc r8
-    inc rcx
-    dec r9d
-    jnz 2b
-    add rsp, 32
-    mov byte ptr [rcx], '.'
-    mov byte ptr [rcx + 1], 'o'
-    mov byte ptr [rcx + 2], 0
+    jnz .Llwc_err
+    lea rdi, [rip + m_tmp_obj_path]
+    lea rsi, [rip + m_tmp_obj_dir]
+    lea rdx, [rip + .Ltmp_obj_sub]
+    call cstr_concat
 
-    # Write ELF64 .o into temp file
+    # Write ELF64 .o into private temp file (mode 0600)
     lea rdi, [rip + m_tmp_obj_path]
     mov rsi, qword ptr [rip + g_out_buf]
     mov rdx, qword ptr [rip + g_out_len]
-    mov ecx, 0644
+    mov ecx, 0600
     call write_entire_file
     test rax, rax
-    js .Llwc_err
+    js .Llwc_write_err
 
     # Build argv: ["cc", tmp_obj, "-o", m_out_file, m_link_args..., NULL]
     lea rbx, [rip + m_cc_argv]
@@ -3148,6 +3257,9 @@ link_with_cc_quiet:
     mov r12d, eax
     lea rdi, [rip + m_tmp_obj_path]
     call sys_unlink
+    lea rdi, [rip + m_tmp_obj_dir]
+    mov eax, SYS_RMDIR
+    syscall
     test r12d, r12d
     jnz .Llwc_cc_fail
 
@@ -3180,6 +3292,13 @@ link_with_cc_quiet:
     mov edi, STDERR_FD
     lea rsi, [rip + .Lerr_cc_ssl]
     call write_cstr
+    jmp .Llwc_err
+.Llwc_write_err:
+    lea rdi, [rip + m_tmp_obj_path]
+    call sys_unlink
+    lea rdi, [rip + m_tmp_obj_dir]
+    mov eax, SYS_RMDIR
+    syscall
 .Llwc_err:
     pop rax
     mov eax, 1
@@ -3221,8 +3340,9 @@ SEC_RODATA
 .Lf_check:      .asciz "--check"
 .Lf_stdout:     .asciz "--stdout"
 .Lf_stdin:      .asciz "--stdin"
-.Ltmp_obj_pref: .asciz "/tmp/luma_link_"
-.Ltmp_exe_pref: .asciz "/tmp/luma_run_"
+.Ltmp_ld_pref:  .asciz "/tmp/luma_ld_"
+.Ltmp_obj_sub:  .asciz "/link.o"
+.Ltmp_exe_sub:  .asciz "/run"
 .Ltmp_tdir_pref:.asciz "/tmp/luma_td_"
 .Ltmp_tlist_sub:.asciz "/list"
 .Lsh_exe:       .asciz "/bin/sh"

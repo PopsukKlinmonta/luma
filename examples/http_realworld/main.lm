@@ -18,19 +18,25 @@ function matchHeaderNameCI(buf: readonly u8[], off: i64, len: i64, target: str):
     return true;
 }
 
-// Parse Content-Length across all header lines starting after the first '\n' in [start..end).
-// Returns 0..32768 on success, or -1 on malformed headers, Transfer-Encoding, duplicate Content-Length,
-// non-digit values, or Content-Length > 32768.
+// Parse Content-Length across all header lines starting after the first "\r\n" in [start..end).
+// Returns 0..32768 on success, or -1 on malformed headers (including bare CR/LF),
+// Transfer-Encoding, duplicate Content-Length, non-digit values, or Content-Length > 32768.
 function findContentLength(buf: readonly u8[], start: i64, end: i64): i64 {
     let i = start;
-    while (i < end && buf[i] != 10) { i += 1; }
+    while (i < end && buf[i] != 13 && buf[i] != 10) { i += 1; }
+    if (i + 1 >= end || buf[i] != 13 || buf[i + 1] != 10) { return -1; }
+    let h = i + 2;
     let cl = 0;
     let foundCL = false;
-    while (i + 1 < end) {
-        const h = i + 1;
-        if (buf[h] == 13 || buf[h] == 10) { break; }
+    while (h < end) {
+        if (buf[h] == 13) {
+            if (h + 1 < end && buf[h + 1] == 10 && h + 2 == end) { return cl; }
+            return -1;
+        }
+        if (buf[h] == 10) { return -1; }
         let le = h;
         while (le < end && buf[le] != 13 && buf[le] != 10) { le += 1; }
+        if (le + 1 >= end || buf[le] != 13 || buf[le + 1] != 10) { return -1; }
         let colon = h;
         while (colon < le && buf[colon] != 58) { colon += 1; }
         if (colon == h || colon >= le) { return -1; }
@@ -57,11 +63,9 @@ function findContentLength(buf: readonly u8[], start: i64, end: i64): i64 {
             }
             cl = val;
         }
-        i = le;
-        if (i < end && buf[i] == 13) { i += 1; }
-        if (i >= end || buf[i] != 10) { break; }
+        h = le + 2;
     }
-    return cl;
+    return -1;
 }
 
 // Unified HTTP/1.1 header backfill (fast 71B path for 200 OK + 2-digit Content-Length, compact fallback for 400/404)

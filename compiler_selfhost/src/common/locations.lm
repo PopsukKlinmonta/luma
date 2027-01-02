@@ -151,8 +151,14 @@ function location(ir: i64[], mem: u8[], files: i64[], token: i64, fid: i64): i64
     appendNumber(ir, mem, line);
     if (fid >= 0) { appendString(ir, mem, ")\n"); }
     else {
+        let fileStart = 0;
+        if (file > 0) { fileStart = readCode32(mem, files[file - 2]); }
+        if (fileStart + 3 <= pos && (mem[fileStart] as i64) == 0xEF &&
+            (mem[fileStart + 1] as i64) == 0xBB && (mem[fileStart + 2] as i64) == 0xBF) {
+            fileStart += 3;
+        }
         let col = 1;
-        while (col <= pos && col < 4095 && mem[pos - col] != 10) { col += 1; }
+        while (pos - col >= fileStart && col < 4095 && mem[pos - col] != 10) { col += 1; }
         appendString(ir, mem, ":");
         appendNumber(ir, mem, col);
         appendString(ir, mem, "\n");

@@ -259,7 +259,8 @@ multicore_detect:
     ret
 
 SEC_BSS
-.p2align 2
+.p2align 3
+g_fbsd_run_seq:   .quad 0
 g_fbsd_child_pid: .long 0
 g_fbsd_got_sig:   .long 0
 
@@ -277,8 +278,8 @@ fbsd_fwd_sig:
 1:  ret
 
 # run_elf_in_memory(rdi=bin_buf, rsi=bin_len) -> rax (child exit code or -1)
-# Writes executable to /tmp/luma_run_<pid>, installs signal forwarding, runs via
-# fork+execve+wait4, and always unlinks it (#97, #296, #297, #298).
+# Creates a private O_CREAT|O_EXCL 0700 ELF in /tmp/luma_run_<pid>_<seq>, installs
+# signal forwarding, runs via fork+execve+wait4, and always unlinks it (#97, #296, #297, #298).
 .global run_elf_in_memory
 run_elf_in_memory:
     push rbp
@@ -287,23 +288,26 @@ run_elf_in_memory:
     push r12
     push r13
     push r14
-    # [rbp-96]: tmp path, [rbp-112]: argv[2], [rbp-116]: status,
-    # [rbp-160]: new sigaction (32B), [rbp-192]: old SIGINT, [rbp-224]: old SIGTERM, [rbp-256]: old SIGHUP
-    sub rsp, 256
+    # [rbp-96..rbp-33]: tmp path (64B), [rbp-112]: argv[2], [rbp-116]: status,
+    # [rbp-160]: new sigaction (32B), [rbp-192]: old SIGINT, [rbp-224]: old SIGTERM,
+    # [rbp-256]: old SIGHUP, [rbp-264]: attempt/written, [rbp-296..rbp-265]: digit scratch
+    sub rsp, 272
 
     mov r12, rdi
     mov r13, rsi
 
     call sys_getpid
     mov r14d, eax
+    mov qword ptr [rbp - 264], 0        # attempt counter (0..63)
 
-    # Build "/tmp/luma_run_<pid>"
+.Lfrem_mktemp:
+    # Build "/tmp/luma_run_<pid>_<seq>"
     lea rdi, [rbp - 96]
     lea rsi, [rip + .Lftmp_pref]
     mov edx, 14
     call mem_copy
     lea rcx, [rbp - 96 + 14]
-    lea r8, [rbp - 48]
+    lea r8, [rbp - 265]
     mov eax, r14d
     xor r9d, r9d
 1:  xor edx, edx
@@ -321,16 +325,68 @@ run_elf_in_memory:
     inc rcx
     dec r9d
     jnz 2b
+    mov byte ptr [rcx], '_'
+    inc rcx
+    mov rax, qword ptr [rip + g_fbsd_run_seq]
+    inc qword ptr [rip + g_fbsd_run_seq]
+    lea r8, [rbp - 265]
+    xor r9d, r9d
+    mov r10, 10
+3:  xor edx, edx
+    div r10
+    add dl, '0'
+    dec r8
+    mov byte ptr [r8], dl
+    inc r9d
+    test rax, rax
+    jnz 3b
+4:  mov al, byte ptr [r8]
+    mov byte ptr [rcx], al
+    inc r8
+    inc rcx
+    dec r9d
+    jnz 4b
     mov byte ptr [rcx], 0
 
+    # Create exclusively with O_CREAT|O_EXCL mode 0700 (never follows symlinks, fresh vnode)
     lea rdi, [rbp - 96]
-    call sys_unlink
+    mov esi, O_WCX
+    mov edx, 0700
+    call sys_open
+    test rax, rax
+    jns .Lfrem_opened
+    cmp rax, -17                        # -EEXIST
+    jne .Lfrem_open_err
+    inc qword ptr [rbp - 264]
+    cmp qword ptr [rbp - 264], 64
+    jb .Lfrem_mktemp
+    jmp .Lfrem_open_err
 
-    lea rdi, [rbp - 96]
-    mov rsi, r12
+.Lfrem_opened:
+    mov rbx, rax                        # fd
+    mov qword ptr [rbp - 264], 0        # bytes written
+.Lfrem_wloop:
+    mov rcx, qword ptr [rbp - 264]
+    cmp rcx, r13
+    jae .Lfrem_wclose
+    mov rdi, rbx
+    lea rsi, [r12 + rcx]
     mov rdx, r13
-    mov ecx, 0755
-    call write_entire_file
+    sub rdx, rcx
+    call sys_write
+    cmp rax, -4                         # -EINTR
+    je .Lfrem_wloop
+    test rax, rax
+    jle .Lfrem_wclose_err
+    add qword ptr [rbp - 264], rax
+    jmp .Lfrem_wloop
+.Lfrem_wclose_err:
+    mov rdi, rbx
+    call sys_close
+    jmp .Lfrem_write_err
+.Lfrem_wclose:
+    mov rdi, rbx
+    call sys_close
     test rax, rax
     js .Lfrem_write_err
 
@@ -451,6 +507,7 @@ run_elf_in_memory:
 .Lfrem_write_err:
     lea rdi, [rbp - 96]
     call sys_unlink
+.Lfrem_open_err:
     mov edi, STDERR_FD; lea rsi, [rip + .Lferr_write]; call write_cstr
     mov edi, STDERR_FD; lea rsi, [rbp - 96]; call write_cstr
     mov edi, STDERR_FD; lea rsi, [rip + .Lferr_nl]; call write_cstr
@@ -470,7 +527,7 @@ run_elf_in_memory:
 .Lfrem_err:
     mov rax, -1
 .Lfrem_ret:
-    add rsp, 256
+    add rsp, 272
     pop r14
     pop r13
     pop r12

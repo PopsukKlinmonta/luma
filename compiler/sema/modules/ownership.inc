@@ -745,6 +745,21 @@ own_check_reassign_task:
     leave
     ret
 
+# own_retag_pending_task(edi=lhs_vid): commit pending 0xFFFD async borrows to lhs_vid + 1
+own_retag_pending_task:
+    mov rcx, qword ptr [rip + own_nvars]
+    cmp rdi, rcx; jae 9f
+    lea edx, [edi + 1]
+    lea r9, [rip + own_async_task]
+    xor eax, eax
+1:  cmp rax, rcx; jae 9f
+    cmp word ptr [r9 + rax * 2], 0xFFFD
+    jne 2f
+    mov word ptr [r9 + rax * 2], dx
+2:  inc rax
+    jmp 1b
+9:  ret
+
 # own_transfer_task(edi=src_vid, esi=dst_vid): move task handle ownership src -> dst
 own_transfer_task:
     mov rcx, qword ptr [rip + own_nvars]
@@ -1543,10 +1558,15 @@ own_check_call_node:
     jae .Lccn_as_next
     cmp r15, -1
     je .Lccn_as_unbound
-    # Bind borrowed var `eax` to task `r15`
-    lea edx, [r15d + 1]
+    # Bind borrowed var `eax` to pending sentinel 0xFFFD (or preserve existing lhs borrow for Rule 5b)
+    mov ecx, r15d
+    and ecx, 0xFFFF
+    inc ecx                                 # lhs_vid + 1
     lea r8, [rip + own_async_task]
-    mov word ptr [r8 + rax * 2], dx
+    movzx edx, word ptr [r8 + rax * 2]
+    cmp edx, ecx
+    je .Lccn_as_next                        # keep lhs_vid + 1 intact so own_check_reassign_task reports E0205
+    mov word ptr [r8 + rax * 2], 0xFFFD
     mov edx, dword ptr [r12 + NODE_OFF_TOK]
     lea r8, [rip + own_async_tok]
     mov dword ptr [r8 + rax * 4], edx
@@ -2366,17 +2386,28 @@ own_walk_stmt:
 
 .Lows_let:
     mov r13d, dword ptr [r12 + NODE_OFF_SYM] # lhs var_id
-    # Allow direct RHS unfused async call to bind to lhs task var_id
+    # Allow direct RHS unfused async call to bind to pending sentinel for lhs task var_id;
+    # walk RHS BEFORE Rule 5b so `await t` in RHS clears any prior binding first.
     mov qword ptr [rip + own_bind_task], -1
     cmp r13, qword ptr [rip + own_nvars]
     jae 1f
     lea rax, [rip + own_kind]
     cmp byte ptr [rax + r13], OWN_K_TASK
     jne 1f
-    mov qword ptr [rip + own_bind_task], r13
+    mov rax, r13
+    or rax, 0x10000
+    mov qword ptr [rip + own_bind_task], rax
 1:  mov rdi, qword ptr [r12 + NODE_OFF_A]
     call own_walk_expr
     mov qword ptr [rip + own_bind_task], -1
+
+    # Rule 5b: re-entering `let t = ...` in a loop while `t` still holds unawaited borrows -> E0205
+    mov edi, r13d
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    mov rdx, qword ptr [r12 + NODE_OFF_A]
+    call own_check_reassign_task
+    mov edi, r13d
+    call own_retag_pending_task
 
     # Rule 1: move local owning container if RHS is direct NODE_IDENT
     mov rdi, qword ptr [r12 + NODE_OFF_A]
@@ -2428,23 +2459,29 @@ own_walk_stmt:
     mov edi, r13d
     mov esi, dword ptr [r12 + NODE_OFF_TOK]
     call own_check_mut_async
-    # Rule 5b: reassigning a Future<T> that still holds active async borrows -> E0205
-    mov edi, r13d
-    mov esi, dword ptr [r12 + NODE_OFF_TOK]
-    mov rdx, qword ptr [r12 + NODE_OFF_A]
-    call own_check_reassign_task
 
-    # Allow direct RHS unfused async call to bind to lhs task var_id
+    # Allow direct RHS unfused async call to bind to pending sentinel for lhs task var_id;
+    # walk RHS BEFORE Rule 5b so `t = step(xs, await t)` clears old `t` first.
     mov qword ptr [rip + own_bind_task], -1
     cmp r13, qword ptr [rip + own_nvars]
     jae 1f
     lea rax, [rip + own_kind]
     cmp byte ptr [rax + r13], OWN_K_TASK
     jne 1f
-    mov qword ptr [rip + own_bind_task], r13
+    mov rax, r13
+    or rax, 0x10000
+    mov qword ptr [rip + own_bind_task], rax
 1:  mov rdi, qword ptr [r12 + NODE_OFF_A]
     call own_walk_expr
     mov qword ptr [rip + own_bind_task], -1
+
+    # Rule 5b: reassigning a Future<T> that still holds active async borrows -> E0205
+    mov edi, r13d
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    mov rdx, qword ptr [r12 + NODE_OFF_A]
+    call own_check_reassign_task
+    mov edi, r13d
+    call own_retag_pending_task
 
     # Rule 1: move RHS local owning container (skip if self-assignment lhs == rhs)
     mov rdi, qword ptr [r12 + NODE_OFF_A]

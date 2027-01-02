@@ -664,20 +664,37 @@ function scanFileImports(mem: u8[], qBuf: u8[], qMeta: i64[]) {
     }
 }
 
+function hasUtf8Bom(buf: u8[], n: i64): bool {
+    return n >= 3 && (buf[0] as i64) == 0xEF &&
+        (buf[1] as i64) == 0xBB && (buf[2] as i64) == 0xBF;
+}
+
+function stripLeadingBom(buf: u8[], n: i64): i64 {
+    if (!hasUtf8Bom(buf, n)) { return n; }
+    const rem = n - 3;
+    for (let i: i64 = 0; i < rem; i = i + 1) {
+        buf[i] = buf[i + 3];
+    }
+    return rem;
+}
+
 // Pass the length as one machine word so compact 32-bit hosts can append
 // a second source. The caller checks the tier limit before parsing.
 function appendFileToSrc(mem: u8[], scratch: u8[], curLen: i64, path: str): i64 {
     const nread = fs.readBytes(path, scratch) as i64;
     if (nread < 0) { return -1; }
-    if (curLen + nread + 2 > mem.len()) {
+    let skip: i64 = 0;
+    if (hasUtf8Bom(scratch, nread)) { skip = 3; }
+    const copyLen = nread - skip;
+    if (curLen + copyLen + 2 > mem.len()) {
         return -2;
     }
     const dst = MEM_SRC() + curLen;
-    for (let i: i64 = 0; i < nread; i = i + 1) {
-        mem[dst + i] = scratch[i];
+    for (let i: i64 = 0; i < copyLen; i = i + 1) {
+        mem[dst + i] = scratch[skip + i];
     }
-    mem[MEM_SRC() + curLen + nread] = 10;
-    return curLen + nread + 1;
+    mem[MEM_SRC() + curLen + copyLen] = 10;
+    return curLen + copyLen + 1;
 }
 
 // Load entry file + all transitively imported `.lm` modules via BFS
@@ -686,7 +703,7 @@ function loadWithImports(mem: u8[], scratch: u8[], maxAndLarge: i64, entryPath: 
     const maxSrc = maxAndLarge >> 1;
     const isLarge = maxAndLarge & 1;
     if (isLarge == 0) {
-        const nread = fs.readBytes(entryPath, mem) as i64;
+        let nread = fs.readBytes(entryPath, mem) as i64;
         if (nread < 0) {
             print("error: cannot read file '");
             print(entryPath);
@@ -697,6 +714,7 @@ function loadWithImports(mem: u8[], scratch: u8[], maxAndLarge: i64, entryPath: 
             println("error: combined source exceeds 56 KB self-hosted buffer");
             return -1;
         }
+        nread = stripLeadingBom(mem, nread);
         const impPos = findFirstRelativeImport(mem, 0, nread);
         if (impPos >= 0) {
             println("error[E0501]: relative imports are not supported on compact host builds");
@@ -743,7 +761,7 @@ function loadWithImports(mem: u8[], scratch: u8[], maxAndLarge: i64, entryPath: 
         const fileStart = MEM_SRC() + totalSrc;
         let nextSrc: i64 = 0;
         if (qHead == 0) {
-            const nr = fs.readBytes(pstr, mem) as i64;
+            let nr = fs.readBytes(pstr, mem) as i64;
             if (nr < 0) {
                 print("error: cannot read file '");
                 print(pstr);
@@ -753,6 +771,7 @@ function loadWithImports(mem: u8[], scratch: u8[], maxAndLarge: i64, entryPath: 
             if (nr + 2 >= maxSrc) {
                 return -2;
             }
+            nr = stripLeadingBom(mem, nr);
             mem[nr] = 10;
             nextSrc = nr + 1;
         } else {

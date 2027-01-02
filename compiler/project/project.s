@@ -764,6 +764,11 @@ project_load_manifest:
     call write_cstr
     mov rax, -2
     jmp .Lplm_ret
+.Lplm_bad_name:
+    call .Lplm_print_loc
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lbad_name]
+    jmp .Lplm_error
 
 # .Lplm_print_loc(): prints "error: <manifest>:<line>: " to STDERR_FD (#590).
 # Uses rbx (p_toml_buf), r12 (buf len), r13 (current offset); preserves all callee-saved regs.
@@ -866,35 +871,35 @@ project_load_manifest:
     or eax, 1
     mov qword ptr [rip + p_seen_fields], rax
     call .Lplm_scalar
-    jc .Lplm_bad_field
-    test rsi, rsi; jz .Lplm_bad_field
-    cmp rsi, 240; ja .Lplm_bad_field
+    jc .Lplm_bad_name
+    test rsi, rsi; jz .Lplm_bad_name
+    cmp rsi, 240; ja .Lplm_bad_name
     # Reject ".", "..", path separators, ':', and control characters in package name
     cmp rsi, 1
     jne 1f
     cmp byte ptr [rdi], '.'
-    je .Lplm_bad_field
+    je .Lplm_bad_name
     jmp 2f
 1:  cmp rsi, 2
     jne 2f
     cmp byte ptr [rdi], '.'
     jne 2f
     cmp byte ptr [rdi + 1], '.'
-    je .Lplm_bad_field
+    je .Lplm_bad_name
 2:  xor ecx, ecx
 3:  cmp rcx, rsi
     jae 4f
     movzx eax, byte ptr [rdi + rcx]
     cmp al, 0x20
-    jb .Lplm_bad_field
+    jb .Lplm_bad_name
     cmp al, 0x7f
-    je .Lplm_bad_field
+    je .Lplm_bad_name
     cmp al, '/'
-    je .Lplm_bad_field
+    je .Lplm_bad_name
     cmp al, 92
-    je .Lplm_bad_field
+    je .Lplm_bad_name
     cmp al, ':'
-    je .Lplm_bad_field
+    je .Lplm_bad_name
     inc rcx
     jmp 3b
 4:  mov rcx, rsi
@@ -1476,6 +1481,7 @@ g_manifest_path: .asciz "luma.toml"
 .Lbad_field:    .asciz "invalid project field (expected a table or a quoted value, name up to 240 bytes)\n"
 .Lbad_field_k1: .asciz "invalid project field '"
 .Lbad_field_k2: .asciz "' (expected a quoted value, name up to 240 bytes)\n"
+.Lbad_name:     .asciz "invalid project field 'name' (expected a quoted portable name up to 240 bytes, without '.', '..', path separators, ':', or control characters)\n"
 .Ldup_key1:     .asciz "duplicate key '"
 .Ldup_key2:     .asciz "'\n"
 .Lbad_target1:  .asciz "unknown target '"

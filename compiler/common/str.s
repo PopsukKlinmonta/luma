@@ -601,25 +601,78 @@ write_entire_file:
 # Direct write path for non-regular existing targets (e.g. /dev/null, pipes, read-only check)
 .Lwef_direct:
 .if HOST_WIN64 == 0
-    # Refuse to follow symlinks or aliased files directly in world-writable /tmp/<name>
-    cmp byte ptr [rbx + 0], '/'
+    # Refuse to follow symlinks or aliased files directly in world-writable
+    # /tmp, /var/tmp, or /private/tmp (including repeated '/' and '/./' prefixes)
+    cmp byte ptr [rbx], '/'
     jne .Lwef_direct_open
-    cmp byte ptr [rbx + 1], 't'
+    mov rcx, rbx
+1:  cmp byte ptr [rcx], '/'
+    jne 2f
+    inc rcx
+    jmp 1b
+2:  # Optional "var/" or "private/" prefix before "tmp/"
+    cmp byte ptr [rcx + 0], 'v'
+    jne 3f
+    cmp byte ptr [rcx + 1], 'a'
+    jne 3f
+    cmp byte ptr [rcx + 2], 'r'
+    jne 3f
+    cmp byte ptr [rcx + 3], '/'
+    jne 3f
+    add rcx, 4
+    jmp 4f
+3:  cmp byte ptr [rcx + 0], 'p'
+    jne 5f
+    cmp byte ptr [rcx + 1], 'r'
+    jne 5f
+    cmp byte ptr [rcx + 2], 'i'
+    jne 5f
+    cmp byte ptr [rcx + 3], 'v'
+    jne 5f
+    cmp byte ptr [rcx + 4], 'a'
+    jne 5f
+    cmp byte ptr [rcx + 5], 't'
+    jne 5f
+    cmp byte ptr [rcx + 6], 'e'
+    jne 5f
+    cmp byte ptr [rcx + 7], '/'
+    jne 5f
+    add rcx, 8
+4:  cmp byte ptr [rcx], '/'
+    jne 5f
+    inc rcx
+    jmp 4b
+5:  cmp byte ptr [rcx + 0], 't'
     jne .Lwef_direct_open
-    cmp byte ptr [rbx + 2], 'm'
+    cmp byte ptr [rcx + 1], 'm'
     jne .Lwef_direct_open
-    cmp byte ptr [rbx + 3], 'p'
+    cmp byte ptr [rcx + 2], 'p'
     jne .Lwef_direct_open
-    cmp byte ptr [rbx + 4], '/'
+    cmp byte ptr [rcx + 3], '/'
     jne .Lwef_direct_open
-    lea rcx, [rbx + 5]
-1:  movzx eax, byte ptr [rcx]
+    add rcx, 4
+6:  cmp byte ptr [rcx], '/'
+    je 7f
+    cmp byte ptr [rcx], '.'
+    jne 8f
+    cmp byte ptr [rcx + 1], '/'
+    jne 8f
+    add rcx, 2
+    jmp 6b
+7:  inc rcx
+    jmp 6b
+8:  movzx eax, byte ptr [rcx]
     test al, al
     jz .Lwef_direct_refuse
     cmp al, '/'
-    je .Lwef_direct_open
+    je 9f
     inc rcx
-    jmp 1b
+    jmp 8b
+9:  inc rcx
+    cmp byte ptr [rcx], '/'
+    je 9b
+    cmp byte ptr [rcx], 0
+    jne .Lwef_direct_open
 .Lwef_direct_refuse:
     mov rax, -17
     jmp .Lwef_ret

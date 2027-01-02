@@ -599,6 +599,8 @@ a64_hoist_rand_exit:
     lea rdi, [rip + g_prod_ops]; mov esi, r14d; call ext_use
     mov esi, eax
     xor edi, edi; call a64_mov_imm64
+    # The shared extension entry emits an allocator trampoline even for bits-only programs.
+    or  qword ptr [rip + g_used_helpers], HBIT_STR_ALLOC
     bts qword ptr [rip + g_used_helpers2], PROD_EXT_BIT
     mov edi, HELPER_PROD_EXT; xor esi, esi; call a64_emit_bl_helper2
     mov edi, 0x9100C3FF; call a64_emit32     # add sp, sp, #48

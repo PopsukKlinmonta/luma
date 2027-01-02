@@ -642,8 +642,10 @@ a64_emit_str_helpers:
     bts rbx, HELPER_VEC_GROW
     bts rbx, HELPER_VEC_FREE
 861: bt r13, STDLIB_EXT_BIT
+    jc 8611f
+    bt r13, PROD_EXT_BIT
     jnc 862f
-    bts rbx, HELPER_STR_ALLOC
+8611: bts rbx, HELPER_STR_ALLOC
 862: bt r13, UEFI_FS_RW_BIT
     jnc 87f
     bts rbx, HELPER_STR_ALLOC

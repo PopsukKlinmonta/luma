@@ -90,7 +90,7 @@ function readOctalMode(path: str): str {
     switch (os.execOutput("PATH=/usr/bin:/bin stat -c '%a' -- " + q)) {
         case ok(out): {
             const m = stripTrailingNewlines(out);
-            if (m.len() >= 3 && m.len() <= 4) {
+            if (m.len() >= 1 && m.len() <= 4) {
                 let okOctal = true;
                 for (let i = 0; i < m.len(); i += 1) {
                     const c = m[i] as i64;
