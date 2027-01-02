@@ -8,6 +8,108 @@ import {
     OP_INDEX_TYPED, OP_IDX_ADDR, OP_IDX_DEST, OP_STR_IDX, OP_VEC_SUM
 } from "./defs.lm";
 
+// Normalize path: dst[0..baseLen) holds current file path; relBuf[relOff..relOff+relLen) holds relative import path.
+// Overwrites dst[0..outLen) with normalized canonical path and returns outLen.
+function normalizeRelPath(dst: u8[], relBuf: u8[], baseLen: i64, relPacked: i64): i64 {
+    const relOff = relPacked >> 20;
+    const relLen = relPacked & 0xFFFFF;
+    let raw: u8[512] = [0; 512];
+    let rlen: i64 = 0;
+    let dirEnd: i64 = -1;
+    for (let i: i64 = 0; i < baseLen; i = i + 1) {
+        if ((dst[i] as i64) == 47) { dirEnd = i; }
+    }
+    if (dirEnd >= 0 && (relLen == 0 || relBuf[relOff] != 47)) {
+        for (let i: i64 = 0; i <= dirEnd && rlen < 510; i = i + 1) {
+            raw[rlen] = dst[i];
+            rlen = rlen + 1;
+        }
+    }
+    for (let i: i64 = 0; i < relLen && rlen < 510; i = i + 1) {
+        raw[rlen] = relBuf[relOff + i];
+        rlen = rlen + 1;
+    }
+
+    let segOff: i64[32] = [0; 32];
+    let segLen: i64[32] = [0; 32];
+    let sc: i64 = 0;
+    let isAbs = false;
+    if (rlen > 0 && (raw[0] as i64) == 47) { isAbs = true; }
+    let pos: i64 = 0;
+    while (pos < rlen) {
+        while (pos < rlen && (raw[pos] as i64) == 47) { pos = pos + 1; }
+        const st = pos;
+        while (pos < rlen && (raw[pos] as i64) != 47) { pos = pos + 1; }
+        const sl = pos - st;
+        if (sl == 0) { continue; }
+        if (sl == 1 && (raw[st] as i64) == 46) { continue; }
+        if (sl == 2 && (raw[st] as i64) == 46 && (raw[st + 1] as i64) == 46) {
+            if (sc > 0 && !(segLen[sc - 1] == 2 && (raw[segOff[sc - 1]] as i64) == 46 && (raw[segOff[sc - 1] + 1] as i64) == 46)) {
+                sc = sc - 1;
+                continue;
+            }
+        }
+        if (sc < 32) {
+            segOff[sc] = st;
+            segLen[sc] = sl;
+            sc = sc + 1;
+        }
+    }
+
+    let outLen: i64 = 0;
+    if (isAbs) { dst[outLen] = 47; outLen = outLen + 1; }
+    for (let s: i64 = 0; s < sc; s = s + 1) {
+        if (s > 0) { dst[outLen] = 47; outLen = outLen + 1; }
+        const so = segOff[s];
+        const sl = segLen[s];
+        for (let k: i64 = 0; k < sl && outLen < 510; k = k + 1) {
+            dst[outLen] = raw[so + k];
+            outLen = outLen + 1;
+        }
+    }
+    return outLen;
+}
+
+// Both the queue and name resolution must interpret an import identically.
+export function normalizedImport(dst: u8[], mem: u8[], baseLen: i64, packedPath: i64): i64 {
+    const n = normalizeRelPath(dst, mem, baseLen, packedPath);
+    if (n >= 3 && dst[n - 3] == 46 && dst[n - 2] == 108 && dst[n - 1] == 109) { return n; }
+    if (n > 507) { return -1; }
+    dst[n] = 46;
+    dst[n + 1] = 108;
+    dst[n + 2] = 109;
+    return n + 3;
+}
+
+// In graph mode, file records and module boundaries have the same order.
+// Resolve a path once per import declaration, before any call sites.
+export function importedModule(ir: i64[], mem: u8[], pos: i64, len: i64): i64 {
+    const limit = SRC_MAX(ir);
+    if (ir[ST_LARGE()] == 0 || mem[limit] == 0 || len >= 508) { return -1; }
+    const base = limit + 513;
+    const end = base + 4 + readCode32(mem, base);
+    let file = base + 4;
+    while (file < end && readCode32(mem, file) <= pos) {
+        file += 8 + readCode32(mem, file + 4);
+    }
+    if (file >= end) { return -1; }
+    const size = readCode32(mem, file + 4);
+    if (size > 510) { return -1; }
+    let path: u8[512] = [0; 512];
+    for (let i = 0; i < size; i += 1) { path[i] = mem[file + 8 + i]; }
+    const n = normalizedImport(path, mem, size, (pos << 20) | len);
+    let module = 0;
+    for (let p = base + 4; p < end; p += 8 + readCode32(mem, p + 4)) {
+        if (readCode32(mem, p + 4) == n) {
+            let i = 0;
+            while (i < n && mem[p + 8 + i] == path[i]) { i += 1; }
+            if (i == n) { return module; }
+        }
+        module += 1;
+    }
+    return -1;
+}
+
 // Keep file names beside the loader's module-end table until code generation.
 // The table has its own boundaries because command-line files can share scope.
 export function rememberFile(mem: u8[], limit: i64, end: i64, path: str): bool {

@@ -269,6 +269,20 @@ function main() {
     check('function quote(): str { return `one "`; }\n'
           'import { triple } from "triple"; println(triple(7));', output=b"21\n")
 
+    (work / "left.lm").write_text("export function score(): i64 { return 7; }")
+    (util / "right.lm").write_text("export function score(): i64 { return 8; }")
+    (util / "wrapper.lm").write_text(
+        'import { score as innerScore } from "../left"; '
+        'function score(): i64 { return 30; } '
+        'export function run(): i64 { return score(); } '
+        'export function indirect(): i64 { return innerScore(); }')
+    check('import { score as remote } from "./left"; function score(): i64 { return 100; } '
+          'function main() { println(remote()); println(score()); }', output=b"7\n100\n")
+    check('import { score as a } from "./left"; import { score as b } from "util/right.lm"; '
+          'function main() { println(a()); println(b()); }', output=b"7\n8\n")
+    check('import { run, indirect } from "./util/wrapper"; import { score } from "./left"; '
+          'function main() { println(score()); println(run()); println(indirect()); }', output=b"7\n30\n7\n")
+
     module = work / "module.lm"
     module.unlink(missing_ok=True)
     entry = 'import { one } from "./module";\nprintln(one());'

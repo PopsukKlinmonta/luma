@@ -10,7 +10,7 @@ import {
     isTargetWin, MEM_SRC, SRC_MAX, initArenaLayout, readCode32, patchCode32, ST_LARGE, ST_RETRY, ST_CODE_LEN, ST_RO_LEN,
     ST_SRC_LEN, ST_OUT_LEN, ST_TARGET, ST_MAIN_FN, ST_ERR_CNT
 } from "../common/defs.lm";
-import { rememberFile, printSite, reserveFiles, prepareLocations } from "../common/locations.lm";
+import { normalizedImport, rememberFile, printSite, reserveFiles, prepareLocations } from "../common/locations.lm";
 import { compileFrontend } from "../frontend/frontend.lm";
 import { codegenX64, codegenX32, codegenMBR } from "../backend/x86_64/codegen.lm";
 import { codegenA64, codegenA32 } from "../backend/arm64/codegen.lm";
@@ -152,68 +152,6 @@ function bufEq0(a: u8[], b: u8[], ao: i64, len: i64): bool {
     return true;
 }
 
-// Normalize path: dst[0..baseLen) holds current file path; relBuf[relOff..relOff+relLen) holds relative import path.
-// Overwrites dst[0..outLen) with normalized canonical path and returns outLen.
-function normalizeRelPath(dst: u8[], relBuf: u8[], baseLen: i64, relPacked: i64): i64 {
-    const relOff = relPacked >> 20;
-    const relLen = relPacked & 0xFFFFF;
-    let raw: u8[512] = [0; 512];
-    let rlen: i64 = 0;
-    let dirEnd: i64 = -1;
-    for (let i: i64 = 0; i < baseLen; i = i + 1) {
-        if ((dst[i] as i64) == 47) { dirEnd = i; }
-    }
-    if (dirEnd >= 0 && (relLen == 0 || relBuf[relOff] != 47)) {
-        for (let i: i64 = 0; i <= dirEnd && rlen < 510; i = i + 1) {
-            raw[rlen] = dst[i];
-            rlen = rlen + 1;
-        }
-    }
-    for (let i: i64 = 0; i < relLen && rlen < 510; i = i + 1) {
-        raw[rlen] = relBuf[relOff + i];
-        rlen = rlen + 1;
-    }
-
-    let segOff: i64[32] = [0; 32];
-    let segLen: i64[32] = [0; 32];
-    let sc: i64 = 0;
-    let isAbs = false;
-    if (rlen > 0 && (raw[0] as i64) == 47) { isAbs = true; }
-    let pos: i64 = 0;
-    while (pos < rlen) {
-        while (pos < rlen && (raw[pos] as i64) == 47) { pos = pos + 1; }
-        const st = pos;
-        while (pos < rlen && (raw[pos] as i64) != 47) { pos = pos + 1; }
-        const sl = pos - st;
-        if (sl == 0) { continue; }
-        if (sl == 1 && (raw[st] as i64) == 46) { continue; }
-        if (sl == 2 && (raw[st] as i64) == 46 && (raw[st + 1] as i64) == 46) {
-            if (sc > 0 && !(segLen[sc - 1] == 2 && (raw[segOff[sc - 1]] as i64) == 46 && (raw[segOff[sc - 1] + 1] as i64) == 46)) {
-                sc = sc - 1;
-                continue;
-            }
-        }
-        if (sc < 32) {
-            segOff[sc] = st;
-            segLen[sc] = sl;
-            sc = sc + 1;
-        }
-    }
-
-    let outLen: i64 = 0;
-    if (isAbs) { dst[outLen] = 47; outLen = outLen + 1; }
-    for (let s: i64 = 0; s < sc; s = s + 1) {
-        if (s > 0) { dst[outLen] = 47; outLen = outLen + 1; }
-        const so = segOff[s];
-        const sl = segLen[s];
-        for (let k: i64 = 0; k < sl && outLen < 510; k = k + 1) {
-            dst[outLen] = raw[so + k];
-            outLen = outLen + 1;
-        }
-    }
-    return outLen;
-}
-
 // qMeta[0..127] = (off<<20)|len, qMeta[128]=qPos, qMeta[129]=qTail, qMeta[130]=srcStart, qMeta[131]=srcLen, qMeta[132]=curOff, qMeta[133]=curLen
 // qMeta[136..263] holds the opening quote of the first import for each path.
 function enqueuePath(qBuf: u8[], qMeta: i64[], normBuf: u8[]) {
@@ -329,15 +267,8 @@ function scanFileImports(mem: u8[], qBuf: u8[], qMeta: i64[]) {
             for (let k: i64 = 0; k < curLen && k < 510; k = k + 1) {
                 normBuf[k] = qBuf[curOff + k];
             }
-            const nlen = normalizeRelPath(normBuf, mem, curLen, ((st) << 20) | rl);
-            qMeta[134] = nlen;
-            if (nlen < 3 || normBuf[nlen - 3] != 46 || normBuf[nlen - 2] != 108 || normBuf[nlen - 1] != 109) {
-                if (nlen > 507) { qMeta[135] = 1; return; }
-                normBuf[nlen] = 46;
-                normBuf[nlen + 1] = 108;
-                normBuf[nlen + 2] = 109;
-                qMeta[134] = nlen + 3;
-            }
+            qMeta[134] = normalizedImport(normBuf, mem, curLen, (st << 20) | rl);
+            if (qMeta[134] < 0) { qMeta[135] = 1; return; }
             const tail = qMeta[129];
             enqueuePath(qBuf, qMeta, normBuf);
             if (qMeta[129] > tail) { qMeta[136 + tail] = st - 1; }

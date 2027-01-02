@@ -1,5 +1,5 @@
 // compiler_selfhost/src/frontend.lm - Pure-Luma Lexer, Parser, Type/Safety Sema & Linear IR Emitter
-import { locate, printSite } from "../common/locations.lm";
+import { importedModule, locate, printSite } from "../common/locations.lm";
 import { compilerVersion } from "../build_info.lm";
 import { hostDefaultTarget } from "../host_target.lm";
 import {
@@ -2258,13 +2258,17 @@ function moduleOf(ir: i64[], mem: u8[], pos: i64): i64 {
 }
 
 function lookupFn(ir: i64[], mem: u8[], pos: i64, len: i64): i64 {
+    return lookupModuleFn(ir, mem, pos, len, moduleOf(ir, mem, pos));
+}
+
+function lookupModuleFn(ir: i64[], mem: u8[], pos: i64, len: i64, module: i64): i64 {
     const base = PAT_BASE(ir);
     let i = ir[base + nameBucket(mem, pos, len)] - 1;
     let found = -1;
     while (i >= 0) {
         const b = FN_BASE(ir) + i * 6;
         if (srcEqSrc(mem, ir[b], ir[b + 1], pos, len)) {
-            if (found < 0 || moduleOf(ir, mem, ir[b]) == moduleOf(ir, mem, pos)) { found = i; }
+            if (moduleOf(ir, mem, ir[b]) == module) { found = i; }
         }
         i = ir[base + 1024 + i] - 1;
     }
@@ -2468,7 +2472,6 @@ function importedName(ir: i64[], row: i64): i64 {
 }
 
 function findFn(ir: i64[], mem: u8[], token: i64): i64 {
-    // Unrenamed relative imports already use the ordinary function index.
     let row = 0;
     if (ir[importBase(ir) + 129] != 0) { row = lookupImport(ir, mem, token, false); }
     if (row == 0) { return lookupFn(ir, mem, ir[token + 1], ir[token + 2]); }
@@ -2476,6 +2479,7 @@ function findFn(ir: i64[], mem: u8[], token: i64): i64 {
     const path = ir[row + 1];
     const p = ir[name + 1];
     const l = ir[name + 2];
+    if (ir[row + 3] >= 0) { return lookupModuleFn(ir, mem, p, l, ir[row + 3]); }
     if (systemModule(ir, mem, path) >= 0) { return -200 - row; }
     if (srcEqStr(mem, ir[path + 1], ir[path + 2], "std/math") || srcEqStr(mem, ir[path + 1], ir[path + 2], "math")) {
         const id = mathId(mem, p, l);
@@ -4941,7 +4945,7 @@ function parsePrimary(ir: i64[], mem: u8[]): i64 {
         const sid = findSym(ir, mem, p, l);
         if (sid < 0) {
             if (recordTarget(ir)) {
-                const value = lookupFn(ir, mem, p, l);
+                const value = findFn(ir, mem, token);
                 if (value >= 0) { return namedValue(ir, value); }
             }
             reportErr(ir, "E0301", "use of undeclared variable", "declare it first with 'const' or 'let'", ln);
@@ -7313,6 +7317,10 @@ function scanImport(ir: i64[], mem: u8[], start: i64, limit: i64): i64 {
         name += 8;
     } else { name += 4; }
     const module = systemModule(ir, mem, path);
+    let target = -1;
+    if (!namespace && module < 0) {
+        target = importedModule(ir, mem, ir[path + 1], ir[path + 2]);
+    }
     while (name < path - 4 && ir[name] == TK_IDENT()) {
         if (!namespace && module >= 0 && !systemExport(mem, ir[name + 1], ir[name + 2], srcEqStr(mem, module, 2, "os"))) {
             reportAt(ir, mem, ir[name + 1], "error[E0306]: imported function does not exist");
@@ -7328,16 +7336,15 @@ function scanImport(ir: i64[], mem: u8[], start: i64, limit: i64): i64 {
             println("  help: use 'as' to choose a different name");
             return row;
         }
-        if (row + 3 > limit) { compilerLimit(ir, "imports"); return row; }
+        if (row + 4 > limit) { compilerLimit(ir, "imports"); return row; }
         const head = importBucket(ir, mem, name, namespace);
         ir[row] = name;
         ir[row + 1] = path;
         ir[row + 2] = ir[head];
+        ir[row + 3] = target;
         ir[head] = row;
-        if (!namespace && (ir[name - 4] == TK_AS() || mem[MEM_SRC() + ir[path + 1]] != 46)) {
-            ir[importBase(ir) + 129] = 1;
-        }
-        row += 3;
+        if (!namespace) { ir[importBase(ir) + 129] = 1; }
+        row += 4;
         if (ir[name + 4] != TK_COMMA()) { break; }
         name += 8;
     }
@@ -7355,7 +7362,7 @@ function prescanDecls(ir: i64[], mem: u8[]) {
     // Keep the parsed signatures after the function-name index. The
     // backend reuses this region for patches once parsing is complete.
     const aliases = importBase(ir);
-    // 128 named buckets, one namespace list and a flag for aliases or builtins.
+    // 128 named buckets, one namespace list and a flag for named imports.
     for (let z = 0; z < 130; z += 1) { ir[aliases + z] = 0; }
     let sig = aliases + 130;
     const g = genericState(ir);
