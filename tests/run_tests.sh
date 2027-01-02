@@ -2154,6 +2154,15 @@ if command -v qemu-aarch64 >/dev/null 2>&1; then
         fail "enum + tagged union + switch suite mismatch on qemu-aarch64"
     fi
 
+    if "$LUMA" build --target linux-arm64 "$ROOT/tests/regressions/enum_match_payload.lm" -o "$TMP/enum_match_a64" >/dev/null &&
+       [ "$(qemu-aarch64 "$TMP/enum_match_a64")" = "$(cat "$ROOT/tests/regressions/enum_match_payload.out")" ] &&
+       "$LUMA" build --target linux-arm64 --release "$ROOT/tests/regressions/enum_match_payload.lm" -o "$TMP/enum_match_a64_rel" >/dev/null &&
+       [ "$(qemu-aarch64 "$TMP/enum_match_a64_rel")" = "$(cat "$ROOT/tests/regressions/enum_match_payload.out")" ]; then
+        ok "ARM64 match multi-payload enum destructuring (debug and release)"
+    else
+        fail "ARM64 match multi-payload enum destructuring mismatch on qemu-aarch64"
+    fi
+
     "$LUMA" build --target linux-arm64 "$ROOT/tests/run/structs.lm" -o "$TMP/structs_a64" >/dev/null
     if [ "$(qemu-aarch64 "$TMP/structs_a64")" = "$(cat "$ROOT/tests/run/structs.out")" ]; then
         ok "ARM64 structs, packed fields and nested aggregates"

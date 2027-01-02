@@ -19,7 +19,7 @@ PROGRAMS = ("string_lifetime", "string_scan", "reduction_order", "float_struct",
             "template_strings", "struct_methods", "generics", "functional", "vec_opt_agg",
             "memory_intrinsics", "frame_copy", "shift_assign", "frame_operands", "signed_constants",
             "mut_struct_fields", "nested_structs", "early_continue", "string_mutation", "string_rewind",
-            "slice_range_guards", "str_range_copy", "str_range_equal", "enum_match_payload")
+            "slice_range_guards", "str_range_copy", "str_range_equal")
 TRAPS = ("string_rebind", "overflow_parallel_prefix", "overflow_mod_prefix",
          "index_mask_large", "index_mask_mut", "overflow_mask", "overflow_nested_range",
          "index_scatter", "index_counter", "index_dot", "index_reverse", "index_wide_store",
