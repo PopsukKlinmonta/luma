@@ -1,6 +1,6 @@
 # Luma language reference
 
-This reference covers the Luma 0.12.0 compiler.
+This reference covers the Luma 0.13.0 compiler.
 
 ## Language basics
 - The full compiler accepts `luma file.lm 8080` or `luma run -- 8080`. The source path is `os.argStr(0)` and the first program argument is `os.argStr(1)`.

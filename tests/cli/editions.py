@@ -92,3 +92,4 @@ if __name__ == "__main__":
         check_release(root, "0.10.12", "2026", with_selfhost=with_selfhost)
         check_release(root, "0.11.0", "2027", with_selfhost=with_selfhost)
         check_release(root, "0.12.0", "2027", with_selfhost=with_selfhost)
+        check_release(root, "0.13.0", "2027", with_selfhost=with_selfhost)

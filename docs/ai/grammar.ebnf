@@ -1,4 +1,4 @@
-(* Luma 0.12.0 syntax. See parts/syntax.md for type restrictions,
+(* Luma 0.13.0 syntax. See parts/syntax.md for type restrictions,
    inference, template string escapes and target-specific support. *)
 
 (* INT includes decimal and hexadecimal. It also includes

@@ -23,9 +23,10 @@ println(total);
 Run `luma total.lm`. It prints `39`. For a project with a manifest and
 tests, run `luma new hello`, then `cd hello` and `luma run`.
 
-[Luma 0.12.0](docs/releases/v0.12.0.md) adds binary and octal literals,
-trailing argument defaults, deferred cleanup and fixed-array returns.
-See the [language guide](docs/ai/parts/syntax.md) for target support.
+[Luma 0.13.0](docs/releases/v0.13.0.md) adds slice arguments for parts of
+a vector, bulk vector operations and stronger checks for collection moves.
+See the [ownership guide](docs/ai/parts/safety.md#collection-moves-and-borrows)
+before upgrading.
 New projects use [Edition 2027](docs/ai/parts/cli.md#project-editions).
 Existing Edition 2026 projects keep their manifests.
 

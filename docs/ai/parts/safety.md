@@ -63,3 +63,20 @@ The caller must still coordinate lifetimes across loop iterations,
 function calls and threads. The check cannot prove ownership for mutable
 bindings or computed or stored integers. See also
 [buffer ownership at the C ABI](ffi.md#who-releases-a-native-buffer).
+
+## Collection moves and borrows
+
+In the full compiler, assigning a local vector to another binding moves
+ownership. For example, after `const saved = values;`, use `saved.len()`.
+Reading the moved value through `values` can produce `E0206`, even when
+the move only happens on one path through a switch.
+
+To read part of a vector without transferring ownership, declare a
+parameter such as `values: readonly i64[]` and pass `scores[1..4]` directly
+to the function. The slice starts at index 1 and excludes index 4. An
+`i64[]` parameter allows the callee to change the original elements.
+Avoid overlapping arguments when one can write to the shared data.
+
+If an asynchronous call borrows a local, await the task before changing
+that local or assigning another task to the same handle. For a task
+returning a vector, bind the awaited result before indexing it.

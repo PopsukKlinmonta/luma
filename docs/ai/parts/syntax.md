@@ -1,6 +1,6 @@
 # Luma Syntax Reference (`docs/ai/parts/syntax.md`)
 
-Examples on this page target Luma 0.12.0. Unsupported features are marked **Not supported**.
+Examples on this page target Luma 0.13.0. Unsupported features are marked **Not supported**.
 
 ## Naming
 `camelCase` for functions and variables, `PascalCase` for types (`struct` and `enum`).

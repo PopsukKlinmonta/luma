@@ -2,7 +2,7 @@
 
 Start with [seven tested lessons](docs/human/learn/) or try the [local health endpoint](examples/healthcheck/README.md#serve-a-health-report). Follow the [service load test](examples/healthcheck/tests/soak.py) and the [matched performance comparisons](bench/compare/) to see what still needs measurement.
 
-See the [Luma 0.12.0 release notes](docs/releases/v0.12.0.md) for the changes in this tree. Open boxes include partial work. The milestones suggest an order for the remaining changes.
+See the [Luma 0.13.0 release notes](docs/releases/v0.13.0.md) for the changes in this tree. Open boxes include partial work. The milestones suggest an order for the remaining changes.
 
 | Proposed milestone | What a programmer should be able to do |
 | --- | --- |
@@ -10,9 +10,10 @@ See the [Luma 0.12.0 release notes](docs/releases/v0.12.0.md) for the changes in
 | 0.10.11 (done) | Link a package that defines `close` without overriding the system function. |
 | 0.10.12 (done) | Recover from errors in loops and return borrowed containers by value on x86-64 and ARM64. |
 | 0.11.0 (done) | Build and test Healthcheck with bounded memory in Linux watch mode. |
-| 0.12.0 | Use literal defaults, fixed-array returns and deferred cleanup in the full compiler. Build ESP32-S3 components. |
+| 0.12.0 (done) | Use literal defaults, fixed-array returns and deferred cleanup in the full compiler. Build ESP32-S3 components. |
+| 0.13.0 | Borrow slices of vectors, grow vectors in bulk and check collection moves. |
 | Follow-up | Choose native libraries per target in one project and extend self-hosted compiler coverage. |
-| 0.13.0 | Use packaged HTTP, TLS, WebSocket, JSON and database libraries together. |
+| Follow-up | Use packaged HTTP, TLS, WebSocket, JSON and database libraries together. |
 | 0.14.0 | Install a desktop chat client and recover a session after losing connectivity. |
 | Kernel work in parallel | Boot Linux with a tested Luma component and boot a separate Luma kernel in QEMU. |
 
