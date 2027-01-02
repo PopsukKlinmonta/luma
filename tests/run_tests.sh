@@ -1149,6 +1149,20 @@ else
     fail "linux-arm64 ELF64 header invalid"
 fi
 
+for mode in debug release; do
+    flags=()
+    if [ "$mode" = release ]; then flags=(--release); fi
+    case_path="$ROOT/tests/run/arm64/vec_sum_inclusive"
+    if "$LUMA" build --target linux-arm64 "${flags[@]}" "$case_path.lm" -o "$TMP/a64_sum" >/dev/null &&
+       readelf -h "$TMP/a64_sum" | grep -q "AArch64" &&
+       "$LUMA" build "${flags[@]}" "$case_path.lm" -o "$TMP/host_sum" >/dev/null &&
+       "$TMP/host_sum" | cmp - "$case_path.out"; then
+        ok "ARM64/host inclusive vector sum at i64.MAX ($mode)"
+    else
+        fail "ARM64/host inclusive vector sum at i64.MAX ($mode)"
+    fi
+done
+
 "$LUMA" build --target macos-arm64 "$ROOT/examples/scripts/sort.lm" -o "$TMP/sort_mac_arm64" >/dev/null
 "$LUMA" build --target macos-x86_64 "$ROOT/examples/scripts/sort.lm" -o "$TMP/sort_mac_x64" >/dev/null
 if command -v python3 >/dev/null 2>&1 && python3 - "$TMP/sort_mac_arm64" "$TMP/sort_mac_x64" <<'PYEOF'

@@ -1,0 +1,23 @@
+function rounds(mut v: Vec<i64>, start: i64, end: i64): i64 {
+    // A wrapped counter quickly trips checked addition instead of looping forever.
+    let acc: i64 = i64.MAX - 3;
+    for (const i of start..=end) {
+        v[0] = i & 1;
+        acc += v.sum();
+    }
+    return acc - (i64.MAX - 3);
+}
+
+function main() {
+    let v = Vec<i64>.new();
+    v.push(0);
+    println(rounds(v, i64.MAX - 5, i64.MAX));
+    println(v[0]);
+
+    // A wide tail selects the ordered fallback.
+    v[0] = 0;
+    v.push(5000000000);
+    v.push(-5000000000);
+    println(rounds(v, i64.MAX - 5, i64.MAX));
+    println(v[0]);
+}

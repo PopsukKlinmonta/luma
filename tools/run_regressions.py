@@ -23,7 +23,7 @@ PROGRAMS = ("string_lifetime", "string_scan", "reduction_order", "float_struct",
             "str_range_equal", "trial_division", "ifconv2", "remainder_loop", "mul_bound",
             "u64_u8_ops", "loop_ranges", "par_stress", "loop_opt_matchers",
             "arm64_f64_peel", "arm64_fast_paths", "arm64_loop_near_misses",
-            "int_types", "issue_636")
+            "vec_sum_inclusive", "int_types", "issue_636")
 TRAPS = ("string_rebind", "overflow_parallel_prefix", "overflow_mod_prefix",
          "index_mask_large", "index_mask_mut", "overflow_mask", "overflow_nested_range",
          "index_scatter", "index_counter", "index_dot", "index_reverse", "index_wide_store",
@@ -43,7 +43,7 @@ TRAPS = ("string_rebind", "overflow_parallel_prefix", "overflow_mod_prefix",
          "index_str_hash_oob", "index_vec_horner_oob", "index_slice_horner_oob", "index_cond_swap_oob",
          "index_zerofill", "overflow_fib93",
          "overflow_frame_product", "overflow_wide_multiplier", "shift_multiplier_range",
-         "inline_argument", "inline_order", "overflow_collatz_u8")
+         "inline_argument", "inline_order", "overflow_collatz_u8", "overflow_neg_literal")
 
 
 def check_new_project(luma, root):
@@ -123,7 +123,7 @@ def main():
                     print("PASS", test)
                 if sys.platform == "darwin":
                     for test in ("prod_tls_test", "large_frames", "optimizer_tables",
-                                 "stdlib_ext", "arm64_loop_shapes"):
+                                 "checked_loops", "stdlib_ext", "arm64_loop_shapes"):
                         subprocess.run([sys.executable, "-B", ROOT / f"tests/cli/{test}.py", build[0]],
                                        check=True, timeout=120)
                         passed += 1
@@ -230,6 +230,8 @@ def main():
             folder = "runtime" if trap else "run"
             if name in ("string_rewind", "index_string_rewind"):
                 folder = "fs/rewind"
+            elif name == "vec_sum_inclusive":
+                folder = "run/arm64"
             src = ROOT / "tests" / folder / (name + ".lm")
             for release in (False, True):
                 flags = ["--release"] if release else []

@@ -83,12 +83,16 @@ function main() {
 def recurrence(compiler, folder, flags):
     # Include values on both sides of the unsigned fast-path guard,
     # a non-power-of-two divisor, a power of two and a high error bound.
-    for factor, divisor, shift in [(31, 79, 1), (17, 4096, 8),
-                                   (65535, 1000000007, 12), (7, 97, 63)]:
+    cases = [(31, 79, 1, 209), (17, 4096, 8, 209),
+             (65535, 1000000007, 12, 209), (7, 97, 63, 209)]
+    # Seed 1029 gives remainder 899 but state 1011 after xor. Stop
+    # before, at and after the second checked trip permits fast entry.
+    cases.extend((31, 1000, 3, n) for n in (1, 2, 3))
+    for factor, divisor, shift, trips in cases:
         definition = f"""
 function mix(seed: i64): i64 {{
     let state = seed;
-    for (const i of 0..209) {{
+    for (const i of 0..{trips}) {{
         state = (state * {factor} + i) % {divisor};
         state = state ^ (state >> {shift});
     }}
@@ -97,10 +101,10 @@ function mix(seed: i64): i64 {{
 """
         calls = []
         expected = []
-        for seed in (0, -1, -9981, divisor - 1, divisor, divisor * 3):
+        for seed in (0, -1, -9981, divisor - 1, divisor, divisor * 3, 1029):
             calls.append(f"println(mix({seed}));")
             state = seed
-            for i in range(209):
+            for i in range(trips):
                 x = state * factor + i
                 state = (abs(x) % divisor) * (-1 if x < 0 else 1)
                 state ^= state >> shift

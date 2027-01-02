@@ -1,0 +1,5 @@
+// expect-error: integer overflow at overflow_neg_literal.lm:4:13
+// expect-release: integer overflow in function 'main' (defined at overflow_neg_literal.lm:3)
+function main() {
+    println(-(-9223372036854775808));
+}

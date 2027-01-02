@@ -1683,32 +1683,8 @@ a64_guard_vec_sum_loop:
     mov rdi, qword ptr [rbp - 80]; call a64_set_loc
     mov edi, 6; call a64_trap_ne
 
-    # Latch: for inclusive ranges compare before incrementing so end == i64.MAX does not wrap (#668)
-    test dword ptr [r12 + NODE_OFF_EXTRA], 1
-    jnz 60f
-    mov eax, dword ptr [rbp - 88]
-    mov edi, eax; shl edi, 5; or edi, eax
-    or edi, 0x91000400                      # add xI, xI, #1
-    call a64_emit32
-    mov edi, dword ptr [rbp - 96]; shl edi, 16
-    mov eax, dword ptr [rbp - 88]; shl eax, 5
-    or edi, eax; or edi, 0xEB00001F         # cmp xI, xEnd
-    call a64_word_b_lt
-    call a64_patch_b19_r14
-    jmp 61f
-60: mov edi, dword ptr [rbp - 96]; shl edi, 16
-    mov eax, dword ptr [rbp - 88]; shl eax, 5
-    or edi, eax; or edi, 0xEB00001F         # cmp xI, xEnd
-    call a64_word_b_eq                      # b.eq hot_exit
-    mov r13, rax
-    mov eax, dword ptr [rbp - 88]
-    mov edi, eax; shl edi, 5; or edi, eax
-    or edi, 0x91000400                      # add xI, xI, #1
-    call a64_emit32
-    call a64_emit_b_ph
-    mov edi, eax; mov esi, r14d; call a64_patch_b26
-    mov rdi, r13; call a64_patch_b19_here
-61:
+    call .Lagv_step
+
     # Store final v[0] = x5 once on normal loop exit!
     mov edi, 0xF9000205; call a64_word_b    # str x5, [x16] ; b L_done
     mov r14, rax                            # hot_done_jmp
@@ -1754,8 +1730,19 @@ a64_guard_vec_sum_loop:
     or edi, 0xAB000000                      # adds xAcc, xAcc, x0
     call a64_emit32
     mov edi, 6; call a64_trap_ne
+    call .Lagv_step
+
+    # --- L_done: patch hot_done_jmp and empty_done_ph ---
+    pop rdi; call a64_patch_b26_here # hot_done_jmp
+    pop rdi; call a64_patch_b19_here # empty_done_ph
+
+    mov eax, 1
+    jmp .Lagv_ret
+
+# Both paths use r14 as the loop head. Fall through to the final store or L_done.
+.Lagv_step:
     test dword ptr [r12 + NODE_OFF_EXTRA], 1
-    jnz 120f
+    jnz .Lagv_inclusive
     mov eax, dword ptr [rbp - 88]
     mov edi, eax; shl edi, 5; or edi, eax
     or edi, 0x91000400                      # add xI, xI, #1
@@ -1763,28 +1750,26 @@ a64_guard_vec_sum_loop:
     mov edi, dword ptr [rbp - 96]; shl edi, 16
     mov eax, dword ptr [rbp - 88]; shl eax, 5
     or edi, eax; or edi, 0xEB00001F         # cmp xI, xEnd
-    call a64_word_b_lt
+    call a64_word_b_lt                      # b.lt head
     call a64_patch_b19_r14
-    jmp 121f
-120: mov edi, dword ptr [rbp - 96]; shl edi, 16
+    ret
+
+.Lagv_inclusive:
+    # Test before incrementing so an inclusive i64.MAX cannot wrap (#668).
+    mov edi, dword ptr [rbp - 96]; shl edi, 16
     mov eax, dword ptr [rbp - 88]; shl eax, 5
     or edi, eax; or edi, 0xEB00001F         # cmp xI, xEnd
-    call a64_word_b_eq                      # b.eq fb_exit
-    mov r13, rax
+    call a64_word_b_eq                      # b.eq exit
+    push rax
     mov eax, dword ptr [rbp - 88]
     mov edi, eax; shl edi, 5; or edi, eax
     or edi, 0x91000400                      # add xI, xI, #1
     call a64_emit32
     call a64_emit_b_ph
-    mov edi, eax; mov esi, r14d; call a64_patch_b26
-    mov rdi, r13; call a64_patch_b19_here
-121:
-    # --- L_done: patch hot_done_jmp and empty_done_ph ---
-    pop rdi; call a64_patch_b26_here # hot_done_jmp
-    pop rdi; call a64_patch_b19_here # empty_done_ph
+    call a64_patch_b26_r14
+    pop rdi; call a64_patch_b19_here
+    ret
 
-    mov eax, 1
-    jmp .Lagv_ret
 .Lagv_no:
     xor eax, eax
 .Lagv_ret:
