@@ -208,6 +208,7 @@ xtls13_hs_schedule:
     lea rdi, [rbx+976]; lea rsi, [rip+.Lxstr_shs]; lea rdx, [rsp+128]; mov ecx, 32
     lea r8, [rbx+1008]; mov r9d, 32; call xpe_hkdf_expand_label
     mov rdi, rbx; lea rsi, [rbx+928]; lea rdx, [rbx+1008]; call xtls13_set_keys
+    mov rdi, rsp; xor esi, esi; mov edx, 160; call xpe_memset
     add rsp, 192; pop r12; pop rbx; pop rbp; ret
 
 # xtls13_finished_mac(rdi=conn, rsi=base_sec32, rdx=out32)
@@ -220,6 +221,7 @@ xtls13_finished_mac:
     mov r8, rsp; mov r9d, 32; call xpe_hkdf_expand_label
     lea rdi, [rbx+2152]; mov rsi, qword ptr [rbx+2144]; lea rdx, [rsp+32]; call xpe_sha256_raw
     mov rdi, rsp; mov esi, 32; lea rdx, [rsp+32]; mov ecx, 32; mov r8, r12; call xpe_hmac_sha256_raw
+    mov rdi, rsp; xor esi, esi; mov edx, 64; call xpe_memset
     add rsp, 96; pop r12; pop rbx; pop rbp; ret
 
 # xtls13_app_schedule(rdi=conn, rsi=c_ap32, rdx=s_ap32)
@@ -238,6 +240,7 @@ xtls13_app_schedule:
     mov r8, qword ptr [rsp+160]; mov r9d, 32; call xpe_hkdf_expand_label
     lea rdi, [rsp+96]; lea rsi, [rip+.Lxstr_sap]; lea rdx, [rsp+128]; mov ecx, 32
     mov r8, qword ptr [rsp+168]; mov r9d, 32; call xpe_hkdf_expand_label
+    mov rdi, rsp; xor esi, esi; mov edx, 160; call xpe_memset
     add rsp, 192; pop r12; pop rbx; pop rbp; ret
 
 # ============================================================================
@@ -315,7 +318,8 @@ xtls_legacy_derive:
     lea rdi, [rbx+224]; lea rsi, [rsp+80]; mov edx, 16; call xpe_memcpy
     mov eax, dword ptr [rsp+96];  mov dword ptr [rbx+304], eax
     mov eax, dword ptr [rsp+100]; mov dword ptr [rbx+288], eax
-9:  add rsp, 224; pop r12; pop rbx; pop rbp; ret
+9:  mov rdi, rsp; xor esi, esi; mov edx, 192; call xpe_memset
+    add rsp, 224; pop r12; pop rbx; pop rbp; ret
 
 # xtls_legacy_fin_data(rdi=conn, rsi=is_srv, rdx=out36) -> rax=fin_len(12|36)
 xtls_legacy_fin_data:
@@ -397,7 +401,10 @@ xtls_hs_ssl2_client:
     cmp rax, 17; jne 8f; cmp byte ptr [rsp+48], 6; jne 8f
     xor eax, eax; jmp 9f
 8:  mov rax, -1
-9:  add rsp, 224; pop r12; pop rbx; pop rbp; ret
+9:  mov rbx, rax
+    mov rdi, rsp; xor esi, esi; mov edx, 192; call xpe_memset
+    mov rax, rbx
+    add rsp, 224; pop r12; pop rbx; pop rbp; ret
 
 xtls_hs_ssl2_server:
     push rbp; mov rbp, rsp
@@ -442,7 +449,10 @@ xtls_hs_ssl2_server:
     mov rdi, rbx; mov esi, 0x16; lea rdx, [rsp+48]; mov ecx, 17; call xtls_send_record; test rax, rax; js 8f
     xor eax, eax; jmp 9f
 8:  mov rax, -1
-9:  add rsp, 224; pop r12; pop rbx; pop rbp; ret
+9:  mov rbx, rax
+    mov rdi, rsp; xor esi, esi; mov edx, 192; call xpe_memset
+    mov rax, rbx
+    add rsp, 224; pop r12; pop rbx; pop rbp; ret
 
 # ============================================================================
 # 5. Client Handshake (ALL 9 VERSIONS!)
@@ -642,6 +652,10 @@ xtls_handshake_client:
 .Lxhc_err:
     mov rax, -1
 .Lxhc_ret:
+    mov r12, rax
+    lea rdi, [rbx+928]; xor esi, esi; mov edx, 112; call xpe_memset
+    mov rdi, rsp; xor esi, esi; mov edx, 352; call xpe_memset
+    mov rax, r12
     add rsp, 352; pop r12; pop rbx; pop rbp; ret
 
 # ============================================================================
@@ -823,7 +837,8 @@ xtls_handshake_server:
     lea rdi, [rsp+288]; lea rsi, [rip+.Lxstr_cv_srv]; mov edx, 34; call xpe_memcpy
     lea rdi, [rbx+2152]; mov rsi, qword ptr [rbx+2144]; lea rdx, [rsp+322]; call xpe_sha256_raw
     mov byte ptr [r12+0], 0x08; mov byte ptr [r12+1], 0x07; mov byte ptr [r12+2], 0; mov byte ptr [r12+3], 0x40
-    lea rdi, [rbx+1040]; lea rsi, [rsp+224]; mov edx, 130; lea rcx, [r12+4]; call xpe_ed25519_sign_raw
+    mov rdi, qword ptr [rbx+2136]; lea rax, [rbx+1040]; test rdi, rdi; cmovz rdi, rax
+    lea rsi, [rsp+224]; mov edx, 130; lea rcx, [r12+4]; call xpe_ed25519_sign_raw
     mov rdi, rbx; mov esi, 15; mov rdx, r12; mov ecx, 68; mov r8d, 1; call xtls_send_hs
     test rax, rax; js .Lxhs_err
     # Server Finished
@@ -874,7 +889,8 @@ xtls_handshake_server:
     lea rdi, [rsp+224]; lea rsi, [rbx+160]; mov edx, 64; call xpe_memcpy
     lea rdi, [rsp+288]; mov rsi, r12; mov edx, 36; call xpe_memcpy
     mov byte ptr [r12+36], 0x08; mov byte ptr [r12+37], 0x07; mov byte ptr [r12+38], 0; mov byte ptr [r12+39], 64
-    lea rdi, [rbx+1040]; lea rsi, [rsp+224]; mov edx, 100; lea rcx, [r12+40]; call xpe_ed25519_sign_raw
+    mov rdi, qword ptr [rbx+2136]; lea rax, [rbx+1040]; test rdi, rdi; cmovz rdi, rax
+    lea rsi, [rsp+224]; mov edx, 100; lea rcx, [r12+40]; call xpe_ed25519_sign_raw
     mov rdi, rbx; mov esi, 12; mov rdx, r12; mov ecx, 104; mov r8d, 1; call xtls_send_hs
     test rax, rax; js .Lxhs_err
     # ServerHelloDone (type 14)
@@ -910,6 +926,11 @@ xtls_handshake_server:
 .Lxhs_err:
     mov rax, -1
 .Lxhs_ret:
+    mov r12, rax
+    mov qword ptr [rbx+2136], 0
+    lea rdi, [rbx+928]; xor esi, esi; mov edx, 144; call xpe_memset
+    mov rdi, rsp; xor esi, esi; mov edx, 448; call xpe_memset
+    mov rax, r12
     add rsp, 448; pop r12; pop rbx; pop rbp; ret
 
 # ============================================================================
@@ -1040,7 +1061,8 @@ xtls_app_recv:
     mov qword ptr [rdx+16], 1; mov qword ptr [rdx+24], 0
     mov rax, qword ptr [rbx+32]; mov qword ptr [rdx+32], rax
     mov rax, qword ptr [rbx+40]; mov qword ptr [rdx+40], rax
-    lea rdi, [rdx+1040]; lea rsi, [rbx+1040]; mov edx, 1096; call xpe_memcpy
+    lea rax, [rbx+1040]; mov qword ptr [rdx+2136], rax
+    lea rdi, [rdx+1072]; lea rsi, [rbx+1072]; mov edx, 1064; call xpe_memcpy
     mov rdi, qword ptr [rsp]; call xtls_handshake_server
     test rax, rax; js .Lxpe_tc_fail_fd
     pop rdx; pop rax; jmp .Lxpe_ret
@@ -1056,7 +1078,8 @@ xtls_app_recv:
     mov qword ptr [rdx+16], 1; mov qword ptr [rdx+24], 1
     mov rax, qword ptr [rbx+32]; mov qword ptr [rdx+32], rax
     mov rax, qword ptr [rbx+40]; mov qword ptr [rdx+40], rax
-    lea rdi, [rdx+1040]; lea rsi, [rbx+1040]; mov edx, 1096; call xpe_memcpy
+    lea rax, [rbx+1040]; mov qword ptr [rdx+2136], rax
+    lea rdi, [rdx+1072]; lea rsi, [rbx+1072]; mov edx, 1064; call xpe_memcpy
     mov rdi, qword ptr [rsp]; call xtls_handshake_server
     test rax, rax; js .Lxpe_tc_fail
     pop rdx; pop rax; jmp .Lxpe_ret

@@ -216,7 +216,9 @@ xpe_x25519_raw:
     mov rax, qword ptr [r12 + 0]; or rax, qword ptr [r12 + 8]
     or  rax, qword ptr [r12 + 16]; or rax, qword ptr [r12 + 24]
     mov rcx, 32; mov rdx, -1; test rax, rax; cmove rcx, rdx
-    mov rax, rcx
+    mov rbx, rcx
+    mov rdi, rsp; xor esi, esi; mov edx, 288; call xpe_memset
+    mov rax, rbx
     add rsp, 296
     pop r15; pop r14; pop r13; pop r12; pop rbx; pop rbp; ret
 

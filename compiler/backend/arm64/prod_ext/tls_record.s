@@ -54,7 +54,13 @@ tls_free_obj:
     b.lt 1f
     cmp x0, #255
     b.hi 1f
+    ldr x9, [x21, x0, lsl #3]
     str xzr, [x21, x0, lsl #3]
+    cbz x9, 1f
+    mov x0, x9
+    mov w1, #0
+    mov x2, #32768
+    b pe_memset
 1:  ret
 
 // ============================================================================
@@ -478,6 +484,14 @@ tls_ssl3_mac:
     mov x1, #80
     mov x2, x28
     bl pe_sha1_raw
+    ldr x0, [sp, #64]
+    mov w1, #0
+    add x2, x27, #80
+    bl pe_memset
+    add x0, sp, #80
+    mov w1, #0
+    mov x2, #104
+    bl pe_memset
     ldp x27, x28, [sp, #48]
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
@@ -1030,6 +1044,10 @@ tls_send_record:
     add x1, x26, #20
     add x2, sp, #96         // mac16
     bl pe_md5_raw
+    mov x0, x28
+    mov w1, #0
+    add x2, x26, #20
+    bl pe_memset
     add x11, x26, #16
     orr w12, w11, #0x8000
     lsr w13, w12, #8
@@ -1493,6 +1511,11 @@ tls_recv_record:
     add x1, x11, #20
     add x2, sp, #96
     bl pe_md5_raw
+    ldr x0, [sp, #144]
+    mov w1, #0
+    ldr x2, [sp, #136]
+    add x2, x2, #20
+    bl pe_memset
     add x0, sp, #96
     mov x1, x28
     mov x2, #16
