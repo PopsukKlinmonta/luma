@@ -4360,6 +4360,11 @@ if timeout 60s python3 -B "$ROOT/tests/cli/prod_tls_test.py" "$LUMA"; then
 else
     fail "prod_tls_test"
 fi
+if timeout 180s python3 -B "$ROOT/tests/regressions/dtls_reliability.py" "$LUMA"; then
+    ok "DTLS handshake fragmentation, loss/duplication recovery, and no-peer timeout"
+else
+    fail "dtls_reliability"
+fi
 
 # Functional programming compile-time memory safety & formatter checks
 FP_OK=1
