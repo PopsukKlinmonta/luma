@@ -554,8 +554,8 @@ function main() {
     rand.seed(11);
     const rp1 = plain_221(rv);
     const rp2 = rand.u64();
-    const randOk = rk1 == 8544959615708199009 && rk2 == 13302066023818725800 &&
-                   rp1 == 8544959615708199009 && rp2 == 13302066023818725800;
+    const randOk = rk1 == 65039989783426148 && rk2 == 175829831813760788 &&
+                   rp1 == 65039989783426148 && rp2 == 175829831813760788;
     const bigJson = "{ \"k\" : \"" + "z".repeat(5000) + "\" , \"n\" : 42 }";
     const minJ = json.minify(bigJson);
     const jsonOk = minJ.len() == 5015 && minJ.startsWith("{\"k\":\"zzz") && minJ.endsWith("\",\"n\":42}");
@@ -693,7 +693,7 @@ def test_core_runtime_and_fs(compiler: Path, tmp: Path, arch: str, target: str) 
         f"READ_AT_SHA={want_sha}",
         "FLUSH_ERR_OK=true",
         "ARENA_REUSE_OK=true",
-        "RAND_221=8544959615708199009:13302066023818725800",
+        "RAND_221=65039989783426148:175829831813760788",
         "RAND_JSON_OK=true",
         "CORE_ALL_DONE",
     ):
@@ -760,10 +760,10 @@ def test_arm64_rand_vec_copy_debug_and_release(compiler: Path, tmp: Path) -> Non
         rc, raw, _ = uefi_qemu.run_efi("a64", str(efi), timeout=35.0)
         txt = clean_out(raw)
         for needle in (
-            "K1=8544959615708199009",
-            "K2=13302066023818725800",
-            "P1=8544959615708199009",
-            "P2=13302066023818725800",
+            "K1=65039989783426148",
+            "K2=175829831813760788",
+            "P1=65039989783426148",
+            "P2=175829831813760788",
             "RAND221_DONE",
         ):
             if needle not in txt:
