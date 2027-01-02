@@ -1355,6 +1355,7 @@ project_prepare_outpath:
     ret
 
 # project_host_target_str() -> rax (cstr target name for current host)
+.global project_host_target_str
 project_host_target_str:
     call sys_default_target
     cmp eax, TARGET_MACOS_ARM64

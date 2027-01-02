@@ -219,9 +219,12 @@ x86_64_codegen:
     mov edi, 0xC031; call emit_u16
 
 .Lcg_uefi_epilogue:
+    mov r13, qword ptr [rip + g_code_len]
     lea rdi, [rip + .Lrt_uefi_exit_start]
     mov esi, .Lrt_uefi_exit_end - .Lrt_uefi_exit_start
     call emit_bytes
+    lea edi, [r13 + .Luex_p_data - .Lrt_uefi_exit_start - 4]
+    mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
     jmp .Lcg_emit_fns
 
 .Lcg_win64_entry:
@@ -617,12 +620,8 @@ x86_64_codegen:
     call emit_bytes
     lea edi, [r13 + (.Lutr721_p_write - .Lrt_uefi_trap721_start - 4)]
     mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; call patch_add_plain
-    lea edi, [r13 + (.Lutr721_p_conout - .Lrt_uefi_trap721_start - 4)]
-    mov esi, PATCH_DATA; mov edx, UEFI_DATA_CONOUT; call patch_add_plain
-    lea edi, [r13 + (.Lutr721_p_systab - .Lrt_uefi_trap721_start - 4)]
-    mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; call patch_add_plain
-    lea edi, [r13 + (.Lutr721_p_rsp - .Lrt_uefi_trap721_start - 4)]
-    mov esi, PATCH_DATA; mov edx, UEFI_DATA_RSP; call patch_add_plain
+    lea edi, [r13 + (.Lutr721_p_data - .Lrt_uefi_trap721_start - 4)]
+    mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
     mov rdi, r13
     mov esi, .Lutr721_path_end - .Lrt_uefi_trap721_start - 7
     call cg_emit_trap_mods
@@ -636,12 +635,8 @@ x86_64_codegen:
     call emit_bytes
     lea edi, [r13 + (.Lupn_p_write - .Lrt_uefi_panic_start - 4)]
     mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; call patch_add_plain
-    lea edi, [r13 + (.Lupn_p_conout - .Lrt_uefi_panic_start - 4)]
-    mov esi, PATCH_DATA; mov edx, UEFI_DATA_CONOUT; call patch_add_plain
-    lea edi, [r13 + (.Lupn_p_systab - .Lrt_uefi_panic_start - 4)]
-    mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; call patch_add_plain
-    lea edi, [r13 + (.Lupn_p_rsp - .Lrt_uefi_panic_start - 4)]
-    mov esi, PATCH_DATA; mov edx, UEFI_DATA_RSP; call patch_add_plain
+    lea edi, [r13 + (.Lupn_p_data - .Lrt_uefi_panic_start - 4)]
+    mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
 .Lcg_uh9:
     test rbx, HBIT_UEFI_WRITE
     jz .Lcg_uh10
@@ -726,6 +721,10 @@ x86_64_codegen:
     mov esi, PATCH_DATA; mov edx, UEFI_DATA_IMGH; call patch_add_plain
     lea edi, [r13 + .Lufs_p_systab - .Lrt_uefi_fs_start - 4]
     mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; call patch_add_plain
+    lea edi, [r13 + .Lufs_p_talloc1 - .Lrt_uefi_fs_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_TRY_ALLOC; call patch_add_plain
+    lea edi, [r13 + .Lufs_p_talloc2 - .Lrt_uefi_fs_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_TRY_ALLOC; call patch_add_plain
     lea edi, [r13 + .Lufs_p_empty - .Lrt_uefi_fs_start - 4]
     mov esi, PATCH_DATA; mov edx, UEFI_DATA_SIZE - 1; call patch_add_plain
 .Lcg_uh17:
@@ -748,8 +747,8 @@ x86_64_codegen:
     lea rdi, [rip + .Lrt_uefi_gop_start]
     mov esi, .Lrt_uefi_gop_end - .Lrt_uefi_gop_start
     call emit_bytes
-    lea edi, [r13 + .Lug_p_systab - .Lrt_uefi_gop_start - 4]
-    mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; call patch_add_plain
+    lea edi, [r13 + .Lug_p_data - .Lrt_uefi_gop_start - 4]
+    mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
 .Lcg_uh19:
     test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_SYS
     jz .Lcg_uh20
@@ -758,12 +757,8 @@ x86_64_codegen:
     lea rdi, [rip + .Lrt_uefi_sys_start]
     mov esi, .Lrt_uefi_sys_end - .Lrt_uefi_sys_start
     call emit_bytes
-    lea edi, [r13 + .Lusy_p_imgh - .Lrt_uefi_sys_start - 4]
-    mov esi, PATCH_DATA; mov edx, UEFI_DATA_IMGH; call patch_add_plain
-    lea edi, [r13 + .Lusy_p_systab - .Lrt_uefi_sys_start - 4]
-    mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; call patch_add_plain
-    lea edi, [r13 + .Lusy_p_conout - .Lrt_uefi_sys_start - 4]
-    mov esi, PATCH_DATA; mov edx, UEFI_DATA_CONOUT; call patch_add_plain
+    lea edi, [r13 + .Lusy_p_data - .Lrt_uefi_sys_start - 4]
+    mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
 .Lcg_uh20:
     test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_TIME
     jz .Lcg_uh21
@@ -782,8 +777,8 @@ x86_64_codegen:
     lea rdi, [rip + .Lrt_uefi_blt_start]
     mov esi, .Lrt_uefi_blt_end - .Lrt_uefi_blt_start
     call emit_bytes
-    lea edi, [r13 + .Lublt_p_systab - .Lrt_uefi_blt_start - 4]
-    mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; call patch_add_plain
+    lea edi, [r13 + .Lublt_p_data - .Lrt_uefi_blt_start - 4]
+    mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
 .Lcg_uh22:
     bt qword ptr [rip + g_used_helpers2], UEFI_FS_RW_BIT
     jnc .Lcg_uh23
@@ -812,6 +807,8 @@ x86_64_codegen:
     call emit_bytes
     lea edi, [r13 + .Luvr_p_systab - .Lrt_uefi_var_start - 4]
     mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; call patch_add_plain
+    lea edi, [r13 + .Luvr_p_talloc - .Lrt_uefi_var_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_TRY_ALLOC; call patch_add_plain
     jmp .Lcg_emit_common_helpers
 
 # --- Windows x86_64 PE32+ Console Runtime Helpers (kernel32.dll IAT, zero libc) ---
@@ -1031,7 +1028,14 @@ x86_64_codegen:
     jz 40f
     bts rbx, HELPER_STR_ALLOC
     bts rbx, HELPER_VEC_FREE
-40: mov qword ptr [rip + g_used_helpers], rbx
+40: cmp qword ptr [rip + g_target], TARGET_UEFI
+    jne 41f
+    test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_FS
+    jnz 401f
+    bt qword ptr [rip + g_used_helpers2], UEFI_VAR_BIT
+    jnc 41f
+401: bts rbx, HELPER_STR_ALLOC
+41: mov qword ptr [rip + g_used_helpers], rbx
 
     bt rbx, HELPER_STR_ALLOC
     jnc .Lcg_ch_slen
@@ -1058,8 +1062,21 @@ x86_64_codegen:
     mov esi, PATCH_BSS; pop rdx; call patch_add_plain
     lea edi, [r13 + .Lsa_grow - .Lrt_str_alloc_start - 4]
     cmp qword ptr [rip + g_target], TARGET_X86_64
+    je 61f
+    cmp qword ptr [rip + g_target], TARGET_UEFI
     jne 6f
-    # Route the slab allocation through the Linux refill path below.
+    # Route UEFI slab refill through .Luefi_slab to record &arena_hdr in UEFI_DATA_ARENA_HEAD.
+    mov rax, qword ptr [rip + g_code_buf]
+    mov ecx, .Lrt_str_alloc_end - .Lsa_grow
+    mov dword ptr [rax + rdi], ecx
+    mov r14, qword ptr [rip + g_code_len]
+    lea rdi, [rip + .Luefi_slab]
+    mov esi, .Luefi_slab_end - .Luefi_slab; call emit_bytes
+    lea edi, [r14 + .Lus_p_ahead - .Luefi_slab - 4]
+    mov esi, PATCH_DATA; mov edx, UEFI_DATA_ARENA_HEAD; call patch_add_plain
+    mov edi, dword ptr [rip + g_code_len]; sub edi, 4
+    jmp 6f
+61: # Route the slab allocation through the Linux refill path below.
     # Its final jump shares the existing Vec allocation fallback.
     mov rax, qword ptr [rip + g_code_buf]
     mov ecx, .Lrt_str_alloc_end - .Lsa_grow
@@ -1071,6 +1088,22 @@ x86_64_codegen:
     mov esi, PATCH_HELPER
     mov edx, HELPER_VEC_GROW
     call patch_add_plain
+    # Emit fallible UEFI string-arena allocator when UEFI_FS or UEFI_VAR is used
+    cmp qword ptr [rip + g_target], TARGET_UEFI
+    jne .Lcg_ch_slen
+    test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_FS
+    jnz 62f
+    bt qword ptr [rip + g_used_helpers2], UEFI_VAR_BIT
+    jnc .Lcg_ch_slen
+62: mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_UEFI_TRY_ALLOC * 8], r13
+    lea rdi, [rip + .Lrt_uefi_try_alloc_start]
+    mov esi, .Lrt_uefi_try_alloc_end - .Lrt_uefi_try_alloc_start
+    call emit_bytes
+    lea edi, [r13 + .Luta_p_bss - .Lrt_uefi_try_alloc_start - 4]
+    mov esi, PATCH_BSS; mov rdx, qword ptr [rip + cg_str_arena_bss_off]; call patch_add_plain
+    lea edi, [r13 + .Luta_p_data - .Lrt_uefi_try_alloc_start - 4]
+    mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
 
 .Lcg_ch_slen:
     bt rbx, HELPER_STR_LEN
@@ -1453,8 +1486,7 @@ x86_64_codegen:
     jmp .Lcg_cv_free
 .Lcg_cv_grow_uefi:
     lea rdi, [rip + .Luefi_vec_grow_start]; mov esi, .Luefi_vec_grow_end - .Luefi_vec_grow_start; call emit_bytes
-    lea edi, [r13 + .Luvg_p_systab - .Luefi_vec_grow_start - 4]; mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; call patch_add_plain
-    lea edi, [r13 + .Luvg_p_conout - .Luefi_vec_grow_start - 4]; mov esi, PATCH_DATA; mov edx, UEFI_DATA_CONOUT; call patch_add_plain
+    lea edi, [r13 + .Luvg_p_data - .Luefi_vec_grow_start - 4]; mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
     jmp .Lcg_cv_free
 .Lcg_cv_grow_win:
     lea rdi, [rip + .Lwin_vec_grow_start]; mov esi, .Lwin_vec_grow_end - .Lwin_vec_grow_start; call emit_bytes
@@ -1492,8 +1524,7 @@ x86_64_codegen:
     jmp .Lcg_cv_push
 .Lcg_cv_free_uefi:
     lea rdi, [rip + .Luefi_vec_free_start]; mov esi, .Luefi_vec_free_end - .Luefi_vec_free_start; call emit_bytes
-    lea edi, [r13 + .Luvf_p_conout - .Luefi_vec_free_start - 4]; mov esi, PATCH_DATA; mov edx, UEFI_DATA_CONOUT; call patch_add_plain
-    lea edi, [r13 + .Luvf_p_systab - .Luefi_vec_free_start - 4]; mov esi, PATCH_DATA; mov edx, UEFI_DATA_SYSTAB; call patch_add_plain
+    lea edi, [r13 + .Luvf_p_data - .Luefi_vec_free_start - 4]; mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
     jmp .Lcg_cv_push
 .Lcg_cv_free_win:
     lea rdi, [rip + .Lwin_vec_free_start]; mov esi, .Lwin_vec_free_end - .Lwin_vec_free_start; call emit_bytes
@@ -3053,13 +3084,38 @@ cg_emit_obj_os_init_chk:
     sub rdx, rsi
     .byte 0xE8; .long 0
 .Lutr721_p_write:
-    mov rax, qword ptr [rip + .Lutr721_p_conout]
-.Lutr721_p_conout:
+    lea r9, [rip + .Lutr721_p_data]
+.Lutr721_p_data:
+    cmp qword ptr [r9 + UEFI_DATA_EXITED], 0
+    jne .Lutr721_post_ebs
+    mov rsp, qword ptr [r9 + UEFI_DATA_RSP]
+    mov r13, qword ptr [r9 + UEFI_DATA_ARENA_HEAD]
+    test r13, r13
+    jz .Lutr721_no_free
+    mov rax, qword ptr [r9 + UEFI_DATA_SYSTAB]
     test rax, rax
-    jz .Lutr721_post_ebs
-    mov rsp, qword ptr [rip + .Lutr721_p_rsp]
-.Lutr721_p_rsp:
-    mov rax, 0x8000000000000015
+    jz .Lutr721_no_free
+    mov rbx, qword ptr [rax + 0x60]         # SystemTable->BootServices
+    test rbx, rbx
+    jz .Lutr721_no_free
+    mov r14, qword ptr [r13 + 32]           # overflow slab linked list head
+    mov qword ptr [r13 + 32], 0
+    mov qword ptr [r13 + 24], 0
+    mov r15, rsp
+    and rsp, -16
+    sub rsp, 32
+.Lutr721_free_lp:
+    test r14, r14
+    jz .Lutr721_free_done
+    mov r12, qword ptr [r14]                # next slab
+    lea rcx, [r14 - 16]                     # raw AllocatePool pointer
+    call qword ptr [rbx + 0x48]             # BootServices->FreePool
+    mov r14, r12
+    jmp .Lutr721_free_lp
+.Lutr721_free_done:
+    mov rsp, r15
+.Lutr721_no_free:
+    mov rax, 0x8000000000000015             # EFI_ABORTED
     movups xmm6, xmmword ptr [rsp + 0]
     movups xmm7, xmmword ptr [rsp + 16]
     movups xmm8, xmmword ptr [rsp + 32]
@@ -3081,20 +3137,19 @@ cg_emit_obj_os_init_chk:
     pop rbx
     ret
 .Lutr721_post_ebs:
-    mov rax, qword ptr [rip + .Lutr721_p_systab]
-.Lutr721_p_systab:
-    test rax, rax
-    jz .Lutr721_halt
-    mov rax, qword ptr [rax + 0x58]
-    test rax, rax
-    jz .Lutr721_halt
     and rsp, -16
     sub rsp, 32
-    mov ecx, 2
-    xor edx, edx
+    mov rax, qword ptr [r9 + UEFI_DATA_SYSTAB]
+    test rax, rax
+    jz .Lutr721_halt
+    mov rax, qword ptr [rax + 0x58]         # RuntimeServices
+    test rax, rax
+    jz .Lutr721_halt
+    mov ecx, 2                              # EfiResetShutdown
+    mov rdx, 0x8000000000000015             # EFI_ABORTED
     xor r8d, r8d
     xor r9d, r9d
-    call qword ptr [rax + 0x68]
+    call qword ptr [rax + 0x68]             # ResetSystem
 .Lutr721_halt:
     cli
     hlt

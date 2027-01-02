@@ -1155,7 +1155,6 @@ luma_entry:
     test eax, eax
     jnz .Lexit_fail
     jmp .Lct_list_loop
-
 .Lct_no_proj:
     mov edi, TEXT_ERR_NO_INPUT
     call text_err
@@ -2229,6 +2228,14 @@ resolve_output:
     lea rax, [rip + .Ldef_out_so]
     cmp qword ptr [rip + m_build_lib], 0
     jne .Lro_set
+    lea rax, [rip + .Ldef_out_efi]
+    cmp qword ptr [rip + g_target], TARGET_UEFI
+    je .Lro_set
+    cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
+    je .Lro_set
+    lea rax, [rip + .Ldef_out_bin]
+    cmp qword ptr [rip + g_target], TARGET_MBR
+    je .Lro_set
     lea rax, [rip + .Ldef_out_uf2]
     cmp qword ptr [rip + g_target], TARGET_ARM_CM
     je .Lro_set
@@ -2241,14 +2248,6 @@ resolve_output:
     cmp qword ptr [rip + g_target], TARGET_OBJ
     je .Lro_set
     cmp qword ptr [rip + g_target], TARGET_KERNEL
-    je .Lro_set
-    lea rax, [rip + .Ldef_out_efi]
-    cmp qword ptr [rip + g_target], TARGET_UEFI
-    je .Lro_set
-    cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
-    je .Lro_set
-    lea rax, [rip + .Ldef_out_bin]
-    cmp qword ptr [rip + g_target], TARGET_MBR
     je .Lro_set
     call target_is_windows
     test eax, eax
@@ -2456,29 +2455,17 @@ check_test_fn_sigs:
 # test_fallback_host_target(): if luma.toml target is not runnable on this host
 # (e.g. mbr, uefi, kernel, embedded), switch to host default target and print a note (#603)
 test_fallback_host_target:
-    push rbx
     mov rdi, qword ptr [rip + g_target]
     call sys_is_runnable_target
     test eax, eax
     jnz .Ltfht_done
     call sys_default_target
     mov qword ptr [rip + g_target], rax
-    lea rbx, [rip + .Ltname_x64]
-    cmp rax, TARGET_X86_64;       je 1f
-    lea rbx, [rip + .Ltname_larm64]
-    cmp rax, TARGET_LINUX_ARM64;  je 1f
-    lea rbx, [rip + .Ltname_marm64]
-    cmp rax, TARGET_MACOS_ARM64;  je 1f
-    lea rbx, [rip + .Ltname_mx64]
-    cmp rax, TARGET_MACOS_X64;    je 1f
-    lea rbx, [rip + .Ltname_wx64]
-    cmp rax, TARGET_WINDOWS_X64;  je 1f
-    lea rbx, [rip + .Ltname_fx64]
-1:  mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_host_note1]; call write_cstr
-    mov edi, STDOUT_FD; mov rsi, rbx;                      call write_cstr
-    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_host_note2]; call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_host1]; call write_cstr
+    call project_host_target_str
+    mov rsi, rax; mov edi, STDOUT_FD; call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_host2]; call write_cstr
 .Ltfht_done:
-    pop rbx
     ret
 
 # print_extra_help(edi=text_id): supplements built-in help texts (#293, #302, #573, #575, #577)
@@ -2903,8 +2890,6 @@ SEC_RODATA
 .Lld_depend:    .asciz "dep"
 .Ldef_out_so:   .asciz "libluma.so"
 .Ldef_out_uf2:  .asciz "a.uf2"
-.Ldef_out_efi:  .asciz "a.efi"
-.Ldef_out_bin:  .asciz "a.bin"
 .Lf_j:          .asciz "-j"
 .Lf_link:       .asciz "--link"
 .Lf_template:   .asciz "--template"
@@ -2971,14 +2956,6 @@ SEC_RODATA
 .Lhelp_check_opts: .asciz "\nOptions:\n    --target <target>    target platform to validate against\n    --release            check with release mode settings\n    --no-overflow-checks disable integer overflow traps\n    --no-bounds-checks   disable array bounds checks (ARM64 targets only; unsafe)\n    --fast               shorthand for --release --no-overflow-checks --no-bounds-checks (ARM64 only)\n    --single-core        single-core mode\n    --multi-core         multi-core mode\n    --cores 1, -j 1      single-core mode\n    --tcp-spin N|auto    TCP poll setting (standalone Linux x86_64)\n"
 .Lhelp_test_opts: .asciz "\nOptions:\n    --target <target>    target platform (must be runnable on host)\n    --release            compile tests in release mode\n    --no-overflow-checks disable integer overflow traps\n    --no-bounds-checks   disable array bounds checks (ARM64 targets only; unsafe)\n    --fast               shorthand for --release --no-overflow-checks --no-bounds-checks (ARM64 only)\n    --single-core        run tests in single-core mode\n    --multi-core         run tests in multi-core mode\n    --cores 1, -j 1      single-core mode\n    --tcp-spin N|auto    TCP poll setting (standalone Linux x86_64)\n    -l<lib>, -L<dir>, -Wl,<arg>, --link <file>  native linker flags (Linux x86_64)\n"
 .Lhelp_install_rm: .asciz "To remove a package, run 'luma remove <name>' (or delete its entry under [dependencies] in luma.toml and run 'luma install').\n"
-.Ltst_host_note1: .asciz "note: project target is not runnable on this host; running tests on host target ("
-.Ltst_host_note2: .asciz ")\n"
-.Ltname_x64:    .asciz "x86_64"
-.Ltname_larm64: .asciz "linux-arm64"
-.Ltname_marm64: .asciz "macos-arm64"
-.Ltname_mx64:   .asciz "macos-x86_64"
-.Ltname_wx64:   .asciz "windows-x86_64"
-.Ltname_fx64:   .asciz "freebsd-x86_64"
 .if HOST_WIN64
 .Lerr_test_enum: .asciz "error: cannot enumerate test files or the file list exceeds 65535 bytes\n"
 .endif
@@ -3018,8 +2995,12 @@ SEC_RODATA
 .Ldef_main_lm:  .asciz "src/main.lm"
 .Ldef_out:      .asciz "a.out"
 .Ldef_out_exe:  .asciz "a.exe"
+.Ldef_out_efi:  .asciz "a.efi"
+.Ldef_out_bin:  .asciz "a.bin"
 .Ldef_out_c:    .asciz "a.c"
 .Ldef_out_o:    .asciz "a.o"
+.Ltst_host1:    .asciz "note: running tests on host target ("
+.Ltst_host2:    .asciz ")\n"
 
 .Lf_vv1:        .asciz "-vV"
 .Lf_vv2:        .asciz "-Vv"

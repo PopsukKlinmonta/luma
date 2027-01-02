@@ -158,14 +158,29 @@
     .long 0xA8C133EB         # ldp x11, x12, [sp], #16
     .long 0xA8C123E7         # ldp x7, x8, [sp], #16
     WORDS_END
+    cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
+    je 10f
     test qword ptr [rip + g_used_helpers2], HBIT2_STR_SCOPE
     jz 1f
-    WORD_PAIR 0xF9400901, 0xF81F8121  # ldr x1, [x8, #16] ; stur x1, [x9, #-8]
+10: WORD_PAIR 0xF9400901, 0xF81F8121  # ldr x1, [x8, #16] ; stur x1, [x9, #-8]
     mov edi, 0xF9000909; call a64_emit32  # str x9, [x8, #16]
+    cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
+    jne 1f
+    mov r13, qword ptr [rip + g_code_len]
+    mov edi, 0x90000001; call a64_emit32  # adrp x1, data_page
+    mov edi, r13d; mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
+    mov edi, 0xF9001828; call a64_emit32  # str x8, [x1, #48] (UEFI_DATA_ARENA_HEAD)
 1:
     WORD_PAIR 0xA8C11BE5, 0xA8C113E3  # ldp x5, x6, [sp], #16 ; ldp x3, x4, [sp], #16
     WORD_PAIR 0xA8C10BE1, 0xA8C17BE0  # ldp x1, x2, [sp], #16 ; ldp x0, x30, [sp], #16
     call a64_emit_b_ph; mov edi, eax; mov esi, r15d; call a64_patch_b26
+    cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
+    jne .Lash_len
+    test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_FS
+    jnz 11f
+    bt qword ptr [rip + g_used_helpers2], UEFI_VAR_BIT
+    jnc .Lash_len
+11: call a64_emit_uefi_try_alloc_helper
 
 .Lash_len:
     # --- HELPER_STR_LEN(x0=s) -> x0=len (4-slot O(1) L1 cache + 64B unrolled page-safe NEON) ---

@@ -105,12 +105,18 @@
 .Lsbx_prod_ext:
     mov eax, ebx
     sub eax, BUILTIN_PROD_BASE
+    # Ops 25..46 & 96 (DNS, IPv6, TLS/DTLS, udpSendToBytes6) require net;
+    # ops 47..48 (uuid.v4/v7) require a hosted OS (#569); all others require alloc.
     cmp eax, 96
     je 15f
     cmp eax, 25
     jb 1f
     cmp eax, 46
+    jbe 15f
+    cmp eax, 48
     ja 1f
+    call .Lsbf_check_hosted
+    jmp 2f
 15: call .Lsbf_check_net
     jmp 2f
 1:  call .Lsbf_check_alloc
@@ -158,22 +164,12 @@
     cmp eax, -1; je .Lsbx_pe_err
     jmp .Lsbx_pe_next
 .Lsbx_pe_ro8:
-    mov rdi, r13; call sema_expr
-    movzx ecx, al
-    cmp ecx, TY_SLICE_BASE + TY_U8; je .Lsbx_pe_next
-    cmp ecx, TY_MSLICE_BASE + TY_U8; je .Lsbx_pe_next
-    cmp ecx, TY_ARRAY_BASE + TY_U8; je .Lsbx_pe_next
-    cmp ecx, TY_VEC_BASE + TY_U8; je .Lsbx_pe_next
-    jmp .Lsbx_pe_err
+    mov rdi, r13; mov esi, TY_U8; call sema_check_ro_buf
+    cmp eax, -1; je .Lsbx_pe_err
+    jmp .Lsbx_pe_next
 .Lsbx_pe_mu8:
-    mov rdi, r13; call sema_expr
-    movzx ecx, al
-    cmp ecx, TY_MSLICE_BASE + TY_U8; je .Lsbx_pe_next
-    cmp ecx, TY_ARRAY_BASE + TY_U8; je .Lsbx_pe_mu8_mut
-    cmp ecx, TY_VEC_BASE + TY_U8; jne .Lsbx_pe_err
-.Lsbx_pe_mu8_mut:
-    mov rdi, r13
-    call sema_check_buf_mut_arg
+    mov rdi, r13; mov esi, TY_U8; call sema_check_mut_buf
+    cmp eax, -1; je .Lsbx_pe_err
     jmp .Lsbx_pe_next
 .Lsbx_pe_next:
     mov r14, r13

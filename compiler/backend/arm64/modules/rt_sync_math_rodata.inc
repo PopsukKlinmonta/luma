@@ -1209,7 +1209,7 @@ a64_emit_stdlib_ext:
     je 42f
     mov edi, 0xD2800007; jmp 5f             # mov x7, #0 (Linux)
 41: mov edi, 0xD2800047; jmp 5f             # mov x7, #2 (FreeBSD)
-42: mov edi, 0xD2800067; jmp 5f             # mov x7, #3 (UEFI/Windows: no POSIX auxv svc)
+42: mov edi, 0xD2800067; jmp 5f             # mov x7, #3 (UEFI / Windows: no POSIX syscalls or auxv svc)
 4:  mov edi, 0xD2800027                     # mov x7, #1 (macOS Apple Silicon HW crypto)
 5:  call a64_emit32
     test qword ptr [rip + g_used_helpers2], HBIT2_SYNC_OP
@@ -1257,7 +1257,7 @@ a64_emit_prod_ext:
     je 42f
     mov edi, 0xD2800007; jmp 5f             # mov x7, #0 (Linux)
 41: mov edi, 0xD2800047; jmp 5f             # mov x7, #2 (FreeBSD)
-42: mov edi, 0xD2800067; jmp 5f             # mov x7, #3 (UEFI/Windows: no POSIX auxv svc)
+42: mov edi, 0xD2800067; jmp 5f             # mov x7, #3 (UEFI / Windows: no POSIX syscalls or auxv svc)
 4:  mov edi, 0xD2800027                     # mov x7, #1 (macOS)
 5:  call a64_emit32
     lea rdi, [rip + .La64_prod_ext_blob]

@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to build. Leave blank to use v<VERSION>.'
+        description: 'Existing tag to rebuild. Publishing defaults to v<VERSION>.'
         required: false
         default: ''
       verify_only:
-        description: Build and test release artifacts without publishing
+        description: Build and test without publishing. Leave the tag blank to verify the selected commit.
         type: boolean
         default: false
       macos_runner:
@@ -40,45 +40,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Resolve release tag & version
+      - name: Resolve source revision, tag and version
         id: meta
         env:
           INPUT_TAG: ${{ inputs.tag }}
-        run: |
-          VER="$(tr -d '[:space:]' < VERSION)"
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
-            TAG="$INPUT_TAG"
-          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          else
-            TAG="v${VER}"
-          fi
-          # A manual retry can start from a newer workflow on main.
-          # Build the existing tag even when its name came from VERSION.
-          CREATE_TAG=false
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            git check-ref-format "refs/tags/$TAG"
-            existing=$(git ls-remote --refs origin "refs/tags/$TAG")
-            if [[ -n "$INPUT_TAG" || -n "$existing" ]]; then
-              git fetch --depth=1 --no-tags origin "refs/tags/$TAG"
-              git checkout --detach FETCH_HEAD
-              VER="$(tr -d '[:space:]' < VERSION)"
-            else
-              CREATE_TAG=true
-            fi
-          fi
-          if [[ ! -f tools/distribution.py || ! -f ADDITIONAL_TERMS.md ]]; then
-            echo "This revision predates the license change. Leave its release intact." >&2
-            exit 1
-          fi
-          COMMIT=$(git rev-parse HEAD)
-          {
-            echo "commit=$COMMIT"
-            echo "create_tag=$CREATE_TAG"
-            echo "version=$VER"
-            echo "tag=$TAG"
-          } >> "$GITHUB_OUTPUT"
-          echo "Release tag: ${TAG} (VERSION=${VER}, commit=$COMMIT)"
+          VERIFY_ONLY: ${{ inputs.verify_only }}
+        run: bash tools/release_metadata.sh
 
       - name: Verify license notices and archive the exact source revision
         run: python3 tools/distribution.py linux_assets
@@ -87,15 +54,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            binutils make gcc python3 dosfstools mtools \
-            qemu-user qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64
+            binutils make gcc python3 \
+            qemu-user qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 dosfstools mtools
 
       - name: Build the Linux compiler and check static linking
+        env:
+          SOURCE_COMMIT: ${{ steps.meta.outputs.commit }}
         run: |
           CH="$(find compiler/ -type f \( -name '*.c' -o -name '*.h' \))"
           test -z "$CH"
           make clean && make
-          ./build/luma -vV
+          ./build/luma -vV | tee version.txt
+          grep -Fx "commit-hash: $SOURCE_COMMIT" version.txt
           readelf -d build/luma | grep -q "There is no dynamic section"
 
       - name: Run full test suite & all examples on Linux
