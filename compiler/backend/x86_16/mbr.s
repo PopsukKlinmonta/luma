@@ -12,6 +12,8 @@ SEC_TEXT
 
 mbr_emit_u8:
     mov rax, qword ptr [rip + g_code_len]
+    cmp rax, CODE_BUF_CAP
+    jae .Lmbr_code_full
     mov rcx, qword ptr [rip + g_code_buf]
     mov byte ptr [rcx + rax], dil
     inc rax
@@ -20,6 +22,8 @@ mbr_emit_u8:
 
 mbr_emit_u16:
     mov rax, qword ptr [rip + g_code_len]
+    cmp rax, CODE_BUF_CAP - 2
+    ja .Lmbr_code_full
     mov rcx, qword ptr [rip + g_code_buf]
     mov word ptr [rcx + rax], di
     add rax, 2
@@ -30,6 +34,10 @@ mbr_emit_bytes:
     push rbx
     mov rbx, rsi
     mov rcx, qword ptr [rip + g_code_len]
+    mov rdx, CODE_BUF_CAP
+    sub rdx, rcx
+    cmp rbx, rdx
+    ja .Lmbr_code_full
     mov rax, qword ptr [rip + g_code_buf]
     lea rdx, [rax + rcx]
     mov rsi, rdi
@@ -40,6 +48,9 @@ mbr_emit_bytes:
     pop rbx
     ret
 
+.Lmbr_code_full:
+    call fatal_code_too_large
+
 # mbr_add_str(rdi=ptr, rsi=len, edx=add_crlf) -> rax (offset in g_rodata_buf)
 mbr_add_str:
     push rbx
@@ -48,6 +59,15 @@ mbr_add_str:
     mov rbx, qword ptr [rip + g_rodata_len]
     mov r12, rsi
     mov r13d, edx
+    mov rcx, RODATA_BUF_CAP
+    sub rcx, rbx
+    mov rax, r12
+    inc rax                             # NUL
+    test r13d, r13d
+    jz 1f
+    add rax, 2                          # CRLF
+1:  cmp rax, rcx
+    ja .Lmbr_rodata_full
     mov rax, qword ptr [rip + g_rodata_buf]
     lea rdx, [rax + rbx]
     mov rsi, rdi
@@ -71,6 +91,9 @@ mbr_add_str:
     pop r12
     pop rbx
     ret
+
+.Lmbr_rodata_full:
+    call fatal_rodata_too_large
 
 # mbr_codegen() -> rax (0 ok, -1 err)
 .global mbr_codegen

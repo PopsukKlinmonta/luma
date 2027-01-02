@@ -1,0 +1,3 @@
+error: this program is too large for one build: machine code exceeds the 256 MiB code size limit
+  caused by: the generated machine code buffer (256 MiB) is full
+  help / what you can do: split the program into smaller executables or libraries

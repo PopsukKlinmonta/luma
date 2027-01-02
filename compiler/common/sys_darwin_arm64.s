@@ -128,6 +128,18 @@ sys_mmap_anon:
     mov x0, #-1
 1:  ret
 
+// sys_mprotect_none(x1=addr, x2=len) -> x0 (direct XNU mprotect #74)
+.global sys_mprotect_none
+sys_mprotect_none:
+    mov x0, x1
+    mov x1, x2
+    mov x2, #0
+    movz x16, #74
+    svc #0x80
+    b.cc 1f
+    neg x0, x0
+1:  ret
+
 // sys_release_mem(x1=ptr, x2=len) -> x0 (direct XNU madvise #75, MADV_FREE_REUSABLE=7)
 .global sys_release_mem
 sys_release_mem:

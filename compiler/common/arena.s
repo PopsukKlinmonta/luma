@@ -147,6 +147,24 @@ g_captures:     .space CAP_MAX * CAP_ENTRY_SIZE
 
 SEC_TEXT
 
+# Map cap bytes followed by an inaccessible ARENA_GUARD region.
+arena_map_guarded:
+    push rbx
+    push r12
+    mov rbx, rdi
+    add rdi, ARENA_GUARD
+    call sys_mmap_anon
+    test rax, rax
+    js 1f
+    mov r12, rax
+    lea rdi, [r12 + rbx]
+    mov rsi, ARENA_GUARD
+    call sys_mprotect_none
+    mov rax, r12
+1:  pop r12
+    pop rbx
+    ret
+
 # Linux x86-64 tries one reservation first and falls back here when
 # the address space is fragmented. Other hosts always map separately.
 .if HOST_DARWIN + HOST_WIN64 + HOST_ARM64 + HOST_FREEBSD
@@ -156,57 +174,57 @@ arena_init:
 .global arena_init_independent
 arena_init_independent:
     mov rdi, SRC_BUF_CAP
-    call sys_mmap_anon
+    call arena_map_guarded
     test rax, rax; js .Lai_fail
     mov qword ptr [rip + g_src_buf], rax
 
     mov rdi, TOK_BUF_CAP
-    call sys_mmap_anon
+    call arena_map_guarded
     test rax, rax; js .Lai_fail
     mov qword ptr [rip + g_toks], rax
 
     mov rdi, NODE_BUF_CAP
-    call sys_mmap_anon
+    call arena_map_guarded
     test rax, rax; js .Lai_fail
     mov qword ptr [rip + g_nodes], rax
 
     mov rdi, FN_BUF_CAP
-    call sys_mmap_anon
+    call arena_map_guarded
     test rax, rax; js .Lai_fail
     mov qword ptr [rip + g_fns], rax
 
     mov rdi, VAR_BUF_CAP
-    call sys_mmap_anon
+    call arena_map_guarded
     test rax, rax; js .Lai_fail
     mov qword ptr [rip + g_vars], rax
 
     mov rdi, CODE_BUF_CAP
-    call sys_mmap_anon
+    call arena_map_guarded
     test rax, rax; js .Lai_fail
     mov qword ptr [rip + g_code_buf], rax
 
     mov rdi, RODATA_BUF_CAP
-    call sys_mmap_anon
+    call arena_map_guarded
     test rax, rax; js .Lai_fail
     mov qword ptr [rip + g_rodata_buf], rax
 
     mov rdi, OUT_BUF_CAP
-    call sys_mmap_anon
+    call arena_map_guarded
     test rax, rax; js .Lai_fail
     mov qword ptr [rip + g_out_buf], rax
 
     mov rdi, STR_POOL_CAP
-    call sys_mmap_anon
+    call arena_map_guarded
     test rax, rax; js .Lai_fail
     mov qword ptr [rip + g_str_pool], rax
 
     mov rdi, PATCH_BUF_CAP
-    call sys_mmap_anon
+    call arena_map_guarded
     test rax, rax; js .Lai_fail
     mov qword ptr [rip + g_patches], rax
 
     mov rdi, VMETA_CAP * 2
-    call sys_mmap_anon
+    call arena_map_guarded
     test rax, rax; js .Lai_fail
     mov qword ptr [rip + g_var_meta], rax
 
@@ -799,10 +817,26 @@ node_alloc:
 .Lna_full:
     jmp fatal_too_large
 
+.global fatal_code_too_large
+fatal_code_too_large:
+    mov edi, TEXT_ERR_CODE_TOO_LARGE
+    jmp .Lfatal_text
+
+.global fatal_rodata_too_large
+fatal_rodata_too_large:
+    mov edi, TEXT_ERR_RODATA_TOO_LARGE
+    jmp .Lfatal_text
+
+.global fatal_out_too_large
+fatal_out_too_large:
+    mov edi, TEXT_ERR_OUT_TOO_LARGE
+    jmp .Lfatal_text
+
 # fatal_too_large(): a table with a fixed size is full. There is no way to go on.
 .global fatal_too_large
 fatal_too_large:
     mov edi, TEXT_ERR_TOO_LARGE
+.Lfatal_text:
     call text_get
     mov rsi, rax
 # fatal_error(rsi=message)
@@ -820,6 +854,10 @@ fatal_error:
 .global str_pool_alloc
 str_pool_alloc:
     mov rcx, qword ptr [rip + g_str_pool_len]
+    mov rdx, STR_POOL_CAP
+    sub rdx, rcx
+    cmp rdi, rdx
+    jae .Lna_full
     mov rax, qword ptr [rip + g_str_pool]
     add rax, rcx
     add rcx, rdi
@@ -922,23 +960,30 @@ SEC_TEXT
 # emit_words(rdi=32-bit words, 0 at the end): append them to the code. See WORDS in defs.inc.
 .global emit_words
 emit_words:
+    push rdx
     mov rcx, qword ptr [rip + g_code_buf]
+    lea rdx, [rcx + CODE_BUF_CAP - 4]
     add rcx, qword ptr [rip + g_code_len]
 1:  mov eax, dword ptr [rdi]
     add rdi, 4
     test eax, eax
     jz 2f
+    cmp rcx, rdx
+    ja .Lar_code_full
     mov dword ptr [rcx], eax
     add rcx, 4
     jmp 1b
 2:  sub rcx, qword ptr [rip + g_code_buf]
     mov qword ptr [rip + g_code_len], rcx
+    pop rdx
     ret
 
 # emit_word(edi): append 4 bytes
 .global emit_word
 emit_word:
     mov rax, qword ptr [rip + g_code_len]
+    cmp rax, CODE_BUF_CAP - 4
+    ja .Lar_code_full
     mov rcx, qword ptr [rip + g_code_buf]
     mov dword ptr [rcx + rax], edi
     add rax, 4
@@ -949,11 +994,15 @@ emit_word:
 .global emit_word_pair
 emit_word_pair:
     mov rax, qword ptr [rip + g_code_len]
+    cmp rax, CODE_BUF_CAP - 8
+    ja .Lar_code_full
     mov rcx, qword ptr [rip + g_code_buf]
     mov qword ptr [rcx + rax], rdi
     add rax, 8
     mov qword ptr [rip + g_code_len], rax
     ret
+.Lar_code_full:
+    jmp fatal_code_too_large
 
 # emit_lz_code(rdi=src): decode a blob packed by tools/huff_lz.py, where the format is
 # described, into g_code_buf + g_code_len.
@@ -991,11 +1040,15 @@ SEC_TEXT
 
 .global emit_lz_code
 emit_lz_code:
-    mov rsi, qword ptr [rip + g_code_buf]
-    add rsi, qword ptr [rip + g_code_len]
+    mov rcx, qword ptr [rip + g_code_len]
     mov eax, dword ptr [rdi]
     and eax, 0x7FFFFFFF
-    add qword ptr [rip + g_code_len], rax
+    lea rdx, [rcx + rax]
+    cmp rdx, CODE_BUF_CAP
+    ja .Lar_code_full
+    mov rsi, qword ptr [rip + g_code_buf]
+    add rsi, rcx
+    mov qword ptr [rip + g_code_len], rdx
 # lz_unpack(rdi=src, rsi=destination)
 lz_unpack:
     push rbx

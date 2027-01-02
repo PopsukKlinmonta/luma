@@ -63,6 +63,12 @@ eo_add_str:
     push r12
     mov rbx, qword ptr [rip + eo_strtab_len]
     mov r12, rsi
+    mov rax, qword ptr [rip + eo_strtab_off]
+    add rax, rbx
+    mov rcx, OUT_BUF_CAP
+    sub rcx, rax
+    cmp r12, rcx
+    jae .Leo_out_full
     mov rax, qword ptr [rip + g_out_buf]
     add rax, qword ptr [rip + eo_strtab_off]
     lea rdx, [rax + rbx]
@@ -131,6 +137,9 @@ elf64_obj_emit:
     add rbx, 7
     and rbx, -8
     mov qword ptr [rip + eo_rodata_off], rbx
+    lea rax, [rbx + r14]
+    cmp rax, OUT_BUF_CAP
+    ja .Leo_out_full
     test r14, r14
     jz .Leo_after_rodata
     lea rdi, [r12 + rbx]
@@ -150,6 +159,8 @@ elf64_obj_emit:
     imul rax, rax, 24
     mov qword ptr [rip + eo_symtab_sz], rax
     add rbx, rax
+    cmp rbx, OUT_BUF_CAP - 1
+    ja .Leo_out_full
     mov qword ptr [rip + eo_strtab_off], rbx
     mov byte ptr [r12 + rbx], 0         # .strtab[0] = '\0'
     mov qword ptr [rip + eo_strtab_len], 1
@@ -278,6 +289,8 @@ elf64_obj_emit:
     jmp .Leo_r_next
 
 .Leo_r_rodata:
+    cmp r14, OUT_BUF_CAP - 24
+    ja .Leo_out_full
     # R_X86_64_PC32 against sym 2 (.rodata), addend = rodata_off - 4
     mov qword ptr [r12 + r14 + 0], rcx  # r_offset
     mov rax, 0x200000002                # (2 << 32) | R_X86_64_PC32
@@ -288,6 +301,8 @@ elf64_obj_emit:
     jmp .Leo_r_next
 
 .Leo_r_bss:
+    cmp r14, OUT_BUF_CAP - 24
+    ja .Leo_out_full
     # R_X86_64_PC32 against sym 3 (.bss), addend = bss_off - 4
     mov qword ptr [r12 + r14 + 0], rcx  # r_offset
     mov rax, 0x300000002                # (3 << 32) | R_X86_64_PC32
@@ -298,6 +313,8 @@ elf64_obj_emit:
     jmp .Leo_r_next
 
 .Leo_r_extern:
+    cmp r14, OUT_BUF_CAP - 24
+    ja .Leo_out_full
     # R_X86_64_PLT32 against extern sym_idx, addend = -4
     mov r9, qword ptr [rip + eo_fn_sym]
     mov eax, dword ptr [r9 + r8 * 4]
@@ -318,6 +335,10 @@ elf64_obj_emit:
     mov qword ptr [rip + eo_rela_sz], rax
 
     # --- 5. Copy .shstrtab ---
+    mov eax, .Leo_shstrtab_end - .Leo_shstrtab
+    lea rax, [r14 + rax + 7 + 576]
+    cmp rax, OUT_BUF_CAP
+    ja .Leo_out_full
     mov qword ptr [rip + eo_shstr_off], r14
     lea rdi, [r12 + r14]
     lea rsi, [rip + .Leo_shstrtab]
@@ -442,6 +463,9 @@ elf64_obj_emit:
     pop rbx
     leave
     ret
+
+.Leo_out_full:
+    call fatal_out_too_large
 
 SEC_RODATA
 .Leo_shstrtab:

@@ -77,9 +77,7 @@ x32_emit_runtime_helpers:
     lea rsi, [rip + .Lx32_fmt64]
     lea rcx, [rip + .Lx32_fmt64_end]
     sub rcx, rsi
-    mov rdi, qword ptr [rip + g_code_buf]; add rdi, r13
-    add qword ptr [rip + g_code_len], rcx
-    rep movsb
+    call x32_emit_bytes
     # .Lx32_fmt64 leaves ecx=ptr, edx=len
     xor r8d, r8d; call x32_emit_write_buf
     mov edi, 0xC95B5E5F; call x32_u32; mov edi, 0xC3; call x32_u8
@@ -311,9 +309,7 @@ x32_emit_runtime_helpers:
     lea rsi, [rip + .Lx32_win_stat]
     lea rcx, [rip + .Lx32_win_stat_end]
 2:  sub rcx, rsi
-    mov rdi, qword ptr [rip + g_code_buf]; add rdi, r13
-    add qword ptr [rip + g_code_len], rcx
-    rep movsb
+    call x32_emit_bytes
 
 .Lx32h_fs_raw:
     bt rbx, HELPER_FS_RAW_IO; jnc .Lx32h_sleep
@@ -337,9 +333,7 @@ x32_emit_runtime_helpers:
     lea rsi, [rip + .Lx32_win_io]
     lea rcx, [rip + .Lx32_win_io_end]
 2:  sub rcx, rsi
-    mov rdi, qword ptr [rip + g_code_buf]; add rdi, r13
-    add qword ptr [rip + g_code_len], rcx
-    rep movsb
+    call x32_emit_bytes
 
 .Lx32h_sleep:
     test qword ptr [rip + g_used_helpers2], HBIT2_OS_MISC; jz .Lx32h_now_ms
@@ -356,9 +350,7 @@ x32_emit_runtime_helpers:
     lea rsi, [rip + .Lx32_win_sleep]
     lea rcx, [rip + .Lx32_win_sleep_end]
 2:  sub rcx, rsi
-    mov rdi, qword ptr [rip + g_code_buf]; add rdi, r13
-    add qword ptr [rip + g_code_len], rcx
-    rep movsb
+    call x32_emit_bytes
 
 .Lx32h_now_ms:
     bt rbx, HELPER_OS_NOW_MS; jnc .Lx32h_math64
@@ -368,9 +360,7 @@ x32_emit_runtime_helpers:
     lea rsi, [rip + .Lx32_now_ms]
     lea rcx, [rip + .Lx32_now_ms_end]
     sub rcx, rsi
-    mov rdi, qword ptr [rip + g_code_buf]; add rdi, r13
-    add qword ptr [rip + g_code_len], rcx
-    rep movsb
+    call x32_emit_bytes
     jmp .Lx32h_math64
 1:  mov edi, WIN_IAT_GET_TICK_CNT64; call x32_emit_call_iat
     mov edi, 0xC3; call x32_u8
@@ -382,9 +372,7 @@ x32_emit_runtime_helpers:
     lea rsi, [rip + .Lx32m_start]
     lea rcx, [rip + .Lx32m_end]
     sub rcx, rsi
-    mov rdi, qword ptr [rip + g_code_buf]; add rdi, r13
-    add qword ptr [rip + g_code_len], rcx
-    rep movsb
+    call x32_emit_bytes
     lea rax, [r13 + .Lx32m_mul64 - .Lx32m_start]
     mov qword ptr [r12 + X32_HELPER_MUL64 * 8], rax
     lea rax, [r13 + .Lx32m_divmod64 - .Lx32m_start]
@@ -479,9 +467,7 @@ x32_emit_runtime_helpers:
     lea rsi, [rip + .Lx32t_text]
     lea rcx, [rip + .Lx32t_map]
     sub rcx, rsi
-    mov rdi, qword ptr [rip + g_code_buf]; add rdi, r13
-    add qword ptr [rip + g_code_len], rcx
-    rep movsb
+    call x32_emit_bytes
     lea rax, [r13 + .Lx32t_alloc - .Lx32t_text]
     mov qword ptr [r12 + HELPER_STR_ALLOC * 8], rax
     lea rax, [r13 + .Lx32t_concat - .Lx32t_text]
@@ -526,9 +512,7 @@ x32_emit_runtime_helpers:
     lea rsi, [rip + .Lx32t_win_map]
     lea rcx, [rip + .Lx32t_win_end]
 1:  sub rcx, rsi
-    mov rdi, qword ptr [rip + g_code_buf]; add rdi, qword ptr [rip + g_code_len]
-    add qword ptr [rip + g_code_len], rcx
-    rep movsb
+    call x32_emit_bytes
 .Lx32h_exit:
     pop r15; pop r14; pop r13; pop r12; pop rbx
     leave; ret

@@ -39,6 +39,8 @@ elf32_emit:
 1:
     lea rbx, [r13 + r14]
     add rbx, r15
+    cmp rbx, OUT_BUF_CAP
+    ja .Lelf32_out_full
     mov qword ptr [rip + g_out_len], rbx
 
     # Zero header area
@@ -145,3 +147,6 @@ elf32_emit:
     pop rbx
     leave
     ret
+
+.Lelf32_out_full:
+    call fatal_out_too_large

@@ -60,6 +60,8 @@ ext_link:
     # Unpack past that point; sections then only ever move down.
     add rax, 127
     and rax, -64
+    cmp rax, CODE_BUF_CAP
+    ja .Lext_code_full
     mov qword ptr [rbp - 72], rax
     mov qword ptr [rip + g_code_len], rax
     call emit_lz_code
@@ -342,3 +344,6 @@ ext_reloc:
 5:  or esi, eax
     mov dword ptr [r10 + rdi], esi
     ret
+
+.Lext_code_full:
+    call fatal_code_too_large

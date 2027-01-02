@@ -358,6 +358,8 @@ macho64_emit:
 
     # total_size = text_size + le_size
     lea rax, [r15 + r11]
+    cmp rax, OUT_BUF_CAP
+    ja .Lmacho_out_full
     mov qword ptr [rip + g_out_len], rax
 
     # Zero entire image
@@ -639,6 +641,9 @@ macho64_emit:
     pop rbx
     leave
     ret
+
+.Lmacho_out_full:
+    call fatal_out_too_large
 
 SEC_RODATA
 .Lm_pagezero:   .asciz "__PAGEZERO"

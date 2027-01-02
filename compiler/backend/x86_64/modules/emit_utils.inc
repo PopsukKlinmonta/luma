@@ -4,6 +4,8 @@
 .global emit_u8
 emit_u8:
     mov rax, qword ptr [rip + g_code_len]
+    cmp rax, CODE_BUF_CAP
+    jae .Lx64_code_full
     mov rcx, qword ptr [rip + g_code_buf]
     mov byte ptr [rcx + rax], dil
     inc rax
@@ -12,6 +14,8 @@ emit_u8:
 
 emit_u16:
     mov rax, qword ptr [rip + g_code_len]
+    cmp rax, CODE_BUF_CAP - 2
+    ja .Lx64_code_full
     mov rcx, qword ptr [rip + g_code_buf]
     mov word ptr [rcx + rax], di
     add rax, 2
@@ -21,6 +25,8 @@ emit_u16:
 # The fourth byte is written too; the next instruction replaces it.
 emit_u24:
     mov rax, qword ptr [rip + g_code_len]
+    cmp rax, CODE_BUF_CAP - 4
+    ja .Lx64_code_full
     mov rcx, qword ptr [rip + g_code_buf]
     mov dword ptr [rcx + rax], edi
     add rax, 3
@@ -29,6 +35,8 @@ emit_u24:
 
 emit_u32:
     mov rax, qword ptr [rip + g_code_len]
+    cmp rax, CODE_BUF_CAP - 4
+    ja .Lx64_code_full
     mov rcx, qword ptr [rip + g_code_buf]
     mov dword ptr [rcx + rax], edi
     add rax, 4
@@ -37,6 +45,8 @@ emit_u32:
 
 emit_u64:
     mov rax, qword ptr [rip + g_code_len]
+    cmp rax, CODE_BUF_CAP - 8
+    ja .Lx64_code_full
     mov rcx, qword ptr [rip + g_code_buf]
     mov qword ptr [rcx + rax], rdi
     add rax, 8
@@ -48,6 +58,10 @@ emit_bytes:
     push rbx
     mov rbx, rsi
     mov rcx, qword ptr [rip + g_code_len]
+    mov rdx, CODE_BUF_CAP
+    sub rdx, rcx
+    cmp rbx, rdx
+    ja .Lx64_code_full
     mov rax, qword ptr [rip + g_code_buf]
     lea rdx, [rax + rcx]
     mov rsi, rdi
@@ -58,11 +72,18 @@ emit_bytes:
     pop rbx
     ret
 
+.Lx64_code_full:
+    call fatal_code_too_large
+
 add_rodata_cstr:
     push rbx
     push r12
     mov rbx, qword ptr [rip + g_rodata_len]
     mov r12, rsi
+    mov rcx, RODATA_BUF_CAP
+    sub rcx, rbx
+    cmp r12, rcx
+    jae .Lx64_rodata_full
     mov rax, qword ptr [rip + g_rodata_buf]
     lea rdx, [rax + rbx]
     mov rsi, rdi
@@ -78,6 +99,9 @@ add_rodata_cstr:
     pop r12
     pop rbx
     ret
+
+.Lx64_rodata_full:
+    call fatal_rodata_too_large
 
 emit_call_helper:
     mov eax, edi
@@ -1231,6 +1255,8 @@ cg_emit_skip_trap_px:
     mov r13, rdx
     mov r14, qword ptr [rip + g_code_len]
     sub r14, r13                            # prefix length (< 16)
+    cmp r13, CODE_BUF_CAP - 16
+    ja .Lx64_code_full
     mov rsi, qword ptr [rip + g_code_buf]
     add rsi, r13
     lea rdi, [rip + cg_px_buf]

@@ -277,6 +277,11 @@ if python3 "$ROOT/tests/regressions/limits.py" "$LUMA"; then
 else
     fail "Very large and very deep programs"
 fi
+if python3 "$ROOT/tests/regressions/code_buffer_limit.py" "$LUMA"; then
+    ok "Code and rodata buffer limits fail cleanly without writing an output file"
+else
+    fail "Code and rodata buffer limits"
+fi
 if python3 "$ROOT/tests/fuzz/hostile.py" "$LUMA" --count 2000; then
     ok "Damaged source files never crash or hang the compiler"
 else

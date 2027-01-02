@@ -37,8 +37,7 @@ uf2_emit:
     shl rax, 9                          # numBlocks * 512
     cmp rax, OUT_BUF_CAP
     jbe 2f
-    mov rax, -1
-    jmp .Luf2_ret
+    call fatal_out_too_large
 2:
     mov qword ptr [rip + g_out_len], rax
     xor ebx, ebx                        # blockNo = 0

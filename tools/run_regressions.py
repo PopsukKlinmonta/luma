@@ -117,6 +117,9 @@ def main():
                     subprocess.run([sys.executable, ROOT / f"examples/{project}/tests/integration.py",
                                     "--luma", build[0]], check=True, timeout=120)
                     passed += 1
+                subprocess.run([sys.executable, ROOT / "tests/regressions/code_buffer_limit.py",
+                                build[0]], check=True, timeout=240)
+                passed += 1
             check_new_project(build[0], Path(tmp))
             passed += 1
             print("PASS new project, native builds, run and test discovery")
