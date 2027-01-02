@@ -3,7 +3,7 @@ import { locate, printSite } from "../common/locations.lm";
 import { compilerVersion } from "../build_info.lm";
 import { hostDefaultTarget } from "../host_target.lm";
 import {
-    isTarget64, TGT_LINUX_X64, TGT_MACOS_X64, TGT_LINUX_A64, TGT_MACOS_A64, TGT_WIN_X64, TGT_MBR,
+    isTarget64, TGT_LINUX_X64, TGT_MACOS_X64, TGT_LINUX_A64, TGT_MACOS_A64, TGT_WIN_X64, TGT_WIN_A64, TGT_MBR,
     MEM_SRC, MEM_RO, RO_MAX, SRC_MAX, ST_LARGE,
     ST_SRC_LEN, ST_TOK_CNT, ST_TOK_POS, ST_TOK_KIND, ST_FN_CNT, ST_SYM_CNT, ST_ERR_CNT,
     ST_RO_LEN, ST_TARGET, ST_IR_CNT, ST_LBL_CNT, ST_IN_UNSAFE, ST_CUR_FN, ST_LOOP_DEP,
@@ -2557,6 +2557,23 @@ function arrEndSlot(ir: i64[], sb: i64): i64 {
     return baseSlot + arrSlotCount(ir, arrLen, elemTy) - 1;
 }
 
+function copyFixedArray(ir: i64[], destBase: i64, srcBase: i64, count: i64, elem: i64) {
+    const slots = arrSlotCount(ir, count, elem);
+    const curTgt = ir[ST_TARGET()];
+    if (curTgt == TGT_LINUX_A64() || curTgt == TGT_MACOS_A64() || curTgt == TGT_WIN_A64() ||
+        curTgt == TGT_LINUX_X64() || curTgt == TGT_MACOS_X64() || curTgt == TGT_WIN_X64()) {
+        const byteLen = count << elementShift(elementWidth(ir, elem));
+        emitIR(ir, OP_LEA_SLOT(), destBase + slots - 1, -slots);
+        emitIR(ir, OP_LEA_SLOT(), srcBase + slots - 1, -slots);
+        emitIR(ir, OP_RECORD_COPY(), byteLen, 0);
+    } else {
+        for (let j = 0; j < slots; j += 1) {
+            emitIR(ir, OP_LOAD(), srcBase + j, 0);
+            emitIR(ir, OP_STORE(), destBase + j, 0);
+        }
+    }
+}
+
 function reserveSymbol(ir: i64[]): i64 {
     const idx = ir[ST_SYM_CNT()];
     if (idx >= SYM_MAX(ir)) {
@@ -2701,7 +2718,8 @@ function pushSlicePair(ir: i64[], sb: i64) {
     const flags = ir[sb + 2];
     if ((flags & 4) != 0) {
         // Fixed stack array -> LEA(endSlot), arrLen
-        emitIR(ir, OP_LEA_SLOT(), arrEndSlot(ir, sb), 0);
+        const nSlots = arrSlotCount(ir, ir[sb + 6], ir[sb + 7]);
+        emitIR(ir, OP_LEA_SLOT(), arrEndSlot(ir, sb), -nSlots);
         emitIR(ir, OP_PUSH_INT(), ir[sb + 6], 0);
     } else {
         if ((flags & 256) != 0) {
@@ -5893,7 +5911,7 @@ function parseArrayInit(ir: i64[], mem: u8[], sb: i64, reuse: bool) {
         emitIR(ir, OP_PUSH_INT(), cnt, 0);
         emitIR(ir, OP_LT(), 0, 0);
         emitIR(ir, OP_JZ(), lEnd, 0);
-        emitIR(ir, OP_LEA_SLOT(), endSlot, 0);
+        emitIR(ir, OP_LEA_SLOT(), endSlot, -nSlots);
         emitIR(ir, OP_PUSH_INT(), cnt, 0);
         emitIR(ir, OP_LOAD(), idxSlot, 0);
         emitIR(ir, OP_LOAD(), valSlot, 0);
@@ -5937,7 +5955,7 @@ function parseArrayInit(ir: i64[], mem: u8[], sb: i64, reuse: bool) {
     // Element 0 is already on stack; save to tmp then store into a[0]
     const tmpSlot = allocSlots(ir, 1);
     emitIR(ir, OP_STORE(), tmpSlot, 0);
-    emitIR(ir, OP_LEA_SLOT(), endSlot, 0);
+    emitIR(ir, OP_LEA_SLOT(), endSlot, -nSlots);
     emitIR(ir, OP_PUSH_INT(), cnt, 0);
     emitIR(ir, OP_PUSH_INT(), 0, 0);
     emitIR(ir, OP_LOAD(), tmpSlot, 0);
@@ -5947,7 +5965,7 @@ function parseArrayInit(ir: i64[], mem: u8[], sb: i64, reuse: bool) {
     while (peekK(ir) == TK_COMMA()) {
         adv(ir);
         if (peekK(ir) == TK_RBRACK()) { break; }
-        emitIR(ir, OP_LEA_SLOT(), endSlot, 0);
+        emitIR(ir, OP_LEA_SLOT(), endSlot, -nSlots);
         emitIR(ir, OP_PUSH_INT(), cnt, 0);
         emitIR(ir, OP_PUSH_INT(), idx, 0);
         scalarExpr(ir, mem, elemTy);
@@ -6213,6 +6231,10 @@ function parseVarDecl(ir: i64[], mem: u8[], isMutIn: i64, isUnsafe: i64) {
             if ((ir[fromSlot + 2] & 4) != 0) {
                 const count = ir[fromSlot + 6];
                 const elem = ir[fromSlot + 7];
+                if (spec != TY_VOID() && (annArrLen != count || annBase != elem)) {
+                    reportAt(ir, mem, p, "error[E0401]: type mismatch in variable initialization");
+                    println("  help: align variable type annotation and initializer value");
+                }
                 const slots = arrSlotCount(ir, count, elem);
                 const dest = SYM_BASE(ir) + reserveSymbol(ir) * 8;
                 ir[dest] = p;
@@ -6223,10 +6245,7 @@ function parseVarDecl(ir: i64[], mem: u8[], isMutIn: i64, isUnsafe: i64) {
                 ir[dest + 5] = ln;
                 ir[dest + 6] = count;
                 ir[dest + 7] = elem;
-                for (let j = 0; j < slots; j += 1) {
-                    emitIR(ir, OP_LOAD(), ir[fromSlot + 4] + j, 0);
-                    emitIR(ir, OP_STORE(), ir[dest + 4] + j, 0);
-                }
+                copyFixedArray(ir, ir[dest + 4], ir[fromSlot + 4], count, elem);
                 adv(ir);
                 return;
             }
@@ -7294,8 +7313,31 @@ function parseStmt(ir: i64[], mem: u8[]) {
                 } else {
                     reportErr(ir, "E0401", "invalid borrowed vector assignment", "assign a vector of the same type", ln);
                 }
-            } else if (op == TK_ASSIGN() && (ir[sb + 2] & 4) != 0 && peekK(ir) == TK_LBRACK()) {
-                parseArrayInit(ir, mem, sb, true);
+            } else if ((ir[sb + 2] & 4) != 0) {
+                if (op != TK_ASSIGN()) {
+                    reportErr(ir, "E0401", "cannot compound-assign to a fixed array", "index an element or assign a matching array", ln);
+                    if (op != TK_PLUSPLUS() && op != TK_MINMIN()) { parseExpr(ir, mem); emitIR(ir, OP_POP(), 0, 0); }
+                } else if (peekK(ir) == TK_LBRACK()) {
+                    parseArrayInit(ir, mem, sb, true);
+                } else if (peekK(ir) == TK_IDENT() &&
+                           (peekNextK(ir) == TK_SEMI() || peekNextK(ir) == TK_RPAREN() || peekNextK(ir) == TK_RBRACE())) {
+                    const source = findSym(ir, mem, peekPos(ir), peekLen(ir));
+                    if (source >= 0) {
+                        const src = SYM_BASE(ir) + source * 8;
+                        if ((ir[src + 2] & 4) != 0 && ir[src + 6] == ir[sb + 6] && ir[src + 7] == ir[sb + 7]) {
+                            copyFixedArray(ir, ir[sb + 4], ir[src + 4], ir[sb + 6], ir[sb + 7]);
+                        } else {
+                            reportErr(ir, "E0401", "type mismatch in variable assignment", "assign an array of the same element type and length", ln);
+                        }
+                    } else {
+                        reportErr(ir, "E0301", "undefined identifier", "declare the variable before assigning it", ln);
+                    }
+                    adv(ir);
+                } else {
+                    reportErr(ir, "E0401", "type mismatch in variable assignment", "assign an array of the same element type and length", ln);
+                    parseExpr(ir, mem);
+                    emitIR(ir, OP_POP(), 0, 0);
+                }
             } else if (op == TK_ASSIGN()) {
                 const rhs = ir[ST_TOK_POS()];
                 scalarExpr(ir, mem, vty);

@@ -14,7 +14,7 @@ RUN = Path(__file__).resolve().parents[1] / "run"
 # Pin successes by name so a newly supported program cannot hide a regression.
 # Add newly passing fixtures here after verifying both profiles.
 REQUIRED = frozenset("""
-addr_of affine_range arrays ascii_case binrec binrec_base borrowed_containers bounded_mod
+addr_of affine_range array_copy arrays ascii_case binrec binrec_base borrowed_containers bounded_mod
 byte_store checked_loops contextual_names div_empty_range divmod_pair early_continue enums_switch
 expression_calls float_expressions float_struct floats frame_copy frame_operands functional generics
 guard_assignment guard_chains ifconv ifconv2 imports index_updates inline_alias

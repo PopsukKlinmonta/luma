@@ -291,6 +291,13 @@ function main() {
     check(entry, "E0002", site=(inner, 2, 1))
     inner.write_text(f'@luma("{major + 1}.0.0")\nexport function two(): i64 {{ return 2; }}')
     check(entry, "E0502", site=(inner, 1, 7))
+    check("function main() { let a: i64[3] = [1, 2, 3]; let b: i64[4] = a; }", "E0401")
+    check("function main() { let a: u8[3] = [1, 2, 3]; let b: i64[3] = a; }", "E0401")
+    check("function main() { let a = [1, 2, 3]; let b = [4, 5]; b = a; }", "E0401")
+    check("function main() { let a: u8[3] = [1, 2, 3]; let b: i64[3] = [0; 3]; b = a; }", "E0401")
+    check("function main() { const b = [1, 2, 3]; let a = [4, 5, 6]; b = a; }", "E0201")
+    check("function main() { let a = [11, 22, 33]; let b = [1, 2, 3]; b = a; a[0] = 9; "
+          "println(b[0]); println(b[1]); println(b[2]); }", output=b"11\n22\n33\n")
 
 
 if __name__ == "__main__":

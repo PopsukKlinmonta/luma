@@ -253,8 +253,8 @@ export function a64PickHybridSlots(ir: i64[], startIdx: i64, n: i64): i64 {
             }
         }
     }
-    // A local whose address escapes must stay in the frame. An unsafe
-    // write through that address must be visible to subsequent loads.
+    // A local whose address escapes or is zeroed in place must stay in the
+    // frame. An unsafe write through that address must be visible to subsequent loads.
     for (let j = startIdx; j < n; j += 1) {
         const p = IR_BASE(ir) + j * 3;
         if (ir[p] == OP_FUNC() || ir[p] == OP_ENDFUNC()) { break; }
@@ -266,6 +266,15 @@ export function a64PickHybridSlots(ir: i64[], startIdx: i64, n: i64): i64 {
                 // start at the highest slot and span decreasing slot IDs.
                 const span = ir[p + 2];
                 if (field == 0 || (field > 0 && field < span) || (field < 0 && field > span)) {
+                    candScore[k] = 0;
+                }
+            }
+        } else if (ir[p] == OP_MEMZERO()) {
+            const span = (ir[p + 2] + 7) / 8;
+            for (let k = 0; k < nCand; k += 1) {
+                if (candSlot[k] < 0) { continue; }
+                const field = candSlot[k] - ir[p + 1];
+                if (field <= 0 && field > -span) {
                     candScore[k] = 0;
                 }
             }
