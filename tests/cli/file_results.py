@@ -391,24 +391,31 @@ function main() {
             raise AssertionError(("riscv64 storage", result))
 
 
-def check_delay(luma, work, target, runner, live):
-    source = """import * as os from "os";
+DELAY_SOURCE = """import * as os from "os";
 function main() {
     os.sleepMs(-1);
+    os.sleepMs(-5);
     os.sleepMs(0);
     os.sleepMs(40);
     println(7);
 }
 """
-    exe = build(luma, work, target, True, source)
+
+
+def check_delay(luma, work, target, runner, live):
+    exe = build(luma, work, target, True, DELAY_SOURCE)
     if live:
-        cmd = [runner, exe] if runner else [exe]
-        start = time.monotonic()
-        output = subprocess.check_output(cmd, timeout=5, cwd=work)
-        elapsed = time.monotonic() - start
-        # Win32 Sleep can finish one scheduler tick before the requested delay.
-        if output.strip() != b"7" or elapsed < 0.020:
-            raise AssertionError((target, "sleepMs", elapsed, output))
+        run_delay(exe, target, runner)
+
+
+def run_delay(exe, target, runner=None):
+    cmd = [runner, exe] if runner else [exe]
+    start = time.monotonic()
+    output = subprocess.check_output(cmd, timeout=5, cwd=exe.parent)
+    elapsed = time.monotonic() - start
+    # Win32 Sleep can finish one scheduler tick before the requested delay.
+    if output.strip() != b"7" or elapsed < 0.020:
+        raise AssertionError((target, "sleepMs", elapsed, output))
 
 
 def check_64bit_time_and_math(luma, work, target, runner, live):

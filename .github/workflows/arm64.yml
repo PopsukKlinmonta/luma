@@ -24,12 +24,15 @@ jobs:
           make
           cd examples/healthcheck
           ../../build/luma package --all-targets
+          cd ../..
+          python3 tests/cli/windows_arm64_io.py build build/luma examples/healthcheck/build/release/windows-arm64-io
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: healthcheck-arm64
           path: |
             examples/healthcheck/build/release/healthcheck-linux-arm64.tar
             examples/healthcheck/build/release/healthcheck-windows-arm64.exe.tar
+            examples/healthcheck/build/release/windows-arm64-io/
           if-no-files-found: error
       - name: Build all compiler images with a verified Luma seed
         run: |
@@ -111,6 +114,8 @@ jobs:
         with:
           name: healthcheck-arm64
           path: packages
+      - name: Check file writes and sleep on Windows ARM64
+        run: python tests/cli/windows_arm64_io.py run packages/windows-arm64-io
       - name: Run the packaged Windows binary on ARM64
         shell: pwsh
         run: |

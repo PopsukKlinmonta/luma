@@ -143,26 +143,53 @@ a64_win_emit_fs_os_helpers:
     mov edi, 0xD2801005; call a64_emit32    # 0x80
     mov edi, 0xD2800006; call a64_emit32    # NULL
     mov edi, WIN_IAT_CREATE_FILE_A; call a64_emit_win_call
-    mov edi, 0xB100041F; call a64_emit32
-    mov edi, 0; call a64_emit_bcond_ph; mov r13, rax # b.eq err
     mov edi, 0xAA0003F4; call a64_emit32    # x20 = hFile
-    mov edi, 0xAA1503E1; call a64_emit32    # x1 = data
-    mov edi, 0xAA1603E2; call a64_emit32    # x2 = len
+    mov edi, 0xB100069F; call a64_emit32    # cmn x20, #1
+    mov edi, 0; call a64_emit_bcond_ph; mov r13, rax # invalid handle
+    mov edi, 0xF90007F6; call a64_emit32    # str x22, [sp, #8] (original length)
+    mov edi, 22; call a64_emit_cbz_ph; mov r15, rax # empty file
+    mov r14, qword ptr [rip + g_code_len]
+    mov edi, 0xAA1403E0; call a64_emit32    # x0 = hFile
+    mov edi, 0xAA1503E1; call a64_emit32    # x1 = cursor
+    mov edi, 0x12800002; call a64_emit32    # mov w2, #-1 (DWORD_MAX)
+    mov edi, 0xEB0202DF; call a64_emit32    # cmp x22, x2
+    mov edi, 0x9A8232C2; call a64_emit32    # csel x2, x22, x2, lo
     mov edi, 0x910003E3; call a64_emit32    # x3 = sp (&written)
     mov edi, 0xD2800004; call a64_emit32    # x4 = NULL
     mov edi, WIN_IAT_WRITE_FILE; call a64_emit_win_call
+    mov edi, 0x7100001F; call a64_emit32    # cmp w0, #0 (BOOL)
+    mov edi, 0; call a64_emit_bcond_ph; mov qword ptr [rbp - 8], rax
+    mov edi, 0xB94003E9; call a64_emit32    # ldr w9, [sp]
+    mov edi, 0xD100052A; call a64_emit32    # sub x10, x9, #1
+    mov edi, 0xEB16015F; call a64_emit32    # cmp x10, x22
+    mov edi, 2; call a64_emit_bcond_ph; mov qword ptr [rbp - 16], rax # zero or excess
+    mov edi, 0xCB0902D6; call a64_emit32    # sub x22, x22, x9
+    mov edi, 0x8B0902B5; call a64_emit32    # add x21, x21, x9
+    mov edi, 22; call a64_emit_cbnz_ph
+    mov edi, eax; mov esi, r14d; call a64_patch_b19
+    mov edi, r15d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, 0xF94007E9; call a64_emit32    # ldr x9, [sp, #8]
+    mov edi, 0xF900027F; call a64_emit32    # ok
+    mov edi, 0xF9000669; call a64_emit32    # original length
+    call a64_emit_b_ph; mov r14, rax
+    # A successful call that made no progress has no reliable last error.
+    mov edi, dword ptr [rbp - 16]; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, 0x528003A0; call a64_emit32    # mov w0, #29 (ERROR_WRITE_FAULT)
+    call a64_emit_b_ph; mov r15, rax
+    mov edi, r13d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 8]; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, WIN_IAT_GET_LAST_ERROR; call a64_emit_win_call
+    mov edi, 0x2A0003E0; call a64_emit32    # zero-extend DWORD
+    mov edi, r15d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b26
+    mov edi, 0xD2800029; call a64_emit32
+    mov edi, 0xF9000269; call a64_emit32    # err
+    mov edi, 0xF9000660; call a64_emit32    # save before CloseHandle
+    mov edi, 0xB100069F; call a64_emit32    # cmn x20, #1
+    mov edi, 0; call a64_emit_bcond_ph; mov r13, rax
+    mov edi, r14d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b26
     mov edi, 0xAA1403E0; call a64_emit32
     mov edi, WIN_IAT_CLOSE_HANDLE; call a64_emit_win_call
-    mov edi, 0xF900027F; call a64_emit32
-    mov edi, 0xF9000676; call a64_emit32
-    call a64_emit_b_ph; mov r14, rax
-    # err:
     mov edi, r13d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
-    mov edi, WIN_IAT_GET_LAST_ERROR; call a64_emit_win_call
-    mov edi, 0xD2800029; call a64_emit32
-    mov edi, 0xF9000269; call a64_emit32
-    mov edi, 0xF9000660; call a64_emit32
-    mov edi, r14d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b26
     mov edi, 0xAA1303E0; call a64_emit32
     call a64_emit_net_epi
 
@@ -788,6 +815,8 @@ a64_win_emit_ext_fs_os:
     mov edi, r13d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
     mov edi, 0xF100043F; call a64_emit32    # cmp x1, #1
     mov edi, 1; call a64_emit_bcond_ph; mov r13, rax
+    mov edi, 0xF100001F; call a64_emit32    # cmp x0, #0 before narrowing to DWORD
+    mov edi, 13; call a64_emit_bcond_ph; mov r14, rax # b.le done
     mov edi, WIN_IAT_SLEEP; call a64_emit_win_call
     call a64_emit_b_ph; mov qword ptr [rbp - 16], rax
     mov edi, r13d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
@@ -803,6 +832,7 @@ a64_win_emit_ext_fs_os:
     mov rsi, qword ptr [rip + g_code_len]
     mov edi, dword ptr [rbp - 8];  call a64_patch_b26
     mov edi, dword ptr [rbp - 16]; call a64_patch_b26
+    mov edi, r14d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
     call a64_emit_net_epi
 
     # --- HELPER_OS_EXEC(x0=cmd, x1=out_res, x2=op: 0=exec,1=execOutput) ---
