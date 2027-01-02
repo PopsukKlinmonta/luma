@@ -277,6 +277,11 @@ if python3 "$ROOT/tests/regressions/limits.py" "$LUMA"; then
 else
     fail "Very large and very deep programs"
 fi
+if python3 "$ROOT/tests/regressions/struct_size_limit.py" "$LUMA"; then
+    ok "Structs and generic structs enforce the 6 MiB size limit"
+else
+    fail "Structs and generic structs enforce the 6 MiB size limit"
+fi
 if python3 "$ROOT/tests/fuzz/hostile.py" "$LUMA" --count 2000; then
     ok "Damaged source files never crash or hang the compiler"
 else

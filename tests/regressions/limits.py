@@ -80,6 +80,10 @@ runs("null check 70 renewed", "function f(a: i64?): i64 {\n" + rep(70, lambda i:
      "if (" + " && ".join(f"v{i} != null" for i in range(70)) + ") { v3 = 9; if (v3 != null) { return v3 + v69; } } return 0; }\n" +
      body("println(f(1));"), "78\n")
 stops("traits 65", rep(65, lambda i: f"trait T{i} {{ function m{i}(self): i64; }}\n") + ONE, "too many traits")
+STRUCT_CHAIN_18 = "struct L0 { a: i64, b: i64 }\n" + rep(18, lambda i: f"struct L{i + 1} {{ a: L{i}, b: L{i} }}\n")
+stops("struct size over 6 MiB", STRUCT_CHAIN_18 + "struct L19 { a: L18, b: L18 }\n" + ONE, "struct size exceeds the maximum")
+stops("generic struct size over 6 MiB", STRUCT_CHAIN_18 + "struct Pair<T> { a: T, b: T }\nstruct Wrap { p: Pair<L18> }\n" + ONE, "struct size exceeds the maximum")
+runs("struct size at 6 MiB", STRUCT_CHAIN_18 + "struct Max { a: L18, b: L17 }\n" + body("println(Max.SIZE);"), "6291456\n")
 stops("functions 300000", rep(300000, lambda i: f"function f{i}() {{ }}\n") + ONE, "too large for one build")
 stops("errors in a long line", "function main() { " + "x = 1; " * 50000 + "}\n", "100")
 stops("errors 5000", body(rep(5000, lambda i: f"x{i} = 1;\n")), "100")
