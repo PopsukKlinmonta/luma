@@ -183,6 +183,11 @@ if python3 "$ROOT/tests/regressions/saved_registers.py" "$LUMA"; then
 else
     fail "Register values lost across a call"
 fi
+if python3 "$ROOT/tests/regressions/inline_budget.py" "$LUMA"; then
+    ok "Nested inlining preserves registers across the inline budget boundary"
+else
+    fail "Nested inlining lost values across the inline budget boundary"
+fi
 if python3 "$ROOT/tests/regressions/boot_sector.py" "$LUMA"; then
     ok "A boot sector prints every line"
 else

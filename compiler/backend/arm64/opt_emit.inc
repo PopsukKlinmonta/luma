@@ -2371,6 +2371,8 @@ SEC_RODATA
     .byte 19, 20, 21, 22, 23, 24, 25, 26, 27, 28
 .La64_int_pool_cs:
     .byte 19, 20, 21, 22, 23, 24, 25, 26, 27, 28
+.Laeuc_e_inl_bl:
+    .asciz "internal compiler error: arm64 emitted call inside inlined body\n"
 SEC_TEXT
 
 # --- Direct store helpers, copy elision, native f64 call ABI, loop unrolling ---
@@ -3300,6 +3302,8 @@ a64_emit_user_call:
     call a64_try_inline_body
     test eax, eax
     jnz .Laeuc_done
+    cmp qword ptr [rip + a64_inl_ret_active], 0
+    jne .Laeuc_inl_bl_err
     mov edi, ebx
     call a64_emit_guarded_call
     test eax, eax
@@ -3462,6 +3466,8 @@ a64_emit_user_call:
     mov rdi, r12; mov esi, dword ptr [rsp + 0]; mov edx, dword ptr [rsp + 4]
     call a64_load_sret_x0
 .Laeuc_mbl:
+    cmp qword ptr [rip + a64_inl_ret_active], 0
+    jne .Laeuc_inl_bl_err
     mov r8, qword ptr [rip + g_code_len]
     mov edi, 0x94000000
     call a64_emit32
@@ -3483,6 +3489,12 @@ a64_emit_user_call:
     pop r15; pop r14; pop r13; pop r12; pop rbx
     leave
     ret
+.Laeuc_inl_bl_err:
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Laeuc_e_inl_bl]
+    call write_cstr
+    mov edi, 1
+    call sys_exit
 
 # --- Small Constant-Bound Range Loop Unroll Checker ---
 # a64_unroll_scan(rdi=node_idx, esi=i_var, rdx=cnt_ptr) -> eax (1=ok, 0=reject)
@@ -3797,6 +3809,7 @@ a64_inl_scan_node:
     cmp ecx, dword ptr [r12 + 52]; je .Laisn_no # no self-recursion
     mov rax, rcx; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
     test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXTERN; jnz .Laisn_no
+    test dword ptr [rax + FN_OFF_FLAGS], FLAG_FN_ASYNC; jnz .Laisn_no
     test ebx, ebx; jnz 1f
     test dword ptr [rax + FN_OFF_FLAGS], FLAG_FN_SRET; jnz .Laisn_no
 1:  mov edx, dword ptr [r12 + 44]           # depth
@@ -3851,7 +3864,9 @@ a64_inl_check_fn:
     # Guard rails
     cmp qword ptr [rip + a64_fn_is_leaf], 0; jne .Laic_no
     cmp esi, 3; jae .Laic_no
+    test esi, esi; jnz .Laic_budget_ok
     cmp qword ptr [rip + a64_inl_budget], 64; jae .Laic_no
+.Laic_budget_ok:
     cmp rdi, qword ptr [rip + a64_cur_fn_idx]; je .Laic_no
     cmp rdi, qword ptr [rip + g_fn_count]; jae .Laic_no
     # Check active inline stack for indirect recursion
@@ -3864,6 +3879,7 @@ a64_inl_check_fn:
 2:
     mov r12, rdi; shl r12, FN_SHIFT; add r12, qword ptr [rip + g_fns]
     test dword ptr [r12 + FN_OFF_FLAGS], FLAG_EXTERN; jnz .Laic_no
+    test dword ptr [r12 + FN_OFF_FLAGS], FLAG_FN_ASYNC; jnz .Laic_no
     cmp dword ptr [r12 + FN_OFF_NPARAMS], 7; ja .Laic_no
     movzx eax, word ptr [r12 + FN_OFF_NVARS]
     cmp eax, 32; ja .Laic_no
