@@ -21,7 +21,6 @@ READ_ARGS = """import * as os from "os";
 function number(index: i64): i64 {
     try { return i64.parse(os.argStr(index))?; }
     catch (e) { panic(e); }
-    return 0;
 }
 
 function main() {

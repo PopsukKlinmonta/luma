@@ -7,7 +7,6 @@ function number(s: str): i64 {
     } catch (e) {
         panic(e);
     }
-    return 0;
 }
 
 function start() {

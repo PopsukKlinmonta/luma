@@ -10,7 +10,6 @@ HASH = """
 import * as fs from "fs";
 function load(): str {
     try { return fs.readFile("data")?; } catch (e) { panic("read failed"); }
-    return "";
 }
 function hash(text: str, seed: i64): i64 {
     let s = seed;

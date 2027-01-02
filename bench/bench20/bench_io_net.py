@@ -145,7 +145,6 @@ function main() {
 import * as os from "os";
 function parseI(s: str): i64 {
     try { return i64.parse(s)?; } catch (e) { panic(e); }
-    return 0;
 }
 function main() {
     const mode = os.argStr(1);
@@ -660,7 +659,6 @@ NET_SOURCES = {
 import * as os from "os";
 function parseI(s: str): i64 {
     try { return i64.parse(s)?; } catch (e) { panic(e); }
-    return 0;
 }
 function main() {
     const port = parseI(os.argStr(1));
