@@ -1,3 +1,3 @@
 error: this program is too large for one build
-  caused by: a compiler table is full (16,777,216 tokens or syntax nodes, 262,144 functions or visible variables)
+  caused by: a compiler table is full (16,777,216 tokens or syntax nodes, 128 MiB string pool, 262,144 functions or visible variables)
   help / what you can do: split the program into several executables or libraries

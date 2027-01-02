@@ -954,13 +954,16 @@ parser_make_mangled_tok:
     mov r10d, dword ptr [rcx + TOK_OFF_LINE]
     mov r11d, dword ptr [rcx + TOK_OFF_COL]
     mov rax, qword ptr [rip + g_tok_count]
-    inc qword ptr [rip + g_tok_count]
+    mov rcx, rax
+    inc rcx
+    cmp rcx, TOK_MAX
+    ja .Lpmmt_full
+    mov qword ptr [rip + g_tok_count], rcx
     # Keep current module's [TOK0, TOK1) range covering synthetic method tokens
     mov rdx, qword ptr [rip + p_mod]
     shl rdx, MOD_SHIFT
-    lea rcx, [rip + g_mod_tab]
-    mov rsi, qword ptr [rip + g_tok_count]
-    mov dword ptr [rcx + rdx + MOD_OFF_TOK1], esi
+    lea rsi, [rip + g_mod_tab]
+    mov dword ptr [rsi + rdx + MOD_OFF_TOK1], ecx
     mov rdx, rax
     shl rdx, TOK_SHIFT
     add rdx, qword ptr [rip + g_toks]
@@ -976,6 +979,8 @@ parser_make_mangled_tok:
     pop r12
     pop rbx
     ret
+.Lpmmt_full:
+    call fatal_too_large
 
 # parse_trait() -> eax (0 ok, -1 on error): `trait Name { function m(self, ...): R; ... }`
 parse_trait:

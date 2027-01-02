@@ -928,6 +928,8 @@ parser_finish:
     mov rbx, qword ptr [rip + g_tok_count]
     mov rcx, rbx
     inc rcx
+    cmp rcx, TOK_MAX
+    ja .Ltop_tok_full
     mov qword ptr [rip + g_tok_count], rcx
     mov rdx, rbx
     shl rdx, TOK_SHIFT
@@ -987,6 +989,8 @@ parser_finish:
     pop rbx
     leave
     ret
+.Ltop_tok_full:
+    call fatal_too_large
 
 # parse_import() -> eax (0 ok, -1 on error):
 #   import { a, b as c } from "./path";

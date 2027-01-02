@@ -1978,6 +1978,8 @@ sema_synth_tok:
 1:  mov rax, qword ptr [rip + g_tok_count]
     mov r10, rax
     inc r10
+    cmp r10, TOK_MAX
+    ja .Lsst_full
     mov qword ptr [rip + g_tok_count], r10
     mov rcx, rax
     shl rcx, TOK_SHIFT
@@ -1989,6 +1991,8 @@ sema_synth_tok:
     mov qword ptr [rcx + TOK_OFF_PTR], rdi
     mov qword ptr [rcx + TOK_OFF_IVAL], 0
     ret
+.Lsst_full:
+    jmp fatal_too_large
 
 # sema_hint_push(): pushes current 40B closure hint onto s_hint_stk and clears active
 sema_hint_push:
