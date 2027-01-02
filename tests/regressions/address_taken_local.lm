@@ -1,0 +1,5 @@
+function main() {
+    const n = 41;
+    unsafe { memWrite(addrOf(n), 42); }
+    println(n);
+}
