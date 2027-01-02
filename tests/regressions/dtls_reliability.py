@@ -213,6 +213,9 @@ def run_openssl_server(cli_bin, cert, key, extra_args=(), mode="pass", idx=-1):
         line = ps.stdout.readline()
         if "ACCEPT" in line or not line:
             break
+    if ps.poll() is not None:
+        _, srv_err = ps.communicate(timeout=2)
+        raise AssertionError(f"openssl s_server {extra_args} exited early (rc={ps.returncode}): stderr={srv_err!r}")
     relay = None
     try:
         if mode != "pass" or idx >= 0:
@@ -222,9 +225,17 @@ def run_openssl_server(cli_bin, cert, key, extra_args=(), mode="pass", idx=-1):
         else:
             port = srv_port
         r = subprocess.run([cli_bin, str(port), "d1.2", "hs"], capture_output=True, text=True, timeout=15)
-        assert r.returncode == 0 and "version 65277" in r.stdout, (
-            f"openssl s_server {extra_args} {mode}#{idx} failed: rc={r.returncode} out={r.stdout!r} err={r.stderr!r}"
-        )
+        if not (r.returncode == 0 and "version 65277" in r.stdout):
+            ps.terminate()
+            try:
+                _, srv_err = ps.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                ps.kill()
+                _, srv_err = ps.communicate(timeout=2)
+            raise AssertionError(
+                f"openssl s_server {extra_args} {mode}#{idx} failed: rc={r.returncode} "
+                f"out={r.stdout!r} err={r.stderr!r} srv_err={srv_err!r}"
+            )
         return relay.log if relay else []
     finally:
         if relay:
@@ -507,7 +518,7 @@ def main():
         key = os.path.join(td, "key.pem")
         if has_openssl:
             subprocess.check_call([
-                "openssl", "req", "-x509", "-newkey", "ed25519", "-nodes",
+                "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                 "-keyout", key, "-out", cert, "-subj", "/CN=test", "-days", "30"
             ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
