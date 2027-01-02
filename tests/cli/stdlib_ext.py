@@ -58,6 +58,30 @@ def check_program(compiler, root, name, source, expected):
             print(f"PASS {label}: {len(actual)} results")
 
 
+def string_allocations(compiler, root):
+    source = root / "alloc.lm"
+    for invalid in (-5, (1 << 63) - 15):
+        source.write_text(f"""import * as os from "os";
+function main() {{
+    println(os.strAlloc(0) != 0);
+    println(os.strAlloc(1) != 0);
+    println(os.strAlloc({invalid}) != 0);
+}}
+""")
+        for target, runner in host_targets():
+            binary = root / "alloc.exe"
+            for flags in ([], ["--release"]):
+                cmd = [compiler, "build", "--target", target, *flags, source.name, "-o", binary]
+                subprocess.run(cmd, cwd=root, check=True, timeout=30, stdout=subprocess.DEVNULL)
+                result = subprocess.run([*runner, binary], capture_output=True, timeout=15)
+                assert result.returncode == 101, result
+                assert result.stdout.splitlines() == [b"true", b"true"], result
+                assert f"index out of bounds (index {invalid},".encode() in result.stderr, result
+                location = b"in function 'main' (defined at alloc.lm:2)" if flags else b"at alloc.lm:5:16"
+                assert location in result.stderr, result
+    print("PASS os.strAlloc zero, positive and invalid sizes in both profiles (#742)")
+
+
 def hashes(compiler, root):
     lines = [
         'import * as crypto from "crypto";',
@@ -581,6 +605,7 @@ def main():
     compiler = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        string_allocations(compiler, root)
         hashes(compiler, root)
         byte_counts(compiler, root)
         buffer_arguments(compiler, root)

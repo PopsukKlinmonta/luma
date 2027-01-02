@@ -1,0 +1,24 @@
+import * as enc from "encoding";
+
+// Keep twelve distinct f64 values live while the runtime encodes a full SIMD block.
+function measure(x: f64, text: str): f64 {
+    const a = x + 1.0;
+    const b = x + 2.0;
+    const c = x + 3.0;
+    const d = x + 4.0;
+    const e = x + 5.0;
+    const f = x + 6.0;
+    const g = x + 7.0;
+    const h = x + 8.0;
+    const i = x + 9.0;
+    const j = x + 10.0;
+    const k = x + 11.0;
+    const l = x + 12.0;
+    const encoded = enc.base64Encode(text);
+    println(encoded.len());
+    return a + b + c + d + e + f + g + h + i + j + k + l;
+}
+
+function main() {
+    println(measure(1.0, "abcdefghijklmnop".repeat(12)) as i64);
+}

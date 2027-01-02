@@ -30,7 +30,7 @@ while [ "$#" -gt 0 ]; do
             TEST_FILTER="${1#*=}"
             shift
             ;;
-        --list)
+        --list|--list-groups)
             LIST_GROUPS=1
             shift
             ;;
@@ -60,6 +60,20 @@ should_run_group() {
     fl="$(printf '%s' "$TEST_FILTER" | tr '[:upper:]' '[:lower:]')"
     [[ "$gl" == *"$fl"* ]]
 }
+
+if [ -n "$TEST_FILTER" ]; then
+    matched=0
+    for group in "${TEST_GROUPS[@]}"; do
+        if should_run_group "$group"; then
+            matched=1
+            break
+        fi
+    done
+    if [ "$matched" -eq 0 ]; then
+        echo "error: no test group matches '$TEST_FILTER' (use --list-groups)" >&2
+        exit 2
+    fi
+fi
 
 rm -rf "$TMP"
 mkdir -p "$TMP"
@@ -2523,12 +2537,16 @@ if command -v qemu-aarch64 >/dev/null 2>&1; then
         fail "--no-overflow-checks arm64 mismatch: out=[$NO_OVF_A64_OUT] dw_rc=$DW_A64_RC"
     fi
 
-    "$LUMA" build --target linux-arm64 "$ROOT/tests/run/floats.lm" -o "$TMP/floats_a64" >/dev/null
-    if run_eq "$(cat "$ROOT/tests/run/floats.out")" qemu-aarch64 "$TMP/floats_a64"; then
-        ok "f64/f32 floating-point suite matches expected output on qemu-aarch64"
-    else
-        fail "f64/f32 floating-point suite mismatch on qemu-aarch64"
-    fi
+    for fixture in run/floats regressions/float_across_calls; do
+        for profile in "" "--release"; do
+            if "$LUMA" build $profile --target linux-arm64 "$ROOT/tests/$fixture.lm" -o "$TMP/floats_a64" >/dev/null &&
+                run_eq "$(cat "$ROOT/tests/$fixture.out")" qemu-aarch64 "$TMP/floats_a64"; then
+                ok "$fixture (${profile:-debug}) matches expected output on qemu-aarch64"
+            else
+                fail "$fixture (${profile:-debug}) mismatch on qemu-aarch64"
+            fi
+        done
+    done
 
     "$LUMA" build --target linux-arm64 "$ROOT/tests/run/enums_switch.lm" -o "$TMP/enums_a64" >/dev/null
     if run_eq "$(cat "$ROOT/tests/run/enums_switch.out")" qemu-aarch64 "$TMP/enums_a64"; then
@@ -4532,12 +4550,10 @@ for suite in selfhost_builtins selfhost_limits; do
         fail "Bootstrap compiler: $suite"
     fi
 done
-if [ -f "$ROOT/tests/cli/selfhost_p2_test.py" ]; then
-    if python3 -B "$ROOT/tests/cli/selfhost_p2_test.py" "$BOOTSTRAP" --full "$LUMA"; then
-        ok "Bootstrap compiler: selfhost_p2_test"
-    else
-        fail "Bootstrap compiler: selfhost_p2_test"
-    fi
+if python3 -B "$ROOT/tests/cli/selfhost_p2_test.py" "$BOOTSTRAP" --full "$LUMA"; then
+    ok "Bootstrap compiler: selfhost_p2_test"
+else
+    fail "Bootstrap compiler: selfhost_p2_test"
 fi
 SH_SLICE_ARGS=()
 if command -v qemu-aarch64 >/dev/null 2>&1; then
@@ -4851,12 +4867,10 @@ else
     fail "arm64_loop_shapes"
 fi
 
-if [ -f "$ROOT/tests/cli/frontend_p2_test.py" ]; then
-    if timeout 60s python3 -B "$ROOT/tests/cli/frontend_p2_test.py" "$LUMA"; then
-        ok "Frontend, sema and diagnostic P2 regressions (frontend_p2_test)"
-    else
-        fail "frontend_p2_test"
-    fi
+if timeout 60s python3 -B "$ROOT/tests/cli/frontend_p2_test.py" "$LUMA"; then
+    ok "Frontend, sema and diagnostic P2 regressions (frontend_p2_test)"
+else
+    fail "frontend_p2_test"
 fi
 
 # Issue #250: Fail if any tests/cli/*.py script is not referenced by a test runner or CI workflow.

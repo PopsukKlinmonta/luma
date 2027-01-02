@@ -517,16 +517,12 @@ cg_emit_switch:
     push r13
     push r14
     push r15
-    # Touch each Windows stack guard page before moving past it (#887).
-    sub rsp, 2048
-    mov qword ptr [rsp], 0
-    sub rsp, 2136
-    mov qword ptr [rsp], 0
-    # [rbp-48]=end_cnt, [rbp-56]=is_tagged_enum, [rbp-64]=saved cg_fact_n, [rbp-72]=skip_off,
+    sub rsp, 88
+    # Link pending exits through their placeholder words until the join is known.
+    # [rbp-48]=end_head, [rbp-56]=is_tagged_enum, [rbp-64]=saved cg_fact_n, [rbp-72]=skip_off,
     # [rbp-80]=jt_tbl_off (-1 if linear), [rbp-88]=jt_min, [rbp-96]=jt_span, [rbp-104]=jt_def_ph
-    # [rsp+0..4095]=u32 end_jmp_offs[1024]
     mov r12, rdi
-    mov qword ptr [rbp - 48], 0
+    mov dword ptr [rbp - 48], -1
     mov qword ptr [rbp - 80], -1
 
     call cg_expr_a
@@ -755,15 +751,11 @@ cg_emit_switch:
     test eax, eax
     jnz .Lcsw_after_end_jmp
 .Lcsw_emit_end_jmp:
-    # jmp switch_end (E9 <rel32>)
     call emit_jmp_op
-    mov rax, qword ptr [rip + g_code_len]
-    mov rcx, qword ptr [rbp - 48]
-    cmp rcx, 1024
-    jae 1f
-    mov dword ptr [rsp + rcx * 4], eax
-    inc qword ptr [rbp - 48]
-1:  call emit_zero32
+    mov edi, dword ptr [rbp - 48]
+    mov eax, dword ptr [rip + g_code_len]
+    mov dword ptr [rbp - 48], eax
+    call emit_u32
 .Lcsw_after_end_jmp:
 
     cmp qword ptr [rbp - 80], -1
@@ -812,16 +804,16 @@ cg_emit_switch:
 .Lcsw_patch_ends:
     mov r13, qword ptr [rip + g_code_len]
     mov r14, qword ptr [rip + g_code_buf]
-    xor rbx, rbx
+    mov edx, dword ptr [rbp - 48]
 .Lcsw_pe_loop:
-    cmp rbx, qword ptr [rbp - 48]
-    jae .Lcsw_done
-    mov edx, dword ptr [rsp + rbx * 4]
+    cmp edx, -1
+    je .Lcsw_done
     mov rax, r13
     sub rax, rdx
     sub rax, 4
+    mov ecx, dword ptr [r14 + rdx]
     mov dword ptr [r14 + rdx], eax
-    inc rbx
+    mov edx, ecx
     jmp .Lcsw_pe_loop
 
 .Lcsw_done:
@@ -871,7 +863,7 @@ cg_emit_switch:
     mov esi, eax
     xor edi, edi
     call cg_emit_lea_rbp                    # rax = &result_slot
-4:  add rsp, 4184
+4:  add rsp, 88
     pop r15
     pop r14
     pop r13

@@ -274,11 +274,12 @@
     call cg_expr_a_to_rdi  # mov rdi, rax
     mov rdi, r12
     call cg_set_loc
-    # Trap with source location if size < 0 or size > 0x7FFFFFFFFFFFFFF0 (#742)
-    mov edi, 0xB948; call emit_u16          # movabs rcx, 0x7FFFFFFFFFFFFFF0
-    movabs rdi, 0x7FFFFFFFFFFFFFF0; call emit_u64
+    # Pass the requested size and exclusive upper bound to the index trap (#742).
+    mov edi, 0xFA8948; call emit_u24        # mov rdx, rdi
+    mov edi, 0xB948; call emit_u16          # movabs rcx, 0x7FFFFFFFFFFFFFF1
+    movabs rdi, 0x7FFFFFFFFFFFFFF1; call emit_u64
     mov edi, 0xCF3948; call emit_u24        # cmp rdi, rcx
-    mov edi, 0x76; mov esi, TRAP_INDEX; call cg_emit_skip_trap # jbe ok; else trap
+    mov edi, 0x72; mov esi, TRAP_INDEX; call cg_emit_skip_trap # jb ok; else trap
     # Map size 0 -> 1 so os.strAlloc(0) returns a valid nonzero pointer (#742)
     mov edi, 0xFF8548; call emit_u24        # test rdi, rdi
     mov edi, 0x0575; call emit_u16          # jnz +5
