@@ -49,14 +49,94 @@ function writeStrToBuf(buf: u8[], off: i64, s: str): i64 {
     return off + n;
 }
 
-function writeTemplateProject(projName: str) {
+function writeStrSliceToBuf(buf: u8[], off: i64, s: str, start: i64, len: i64): i64 {
+    for (let i: i64 = 0; i < len; i = i + 1) {
+        buf[off + i] = s[start + i];
+    }
+    return off + len;
+}
+
+// Validate a `luma new` directory path and return `(start << 16) | len` for its
+// final component (the manifest/package name), or -1 if invalid.
+// Mirrors `project_new` in compiler/project/project.s.
+function projectNameRange(path: str): i64 {
+    const n = path.len() as i64;
+    if (n <= 0 || n > 496) { return -1; }
+    if ((path[0] as i64) == 45) { return -1; }
+    const win = isTargetWin(hostDefaultTarget());
+    let end = n;
+    while (end > 0) {
+        const c = path[end - 1] as i64;
+        if (c == 47 || (win && c == 92)) {
+            end = end - 1;
+        } else {
+            break;
+        }
+    }
+    if (end == 0) { return -1; }
+    let start = end;
+    while (start > 0) {
+        const c = path[start - 1] as i64;
+        if (c == 47) { break; }
+        if (c == 92) {
+            if (win) { break; }
+            return -1;
+        }
+        if (c == 34 || c < 32 || c == 127 || (win && c == 58)) { return -1; }
+        start = start - 1;
+    }
+    const nameLen = end - start;
+    if (nameLen <= 0 || nameLen > 240) { return -1; }
+    if ((path[start] as i64) == 45) { return -1; }
+    if (nameLen == 1 && (path[start] as i64) == 46) { return -1; }
+    if (nameLen == 2 && (path[start] as i64) == 46 && (path[start + 1] as i64) == 46) { return -1; }
+    return (start << 16) | nameLen;
+}
+
+function hasParentRef(path: str, n: i64, win: bool): bool {
+    let i: i64 = 0;
+    while (i < n) {
+        let j = i;
+        while (j < n) {
+            const c = path[j] as i64;
+            if (c == 47 || (win && c == 92)) { break; }
+            j = j + 1;
+        }
+        if (j - i == 2 && (path[i] as i64) == 46 && (path[i + 1] as i64) == 46) {
+            return true;
+        }
+        i = j + 1;
+    }
+    return false;
+}
+
+function isPlainRelative(path: str): bool {
+    const n = path.len() as i64;
+    if (n <= 0) { return false; }
+    const win = isTargetWin(hostDefaultTarget());
+    const c0 = path[0] as i64;
+    if (c0 == 47) { return false; }
+    if (win && (c0 == 92 || (n >= 2 && (path[1] as i64) == 58))) { return false; }
+    return !hasParentRef(path, n, win);
+}
+
+function writeTemplateProject(projName: str, nameStart: i64, nameLen: i64): bool {
     let tmp: u8[2048] = [0; 2048];
     fs.mkdir("src");
+    if (!fs.exists("src")) { return false; }
+
+    // Write src/main.lm first so a non-directory or non-searchable `src` fails
+    // before touching luma.toml.
+    let p: i64 = 0;
+    p = writeStrToBuf(tmp, p, "function main() {\n    println(\"Hello from ");
+    p = writeStrSliceToBuf(tmp, p, projName, nameStart, nameLen);
+    p = writeStrToBuf(tmp, p, "!\");\n}\n");
+    if (fs.writeBytes("src/main.lm", tmp, p) != p) { return false; }
 
     // luma.toml
-    let p: i64 = 0;
+    p = 0;
     p = writeStrToBuf(tmp, p, "[package]\nname = \"");
-    p = writeStrToBuf(tmp, p, projName);
+    p = writeStrSliceToBuf(tmp, p, projName, nameStart, nameLen);
     p = writeStrToBuf(tmp, p, "\"\nversion = \"0.1.0\"\nedition = \"");
     p = writeStrToBuf(tmp, p, projectEdition());
     p = writeStrToBuf(tmp, p, "\"\nluma_version = \"");
@@ -64,14 +144,8 @@ function writeTemplateProject(projName: str) {
     p = writeStrToBuf(tmp, p, "\"\n\n[build]\ntarget = \"");
     p = writeStrToBuf(tmp, p, hostTargetName());
     p = writeStrToBuf(tmp, p, "\"\n");
-    fs.writeBytes("luma.toml", tmp, p);
-
-    // src/main.lm
-    p = 0;
-    p = writeStrToBuf(tmp, p, "function main() {\n    println(\"Hello from ");
-    p = writeStrToBuf(tmp, p, projName);
-    p = writeStrToBuf(tmp, p, "!\");\n}\n");
-    fs.writeBytes("src/main.lm", tmp, p);
+    if (fs.writeBytes("luma.toml", tmp, p) != p) { return false; }
+    return true;
 }
 
 // Parse `target = "..."` from luma.toml bytes in buf[0..n) -> target ID or -1
@@ -583,19 +657,53 @@ export function runCliFastPath() {
         os.exit(0);
     }
     if (cmd == "init") {
-        writeTemplateProject("luma_app");
+        if (!writeTemplateProject("luma_app", 0, 8)) {
+            println("error: could not initialize project in current directory");
+            os.exit(1);
+        }
         println("Initialized Luma project in current directory (luma.toml, src/main.lm)");
         os.exit(0);
     }
     if (cmd == "new") {
-        if (argc < 3) {
-            println("error: missing project name (usage: luma new <name>)");
-            os.exit(1);
+        if (argc != 3) {
+            println("error: expected a project directory (usage: luma new <directory>)");
+            os.exit(2);
         }
         const pname = os.argStr(2);
+        const range = projectNameRange(pname);
+        if (range < 0) {
+            println("error: invalid project directory or project name too long");
+            os.exit(2);
+        }
+        if (fs.exists(pname)) {
+            print("error: could not create project directory '");
+            print(pname);
+            println("'");
+            os.exit(1);
+        }
         fs.mkdir(pname);
+        if (!fs.exists(pname)) {
+            print("error: could not create project directory '");
+            print(pname);
+            println("'");
+            os.exit(1);
+        }
+        const checkRel = isPlainRelative(pname);
         os.chdir(pname);
-        writeTemplateProject(pname);
+        if ((checkRel && fs.exists(pname)) || fs.exists("luma.toml") || fs.exists("src")) {
+            print("error: could not enter project directory '");
+            print(pname);
+            println("'");
+            os.exit(1);
+        }
+        const nameStart = range >> 16;
+        const nameLen = range & 65535;
+        if (!writeTemplateProject(pname, nameStart, nameLen)) {
+            print("error: could not write project files in '");
+            print(pname);
+            println("'");
+            os.exit(1);
+        }
         print("Created Luma project '");
         print(pname);
         println("' (luma.toml, src/main.lm)");

@@ -1,6 +1,7 @@
 """Compare diagnostic and safety rejections and exercise nearby valid programs."""
 
 import argparse
+import os
 import re
 import subprocess
 import tempfile
@@ -293,6 +294,152 @@ function main() {
     check(entry, "E0502", site=(inner, 1, 7))
 
 
+def check_new_project(compiler, work):
+    """Verify `luma new` validates directory/project names and extracts the final component."""
+    root = work / "new_project_checks"
+    root.mkdir()
+    (root / "a").mkdir()
+    (root / "existing").mkdir()
+    (root / "keep_file").write_bytes(b"keep me")
+
+    def snapshot():
+        return {p.relative_to(root): p.read_bytes() if p.is_file() else None
+                for p in root.rglob("*")}
+
+    def reject(*args):
+        before = snapshot()
+        res = subprocess.run([compiler, "new", *args], cwd=root,
+                             capture_output=True, text=True, timeout=15)
+        after = snapshot()
+        assert res.returncode != 0 and before == after, (args, res.returncode, res.stdout, res.stderr, before, after)
+        assert "created luma project" not in (res.stdout + res.stderr).lower(), (args, res)
+
+    bad_names = [
+        "",
+        'my"app',
+        'a/my"app',
+        "-bad",
+        "--help",
+        "a/-bad",
+        "a/-bad///",
+        "a\nb",
+        "a\rb",
+        "a\tb",
+        "a\x7fb",
+        "/",
+        "///",
+        ".",
+        "..",
+        "a/.",
+        "a/.///",
+        "a/..",
+        "a/..///",
+        "x" * 241,
+        "a/" + "x" * 241,
+        "x" * 497,
+        "existing",
+        "existing/",
+        "keep_file",
+        "keep_file/",
+        "keep_file/child",
+        "missing/child",
+    ]
+    if os.name != "nt":
+        bad_names.extend(["my\\app", "a/my\\app"])
+        os.symlink("missing_target", root / "dangling")
+        bad_names.append("dangling")
+        ro_dir = root / "ro_parent"
+        ro_dir.mkdir()
+        os.chmod(ro_dir, 0o555)
+        bad_names.append("ro_parent/child")
+    else:
+        bad_names.extend(["\\", "C:", "C:\\", "C:/", "C:app"])
+
+    try:
+        reject()
+        reject("first", "second")
+        for name in bad_names:
+            reject(name)
+    finally:
+        if os.name != "nt":
+            os.chmod(root / "ro_parent", 0o755)
+
+    def accept(arg, expected_rel, expected_name, run_proj=False):
+        res = subprocess.run([compiler, "new", arg], cwd=root,
+                             capture_output=True, text=True, timeout=15)
+        assert res.returncode == 0, (arg, res.stdout, res.stderr)
+        proj = root / expected_rel
+        manifest = (proj / "luma.toml").read_text(encoding="utf-8")
+        main_src = (proj / "src/main.lm").read_text(encoding="utf-8")
+        assert f'name = "{expected_name}"' in manifest.splitlines(), (arg, manifest)
+        assert f'println("Hello from {expected_name}!");' in main_src, (arg, main_src)
+        chk = subprocess.run([compiler, "check", "src/main.lm"], cwd=proj,
+                             capture_output=True, text=True, timeout=15)
+        assert chk.returncode == 0, (arg, chk.stdout, chk.stderr)
+        if run_proj:
+            run_res = subprocess.run([compiler, "run"], cwd=proj,
+                                     capture_output=True, text=True, timeout=30)
+            assert run_res.returncode == 0 and run_res.stdout == f"Hello from {expected_name}!\n", (arg, run_res)
+
+    accept("my_app", Path("my_app"), "my_app", run_proj=True)
+    accept("./dot_rel", Path("dot_rel"), "dot_rel")
+    accept("a/b", Path("a/b"), "b", run_proj=True)
+    accept("a/trailing///", Path("a/trailing"), "trailing")
+    accept("caf\u00e9", Path("caf\u00e9"), "caf\u00e9", run_proj=True)
+    accept("my$app", Path("my$app"), "my$app")
+    accept("x" * 240, Path("x" * 240), "x" * 240)
+    abs_proj = root / "abs_proj"
+    accept(str(abs_proj), Path("abs_proj"), "abs_proj")
+    sub_cwd = root / "sub_cwd"
+    sub_cwd.mkdir()
+    sib_res = subprocess.run([compiler, "new", "../sib_proj"], cwd=sub_cwd,
+                             capture_output=True, text=True, timeout=15)
+    assert sib_res.returncode == 0, sib_res
+    assert 'name = "sib_proj"' in (root / "sib_proj/luma.toml").read_text(encoding="utf-8").splitlines()
+    if os.name == "nt":
+        accept("a\\win_proj", Path("a/win_proj"), "win_proj")
+        accept("a\\win_trail\\\\", Path("a/win_trail"), "win_trail")
+    else:
+        deep_parent = Path(*(["d" * 31] * 8))
+        (root / deep_parent).mkdir(parents=True)
+        deep_name = "p" * (496 - len(deep_parent.as_posix()) - 1)
+        assert len(f"{deep_parent.as_posix()}/{deep_name}") == 496 and len(deep_name) <= 240
+        accept(f"{deep_parent.as_posix()}/{deep_name}", deep_parent / deep_name, deep_name)
+
+        # If chdir fails after mkdir (e.g., non-searchable umask), never write into CWD.
+        umask_dir = root / "umask_check"
+        umask_dir.mkdir()
+        sentinel = b"sentinel manifest\n"
+        (umask_dir / "luma.toml").write_bytes(sentinel)
+        res = subprocess.run([compiler, "new", "unsearchable"], cwd=umask_dir,
+                             umask=0o111, capture_output=True, text=True, timeout=15)
+        if (umask_dir / "unsearchable").exists():
+            os.chmod(umask_dir / "unsearchable", 0o755)
+        assert res.returncode != 0, res
+        assert (umask_dir / "luma.toml").read_bytes() == sentinel
+        assert not (umask_dir / "src").exists()
+
+        umask_empty = root / "umask_empty"
+        umask_empty.mkdir()
+        res_empty = subprocess.run([compiler, "new", "unsearchable2"], cwd=umask_empty,
+                                   umask=0o111, capture_output=True, text=True, timeout=15)
+        if (umask_empty / "unsearchable2").exists():
+            os.chmod(umask_empty / "unsearchable2", 0o755)
+        assert res_empty.returncode != 0, res_empty
+        assert not (umask_empty / "luma.toml").exists()
+        assert not (umask_empty / "src").exists()
+
+    init_dir = root / "init_check"
+    init_dir.mkdir()
+    init_res = subprocess.run([compiler, "init"], cwd=init_dir,
+                              capture_output=True, text=True, timeout=15)
+    assert init_res.returncode == 0, init_res
+    assert 'name = "luma_app"' in (init_dir / "luma.toml").read_text(encoding="utf-8").splitlines()
+    chk_init = subprocess.run([compiler, "check", "src/main.lm"], cwd=init_dir,
+                              capture_output=True, text=True, timeout=15)
+    assert chk_init.returncode == 0, chk_init
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -306,3 +453,4 @@ if __name__ == "__main__":
         retry_diagnostics(args.compiler.resolve(), work)
         batch_sites(args.compiler.resolve(), work)
         variants(args.compiler.resolve(), work)
+        check_new_project(args.compiler.resolve(), work)
