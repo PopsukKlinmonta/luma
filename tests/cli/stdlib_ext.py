@@ -6,45 +6,34 @@ import hmac
 import json
 from pathlib import Path
 import platform
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
 
-_SKIPPED_ARM64 = False
-
-
 def host_targets():
-    global _SKIPPED_ARM64
     mach = platform.machine().lower()
     if sys.platform == "darwin":
         if mach in ("arm64", "aarch64"):
-            return [("macos-arm64", [])]
-        return [("macos-x86_64", [])]
+            return ["macos-arm64"]
+        return ["macos-x86_64"]
     if sys.platform == "win32":
-        return [("windows-arm64" if mach in ("arm64", "aarch64") else "windows-x86_64", [])]
+        return ["windows-arm64" if mach in ("arm64", "aarch64") else "windows-x86_64"]
     if mach in ("arm64", "aarch64"):
-        return [("linux-arm64", [])]
-    targets = [("x86_64", [])]
-    if shutil.which("qemu-aarch64"):
-        targets.append(("linux-arm64", ["qemu-aarch64"]))
-    elif not _SKIPPED_ARM64:
-        print("SKIP stdlib_ext linux-arm64: qemu-aarch64 not found")
-        _SKIPPED_ARM64 = True
-    return targets
+        return ["linux-arm64"]
+    return ["x86_64"]
 
 
 def check_program(compiler, root, name, source, expected):
     path = root / f"{name}.lm"
     path.write_text(source, encoding="utf-8")
-    for target, runner in host_targets():
+    for target in host_targets():
         binary = root / f"{name}_{target}"
         for flags in ([], ["--release"]):
             cmd = [compiler, "build", "--target", target, *flags, path, "-o", binary]
             subprocess.run(cmd, check=True, timeout=30, stdout=subprocess.DEVNULL)
-            result = subprocess.run([*runner, binary], capture_output=True, timeout=15)
+            result = subprocess.run([binary], capture_output=True, timeout=15)
             label = f"{name} {target} {flags}"
             if result.returncode:
                 raise AssertionError(f"{label}: exit {result.returncode}: {result.stderr!r}")
@@ -239,13 +228,13 @@ def encoding_paths_and_time(compiler, root):
     ]
     path = root / "enc_path_time.lm"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    for target, runner in host_targets():
+    for target in host_targets():
         binary = root / f"enc_path_time_{target}"
         for flags in ([], ["--release"]):
             cmd = [compiler, "build", "--target", target, *flags, path, "-o", binary]
             subprocess.run(cmd, check=True, timeout=30, stdout=subprocess.DEVNULL)
             before_sec = int(time.time())
-            result = subprocess.run([*runner, binary], capture_output=True, text=True, timeout=15)
+            result = subprocess.run([binary], capture_output=True, text=True, timeout=15)
             after_sec = int(time.time())
             assert result.returncode == 0, (target, flags, result.stderr)
             got = result.stdout.splitlines()

@@ -1202,14 +1202,11 @@ export function a64EmitExtOp(ir: i64[], mem: u8[], opIdx: i64) {
                 emit32(ir, mem, 0x9A9F27E0);                                  // cset x0, cc (1 if no error)
             } else if (op == OP_FS_MKDIR()) {
                 a64MovImm(ir, mem, 1, 493);                                     // 0755
-                a64MacSvc(ir, mem, 136);                                        // mkdir
-                emit32(ir, mem, 0xDA9F23E0);                                  // csinv x0, x0, xzr, cc (-1 on carry)
+                a64MacSvc(ir, mem, 136);                                        // mkdir (0 on ok, -errno on err)
             } else if (op == OP_FS_REMOVE()) {
-                a64MacSvc(ir, mem, 10);                                         // unlink
-                emit32(ir, mem, 0xDA9F23E0);
+                a64MacSvc(ir, mem, 10);                                         // unlink (0 on ok, -errno on err)
             } else {
-                a64MacSvc(ir, mem, 12);                                         // chdir
-                emit32(ir, mem, 0xDA9F23E0);
+                a64MacSvc(ir, mem, 12);                                         // chdir (0 on ok, -errno on err)
             }
         } else if (tgt == TGT_LINUX_A64()) {
             if (op == OP_FS_EXISTS()) {

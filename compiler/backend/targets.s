@@ -95,6 +95,7 @@ target_parse_slice:
     ret
 
 # target_name(edi=TARGET_*) -> rcx = its name
+.global target_name
 target_name:
     lea rcx, [rip + target_names]
 1:  cmp byte ptr [rcx], dil

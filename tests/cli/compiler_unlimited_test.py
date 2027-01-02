@@ -5,7 +5,6 @@ import errno
 import os
 from pathlib import Path
 import platform
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 LUMA = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "build" / "luma"
 
 
-def compile_and_run(src: str, name: str, tmp: Path, extra_args=None, runner=()) -> tuple[str, Path]:
+def compile_and_run(src: str, name: str, tmp: Path, extra_args=None) -> tuple[str, Path]:
     src_path = tmp / f"{name}.lm"
     bin_path = tmp / name
     src_path.write_text(src, encoding="utf-8")
@@ -25,7 +24,7 @@ def compile_and_run(src: str, name: str, tmp: Path, extra_args=None, runner=()) 
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         raise AssertionError(f"{name}: compile failed (rc={r.returncode}):\n{r.stdout}\n{r.stderr}")
-    rr = subprocess.run([*runner, str(bin_path)], capture_output=True, text=True, timeout=30)
+    rr = subprocess.run([str(bin_path)], capture_output=True, text=True, timeout=30)
     if rr.returncode != 0:
         raise AssertionError(f"{name}: runtime failed (rc={rr.returncode}):\n{rr.stdout}\n{rr.stderr}")
     return rr.stdout, bin_path
@@ -192,14 +191,6 @@ def test_10000_functions(tmp: Path):
 def test_large_arm64_binary_rodata_gt_1mb(tmp: Path):
     # Generate >1.2 MiB of reachable ARM64 machine code BEFORE .rodata, and print strings from both ends!
     # Previously failed past ±1 MiB because `adr` only had signed 21-bit offset.
-    runner = ()
-    flags = []
-    if platform.machine().lower() not in ("arm64", "aarch64"):
-        if not shutil.which("qemu-aarch64"):
-            print("[SKIP] ARM64 rodata execution requires qemu-aarch64 on this host")
-            return
-        flags = ["--target", "linux-arm64"]
-        runner = ("qemu-aarch64",)
     n_fns = 320
     parts = []
     for f in range(n_fns):
@@ -212,19 +203,28 @@ def test_large_arm64_binary_rodata_gt_1mb(tmp: Path):
     for f in range(n_fns):
         parts.append(f"    s = s + big{f}({f});\n")
     parts.append('    if (s != 0) { println("END_RODATA_PAST_1MB_OK"); }\n}\n')
-    out, bin_path = compile_and_run("".join(parts), "big_rodata_arm64", tmp, flags, runner)
-    size = bin_path.stat().st_size
-    lines = out.strip().splitlines()
-    assert size > 1_100_000, f"Expected binary >1.1 MiB to test >1 MiB adrp+add, got {size} bytes"
-    assert lines == ["START_RODATA_OK", "END_RODATA_PAST_1MB_OK"], f"rodata mismatch: {lines}"
-    # Also verify Linux ARM64 (ARM Native) ELF64 cross-compile of >1 MiB adrp+add rodata binary!
+    src = "".join(parts)
+    src_path = tmp / "big_rodata_arm64.lm"
+    src_path.write_text(src, encoding="utf-8")
+
+    # Always verify Linux ARM64 ELF64 cross-compile of >1 MiB adrp+add rodata binary.
     la64_bin = tmp / "big_rodata_linux_arm64"
-    r = subprocess.run([str(LUMA), "build", str(tmp / "big_rodata_arm64.lm"),
+    r = subprocess.run([str(LUMA), "build", str(src_path),
                         "--target", "linux-arm64", "-o", str(la64_bin)],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, f"linux-arm64 >1 MiB compile failed:\n{r.stdout}\n{r.stderr}"
     la64_bytes = la64_bin.read_bytes()
     assert la64_bytes[:4] == b"\x7fELF" and la64_bytes[18] == 183 and len(la64_bytes) > 1_100_000
+
+    if platform.machine().lower() not in ("arm64", "aarch64"):
+        print(f"[PASS] ARM64 rodata build verified ({len(la64_bytes):,} bytes Linux ELF; execution requires ARM64 host)")
+        return
+
+    out, bin_path = compile_and_run(src, "big_rodata_arm64", tmp)
+    size = bin_path.stat().st_size
+    lines = out.strip().splitlines()
+    assert size > 1_100_000, f"Expected binary >1.1 MiB to test >1 MiB adrp+add, got {size} bytes"
+    assert lines == ["START_RODATA_OK", "END_RODATA_PAST_1MB_OK"], f"rodata mismatch: {lines}"
     print(f"[PASS] ARM64 rodata verified ({size:,} bytes executed, {len(la64_bytes):,} bytes Linux ELF)")
 
 

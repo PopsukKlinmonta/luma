@@ -551,7 +551,8 @@ def main():
         assert p.returncode == 2 and b"needs a value" in p.stderr, p
         for flags in (["--target", "windows-x86_64"], ["--target", "linux-arm64"],
                       ["--target", "macos-x86_64"], ["--lib"], ["-lm"], ["--obj"]):
-            for command in ("check", "build"):
+            commands = ("build",) if flags[0] in ("--lib", "-lm", "--obj") else ("check", "build")
+            for command in commands:
                 p = subprocess.run([cc, command, source, "--tcp-spin", "1", *flags],
                                    cwd=root, capture_output=True, timeout=10)
                 assert p.returncode == 1 and b"--tcp-spin" in p.stderr, (flags, p)

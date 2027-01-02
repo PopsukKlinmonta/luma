@@ -83,12 +83,11 @@ jobs:
       - name: Verify license notices and archive the exact source revision
         run: python3 tools/distribution.py linux_assets
 
-      - name: Install toolchain and QEMU emulators
+      - name: Install toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            binutils make gcc python3 dosfstools mtools \
-            qemu-user qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64
+            binutils make gcc python3
 
       - name: Build the Linux compiler and check static linking
         run: |

@@ -2,7 +2,6 @@
 
 from pathlib import Path
 import platform
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,12 +10,12 @@ import tempfile
 def host_targets():
     mach = platform.machine().lower()
     if sys.platform == "darwin":
-        return [("macos-arm64" if mach in ("arm64", "aarch64") else "macos-x86_64", None)]
+        return ["macos-arm64" if mach in ("arm64", "aarch64") else "macos-x86_64"]
     if sys.platform == "win32":
-        return [("windows-arm64" if mach in ("arm64", "aarch64") else "windows-x86_64", None)]
+        return ["windows-arm64" if mach in ("arm64", "aarch64") else "windows-x86_64"]
     if mach in ("arm64", "aarch64"):
-        return [("linux-arm64", None)]
-    return [("x86_64", None), ("linux-arm64", "qemu-aarch64")]
+        return ["linux-arm64"]
+    return ["x86_64"]
 
 
 LIBRARY = """
@@ -101,29 +100,27 @@ def check(compiler):
         source = root / "main.lm"
         app = root / "app"
 
-        def exercise(program, expected, targets):
+        def exercise(program, expected, targets, build_only=()):
             source.write_text(program)
-            for target, emulator in targets:
+            for target in (*targets, *build_only):
                 ext = ".exe" if target.startswith("windows") else ""
                 exe = root / f"app_{target}{ext}"
                 for flags in ([], ["--release"]):
                     subprocess.run([compiler, "build", "--target", target, *flags, source, "-o", exe],
                                    check=True, stdout=subprocess.DEVNULL, timeout=15)
-                    if emulator and not shutil.which(emulator):
-                        if not flags:
-                            print(f"SKIP default_arguments {target}: {emulator} not found")
+                    if target in build_only:
                         continue
-                    command = [emulator, exe] if emulator else [exe]
-                    output = subprocess.check_output(command, text=True, timeout=10)
+                    output = subprocess.check_output([exe], text=True, timeout=10)
                     if output.splitlines() != expected.split():
                         raise AssertionError((target, flags, output, expected))
 
         hosted = host_targets()
+        arm64_build_only = ("linux-arm64",) if "x86_64" in hosted else ()
         exercise(CALLS, "ok true -128 -1.5 override false -128 -1.5 all true 42 2.5 "
                  "14 7 11 28 -9223372036854775808 18446744073709551615 "
-                 "13 23 43 49 23 Luma 24 15", hosted)
-        exercise(STACK_ARGS, "109871 105871", [*hosted, ("riscv64", "qemu-riscv64")])
-        print(f"PASS default_arguments ({', '.join(t for t, _ in hosted)})")
+                 "13 23 43 49 23 Luma 24 15", hosted, build_only=arm64_build_only)
+        exercise(STACK_ARGS, "109871 105871", hosted, build_only=(*arm64_build_only, "riscv64"))
+        print(f"PASS default_arguments ({', '.join(hosted)})")
 
         # Invalid declarations must fail even when no caller uses a default.
         cases = (

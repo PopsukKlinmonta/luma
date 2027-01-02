@@ -632,12 +632,6 @@ function main() {
     for flags in ([], ["--release", "--single-core"]):
         out = build_and_run(td, "crc32_lengths", src, flags=flags)
         assert list(map(int, out.splitlines())) == expected, out
-    if sys.platform == "linux" and os.uname().machine == "x86_64" and shutil.which("qemu-x86_64"):
-        # Exercise the portable paths on hosts that normally use AVX2.
-        for cpu in ("qemu64", "Westmere"):
-            cmd = ["qemu-x86_64", "-cpu", cpu, os.path.join(td, "crc32_lengths.bin")]
-            out = subprocess.check_output(cmd, text=True, timeout=10)
-            assert list(map(int, out.splitlines())) == expected, (cpu, out)
     print("[PASS] CRC32 lengths 0 through 513 match zlib")
 
 

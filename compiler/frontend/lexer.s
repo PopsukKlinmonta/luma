@@ -1270,6 +1270,26 @@ lexer_run:
     jmp .Lp_emit2
 
 .Llex_eof:
+    mov eax, dword ptr [rip + lx_tpl_depth]
+    test eax, eax
+    jz .Llex_eof_emit
+    dec eax
+    mov dword ptr [rip + lx_tpl_depth], 0
+    lea rcx, [rip + lx_tpl_lines]
+    mov edi, dword ptr [rcx + rax * 4]
+    lea rcx, [rip + lx_tpl_cols]
+    mov esi, dword ptr [rcx + rax * 4]
+    mov edx, 1
+    lea rcx, [rip + .Lerr_lex_code]
+    lea r8, [rip + .Lerr_tpl_title]
+    lea r9, [rip + .Lerr_tpl_cause]
+    push 0
+    push 0
+    lea rax, [rip + .Lerr_tpl_help]
+    push rax
+    call diag_report_loc
+    add rsp, 24
+.Llex_eof_emit:
     mov edi, TOK_EOF
     mov esi, r15d
     mov edx, ebx

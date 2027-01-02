@@ -39,8 +39,8 @@ def load_selfhost_blob() -> bytes:
     lm = (ROOT / "compiler_selfhost/src/backend/arm64/helper_blobs.lm").read_text(encoding="utf-8")
     m = re.search(r"export function emitMathA64\([^)]*\)\s*\{([^}]*)\}", lm, re.S)
     assert m is not None, "emitMathA64 not found in helper_blobs.lm"
-    chunks = re.findall(r'armChunk\(ir,\s*mem,\s*"([^"]+)"\)', m.group(1))
-    assert chunks, "no armChunk calls found in emitMathA64"
+    chunks = re.findall(r'(?:armChunk|emitB64Chunk)\(ir,\s*mem,\s*"([^"]+)"\)', m.group(1))
+    assert chunks, "no chunk calls found in emitMathA64"
     return base64.b64decode("".join(chunks))
 
 

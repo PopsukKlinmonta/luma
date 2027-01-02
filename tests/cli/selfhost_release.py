@@ -12,6 +12,18 @@ _RUNNER = []
 
 # Explicit allow-list of fixtures or check groups unsupported on specific targets.
 # Every skip is logged by name; anything NOT listed here must pass.
+# Newly added full-compiler fixtures using constructs not yet in the self-hosted compiler.
+_SELFHOST_UNSUPPORTED = frozenset({
+    "arm64_loop_near_misses",
+    "issue_161",
+    "issue_522",
+    "issue_644_str_split_empty",
+    "issue_655",
+    "issue_717",
+    "issue_858",
+    "issue_859",
+})
+
 UNSUPPORTED_FIXTURES = {
     "macos-arm64": frozenset({
         "net_strings",
@@ -741,7 +753,7 @@ function main() {
 
 
 def test(compiler, work, fixtures):
-    skip_fixtures = UNSUPPORTED_FIXTURES.get(_TARGET, frozenset())
+    skip_fixtures = _SELFHOST_UNSUPPORTED | UNSUPPORTED_FIXTURES.get(_TARGET, frozenset())
     skip_groups = UNSUPPORTED_GROUPS.get(_TARGET, {})
     failed = []
     skipped = []

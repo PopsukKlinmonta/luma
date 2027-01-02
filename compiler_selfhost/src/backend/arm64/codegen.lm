@@ -32,7 +32,7 @@ import {
     OP_STR_LEN, OP_STR_IDX, OP_STR_EQ, OP_OS_EXIT, OP_OS_ARGC, OP_OS_ARG_STR,
     OP_FS_READ, OP_FS_WRITE, OP_TRAP,
     OP_FS_READ_LINE, OP_NET_LISTEN, OP_NET_ACCEPT, OP_NET_RECV_B, OP_NET_SEND_B, OP_NET_SEND, OP_NET_CLOSE, OP_NET_LOCAL_PORT,
-    OP_MEMZERO, OP_FS_READFILE, OP_PANIC, OP_VEC_NEW, OP_VEC_PUSH, OP_VEC_FREE, OP_VEC_SUM, OP_TRY_UNWRAP,
+    OP_MEMZERO, OP_FS_READFILE, OP_PANIC, OP_VEC_NEW, OP_VEC_PUSH, OP_VEC_FREE, OP_VEC_ZEROED, OP_VEC_SUM, OP_TRY_UNWRAP,
     OP_FS_EXISTS, OP_PROD_EXT, OP_SYNC_OP, OP_FLOAT_CAST, OP_F64_CMP, OP_ALLOC_MARK, OP_ALLOC_REWIND, OP_VEC_RESERVE,
     emit32, patchCode32, readCode32, addPatch, addRodataStr, alignUp, getHelperOff, calcBssRelCode
 } from "../../common/defs.lm";
@@ -1337,6 +1337,89 @@ function a64EmitStartAndBlobs(ir: i64[], mem: u8[], tgt: i64, entries: i64[]) {
     if ((extra & EXTRA_REGEX()) != 0) { emitRegexA64(ir, mem); }
 }
 
+function a64CanTailSelf(ir: i64[], startIdx: i64, endIdx: i64, np: i64): bool {
+    if (np > 8) { return false; }
+    for (let j: i64 = startIdx; j < endIdx; j = j + 1) {
+        const op = ir[IR_BASE(ir) + j * 3];
+        if (op == OP_LEA_SLOT() || op == OP_MEMZERO() || op == OP_ALLOC_MARK() ||
+            op == OP_ALLOC_REWIND() || op == OP_VEC_NEW() || op == OP_VEC_ZEROED() ||
+            op == OP_VEC_FREE() || op == OP_TRY_UNWRAP() || op == OP_RECORD_COPY()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function a64FindLabelInFn(ir: i64[], startIdx: i64, endIdx: i64, lbl: i64): i64 {
+    for (let j: i64 = startIdx; j < endIdx; j = j + 1) {
+        const p = IR_BASE(ir) + j * 3;
+        if (ir[p] == OP_LABEL() && ir[p + 1] == lbl) { return j; }
+    }
+    return -1;
+}
+
+function a64IsTailCall(ir: i64[], callIdx: i64, fnStart: i64, fnEnd: i64, isVoid: bool): bool {
+    if (!isVoid) {
+        if (callIdx + 1 >= fnEnd) { return false; }
+        const np = IR_BASE(ir) + (callIdx + 1) * 3;
+        return ir[np] == OP_RET() && ir[np + 1] != 0;
+    }
+    let idx = callIdx + 1;
+    for (let step: i64 = 0; step < 32 && idx < fnEnd; step = step + 1) {
+        const p = IR_BASE(ir) + idx * 3;
+        const op = ir[p];
+        if (op == OP_LABEL()) {
+            idx = idx + 1;
+            continue;
+        }
+        if (op == OP_JMP()) {
+            const target = a64FindLabelInFn(ir, fnStart + 1, fnEnd, ir[p + 1]);
+            if (target < 0) { return false; }
+            idx = target + 1;
+            continue;
+        }
+        if (op == OP_RET() && ir[p + 1] == 0) { return true; }
+        return false;
+    }
+    return false;
+}
+
+// Scan function body for additive self-tail-recursion (`expr + self(args)` or `self(args) + (local|imm)`).
+// Writes out[0] = addBits (-1 if ineligible), out[1] = IR index of OP_ADD.
+function a64ScanAddTre(ir: i64[], fnStart: i64, fnEnd: i64, curFn: i64, np: i64, out: i64[]) {
+    out[0] = -1;
+    out[1] = 0;
+    if (ir[FN_BASE(ir) + curFn * 6 + 2] == 0) { return; }
+    let foundBits: i64 = -1;
+    let foundIdx: i64 = 0;
+    for (let j: i64 = fnStart + 1; j < fnEnd; j = j + 1) {
+        const p = IR_BASE(ir) + j * 3;
+        if (ir[p] != OP_CALL() || ir[p + 1] != curFn || ir[p + 2] != np) { continue; }
+        let bits: i64 = -1;
+        let addIdx: i64 = 0;
+        if (j + 2 < fnEnd && ir[p + 3] == OP_ADD() && ir[p + 4] == 0 &&
+            ir[p + 6] == OP_RET() && ir[p + 7] != 0) {
+            bits = ir[p + 5];
+            addIdx = j + 1;
+        } else if (j + 3 < fnEnd && (ir[p + 3] == OP_LOAD() || ir[p + 3] == OP_PUSH_INT()) &&
+                   ir[p + 6] == OP_ADD() && ir[p + 7] == 0 &&
+                   ir[p + 9] == OP_RET() && ir[p + 10] != 0) {
+            bits = ir[p + 8];
+            addIdx = j + 2;
+        }
+        if (bits == 64 || bits == 1 || bits == 0) {
+            if (foundBits < 0) {
+                foundBits = bits;
+                foundIdx = addIdx;
+            } else if (foundBits != bits) {
+                return;
+            }
+        }
+    }
+    out[0] = foundBits;
+    out[1] = foundIdx;
+}
+
 function a64EmitFuncStart(ir: i64[], mem: u8[], i: i64, n: i64, fnState: i64[], hoist: i64[], cold: i64[]): i64 {
     const p = IR_BASE(ir) + i * 3;
     const a = ir[p + 1];
@@ -1345,6 +1428,10 @@ function a64EmitFuncStart(ir: i64[], mem: u8[], i: i64, n: i64, fnState: i64[], 
     ir[ST_VSP()] = 0;
     hoist[16] = 0;
     cold[32] = 0;
+    fnState[6] = -1;
+    fnState[7] = 0;
+    fnState[8] = 0;
+    fnState[9] = 0;
     // Replace a function only after matching its control flow and operands.
     if (isFibonacciRecurrence(ir, i, n, a)) {
         trapSite(ir, p + 48);
@@ -1353,18 +1440,38 @@ function a64EmitFuncStart(ir: i64[], mem: u8[], i: i64, n: i64, fnState: i64[], 
         while (endIdx + 1 < n && ir[IR_BASE(ir) + endIdx * 3] != OP_ENDFUNC()) { endIdx = endIdx + 1; }
         return endIdx;
     }
+    let fnEnd = i + 1;
+    while (fnEnd < n && ir[IR_BASE(ir) + fnEnd * 3] != OP_ENDFUNC() && ir[IR_BASE(ir) + fnEnd * 3] != OP_FUNC()) {
+        fnEnd = fnEnd + 1;
+    }
     const np = (b >> 24) & 127;
     const nl = b & 0xFFFFFF;
     fnState[3] = nl;
+    fnState[4] = a;
+    fnState[5] = np;
+    fnState[10] = i;
+    fnState[11] = fnEnd;
     const useRegLocals = a64CanRegAlloc(ir, i + 1, n, nl);
+    const canTail = a64CanTailSelf(ir, i + 1, fnEnd, np);
     ir[ST_HYB_CNT()] = 0;
     ir[ST_HYB_SAVE()] = 0;
     if (useRegLocals) { ir[ST_USE_REG()] = 1; fnState[0] = 1; } else { ir[ST_USE_REG()] = 0; fnState[0] = 0; }
     const isLeaf = useRegLocals && a64IsLeafFn(ir, i + 1, n) && np <= 8;
     if (isLeaf) { fnState[1] = 1; } else { fnState[1] = 0; }
     if (useRegLocals) {
-        // LICM: hoist up to 4 loop-invariant large/mul/div constants (+ umulh magic multipliers!) into spare x(19+nl)..x28!
+        // Reserve a callee-saved accumulator register if eligible for additive tail recursion.
         let nextFreeReg = 19 + nl;
+        if (canTail && nextFreeReg <= 28) {
+            let treInfo: i64[2] = [0; 2];
+            a64ScanAddTre(ir, i, fnEnd, a, np, treInfo);
+            if (treInfo[0] >= 0) {
+                fnState[7] = nextFreeReg;
+                fnState[8] = treInfo[0];
+                fnState[9] = treInfo[1];
+                nextFreeReg = nextFreeReg + 1;
+            }
+        }
+        // LICM: hoist up to 4 loop-invariant large/mul/div constants (+ umulh magic multipliers!) into spare x(19+nl)..x28!
         let nHoist: i64 = 0;
         for (let j: i64 = i + 1; j < n; j = j + 1) {
             const jop = ir[IR_BASE(ir) + j * 3];
@@ -1435,10 +1542,14 @@ function a64EmitFuncStart(ir: i64[], mem: u8[], i: i64, n: i64, fnState: i64[], 
                 hoist[12 + h] = a64EmitMagicImm(ir, mem, hoist[8 + h], hoist[h]);
             }
         }
+        if (fnState[7] != 0) {
+            emit32(ir, mem, 0xD2800000 | fnState[7]);                         // mov xAcc, #0
+        }
     } else {
         fnState[2] = a64PickHybridSlots(ir, i + 1, n);
         a64EmitHybridPrologue(ir, mem, np, nl);
     }
+    if (canTail) { fnState[6] = ir[ST_CODE_LEN()]; }
     return i;
 }
 
@@ -1844,7 +1955,81 @@ function a64EmitAluOp(ir: i64[], mem: u8[], i: i64, n: i64, useRegLocals: bool, 
     return adv;
 }
 
-function a64EmitCall(ir: i64[], mem: u8[], i: i64, n: i64, fnState: i64[]): i64 {
+// Emit additive self-tail-recursion (`lhs + self(args)` when rhsKind == 0, or `self(args) + (LOAD|PUSH_INT)` when rhsKind == 1).
+// Preserves checked signed addition order (#205): accumulates in O(1) stack while all nonzero terms keep one sign and fit in i64,
+// falling back to a real recursive call on opposite sign or partial-sum overflow.
+function a64EmitAddTreCall(ir: i64[], mem: u8[], i: i64, fnState: i64[], rhsKind: i64): i64 {
+    const p = IR_BASE(ir) + i * 3;
+    const a = ir[p + 1];
+    const b = ir[p + 2];
+    const accReg = fnState[7];
+    const addBits = fnState[8];
+    const tailEntry = fnState[6];
+    if (rhsKind == 0) {
+        for (let k: i64 = b - 1; k >= 0; k = k - 1) {
+            vsMatTo(ir, mem, 1 + k, k);                                       // args -> x0..x(b-1)
+        }
+        vsMatTo(ir, mem, 0, 9);                                               // lhs -> x9
+        ir[ST_VSP()] = 0;
+    } else {
+        for (let k: i64 = b - 1; k >= 0; k = k - 1) {
+            vsMatTo(ir, mem, k, k);                                           // args -> x0..x(b-1)
+        }
+        ir[ST_VSP()] = 0;
+        if (ir[p + 3] == OP_LOAD()) {
+            const sr = a64SlotReg(ir, ir[p + 4]);
+            emit32(ir, mem, 0xAA0003E9 | (sr << 16));                         // mov x9, x(sr)
+        } else {
+            a64MovImm(ir, mem, 9, ir[p + 4]);                                 // mov x9, #imm
+        }
+    }
+    if (addBits != 64) {
+        emit32(ir, mem, 0x8B090000 | (accReg << 5) | accReg);                 // add xAcc, xAcc, x9
+        for (let k: i64 = 0; k < b; k = k + 1) {
+            emit32(ir, mem, 0xAA0003E0 | (k << 16) | (19 + k));               // mov x(19+k), xk
+        }
+        const jb = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x14000000);
+        a64PatchB26(mem, jb, tailEntry);
+        if (rhsKind == 0) { return -3; }                                      // consume OP_ADD + OP_RET
+        return -4;                                                            // consume LOAD/PUSH_INT + OP_ADD + OP_RET
+    }
+    // Checked signed i64 addition with cold exact-order fallback:
+    const jZeroTerm = ir[ST_CODE_LEN()]; emit32(ir, mem, 0xB4000009);         // cbz x9, fastDone
+    const jZeroAcc  = ir[ST_CODE_LEN()]; emit32(ir, mem, 0xB4000000 | accReg);// cbz xAcc, tryAdd
+    emit32(ir, mem, 0xCA09000A | (accReg << 5));                              // eor x10, xAcc, x9
+    const jOppSign  = ir[ST_CODE_LEN()]; emit32(ir, mem, 0xB7F8000A);         // tbnz x10, #63, fallback
+    a64PatchB19(mem, jZeroAcc, ir[ST_CODE_LEN()]);
+    emit32(ir, mem, 0xAB09000A | (accReg << 5));                              // adds x10, xAcc, x9
+    const jOvf      = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x54000006);         // b.vs fallback
+    emit32(ir, mem, 0xAA0A03E0 | accReg);                                     // mov xAcc, x10
+    a64PatchB19(mem, jZeroTerm, ir[ST_CODE_LEN()]);
+    for (let k: i64 = 0; k < b; k = k + 1) {
+        emit32(ir, mem, 0xAA0003E0 | (k << 16) | (19 + k));                   // mov x(19+k), xk
+    }
+    const jbLoop = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x14000000);            // b tailEntry
+    a64PatchB26(mem, jbLoop, tailEntry);
+    // Cold fallback: stp xAcc, x9, [sp, #-16]!; bl curFn; ldp x10, x9, [sp], #16; x0 = x10 + (x9 + x0)
+    const fallbackOff = ir[ST_CODE_LEN()];
+    const d14 = (fallbackOff - jOppSign) >> 2;
+    patchCode32(mem, jOppSign, readCode32(mem, jOppSign) | ((d14 & 16383) << 5));
+    a64PatchB19(mem, jOvf, fallbackOff);
+    emit32(ir, mem, 0xA9BF27E0 | accReg);                                     // stp xAcc, x9, [sp, #-16]!
+    const po = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x94000000);                // bl curFn
+    addPatch(ir, po, PAT_FN(), a, 0);
+    emit32(ir, mem, 0xA8C127EA);                                              // ldp x10, x9, [sp], #16
+    let addIdx = i + 1;
+    if (rhsKind != 0) { addIdx = i + 2; }
+    trapSite(ir, IR_BASE(ir) + addIdx * 3);
+    a64AddSub(ir, mem, 0x8B000120, 64);                                       // adds x0, x9, x0 (checked)
+    a64AddSub(ir, mem, 0x8B000140, 64);                                       // adds x0, x10, x0 (checked)
+    let leafBit: i64 = 0;
+    if (fnState[1] != 0) { leafBit = 256; }
+    a64EmitRegEpilogue(ir, mem, fnState[2] | leafBit);
+    if (rhsKind == 0) { return -3; }
+    return -4;
+}
+
+function a64EmitCall(ir: i64[], mem: u8[], i: i64, n: i64, fnState: i64[], lblVsp: i64[]): i64 {
     const p = IR_BASE(ir) + i * 3;
     const a = ir[p + 1];
     const b = ir[p + 2];
@@ -1853,6 +2038,45 @@ function a64EmitCall(ir: i64[], mem: u8[], i: i64, n: i64, fnState: i64[]): i64 
     const curNl = fnState[3];
     const sp = ir[ST_VSP()];
     const base = sp - b;
+    // Additive self-tail-recursion (TRMC): `return lhs + self(args)` or `return self(args) + (local|imm)`
+    if (fnState[7] != 0 && fnState[6] >= 0 && a == fnState[4] && b == fnState[5]) {
+        const fnEnd = fnState[11];
+        if (base == 1 && i + 2 < fnEnd && ir[p + 3] == OP_ADD() && ir[p + 4] == 0 &&
+            ir[p + 5] == fnState[8] && ir[p + 6] == OP_RET() && ir[p + 7] != 0) {
+            return a64EmitAddTreCall(ir, mem, i, fnState, 0);
+        }
+        if (base == 0 && i + 3 < fnEnd && (ir[p + 3] == OP_LOAD() || ir[p + 3] == OP_PUSH_INT()) &&
+            ir[p + 6] == OP_ADD() && ir[p + 7] == 0 && ir[p + 8] == fnState[8] &&
+            ir[p + 9] == OP_RET() && ir[p + 10] != 0) {
+            return a64EmitAddTreCall(ir, mem, i, fnState, 1);
+        }
+    }
+    // Direct self-tail-call optimization (TCO): reuse the current frame for void and value self-tail-calls (#562, #622).
+    if (fnState[6] >= 0 && base == 0 && a == fnState[4] && b == fnState[5] && b <= 8) {
+        const isVoid = ir[FN_BASE(ir) + a * 6 + 2] == 0;
+        if (a64IsTailCall(ir, i, fnState[10], fnState[11], isVoid)) {
+            for (let k: i64 = b - 1; k >= 0; k = k - 1) {
+                vsMatTo(ir, mem, k, k);                                       // stage args in x0..x(b-1) to avoid aliasing
+            }
+            ir[ST_VSP()] = 0;
+            for (let k: i64 = 0; k < b; k = k + 1) {
+                const sr = a64SlotReg(ir, k);
+                if (sr != 0) { emit32(ir, mem, 0xAA0003E0 | (k << 16) | sr); }
+                else { a64StoreStack(ir, mem, k, k); }
+            }
+            const jb = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x14000000);
+            a64PatchB26(mem, jb, fnState[6]);
+            if (i + 1 < fnState[11]) {
+                const nxOp = ir[p + 3];
+                if (nxOp == OP_RET()) { return -2; }
+                if (nxOp == OP_JMP()) {
+                    a64SetLblVsp(ir, lblVsp, ir[p + 4], 0);
+                    return -2;
+                }
+            }
+            return -1;
+        }
+    }
     // Zero-spill call-save: if 1 live temp sits below args and we have a spare saved callee-reg (e.g. x20 in fib!), keep it in that reg!
     let spareSaved = false;
     if (useRegLocals && base == 1 && (regPairs * 2) > curNl && ir[VS_BASE(ir)] == VK_TMP()) {
@@ -2511,7 +2735,7 @@ export function codegenA64(ir: i64[], mem: u8[], release: bool) {
     const n = ir[ST_IR_CNT()];
     let checkFailure = 0;
     let prevOp: i64 = 0;
-    let fnState: i64[4] = [0; 4]; // 0=useRegLocals, 1=isLeaf, 2=regPairs, 3=curNl
+    let fnState: i64[12] = [0; 12]; // 0=useRegLocals, 1=isLeaf, 2=regPairs, 3=curNl, 4=curFn, 5=curNp, 6=tailEntry, 7=treAccReg, 8=treAddBits, 9=treAddIdx, 10=fnStart, 11=fnEnd
     let lblVsp: i64[2048] = [0; 2048];
     let hoist: i64[17] = [0; 17]; // 0..3=val, 4..7=reg, 8..11=magReg, 12..15=magSh, 16=nHoist
     let cold: i64[33] = [0; 33];  // 0..7=br, 8..15=ret, 16..23=rn, 24..31=rm, 32=nCold
@@ -2672,11 +2896,25 @@ export function codegenA64(ir: i64[], mem: u8[], release: bool) {
             const po = ir[ST_CODE_LEN()]; emit32(ir, mem, 0xB4000000 | rn);   // cbz rn, lbl
             addPatch(ir, po, PAT_LBL(), a, 1);
         } else if (op == OP_CALL()) {
-            i = i + a64EmitCall(ir, mem, i, n, fnState);
+            const callAdv = a64EmitCall(ir, mem, i, n, fnState, lblVsp);
+            if (callAdv < 0) {
+                i = i + (-callAdv - 1);
+                prevOp = OP_JMP();
+                continue;
+            }
+            i = i + callAdv;
         } else if (op == OP_RET()) {
             const sp = ir[ST_VSP()];
-            if (a != 0) { vsMatTo(ir, mem, sp - 1, 0); ir[ST_VSP()] = sp - 1; }
-            else { emit32(ir, mem, 0xD2800000); }
+            if (a != 0) {
+                vsMatTo(ir, mem, sp - 1, 0);
+                ir[ST_VSP()] = sp - 1;
+                if (fnState[7] != 0) {
+                    trapSite(ir, IR_BASE(ir) + fnState[9] * 3);
+                    a64AddSub(ir, mem, 0x8B000000 | (fnState[7] << 16), fnState[8]);
+                }
+            } else {
+                emit32(ir, mem, 0xD2800000);
+            }
             if (fnState[0] != 0) {
                 let leafBit: i64 = 0;
                 if (fnState[1] != 0) { leafBit = 256; }

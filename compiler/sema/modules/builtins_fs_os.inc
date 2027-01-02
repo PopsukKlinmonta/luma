@@ -104,6 +104,10 @@
     lea rcx, [rip + .Le_fsos_cause]
     lea r8, [rip + .Le_fsos_help]
 .Lsbf_fs_emit:
+    push rdi
+    mov edi, dword ptr [rip + g_target]
+    call target_name
+    pop rdi
     xor r9d, r9d
     call diag_report_fn
     ret
@@ -423,7 +427,7 @@ sema_check_buf_mut_arg:
 # str.split(delim: str): Vec<str>
 .Lse_m_str_split:
     mov dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_SPLIT
-    call .Lsbf_check_alloc
+    call .Lsbf_check_rv64
     mov r15d, TY_VEC_BASE + TY_STR
     call sema_temp_for
     mov qword ptr [r12 + NODE_OFF_D], rax

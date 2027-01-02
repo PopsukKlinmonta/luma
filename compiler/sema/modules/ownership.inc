@@ -1551,9 +1551,14 @@ own_check_call_node:
     cmp r14d, BUILTIN_BYTES_COPY;            je .Lccn_bi_skip_ov
     cmp r14d, BUILTIN_CRYPTO_AES128_CTR_XOR; je .Lccn_bi_skip_ov
     cmp r14d, BUILTIN_CRYPTO_AES256_CTR_XOR; je .Lccn_bi_skip_ov
+    cmp r14d, BUILTIN_FS_READ;               je .Lccn_bi_skip_nested
+    cmp r14d, BUILTIN_FS_WRITE;              je .Lccn_bi_skip_nested
     jmp .Lccn_bi_do_ov
 .Lccn_bi_skip_ov:
     mov edx, 1
+    jmp .Lccn_bi_do_ov
+.Lccn_bi_skip_nested:
+    mov edx, 2
 .Lccn_bi_do_ov:
     mov rdi, rsp
     mov esi, r13d

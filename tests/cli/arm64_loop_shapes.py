@@ -4,7 +4,6 @@ across ARM64 and x86-64, and --no-overflow-checks batched random sum comparison.
 
 from pathlib import Path
 import platform
-import shutil
 import struct
 import subprocess
 import sys
@@ -17,8 +16,6 @@ def arm64_target_and_runner():
         return "macos-arm64", []
     if sys.platform == "linux" and mach in ("arm64", "aarch64"):
         return "linux-arm64", []
-    if shutil.which("qemu-aarch64"):
-        return "linux-arm64", ["qemu-aarch64"]
     return "linux-arm64", None
 
 
@@ -28,8 +25,6 @@ def x64_target_and_runner():
         return "x86_64", []
     if sys.platform == "darwin" and mach in ("x86_64", "amd64"):
         return "macos-x86_64", []
-    if sys.platform == "linux" and shutil.which("qemu-x86_64"):
-        return "x86_64", ["qemu-x86_64"]
     return None, None
 
 
@@ -188,7 +183,7 @@ def main():
     compiler = Path(sys.argv[1]).resolve()
     target, runner = arm64_target_and_runner()
     if runner is None:
-        print(f"SKIP arm64_loop_shapes execution on {target}: qemu-aarch64 not found (build+insn checks still run)")
+        print(f"SKIP arm64_loop_shapes execution on {target}: non-ARM64 host (build+insn checks still run)")
     with tempfile.TemporaryDirectory(prefix="luma_a64_shapes_") as tmp:
         root = Path(tmp)
         check_no_overflow_rand_sum(compiler, root, target, runner)

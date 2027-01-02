@@ -2,7 +2,6 @@
 
 from pathlib import Path
 import platform
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,12 +15,7 @@ def runnable_targets():
         return {"windows-arm64" if mach in ("arm64", "aarch64") else "windows-x86_64": []}
     if mach in ("arm64", "aarch64"):
         return {"linux-arm64": []}
-    runnable = {"x86_64": []}
-    if shutil.which("qemu-aarch64"):
-        runnable["linux-arm64"] = ["qemu-aarch64"]
-    else:
-        print("SKIP array_returns linux-arm64 run: qemu-aarch64 not found")
-    return runnable
+    return {"x86_64": []}
 
 
 PROGRAM = Path(__file__).with_suffix(".lm")

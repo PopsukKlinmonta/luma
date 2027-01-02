@@ -144,7 +144,7 @@ export function tierMemCap(tier: i64): i64 {
 
 export function tierIrCap(tier: i64): i64 {
     if (tier == 1) { return 65536; }
-    if (tier == 2) { return 2097152; }
+    if (tier == 2) { return 4194304; }
     if (tier != 0) { return 67108864; }
     return 65535;
 }
@@ -172,19 +172,19 @@ export function initArenaLayout(ir: i64[], isLarge: i64) {
         ir[81] = 7600;      // IR_MAX
         vsWords = 1024;     // 512 VS slots * 2
     } else if (isLarge == 2) {
-        // Tier 2 (64-bit medium: 16 MiB ir + 4 MiB mem)
+        // Tier 2 (64-bit medium: 32 MiB ir + 4 MiB mem)
         ir[61] = 3145728;   // MEM_RO (3 MiB code/src, 1 MiB rodata)
         ir[62] = tierSrcMax(2);
         ir[63] = tierSrcMax(2);
         ir[64] = 1048000;   // RO_MAX
-        ir[74] = 262144;    // TOK_MAX
+        ir[74] = 524288;    // TOK_MAX
         ir[75] = 2048;      // FN_MAX
         ir[76] = 8192;      // SYM_MAX
         ir[77] = 512;       // STRUCT_MAX
         ir[78] = 2048;      // FIELD_MAX
-        ir[79] = 65536;     // PAT_MAX
-        ir[80] = 24576;     // LBL_MAX
-        ir[81] = 212992;    // IR_MAX
+        ir[79] = 131072;    // PAT_MAX
+        ir[80] = 49152;     // LBL_MAX
+        ir[81] = 327680;    // IR_MAX
         vsWords = 8192;     // 4096 VS slots * 2
     } else if (isLarge != 0) {
         // Tier 3 (64-bit full: 512 MiB ir + 160 MiB mem)

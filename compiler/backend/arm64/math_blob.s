@@ -155,11 +155,16 @@ _luma_a64_math_start:
     frinta d2, d2               // k (double)
     fcvtzs x10, d2              // k (int64)
     adr x9, .Lc_pi2_p0
-    ldr d3, [x9, #0];  fmsub d0, d2, d3, d0
-    ldr d3, [x9, #8];  fmsub d0, d2, d3, d0
-    ldr d3, [x9, #16]; fmsub d0, d2, d3, d0
-    ldr d3, [x9, #24]; fmsub d0, d2, d3, d0
-    ldr d3, [x9, #32]; fmsub d0, d2, d3, d0
+    ldr d3, [x9, #0]
+    fmsub d0, d2, d3, d0
+    ldr d3, [x9, #8]
+    fmsub d0, d2, d3, d0
+    ldr d3, [x9, #16]
+    fmsub d0, d2, d3, d0
+    ldr d3, [x9, #24]
+    fmsub d0, d2, d3, d0
+    ldr d3, [x9, #32]
+    fmsub d0, d2, d3, d0
     fmul d2, d0, d0             // r2
     fmov d5, #1.0               // one
     fmov d3, #1.0               // s = 1

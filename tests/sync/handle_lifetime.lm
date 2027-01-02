@@ -39,13 +39,10 @@ function partial(first: bool) {
     const right = sync.atomicNew(2);
     if (first) {
         sync.atomicFree(left);
-    } else {
-        sync.atomicFree(right);
-    }
-    if (first) {
         assert(sync.atomicLoad(right) == 2);
         sync.atomicFree(right);
     } else {
+        sync.atomicFree(right);
         assert(sync.atomicLoad(left) == 1);
         sync.atomicFree(left);
     }
@@ -71,13 +68,14 @@ function partial(first: bool) {
 function loop(n: i64) {
     const counter = sync.atomicNew(6);
     const alias = counter;
-    for (const i of 0..n) {
-        sync.atomicFree(alias);
-        break;
-    }
     if (n == 0) {
         assert(sync.atomicLoad(counter) == 6);
         sync.atomicFree(counter);
+        return;
+    }
+    for (const i of 0..n) {
+        sync.atomicFree(alias);
+        break;
     }
 }
 

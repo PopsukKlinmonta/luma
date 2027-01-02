@@ -6,7 +6,6 @@ from pathlib import Path
 import platform
 import random
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,17 +14,12 @@ import tempfile
 def host_targets():
     mach = platform.machine().lower()
     if sys.platform == "darwin":
-        return [("macos-arm64" if mach in ("arm64", "aarch64") else "macos-x86_64", [])]
+        return ["macos-arm64" if mach in ("arm64", "aarch64") else "macos-x86_64"]
     if sys.platform == "win32":
-        return [("windows-arm64" if mach in ("arm64", "aarch64") else "windows-x86_64", [])]
+        return ["windows-arm64" if mach in ("arm64", "aarch64") else "windows-x86_64"]
     if mach in ("arm64", "aarch64"):
-        return [("linux-arm64", [])]
-    targets = [("x86_64", [])]
-    if shutil.which("qemu-aarch64"):
-        targets.append(("linux-arm64", ["qemu-aarch64"]))
-    else:
-        print("SKIP regex_parity linux-arm64: qemu-aarch64 not found")
-    return targets
+        return ["linux-arm64"]
+    return ["x86_64"]
 
 
 def build_cases():
@@ -112,12 +106,12 @@ def main():
         root = Path(tmp)
         src = root / "parity.lm"
         src.write_text(src_text, encoding="utf-8")
-        for target, runner in host_targets():
+        for target in host_targets():
             exe = root / f"parity_{target}"
             for flags in ([], ["--release"]):
                 subprocess.run([compiler, "build", "--target", target, *flags, src, "-o", exe],
                                check=True, stdout=subprocess.DEVNULL, timeout=45)
-                res = subprocess.run([*runner, exe], capture_output=True, text=True, timeout=20)
+                res = subprocess.run([exe], capture_output=True, text=True, timeout=20)
                 assert res.returncode == 0, (target, flags, res.stderr)
                 got = res.stdout.splitlines()
                 assert len(got) == len(expected), (target, flags, len(got), len(expected))

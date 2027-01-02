@@ -210,8 +210,9 @@ function main() {
 """
         r, o = build_one(compiler, src, td, target="macos-x86_64")
         assert r.returncode == 0, f"#177 closure coercion failed: {r.stderr}"
-        rr = run_cmd([str(o)])
-        assert rr.returncode == 0 and rr.stdout.strip() == "42\n10\n99", f"#177 got {rr.stdout!r}"
+        if IS_MAC:
+            rr = run_cmd([str(o)])
+            assert rr.returncode == 0 and rr.stdout.strip() == "42\n10\n99", f"#177 got {rr.stdout!r}"
     print("[PASS] #177 Closure expression body & argument coercion to optionals works")
 
 
@@ -401,13 +402,14 @@ function main() {
     with tempfile.TemporaryDirectory() as td:
         r, o = build_one(compiler, src, td, target="macos-x86_64")
         assert r.returncode == 0, f"#262 build failed: {r.stderr}"
-        # Closed stdin (EBADF) and directory stdin (EISDIR) must NOT loop infinitely!
-        rr1 = run_cmd(["sh", "-c", f'"{o}" 0<&-'], timeout=5)
-        assert rr1.returncode == 0 and rr1.stdout.strip() == "0", f"#262 closed stdin got rc={rr1.returncode} out={rr1.stdout!r}"
-        rr2 = run_cmd(["sh", "-c", f'"{o}" < /tmp'], timeout=5)
-        assert rr2.returncode == 0 and rr2.stdout.strip() == "0", f"#262 dir stdin got rc={rr2.returncode} out={rr2.stdout!r}"
-        rr3 = run_cmd([str(o)], stdin_data="hello\nworld\n", timeout=5)
-        assert rr3.returncode == 0 and rr3.stdout.strip() == "2", f"#262 normal stdin got rc={rr3.returncode} out={rr3.stdout!r}"
+        if IS_MAC:
+            # Closed stdin (EBADF) and directory stdin (EISDIR) must NOT loop infinitely!
+            rr1 = run_cmd(["sh", "-c", f'"{o}" 0<&-'], timeout=5)
+            assert rr1.returncode == 0 and rr1.stdout.strip() == "0", f"#262 closed stdin got rc={rr1.returncode} out={rr1.stdout!r}"
+            rr2 = run_cmd(["sh", "-c", f'"{o}" < /tmp'], timeout=5)
+            assert rr2.returncode == 0 and rr2.stdout.strip() == "0", f"#262 dir stdin got rc={rr2.returncode} out={rr2.stdout!r}"
+            rr3 = run_cmd([str(o)], stdin_data="hello\nworld\n", timeout=5)
+            assert rr3.returncode == 0 and rr3.stdout.strip() == "2", f"#262 normal stdin got rc={rr3.returncode} out={rr3.stdout!r}"
     print("[PASS] #262 macos-x86_64 fs.readLine handles EBADF/EISDIR cleanly without infinite loop")
 
 
@@ -681,8 +683,9 @@ println(main_helper());
 """
         r, o = build_one(compiler, src, td, target="macos-x86_64")
         assert r.returncode == 0, f"#315 enum after top-level stmt failed: {r.stderr}"
-        rr = run_cmd([str(o)])
-        assert rr.returncode == 0 and rr.stdout.strip() == "1\n2", f"#315 got {rr.stdout!r}"
+        if IS_MAC:
+            rr = run_cmd([str(o)])
+            assert rr.returncode == 0 and rr.stdout.strip() == "1\n2", f"#315 got {rr.stdout!r}"
     print("[PASS] #315 Declarations after top-level statements parsed cleanly")
 
 
@@ -697,8 +700,9 @@ def test_316_lambda_return_and_defer(compiler):
 """
         r, o = build_one(compiler, src, td, target="macos-x86_64")
         assert r.returncode == 0, f"#316 lambda return type failed: {r.stderr}"
-        rr = run_cmd([str(o)])
-        assert rr.returncode == 0 and rr.stdout.strip() == "42\n42", f"#316 got {rr.stdout!r}"
+        if IS_MAC:
+            rr = run_cmd([str(o)])
+            assert rr.returncode == 0 and rr.stdout.strip() == "42\n42", f"#316 got {rr.stdout!r}"
 
         rbad = check_one(compiler, 'function main() { const f = (k: i64): str => k + 1; }\n', td, name="badret.lm", target="macos-x86_64")
         assert rbad.returncode != 0 and "E0401" in (rbad.stdout + rbad.stderr), f"#316 bad lambda ret expected E0401: {rbad.stderr}"

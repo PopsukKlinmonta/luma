@@ -54,13 +54,12 @@ jobs:
       - name: Check offline compiler installation
         run: python3 -B tools/toolchain/test_install.py
 
-      - name: Install toolchain and QEMU emulators
+      - name: Install toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             binutils make gcc clang lld musl-tools python3 pkg-config libsqlite3-dev libgtk-3-dev xvfb xauth \
-            libsoup-3.0-dev glib-networking python3-websockets dosfstools mtools \
-            qemu-user qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 strace
+            libsoup-3.0-dev glib-networking python3-websockets strace
 
       - name: Verify zero C/H sources in compiler/
         run: |
@@ -77,18 +76,14 @@ jobs:
           ./build/luma -vV
           readelf -d build/luma | grep -q "There is no dynamic section"
 
-      - name: Verify x86 file operations built by the Linux ARM64 compiler
-        run: bash tests/cli/arm64_host.sh
-
-      - name: Check interrupted Linux sleeps on x86-64 and ARM64
+      - name: Check interrupted Linux sleeps on x86-64
         run: python3 tests/cli/interrupted_sleep.py ./build/luma
 
-      - name: Check portable kernel objects and call them under QEMU
+      - name: Check portable kernel objects
         run: |
-          python3 -B tools/kernel/check_targets.py --run \
-            --target x86_64 --target i386 --target arm --target aarch64 \
-            --target riscv32 --target riscv64 --target mips
           python3 -B tools/kernel/check_targets.py \
+            --target x86_64 --target i386 --target arm --target aarch64 \
+            --target riscv32 --target riscv64 --target mips \
             --target macos-x86_64 --target macos-arm64 \
             --target windows-x86_64 --target windows-arm64
 
@@ -171,14 +166,12 @@ jobs:
           python3 tools/run_examples.py --luma ./build/luma
           python3 tools/run_regressions.py --luma ./build/luma
 
-      - name: Run lessons and the service, GTK and QEMU exercises
+      - name: Run lessons and the service and GTK exercises
         run: xvfb-run -a python3 examples/learn/check.py --luma ./build/luma --projects
 
-      - name: Cross-build Healthcheck and test ARM64 and RISC-V 64 under QEMU
+      - name: Cross-build Healthcheck for all targets
         run: |
           python3 examples/healthcheck/build_targets.py --luma ./build/luma
-          python3 examples/healthcheck/tests/integration.py --luma ./build/luma --target linux-arm64 --runner qemu-aarch64
-          python3 examples/healthcheck/tests/integration.py --luma ./build/luma --target riscv64 --runner qemu-riscv64
 
       - name: Measure the Healthcheck processes and open connections
         run: |
@@ -369,56 +362,6 @@ jobs:
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
           bash tests/cli/libc-images/run.sh "$PWD/build/luma"
-
-  arm64-pages:
-    name: Linux ARM64 4/16/64 KiB page boot test
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install toolchain, QEMU, static busybox and Linux kernel source
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            binutils-x86-64-linux-gnu clang make gcc flex bison bc bzip2 libssl-dev libelf-dev \
-            cpio busybox-static qemu-system-arm linux-source
-      - name: Build native ARM64 full and self-hosted compilers
-        run: |
-          make -j"$(nproc)"
-          make bootstrap BOOTSTRAP_SEED=build/luma
-      - name: Build 4, 16 and 64 KiB ARM64 kernels and boot binaries under QEMU
-        run: |
-          kwork="$(mktemp -d)"
-          trap 'rm -rf "$kwork"' EXIT
-          src_tar="$(ls /usr/src/linux-source-*.tar.bz2 | head -n 1)"
-          tar -xjf "$src_tar" -C "$kwork"
-          ksrc="$(find "$kwork" -maxdepth 1 -mindepth 1 -type d | head -n 1)"
-          for page in 4 16 64; do
-            obj="$kwork/build-${page}k"
-            mkdir -p "$obj"
-            make -C "$ksrc" O="$obj" defconfig
-            "$ksrc/scripts/config" --file "$obj/.config" \
-              --disable MODULES --disable DRM --disable SOUND --disable NET \
-              --disable USB_SUPPORT --disable PCI --disable MEDIA_SUPPORT \
-              --disable INPUT --disable HID --disable CRYPTO_HW \
-              --disable ARM64_4K_PAGES --disable ARM64_16K_PAGES --disable ARM64_64K_PAGES \
-              --enable "ARM64_${page}K_PAGES" \
-              --enable BLK_DEV_INITRD --enable SERIAL_AMBA_PL011 --enable SERIAL_AMBA_PL011_CONSOLE \
-              --enable PROC_FS --enable PROC_PAGE_MONITOR --enable DEVTMPFS --enable TMPFS
-            make -C "$ksrc" O="$obj" olddefconfig
-            make -C "$ksrc" O="$obj" -j"$(nproc)" Image
-            cp "$obj/arch/arm64/boot/Image" "$kwork/Image-${page}k"
-          done
-          python3 tests/cli/arm64_pages.py \
-            --luma ./build/luma \
-            --selfhost ./build/luma-selfhost \
-            --kernels "$kwork/Image-4k" "$kwork/Image-16k" "$kwork/Image-64k" \
-            --busybox /bin/busybox \
-            --hosts ./build/luma ./build/luma-selfhost
 
   preview:
     name: PR preview

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the same optimizer and runtime cases on each desktop OS and under QEMU."""
+"""Run the same optimizer and runtime cases on each desktop OS."""
 
 import argparse
 import os
@@ -93,7 +93,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--luma", type=Path, default=ROOT / "build" / ("luma" + SUFFIX))
     parser.add_argument("--target")
-    parser.add_argument("--runner", help="Emulator for a cross-compiled target")
+    parser.add_argument("--runner", help="Optional wrapper command for running compiled binaries")
     args = parser.parse_args()
     build = [str(args.luma.resolve()), "build"]
     if args.target:

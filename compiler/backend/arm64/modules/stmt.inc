@@ -2853,7 +2853,11 @@ a64_emit_switch:
     push r13
     push r14
     push r15
-    sub rsp, 4184
+    # Probe Windows 4 KiB stack guard page in <4 KiB steps (2048 + 2136 = 4184)
+    sub rsp, 2048
+    mov qword ptr [rsp], 0
+    sub rsp, 2136
+    mov qword ptr [rsp], 0
     # [rbp-48]=end_cnt, [rbp-56]=is_tagged_enum, [rbp-64]=skip_off,
     # [rbp-72]=jt_tbl_off (-1 if linear), [rbp-80]=jt_min, [rbp-88]=jt_span, [rbp-96]=jt_def_ph
     # [rsp+0..4095]=u32 end_offs[1024]
@@ -2951,10 +2955,10 @@ a64_emit_switch:
     call a64_b_hs                           # b.hs default
     mov qword ptr [rbp - 96], rax           # jt_def_ph
     WORDS
-    .long 0x1000008A                        # adr x10, +16 (table)
-    .long 0xB8A9794B                        # ldrsw x11, [x10, x9, lsl #2]
-    .long 0x8B0B014A                        # add x10, x10, x11
-    .long 0xD61F0140                        # br x10
+    .long 0x10000080                        # adr x0, +16 (table)
+    .long 0xB8A97801                        # ldrsw x1, [x0, x9, lsl #2]
+    .long 0x8B010000                        # add x0, x0, x1
+    .long 0xD61F0000                        # br x0
     WORDS_END
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [rbp - 72], rax           # jt_tbl_off

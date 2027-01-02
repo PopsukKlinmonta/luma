@@ -24,8 +24,6 @@ def _allows_write_while_running(path: Path) -> bool:
 def _measure_build_seconds(compiler, source: Path, probe_out: Path) -> float:
     """Warm up and measure a normal build so slow hosts still hit the retry window."""
     cmd = [*compiler, "build", source, "-o", probe_out]
-    if compiler[0] == "qemu-aarch64":
-        cmd.extend(["--target", "x86_64"])
     subprocess.run(cmd, check=True, capture_output=True, timeout=30)
     t0 = time.monotonic()
     subprocess.run(cmd, check=True, capture_output=True, timeout=30)
@@ -40,8 +38,6 @@ def check(compiler, work):
     output.chmod(0o755)
     original = output.read_bytes()
     command = [*compiler, "build", source, "-o", output]
-    if compiler[0] == "qemu-aarch64":
-        command.extend(["--target", "x86_64"])
 
     with subprocess.Popen([output, "30"]) as holder:
         try:

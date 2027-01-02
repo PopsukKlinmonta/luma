@@ -13,7 +13,7 @@ def arrays(n):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
-    parser.add_argument("--runner", help="optional emulator/runner prefix (e.g. qemu-i386, qemu-arm)")
+    parser.add_argument("--runner", help="optional command prefix for running the compiler")
     parser.add_argument("--mode", choices=("auto", "large", "compact"), default="auto",
                         help="host arena size mode (default: auto-detect via probe)")
     args = parser.parse_args()

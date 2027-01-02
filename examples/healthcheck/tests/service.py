@@ -155,11 +155,6 @@ def upgrades(root, runner, before, after):
     print("PASS upgrade, invalid staging, failed health check, rollback")
 
 
-TARGETS = (
-    ("x86_64", "qemu-x86_64"),
-    ("linux-arm64", "qemu-aarch64"),
-    ("riscv64", "qemu-riscv64"),
-)
 HOST_TARGETS = {
     "x86_64": "x86_64",
     "amd64": "x86_64",
@@ -176,19 +171,13 @@ def host_target():
 def runner_for(target):
     if target == host_target():
         return []
-    tool = dict(TARGETS).get(target)
-    if tool and (runner := shutil.which(tool)):
-        return [runner]
     return None
 
 
 def available_targets(targets=("x86_64", "linux-arm64", "riscv64")):
     host = host_target()
-    ordered = [t for t in targets if t == host] + [t for t in targets if t != host]
-    for target in ordered:
-        runner = runner_for(target)
-        if runner is not None:
-            yield target, runner
+    if host in targets:
+        yield host, []
 
 
 def exercise(luma, target, runner, previous=None, systemd=False):

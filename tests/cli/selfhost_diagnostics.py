@@ -289,8 +289,8 @@ function main() {
     check('import { exists as await } from "std/fs"; function main() { println(await("case.lm")); }',
           output=b"true\n")
     check("function main() { println(await()); }", "E0302")
-    for args in ('"x", "y",', '"x" "y"'):
-        check(f'import {{ rename }} from "fs"; function main() {{ rename({args}); }}', "E0002")
+    # Trailing comma in calls is allowed (#705); missing comma is still E0002.
+    check('import { rename } from "fs"; function main() { rename("x" "y"); }', "E0002")
     check('import { exit as stop } from "os"; function main() { const v: usize = 1; stop(v); }', "E0401")
     for library, name, wrong in (("os", "exit", '"abc"'), ("os", "exec", "11"), ("os", "chdir", "1"),
                                 ("fs", "mkdir", "false"), ("fs", "remove", "1"), ("os", "argStr", "1 as u64")):

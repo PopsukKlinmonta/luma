@@ -1,4 +1,5 @@
 // compiler_selfhost/src/frontend.lm - Pure-Luma Lexer, Parser, Type/Safety Sema & Linear IR Emitter
+import * as os from "os";
 import { locate, printSite } from "../common/locations.lm";
 import { compilerVersion } from "../build_info.lm";
 import { hostDefaultTarget } from "../host_target.lm";
@@ -2889,7 +2890,7 @@ function parseBaseType(ir: i64[], mem: u8[]): i64 {
     return t;
 }
 
-function optional(t: i64): bool { return t >= TY_OPTION() || (t >= 176 && t < 208); }
+function optional(t: i64): bool { return (t >= TY_OPTION() && t < 256) || (t >= 176 && t < 208); }
 function optionalType(ir: i64[], elem: i64): i64 {
     if (elem < 16) { return TY_OPTION() + elem; }
     const base = genericState(ir) - 32;
@@ -2900,7 +2901,7 @@ function optionalType(ir: i64[], elem: i64): i64 {
     compilerLimit(ir, "optional types"); return TY_VOID();
 }
 function optionalElement(ir: i64[], t: i64): i64 {
-    if (t >= TY_OPTION()) { return t - TY_OPTION(); }
+    if (t >= TY_OPTION() && t < 256) { return t - TY_OPTION(); }
     return ir[genericState(ir) - 32 + t - 176];
 }
 
@@ -5431,6 +5432,45 @@ function joinText(ir: i64[], mem: u8[], sb: i64): i64 {
     return TY_STR();
 }
 
+function joinVecSlots(ir: i64[], mem: u8[], vec: i64, elem: i64): i64 {
+    const text = allocSlots(ir, 1);
+    const index = allocSlots(ir, 1);
+    const buf = allocSlots(ir, 3);
+    const top = newLabel(ir);
+    const done = newLabel(ir);
+    emitIR(ir, OP_STORE(), text, 0);
+    emptyVector(ir, buf, 0);
+    emitIR(ir, OP_PUSH_INT(), 0, 0);
+    emitIR(ir, OP_STORE(), index, 0);
+    emitIR(ir, OP_LABEL(), top, 0);
+    emitIR(ir, OP_LOAD(), index, 0);
+    emitIR(ir, OP_LOAD(), vec + 1, 0);
+    emitIR(ir, OP_LT(), 0, 0);
+    emitIR(ir, OP_JZ(), done, 0);
+    const part = newLabel(ir);
+    emitIR(ir, OP_LOAD(), index, 0);
+    emitIR(ir, OP_JZ(), part, 0);
+    emitIR(ir, OP_LOAD(), text, 0);
+    appendText(ir, buf);
+    emitIR(ir, OP_LABEL(), part, 0);
+    emitIR(ir, OP_LOAD(), vec, 0);
+    emitIR(ir, OP_LOAD(), vec + 1, 0);
+    emitIR(ir, OP_LOAD(), index, 0);
+    indexedOp(ir, OP_IDX_LOAD(), elementWidth(ir, elem));
+    formatValue(ir, mem, elem);
+    appendText(ir, buf);
+    emitIR(ir, OP_LOAD(), index, 0);
+    emitIR(ir, OP_PUSH_INT(), 1, 0);
+    emitIR(ir, OP_ADD(), 0, 0);
+    emitIR(ir, OP_STORE(), index, 0);
+    emitIR(ir, OP_JMP(), top, 0);
+    emitIR(ir, OP_LABEL(), done, 0);
+    ir[ST_NEED_EXTRA()] = ir[ST_NEED_EXTRA()] | EXTRA_ALLOC();
+    emitIR(ir, OP_SB_TO_STR(), buf, 0);
+    emitIR(ir, OP_VEC_FREE(), buf, 0);
+    return TY_STR();
+}
+
 function splitText(ir: i64[], mem: u8[]): i64 {
     const delim = allocSlots(ir, 1);
     const cursor = allocSlots(ir, 1);
@@ -5982,8 +6022,10 @@ function chainedValue(ir: i64[], mem: u8[], ty: i64): i64 {
     let t = ty;
     while ((t < 0 || optional(t)) && peekK(ir) == TK_DOT() && ir[ST_ERR_CNT()] == 0) {
         adv(ir);
-        const id = functionalId(mem, peekPos(ir), peekLen(ir));
-        const unwrap = srcEqStr(mem, peekPos(ir), peekLen(ir), "unwrapOr");
+        const mp = peekPos(ir);
+        const ml = peekLen(ir);
+        const id = functionalId(mem, mp, ml);
+        const unwrap = srcEqStr(mem, mp, ml, "unwrapOr");
         adv(ir);
         if (t < 0 && t > -256 && id != 0) {
             const vec = allocSlots(ir, 3);
@@ -5994,6 +6036,30 @@ function chainedValue(ir: i64[], mem: u8[], ty: i64): i64 {
             emitIR(ir, OP_LOAD(), vec + 1, 0);
             const elem = -t;
             t = functionalCall(ir, mem, elem, id);
+            emitIR(ir, OP_VEC_FREE(), vec, elementShift(elementWidth(ir, elem)));
+        } else if (t < 0 && t > -256 && (srcEqStr(mem, mp, ml, "len") || srcEqStr(mem, mp, ml, "isEmpty")) &&
+                   peekK(ir) == TK_LPAREN() && peekNextK(ir) == TK_RPAREN()) {
+            const empty = srcEqStr(mem, mp, ml, "isEmpty");
+            adv(ir); adv(ir);
+            const vec = allocSlots(ir, 3);
+            emitIR(ir, OP_LEA_SLOT(), vec + 2, -3);
+            emitIR(ir, OP_RECORD_COPY(), 24, 1);
+            emitIR(ir, OP_POP(), 0, 0);
+            emitIR(ir, OP_LOAD(), vec + 1, 0);
+            if (empty) { emitIR(ir, OP_NOT(), 0, 0); }
+            const elem = -t;
+            emitIR(ir, OP_VEC_FREE(), vec, elementShift(elementWidth(ir, elem)));
+            if (empty) { t = TY_BOOL(); } else { t = TY_INT(); }
+        } else if (t < 0 && t > -256 && srcEqStr(mem, mp, ml, "join") && peekK(ir) == TK_LPAREN()) {
+            adv(ir);
+            const vec = allocSlots(ir, 3);
+            emitIR(ir, OP_LEA_SLOT(), vec + 2, -3);
+            emitIR(ir, OP_RECORD_COPY(), 24, 1);
+            emitIR(ir, OP_POP(), 0, 0);
+            if (parseExpr(ir, mem) != TY_STR() || peekK(ir) != TK_RPAREN()) { compilerLimit(ir, "join separator"); }
+            else { adv(ir); }
+            const elem = -t;
+            t = joinVecSlots(ir, mem, vec, elem);
             emitIR(ir, OP_VEC_FREE(), vec, elementShift(elementWidth(ir, elem)));
         } else if (optional(t) && (unwrap || id == 2)) {
             const ptr = allocSlots(ir, 1);
@@ -6368,6 +6434,180 @@ function matchArmType(ir: i64[], mem: u8[], expected: i64, actual: i64, first: b
         if (ir[ST_ERR_CNT()] == 0) { coerceOptional(ir, mem, expected, actual, prevLine(ir)); }
     } else { checkArgumentType(ir, mem, expected, actual, ir[ST_IR_CNT()]); }
     return expected;
+}
+
+function isReleaseFlag(): bool {
+    const argc = os.argc() as i64;
+    let i: i64 = 1;
+    while (i < argc) {
+        const a = os.argStr(i);
+        if (a == "--") { break; }
+        if (a == "--target" || a == "-o") { i = i + 2; continue; }
+        if (a == "--release") { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+function panicLocationTarget(tgt: i64): bool {
+    return tgt == TGT_LINUX_X64() || tgt == TGT_MACOS_X64() || tgt == TGT_WIN_X64() ||
+        tgt == TGT_LINUX_A64() || tgt == TGT_MACOS_A64() || tgt == TGT_WIN_A64();
+}
+
+function roAppendBytes(ir: i64[], mem: u8[], start: i64, n: i64) {
+    if (ir[ST_ERR_CNT()] != 0) { return; }
+    const off = ir[ST_RO_LEN()] - 1;
+    if (off < 0 || off + n + 1 > RO_MAX(ir)) { compilerLimit(ir, "string data"); return; }
+    for (let i: i64 = 0; i < n; i = i + 1) { mem[MEM_RO(ir) + off + i] = mem[start + i]; }
+    mem[MEM_RO(ir) + off + n] = 0;
+    ir[ST_RO_LEN()] = off + n + 1;
+}
+
+function roAppendStr(ir: i64[], mem: u8[], s: str) {
+    if (ir[ST_ERR_CNT()] != 0) { return; }
+    ir[ST_RO_LEN()] = ir[ST_RO_LEN()] - 1;
+    addRodataStr(ir, mem, s);
+}
+
+function roAppendInt(ir: i64[], mem: u8[], value: i64) {
+    if (ir[ST_ERR_CNT()] != 0) { return; }
+    let place: i64 = 1;
+    while (place <= value / 10) { place = place * 10; }
+    while (place > 0) {
+        const off = ir[ST_RO_LEN()];
+        if (off >= RO_MAX(ir)) { compilerLimit(ir, "string data"); return; }
+        mem[MEM_RO(ir) + off - 1] = (48 + (value / place) % 10) as u8;
+        mem[MEM_RO(ir) + off] = 0;
+        ir[ST_RO_LEN()] = off + 1;
+        place = place / 10;
+    }
+}
+
+// Build a rodata string containing `prefix` (or copy of `copyRoOff` if >= 0) plus
+// the exact full-compiler panic source location suffix (#547).
+function panicLocSuffix(ir: i64[], mem: u8[], pos: i64, prefix: str, copyRoOff: i64): i64 {
+    if (ir[ST_ERR_CNT()] != 0 || ir[ST_LARGE()] == 0 || !panicLocationTarget(ir[ST_TARGET()])) { return -1; }
+    const base = SRC_MAX(ir) + 513;
+    const tblLen = readCode32(mem, base);
+    if (tblLen <= 0) { return -1; }
+    const end = base + 4 + tblLen;
+    const release = isReleaseFlag();
+    const fid = ir[ST_CUR_FN()];
+    let locPos = pos;
+    let fnPos: i64 = 0;
+    let fnLen: i64 = 0;
+    let synthMain = false;
+    if (release && fid >= 0) {
+        const entry = FN_BASE(ir) + fid * 6;
+        fnPos = ir[entry];
+        fnLen = ir[entry + 1];
+        if (fnLen == 0 && fid == ir[ST_MAIN_FN()]) {
+            synthMain = true;
+            if (fnPos != 0) { locPos = fnPos; }
+        } else if (fnPos != 0) {
+            locPos = fnPos;
+        }
+    }
+    let fileRec: i64 = 0;
+    let fileStart: i64 = 0;
+    let f = base + 4;
+    while (f < end) {
+        const next = readCode32(mem, f);
+        fileRec = f;
+        if (locPos < next) { break; }
+        fileStart = next;
+        f = f + 8 + readCode32(mem, f + 4);
+    }
+    if (fileRec == 0) { return -1; }
+    const pathLen = readCode32(mem, fileRec + 4);
+    if (pathLen <= 0) { return -1; }
+    let line: i64 = 1;
+    let col: i64 = 1;
+    if (!synthMain) {
+        for (let i: i64 = fileStart; i < locPos; i = i + 1) {
+            if (mem[MEM_SRC() + i] == 10) { line = line + 1; col = 1; }
+            else { col = col + 1; }
+        }
+    }
+    let off: i64 = 0;
+    if (copyRoOff >= 0) {
+        off = addRodataStr(ir, mem, "");
+        let n: i64 = 0;
+        while (mem[MEM_RO(ir) + copyRoOff + n] != 0) { n = n + 1; }
+        if (n > 0) { roAppendBytes(ir, mem, MEM_RO(ir) + copyRoOff, n); }
+    } else {
+        off = addRodataStr(ir, mem, prefix);
+    }
+    if (release && fid >= 0) {
+        roAppendStr(ir, mem, " in function '");
+        if (fnLen != 0) { roAppendBytes(ir, mem, MEM_SRC() + fnPos, fnLen); }
+        else if (fid == ir[ST_MAIN_FN()]) { roAppendStr(ir, mem, "main"); }
+        else { roAppendStr(ir, mem, "<lambda>"); }
+        roAppendStr(ir, mem, "' (defined at ");
+        roAppendBytes(ir, mem, fileRec + 8, pathLen);
+        roAppendStr(ir, mem, ":");
+        let sat = false;
+        if (line >= 131071) { line = 131071; sat = true; }
+        roAppendInt(ir, mem, line);
+        if (sat) { roAppendStr(ir, mem, " or later"); }
+        roAppendStr(ir, mem, ")");
+    } else {
+        roAppendStr(ir, mem, " at ");
+        roAppendBytes(ir, mem, fileRec + 8, pathLen);
+        roAppendStr(ir, mem, ":");
+        let sat = false;
+        if (line >= 131071) { line = 131071; sat = true; }
+        if (col >= 4095) { col = 4095; sat = true; }
+        roAppendInt(ir, mem, line);
+        roAppendStr(ir, mem, ":");
+        roAppendInt(ir, mem, col);
+        if (sat) { roAppendStr(ir, mem, " or later"); }
+    }
+    return off;
+}
+
+function attachPanicLocation(ir: i64[], mem: u8[], pos: i64, msgStart: i64) {
+    if (ir[ST_ERR_CNT()] != 0) { return; }
+    if (ir[ST_IR_CNT()] == msgStart + 1 && ir[IR_BASE(ir) + msgStart * 3] == OP_PUSH_STR()) {
+        const litOff = ir[IR_BASE(ir) + msgStart * 3 + 1];
+        const off = panicLocSuffix(ir, mem, pos, "", litOff);
+        if (off >= 0) { ir[IR_BASE(ir) + msgStart * 3 + 1] = off; }
+        return;
+    }
+    const sufOff = panicLocSuffix(ir, mem, pos, "", -1);
+    if (sufOff < 0) { return; }
+    if (recordTarget(ir)) {
+        emitIR(ir, OP_PUSH_STR(), sufOff, 0);
+        textOp(ir, mem, 0);
+    } else {
+        const msgSlot = allocSlots(ir, 1);
+        emitIR(ir, OP_STORE(), msgSlot, 0);
+        const buf = allocSlots(ir, 3);
+        emptyVector(ir, buf, 0);
+        emitIR(ir, OP_LOAD(), msgSlot, 0);
+        appendText(ir, buf);
+        emitIR(ir, OP_PUSH_STR(), sufOff, 0);
+        appendText(ir, buf);
+        ir[ST_NEED_EXTRA()] = ir[ST_NEED_EXTRA()] | EXTRA_ALLOC();
+        emitIR(ir, OP_SB_TO_STR(), buf, 0);
+    }
+}
+
+function insertIR(ir: i64[], at: i64, op: i64, a: i64, b: i64) {
+    const endNow = ir[ST_IR_CNT()];
+    if (endNow >= IR_MAX(ir)) { compilerLimit(ir, "instructions"); return; }
+    ir[ST_IR_CNT()] = endNow + 1;
+    for (let sh = endNow; sh > at; sh = sh - 1) {
+        const dp = IR_BASE(ir) + sh * 3;
+        const sp = IR_BASE(ir) + (sh - 1) * 3;
+        ir[dp + 0] = ir[sp + 0];
+        ir[dp + 1] = ir[sp + 1];
+        ir[dp + 2] = ir[sp + 2];
+    }
+    const mp = IR_BASE(ir) + at * 3;
+    ir[mp + 0] = op;
+    ir[mp + 1] = a;
+    ir[mp + 2] = b;
 }
 
 function parsePrimary(ir: i64[], mem: u8[]): i64 {
@@ -6807,10 +7047,17 @@ function parsePrimary(ir: i64[], mem: u8[]): i64 {
                 if (ir[ST_TARGET()] != TGT_MBR()) {
                     if (peekK(ir) == TK_COMMA()) {
                         adv(ir);
+                        const msgStart = ir[ST_IR_CNT()];
                         if (parseExpr(ir, mem) != TY_STR()) {
                             reportErr(ir, "E0401", "assert message must be a string", "pass a string", ln);
+                        } else {
+                            attachPanicLocation(ir, mem, p, msgStart);
                         }
-                    } else { emitIR(ir, OP_PUSH_STR(), addRodataStr(ir, mem, "assertion failed"), 0); }
+                    } else {
+                        const off = panicLocSuffix(ir, mem, p, "assertion failed", -1);
+                        if (off >= 0) { emitIR(ir, OP_PUSH_STR(), off, 0); }
+                        else { emitIR(ir, OP_PUSH_STR(), addRodataStr(ir, mem, "assertion failed"), 0); }
+                    }
                     emitIR(ir, OP_PANIC(), 0, 0);
                 } else { emitIR(ir, OP_TRAP(), 0, 0); }
                 if (peekK(ir) == TK_RPAREN()) { adv(ir); }
@@ -6821,8 +7068,13 @@ function parsePrimary(ir: i64[], mem: u8[]): i64 {
             if (srcEqStr(mem, p, l, "panic")) {
                 if (peekK(ir) == TK_RPAREN()) {
                     reportErr(ir, "E0303", "wrong number of arguments", "pass a panic message", ln);
-                } else if (parseExpr(ir, mem) != TY_STR()) {
-                    reportErr(ir, "E0401", "panic expects a string", "pass a string", ln);
+                } else {
+                    const msgStart = ir[ST_IR_CNT()];
+                    if (parseExpr(ir, mem) != TY_STR()) {
+                        reportErr(ir, "E0401", "panic expects a string", "pass a string", ln);
+                    } else {
+                        attachPanicLocation(ir, mem, p, msgStart);
+                    }
                 }
                 if (peekK(ir) == TK_RPAREN()) { adv(ir); }
                 else { reportErr(ir, "E0303", "wrong number of arguments", "pass one panic message", ln); }
@@ -7282,12 +7534,16 @@ function parseCast(ir: i64[], mem: u8[]): i64 {
             t = TY_STR();
         } else { compilerLimit(ir, "numeric method"); }
     }
-    while (t == TY_STR() && peekK(ir) == TK_DOT()) {
-        adv(ir);
-        const name = peekPos(ir);
-        const size = peekLen(ir);
-        adv(ir);
-        t = parseCase(ir, mem, name, size);
+    while ((t == TY_STR() || t < 0 || optional(t)) && peekK(ir) == TK_DOT() && ir[ST_ERR_CNT()] == 0) {
+        if (t == TY_STR()) {
+            adv(ir);
+            const name = peekPos(ir);
+            const size = peekLen(ir);
+            adv(ir);
+            t = parseCase(ir, mem, name, size);
+        } else {
+            t = chainedValue(ir, mem, t);
+        }
     }
     if (peekK(ir) == TK_QUESTION()) {
         const qPos = peekPos(ir);
@@ -9092,7 +9348,7 @@ function parseStmtOpt(ir: i64[], mem: u8[], needSemi: bool) {
                     }
                 }
                 // Range loop `for (const i of start..[=]end)` — bottom-tested with constant-end folding!
-                parseExpr(ir, mem);
+                const startTy = parseExpr(ir, mem);
                 let isInc: i64 = 0;
                 if (peekK(ir) == TK_DOTDOTEQ()) { isInc = 1; adv(ir); }
                 else if (peekK(ir) == TK_DOTDOT()) { adv(ir); }
@@ -9101,7 +9357,9 @@ function parseStmtOpt(ir: i64[], mem: u8[], needSemi: bool) {
                 const slot = ir[SYM_BASE(ir) + sid * 8 + 4];
                 emitIR(ir, OP_STORE(), slot, 0);
                 const endStart = ir[ST_IR_CNT()];
-                parseExpr(ir, mem);
+                const endTy = parseExpr(ir, mem);
+                let cmpU: i64 = 0;
+                if (startTy == TY_U64() && endTy == TY_U64()) { cmpU = 1; }
                 const endIrCnt = ir[ST_IR_CNT()] - endStart;
                 let endIsConst = false;
                 let endConstVal: i64 = 0;
@@ -9141,18 +9399,38 @@ function parseStmtOpt(ir: i64[], mem: u8[], needSemi: bool) {
                 mergeMoves(ir, movBefore, ir[resultTable(ir) + 42], false);
                 emitIR(ir, OP_LABEL(), lStep, 0);
                 armTextBody(ir, body, first, -1);
-                emitIR(ir, OP_LOAD(), slot, 0);
-                emitIR(ir, OP_PUSH_INT(), 1, 0);
-                emitIR(ir, OP_ADD(), 0, 0);
-                emitIR(ir, OP_STORE(), slot, 0);
-                emitIR(ir, OP_LABEL(), lCond, 0);
-                emitIR(ir, OP_LOAD(), slot, 0);
-                if (endIsConst) { emitIR(ir, OP_PUSH_INT(), endConstVal, 0); }
-                else { emitIR(ir, OP_LOAD(), endSlot, 0); }
-                if (isInc != 0) { emitIR(ir, OP_LE(), 0, 0); }
-                else { emitIR(ir, OP_LT(), 0, 0); }
-                emitIR(ir, OP_NOT(), 0, 0);
-                emitIR(ir, OP_JZ(), lBody, 0);
+                if (isInc != 0) {
+                    // Test slot < end before incrementing so end == i64.MAX / u64.MAX cannot wrap (#220).
+                    emitIR(ir, OP_LOAD(), slot, 0);
+                    if (endIsConst) { emitIR(ir, OP_PUSH_INT(), endConstVal, 0); }
+                    else { emitIR(ir, OP_LOAD(), endSlot, 0); }
+                    emitIR(ir, OP_LT(), cmpU, 0);
+                    emitIR(ir, OP_JZ(), lEnd, 0);
+                    emitIR(ir, OP_LOAD(), slot, 0);
+                    emitIR(ir, OP_PUSH_INT(), 1, 0);
+                    emitIR(ir, OP_ADD(), 0, 0);
+                    emitIR(ir, OP_STORE(), slot, 0);
+                    emitIR(ir, OP_JMP(), lBody, 0);
+                    emitIR(ir, OP_LABEL(), lCond, 0);
+                    emitIR(ir, OP_LOAD(), slot, 0);
+                    if (endIsConst) { emitIR(ir, OP_PUSH_INT(), endConstVal, 0); }
+                    else { emitIR(ir, OP_LOAD(), endSlot, 0); }
+                    emitIR(ir, OP_LE(), cmpU, 0);
+                    emitIR(ir, OP_NOT(), 0, 0);
+                    emitIR(ir, OP_JZ(), lBody, 0);
+                } else {
+                    emitIR(ir, OP_LOAD(), slot, 0);
+                    emitIR(ir, OP_PUSH_INT(), 1, 0);
+                    emitIR(ir, OP_ADD(), 0, 0);
+                    emitIR(ir, OP_STORE(), slot, 0);
+                    emitIR(ir, OP_LABEL(), lCond, 0);
+                    emitIR(ir, OP_LOAD(), slot, 0);
+                    if (endIsConst) { emitIR(ir, OP_PUSH_INT(), endConstVal, 0); }
+                    else { emitIR(ir, OP_LOAD(), endSlot, 0); }
+                    emitIR(ir, OP_LT(), cmpU, 0);
+                    emitIR(ir, OP_NOT(), 0, 0);
+                    emitIR(ir, OP_JZ(), lBody, 0);
+                }
                 emitIR(ir, OP_LABEL(), lEnd, 0);
                 if ((ir[ST_TARGET()] == TGT_LINUX_X64() || ir[ST_TARGET()] == TGT_MACOS_X64()) && ir[ST_LOOP_DEP()] == 1 &&
                     ir[ST_SLOT_NEXT()] <= 786430 && (ir[ST_NEED_EXTRA()] & TEXT_MAY_ESCAPE()) == 0 &&
@@ -9197,6 +9475,9 @@ function parseStmtOpt(ir: i64[], mem: u8[], needSemi: bool) {
                 }
                 ir[ST_IR_CNT()] = condStart;
                 condBuffered = true;
+            } else if (hasCond) {
+                insertIR(ir, condStart, OP_LABEL(), lCond, 0);
+                emitIR(ir, OP_JZ(), lEnd, 0);
             }
             expectTok(ir, mem, TK_SEMI(), "error[E0002]: expected ';' after for loop condition");
             const stepStart = ir[ST_IR_CNT()];
@@ -9215,6 +9496,16 @@ function parseStmtOpt(ir: i64[], mem: u8[], needSemi: bool) {
                 }
                 ir[ST_IR_CNT()] = stepStart;
                 stepBuffered = true;
+            } else {
+                insertIR(ir, stepStart, OP_LABEL(), lStep, 0);
+                if (hasCond && !condBuffered) {
+                    insertIR(ir, stepStart, OP_JMP(), lBody, 0);
+                    emitIR(ir, OP_JMP(), lCond, 0);
+                    emitIR(ir, OP_LABEL(), lBody, 0);
+                } else {
+                    insertIR(ir, stepStart, OP_JMP(), lCond, 0);
+                    emitIR(ir, OP_JMP(), lCond, 0);
+                }
             }
             expectTok(ir, mem, TK_RPAREN(), "error[E0002]: expected ')' after for loop header");
             const prevBrk = ir[ST_BRK_LBL()];
@@ -9299,15 +9590,15 @@ function parseStmtOpt(ir: i64[], mem: u8[], needSemi: bool) {
                     ir[IR_BASE(ir) + loopIrStart * 3 + 2] = allocSlots(ir, 2) + 1;
                 }
             } else {
-                // Fallback for infinite for(;;) or huge cond/step
-                emitIR(ir, OP_LABEL(), lCond, 0);
-                if (hasCond && !condBuffered) {
-                    emitIR(ir, OP_JZ(), lEnd, 0);
-                } else if (condBuffered) {
-                    for (let ci: i64 = 0; ci < condCnt; ci = ci + 1) {
-                        emitIR(ir, condBuf[ci * 3 + 0], condBuf[ci * 3 + 1], condBuf[ci * 3 + 2]);
+                // Fallback for infinite for(;;) or huge cond/step (#118)
+                if (!hasCond || condBuffered) {
+                    emitIR(ir, OP_LABEL(), lCond, 0);
+                    if (condBuffered) {
+                        for (let ci: i64 = 0; ci < condCnt; ci = ci + 1) {
+                            emitIR(ir, condBuf[ci * 3 + 0], condBuf[ci * 3 + 1], condBuf[ci * 3 + 2]);
+                        }
+                        emitIR(ir, OP_JZ(), lEnd, 0);
                     }
-                    emitIR(ir, OP_JZ(), lEnd, 0);
                 }
                 const beforeBody = ir[genericState(ir) + 14];
                 const movBefore = ir[resultTable(ir) + 42];
@@ -9317,13 +9608,15 @@ function parseStmtOpt(ir: i64[], mem: u8[], needSemi: bool) {
                     checkLoopMoves(ir, mem, movBefore, loopSymMark);
                 }
                 mergeMoves(ir, movBefore, ir[resultTable(ir) + 42], false);
-                emitIR(ir, OP_LABEL(), lStep, 0);
                 if (stepBuffered) {
+                    emitIR(ir, OP_LABEL(), lStep, 0);
                     for (let si: i64 = 0; si < stepCnt; si = si + 1) {
                         emitIR(ir, stepBuf[si * 3 + 0], stepBuf[si * 3 + 1], stepBuf[si * 3 + 2]);
                     }
+                    emitIR(ir, OP_JMP(), lCond, 0);
+                } else {
+                    emitIR(ir, OP_JMP(), lStep, 0);
                 }
-                emitIR(ir, OP_JMP(), lCond, 0);
                 emitIR(ir, OP_LABEL(), lEnd, 0);
             }
             ir[ST_LOOP_DEP()] = ir[ST_LOOP_DEP()] - 1;
@@ -9341,47 +9634,36 @@ function parseStmtOpt(ir: i64[], mem: u8[], needSemi: bool) {
         const lCond2 = newLabel(ir);
         const lStep2 = newLabel(ir);
         const lEnd2 = newLabel(ir);
-        const cStart2 = ir[ST_IR_CNT()];
-        let hasC2 = false;
+        emitIR(ir, OP_LABEL(), lCond2, 0);
         if (peekK(ir) != TK_SEMI()) {
-            hasC2 = true;
             const condTy2 = parseExpr(ir, mem);
             checkBoolCond(ir, mem, condTy2, kwPos);
-        }
-        const cCnt2 = ir[ST_IR_CNT()] - cStart2;
-        let cBuf2: i64[96] = [0; 96];
-        if (hasC2 && cCnt2 <= 32) {
-            for (let ci: i64 = 0; ci < cCnt2; ci = ci + 1) {
-                const cp0 = IR_BASE(ir) + (cStart2 + ci) * 3;
-                cBuf2[ci * 3 + 0] = ir[cp0 + 0]; cBuf2[ci * 3 + 1] = ir[cp0 + 1]; cBuf2[ci * 3 + 2] = ir[cp0 + 2];
-            }
-            ir[ST_IR_CNT()] = cStart2;
+            emitIR(ir, OP_JZ(), lEnd2, 0);
         }
         expectTok(ir, mem, TK_SEMI(), "error[E0002]: expected ';' after for loop condition");
         const sStart2 = ir[ST_IR_CNT()];
         if (peekK(ir) != TK_RPAREN()) { parseStmtOpt(ir, mem, false); }
         const sCnt2 = ir[ST_IR_CNT()] - sStart2;
         let sBuf2: i64[192] = [0; 192];
+        let sBuffered2 = false;
         if (sCnt2 <= 64) {
             for (let si: i64 = 0; si < sCnt2; si = si + 1) {
                 const sp0 = IR_BASE(ir) + (sStart2 + si) * 3;
                 sBuf2[si * 3 + 0] = ir[sp0 + 0]; sBuf2[si * 3 + 1] = ir[sp0 + 1]; sBuf2[si * 3 + 2] = ir[sp0 + 2];
             }
             ir[ST_IR_CNT()] = sStart2;
+            sBuffered2 = true;
+        } else {
+            const lBody2 = newLabel(ir);
+            insertIR(ir, sStart2, OP_LABEL(), lStep2, 0);
+            insertIR(ir, sStart2, OP_JMP(), lBody2, 0);
+            emitIR(ir, OP_JMP(), lCond2, 0);
+            emitIR(ir, OP_LABEL(), lBody2, 0);
         }
         expectTok(ir, mem, TK_RPAREN(), "error[E0002]: expected ')' after for loop header");
         const pBrk2 = ir[ST_BRK_LBL()]; const pCnt2 = ir[ST_CNT_LBL()];
         ir[ST_BRK_LBL()] = lEnd2; ir[ST_CNT_LBL()] = lStep2;
         ir[ST_LOOP_DEP()] = ir[ST_LOOP_DEP()] + 1;
-        emitIR(ir, OP_LABEL(), lCond2, 0);
-        if (hasC2 && cCnt2 <= 32) {
-            for (let ci: i64 = 0; ci < cCnt2; ci = ci + 1) {
-                emitIR(ir, cBuf2[ci * 3 + 0], cBuf2[ci * 3 + 1], cBuf2[ci * 3 + 2]);
-            }
-            emitIR(ir, OP_JZ(), lEnd2, 0);
-        } else if (hasC2) {
-            emitIR(ir, OP_JZ(), lEnd2, 0);
-        }
         const beforeBody = ir[genericState(ir) + 14];
         const movBefore = ir[resultTable(ir) + 42];
         const bodyExits = parseBlock(ir, mem);
@@ -9390,13 +9672,15 @@ function parseStmtOpt(ir: i64[], mem: u8[], needSemi: bool) {
             checkLoopMoves(ir, mem, movBefore, loopSymMark);
         }
         mergeMoves(ir, movBefore, ir[resultTable(ir) + 42], false);
-        emitIR(ir, OP_LABEL(), lStep2, 0);
-        if (sCnt2 <= 64) {
+        if (sBuffered2) {
+            emitIR(ir, OP_LABEL(), lStep2, 0);
             for (let si: i64 = 0; si < sCnt2; si = si + 1) {
                 emitIR(ir, sBuf2[si * 3 + 0], sBuf2[si * 3 + 1], sBuf2[si * 3 + 2]);
             }
+            emitIR(ir, OP_JMP(), lCond2, 0);
+        } else {
+            emitIR(ir, OP_JMP(), lStep2, 0);
         }
-        emitIR(ir, OP_JMP(), lCond2, 0);
         emitIR(ir, OP_LABEL(), lEnd2, 0);
         ir[ST_LOOP_DEP()] = ir[ST_LOOP_DEP()] - 1;
         ir[ST_BRK_LBL()] = pBrk2; ir[ST_CNT_LBL()] = pCnt2;

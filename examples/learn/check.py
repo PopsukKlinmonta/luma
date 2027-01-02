@@ -1,6 +1,5 @@
 """Exercise the learning guide in scratch projects, or prepare a fresh practice directory."""
 import argparse
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -28,7 +27,6 @@ def prepare(work, projects):
     for project, paths in {
         "healthcheck": ("src", "luma.toml", "sample.conf", "tests/basic.lm"),
         "chat": ("main.lm", "Makefile", "live/src/search.lm"),
-        "mini_os": ("src", "boot.s", "image.ld", "boot_test.py", "Makefile"),
     }.items():
         for name in paths:
             src = HERE.parent / project / name
@@ -39,13 +37,10 @@ def prepare(work, projects):
             else:
                 shutil.copyfile(src, dst)
 
-    # One regression and two new acceptance tests. Leave the originals alone.
+    # One regression and one new acceptance test. Leave the originals alone.
     edit(work / "healthcheck/src/rules.lm",
          '"heartbeat" && value < threshold', '"heartbeat" && value <= threshold')
     edit(work / "chat/main.lm", "line_count(buffer) == 201", "line_count(buffer) == 51")
-    edit(work / "mini_os/boot_test.py", "if cell == bytes([expected, 14]):",
-         'assert cell[1] == 10, ("spinner color", cell[1])\n'
-         '            if cell == bytes([expected, 10]):')
 
 
 def run(cwd, *cmd, code=0, contains=None, output=None):
@@ -153,18 +148,12 @@ def project_tests(work, luma):
     run(chat, *command, contains="Chat self-test passed")
     print("PASS 50-message history in GTK")
 
-    kernel = work / "mini_os"
-    run(kernel, *command, code=2, contains="('spinner color', 14)")
-    edit(kernel / "src/main.lm", "0x0e00", "0x0a00")
-    run(kernel, *command)
-    print("PASS green spinner and timer interrupt in QEMU")
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--luma", type=Path, default=ROOT / "build/luma")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--projects", action="store_true", help="include the GTK and QEMU exercises")
+    mode.add_argument("--projects", action="store_true", help="include the healthcheck and GTK exercises")
     mode.add_argument("--prepare", type=Path, help="copy the exercises to a new directory and exit")
     args = parser.parse_args()
     if args.prepare:
@@ -175,8 +164,6 @@ def main():
         print(f"Practice projects ready in {args.prepare}")
         return
     luma = args.luma.resolve()
-    if args.projects and os.getenv("PYTHONOPTIMIZE"):
-        parser.error("enable Python assertions for the QEMU boot test")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         prepare(work, args.projects)

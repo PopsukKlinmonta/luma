@@ -365,7 +365,7 @@ pe64_plan_imports:
 pe32plus_win64_emit:
     push rbp
     mov rbp, rsp
-    sub rsp, 48                             # locals: [rbp-8]=data_rva, [rbp-16]=idata_rva, [rbp-24]=reloc_rva, [rbp-32]=data_vsize, [rbp-40]=idata_raw_off
+    sub rsp, 56                             # locals: [rbp-8]=data_rva, [rbp-16]=idata_rva, [rbp-24]=reloc_rva, [rbp-32]=data_vsize, [rbp-40]=idata_raw_off, [rbp-48]=idata_raw_size, [rbp-56]=idata_vsize
     push rbx
     push r12
     push r13
@@ -401,33 +401,46 @@ pe32plus_win64_emit:
     mov eax, PE_SECT_ALIGN
 2:  mov qword ptr [rbp - 32], rax
 
-    # Grow both thunk arrays, the descriptor table, and the name area.
+    # idata_rva = data_rva + data_vsize; idata_raw_off = 0x200 + text_raw + 0x200
+    lea r9, [r8 + rax]
+    mov qword ptr [rbp - 16], r9            # idata_rva
+    lea rdx, [r15 + PE_HDR_SIZE + PE_DATA_RAW_SIZE]
+    mov qword ptr [rbp - 40], rdx           # idata_raw_off
+
+    # Upper-bound total size for OUT_BUF_CAP check and zeroing before emitting .idata.
     mov eax, dword ptr [rip + pe_slot_bytes]
     lea eax, [rax * 2 + PE_IDATA_RAW_SIZE + PE_FILE_ALIGN - 1]
     add eax, dword ptr [rip + pe_desc_bytes]
     add eax, dword ptr [rip + pe_name_bytes]
     and eax, -PE_FILE_ALIGN
-    mov qword ptr [rbp - 48], rax           # .idata raw size
-    lea r10, [rax + PE_SECT_ALIGN - 1]
-    and r10, -PE_SECT_ALIGN
-    mov rax, qword ptr [rbp - 32]
-    lea r9, [r8 + rax]
-    mov qword ptr [rbp - 16], r9
-    add r10, r9
-    mov qword ptr [rbp - 24], r10
-    lea r11, [r10 + PE_SECT_ALIGN]          # SizeOfImage
-
-    lea rax, [r15 + PE_HDR_SIZE + PE_DATA_RAW_SIZE + PE_RELOC_RAW_SIZE]
-    add rax, qword ptr [rbp - 48]
+    lea rax, [rdx + rax + PE_RELOC_RAW_SIZE]
     cmp rax, OUT_BUF_CAP
     ja .Lpw_too_large
-    mov qword ptr [rip + g_out_len], rax
 
-    push r11
     mov rdi, r12
     mov rsi, rax
     call mem_zero
-    pop r11
+
+    # Emit .idata first so VirtualSize, SizeOfRawData, reloc_rva and SizeOfImage
+    # all derive from the exact emitted byte count (no virtual-page gap before .reloc).
+    mov rdi, qword ptr [rbp - 40]
+    add rdi, r12
+    mov esi, dword ptr [rbp - 16]
+    call pe64_emit_imports
+    mov qword ptr [rbp - 56], rax           # exact .idata VirtualSize
+    lea rcx, [rax + PE_FILE_ALIGN - 1]
+    and rcx, -PE_FILE_ALIGN
+    mov qword ptr [rbp - 48], rcx           # exact .idata SizeOfRawData
+    lea r10, [rax + PE_SECT_ALIGN - 1]
+    and r10, -PE_SECT_ALIGN                 # align_up(VirtualSize, 0x1000) == align_up(SizeOfRawData, 0x1000)
+    add r10, qword ptr [rbp - 16]           # reloc_rva
+    mov qword ptr [rbp - 24], r10
+    lea r11, [r10 + PE_SECT_ALIGN]          # SizeOfImage
+
+    mov rax, qword ptr [rbp - 40]
+    add rax, rcx
+    add rax, PE_RELOC_RAW_SIZE
+    mov qword ptr [rip + g_out_len], rax
 
     # --- DOS Header (64 bytes at 0x00) ---
     mov word ptr  [r12 + 0x00], 0x5A4D      # "MZ"
@@ -528,18 +541,19 @@ pe32plus_win64_emit:
     mov dword ptr [r12 + 0x170 + 36], 0xC0000040
 
     # --- Section 2: .idata (at 0x198) ---
-    lea rdx, [rcx + PE_DATA_RAW_SIZE]       # idata_raw_off
-    mov qword ptr [rbp - 40], rdx
+    mov rdx, qword ptr [rbp - 40]           # idata_raw_off
     mov byte ptr  [r12 + 0x198 + 0], '.'
     mov byte ptr  [r12 + 0x198 + 1], 'i'
     mov byte ptr  [r12 + 0x198 + 2], 'd'
     mov byte ptr  [r12 + 0x198 + 3], 'a'
     mov byte ptr  [r12 + 0x198 + 4], 't'
     mov byte ptr  [r12 + 0x198 + 5], 'a'
+    mov eax, dword ptr [rbp - 56]
+    mov dword ptr [r12 + 0x198 + 8],  eax   # VirtualSize = exact .idata bytes used
     mov eax, dword ptr [rbp - 16]
     mov dword ptr [r12 + 0x198 + 12], eax   # VirtualAddress = idata_rva
     mov eax, dword ptr [rbp - 48]
-    mov dword ptr [r12 + 0x198 + 16], eax
+    mov dword ptr [r12 + 0x198 + 16], eax   # SizeOfRawData = align_up(VirtualSize, 0x200)
     mov dword ptr [r12 + 0x198 + 20], edx
     mov dword ptr [r12 + 0x198 + 36], 0xC0000040
 
@@ -562,12 +576,6 @@ pe32plus_win64_emit:
     # Write minimal valid base relocation block in .reloc
     mov dword ptr [r12 + r8 + 0], PE_TEXT_RVA
     mov dword ptr [r12 + r8 + 4], PE_RELOC_VSIZE
-
-    mov rdi, qword ptr [rbp - 40]
-    add rdi, r12
-    mov esi, dword ptr [rbp - 16]
-    call pe64_emit_imports
-    mov dword ptr [r12 + 0x198 + 8], eax    # .idata VirtualSize
 
     # Copy .text machine code & .rodata at offset 0x200
     lea rdi, [r12 + PE_HDR_SIZE]
