@@ -1447,6 +1447,7 @@ pe_dns_query:
     mov x23, x0                 // host
     mov w24, w1                 // qtype
     mov x25, x2                 // out_ip
+    cbz x23, .Ldns_fail
 
     // 1. Literal IP fast path
     cmp w24, #1
@@ -1507,9 +1508,13 @@ pe_dns_query:
     add x11, x11, #1
     b 51b
 52: sub x13, x11, x9            // label len
-    cbz x13, 6f
+    cbz x13, .Ldns_fail
     cmp x13, #63
-    b.hi 6f
+    b.hi .Ldns_fail
+    add x14, x26, x13           // pos + label_len
+    add x14, x14, #6            // + len(1) + root(1) + qtype(2) + qclass(2)
+    cmp x14, #271               // 12 (header) + 255 (max QNAME wire) + 4
+    b.hi .Ldns_fail
     add x14, sp, #64
     strb w13, [x14, x26]
     add x26, x26, #1
@@ -1523,7 +1528,9 @@ pe_dns_query:
     cbz w12, 6f
     add x9, x9, #1
     b 5b
-6:  add x14, sp, #64
+6:  cmp x26, #12
+    b.eq .Ldns_fail
+    add x14, sp, #64
     strb wzr, [x14, x26]
     add x26, x26, #1
     rev16 w9, w24

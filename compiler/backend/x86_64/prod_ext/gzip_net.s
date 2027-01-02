@@ -613,6 +613,7 @@ xpe_dns_query:
     push rbx; push r12; push r13; push r14
     sub rsp, 1056
     mov r12, rdi; mov r13d, esi; mov r14, rdx
+    test r12, r12; jz .Lxdns_fail
     cmp r13d, 1; jne 1f
     mov rdi, r12; mov rsi, r14; call xpe_parse_ipv4; test eax, eax; jnz .Lxdns_ok; jmp 2f
 1:  mov rdi, r12; mov rsi, r14; call xpe_parse_ipv6; test eax, eax; jnz .Lxdns_ok
@@ -630,11 +631,13 @@ xpe_dns_query:
 5:  cmp byte ptr [r8], 0; je 6f
     mov r9, r8
 51: mov al, byte ptr [r9]; test al, al; jz 52f; cmp al, '.'; je 52f; inc r9; jmp 51b
-52: mov r10, r9; sub r10, r8; test r10, r10; jz 6f; cmp r10, 63; ja 6f
+52: mov r10, r9; sub r10, r8; test r10, r10; jz .Lxdns_fail; cmp r10, 63; ja .Lxdns_fail
+    lea rax, [rbx + r10 + 6]; cmp rax, 271; ja .Lxdns_fail
     mov byte ptr [rsp + rbx], r10b; inc rbx
     lea rdi, [rsp + rbx]; mov rsi, r8; mov rdx, r10; push r9; push r10; call xpe_memcpy; pop r10; pop r9
     add rbx, r10; mov r8, r9; cmp byte ptr [r8], 0; je 6f; inc r8; jmp 5b
-6:  mov byte ptr [rsp + rbx], 0; inc rbx
+6:  cmp rbx, 12; je .Lxdns_fail
+    mov byte ptr [rsp + rbx], 0; inc rbx
     mov eax, r13d; xchg al, ah; mov word ptr [rsp + rbx], ax; add rbx, 2
     mov word ptr [rsp + rbx], 0x0100; add rbx, 2
     mov edi, 2; mov esi, 2; xor edx, edx; mov eax, 41; mov ecx, 97; call xpe_syscall6

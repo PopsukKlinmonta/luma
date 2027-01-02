@@ -4302,11 +4302,21 @@ if python3 tests/net/readable.py "$LUMA"; then
 else
     fail "Socket readiness and HTTP timeouts"
 fi
+if python3 tests/net/dns_limits.py "$LUMA"; then
+    ok "DNS host name length and label limits"
+else
+    fail "DNS host name length and label limits"
+fi
 if command -v qemu-aarch64 >/dev/null 2>&1; then
     if python3 tests/net/readable.py "$LUMA" --target linux-arm64 --runner qemu-aarch64; then
         ok "ARM64 socket readiness and HTTP shutdown"
     else
         fail "ARM64 socket readiness and HTTP timeouts"
+    fi
+    if python3 tests/net/dns_limits.py "$LUMA" --target linux-arm64 --runner qemu-aarch64; then
+        ok "ARM64 DNS host name length and label limits"
+    else
+        fail "ARM64 DNS host name length and label limits"
     fi
 fi
 
