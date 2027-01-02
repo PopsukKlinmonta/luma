@@ -304,7 +304,7 @@ def check_pe(path, arch):
     header = word(0x3C)
     assert image[:2] == b"MZ" and image[header:header+4] == b"PE\0\0", path
     machine, sections = struct.unpack_from("<HH", image, header + 4)
-    assert (machine, sections) == (WINDOWS[arch], 3 if arch in ("arm64", "x86_64") else 2), path
+    assert (machine, sections) == (WINDOWS[arch], 3), path
     opt = header + 24
     size = struct.unpack_from("<H", image, header + 20)[0]
     width = 8 if arch.endswith("64") else 4
