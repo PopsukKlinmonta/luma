@@ -79,6 +79,11 @@ if python3 "$ROOT/tests/cli/entry_guard.py" "$LUMA"; then
 else
     fail "Recursive base cases"
 fi
+if python3 "$ROOT/tests/cli/bench_file_errors.py" "$LUMA"; then
+    ok "Benchmark programs report the error code for a missing input file"
+else
+    fail "Benchmark file error codes"
+fi
 if python3 "$ROOT/tests/regressions/saved_registers.py" "$LUMA"; then
     ok "Functions keep the register values of their callers"
 else
