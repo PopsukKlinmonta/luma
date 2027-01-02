@@ -4065,7 +4065,12 @@ function functionalCall(ir: i64[], mem: u8[], elem: i64, op: i64): i64 {
     else if (op == 7) {
         if (ret != TY_VOID()) { emitIR(ir, OP_POP(), 0, 0); }
     } else if (op == 6 || op == 8) {
-        if (op == 6) { emitIR(ir, OP_JZ(), next, 0); emitIR(ir, OP_LOAD(), value, 0); }
+        if (op == 6) {
+            emitIR(ir, OP_JZ(), next, 0);
+            emitIR(ir, OP_LOAD(), value, 0);
+            // The optional must keep the matched value after the vector changes.
+            boxRecord(ir, elem);
+        }
         emitIR(ir, OP_STORE(), out, 0);
         emitIR(ir, OP_PUSH_INT(), 1, 0);
         emitIR(ir, OP_STORE(), out + 1, 0);
@@ -6853,6 +6858,10 @@ function parseStmt(ir: i64[], mem: u8[]) {
                         pushSlicePair(ir, asb);
                         emitIR(ir, OP_LOAD(), idxSlot, 0);
                         indexedOp(ir, OP_IDX_LOAD(), stride);
+                        // Like an indexed local declaration, each binding gets its own value.
+                        if (ir[asb + 7] >= TY_STRUCT_BASE() && recordTarget(ir)) {
+                            snapshotRecord(ir, ir[asb + 7]);
+                        }
                         emitIR(ir, OP_STORE(), elemSlot, 0);
                         const beforeBody = ir[genericState(ir) + 14];
                         parseBlock(ir, mem);

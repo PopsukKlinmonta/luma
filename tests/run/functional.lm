@@ -170,5 +170,25 @@ function main(): i64 {
         total += step(0);
     }
     println(total);
+
+    // Struct bindings and find results must survive writes on either side.
+    let points = Vec<Point>.new();
+    points.push(Point { x: 1, y: 7 });
+    points.push(Point { x: 2, y: 8 });
+    for (let point of points) {
+        point.x = point.x + 10;
+        println(point.x);
+    }
+    println(points[0].x);
+    println(points[1].x);
+    for (const point of points) {
+        points[0].x = 77;
+        println(point.x);
+    }
+    const matchPoint = points.find((p) => p.x == 2);
+    const savedPoint = points[1];
+    points[1].y = 0;
+    if (matchPoint != null) { println(matchPoint.y); }
+    println(savedPoint.y);
     return 0;
 }
