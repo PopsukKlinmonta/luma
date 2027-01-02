@@ -104,12 +104,13 @@ export function OP_IDX_CONST(): i64 { return 90; }
             else:
                 raise SystemExit(f"Unknown seed optimization {name}")
         path.write_text(body)
-    # The location formatter takes more than six words. Keep the checks
-    # and trap handlers in the temporary bridge, without source metadata.
-    (dest / "common/locations.lm").write_text("""
-export function rememberFile(mem: u8[], limit: i64, end: i64, path: str): bool { return true; }
-export function printSite(mem: u8[], limit: i64, pos: i64) {}
-export function reserveFiles(ir: i64[], mem: u8[]) {}
+    # The bridge needs the file table to resolve imports. Only the trap
+    # location formatter exceeds the seed's six argument words.
+    locations = dest / "common/locations.lm"
+    loader, marker, _ = locations.read_text().partition("function checkedOp(")
+    if not marker or "export function importedModule(" not in loader:
+        raise SystemExit("Unrecognized location helper layout for 0.10.12")
+    locations.write_text(loader + """
 export function locate(ir: i64[], token: i64) {}
 export function prepareLocations(ir: i64[], mem: u8[], release: bool) {}
 """)
@@ -134,6 +135,8 @@ export function textCursor(ir: i64[], mem: u8[], slots: i64, rewind: bool) {}
     code = frontend.read_text()
     for name in ("parseStream", "parseInlineBytes", "popVector", "cloneVector",
                  "parseMatchArm", "matchArmType", "pipelineCall",
+                 "registerTemplate", "typeArguments", "specialize", "functionType",
+                 "namedValue", "callValue", "captureList",
                  "parseLambda", "functionalCall", "parseLibrary", "parseSocket", "parseSync",
                  "mapMethod", "inferArguments", "specializeRecord", "specializeFunction",
                  "vectorBuiltin", "chainedValue", "parseNumeric", "parseIntegerResult",

@@ -2269,11 +2269,11 @@ function moduleOf(ir: i64[], mem: u8[], pos: i64): i64 {
     return lo;
 }
 
-function lookupFn(ir: i64[], mem: u8[], pos: i64, len: i64): i64 {
-    return lookupModuleFn(ir, mem, pos, len, moduleOf(ir, mem, pos));
-}
-
-function lookupModuleFn(ir: i64[], mem: u8[], pos: i64, len: i64, module: i64): i64 {
+// Keep the name in its token so both slices plus the two scalar
+// arguments fit the six argument words supported by the bootstrap seed.
+function lookupFn(ir: i64[], mem: u8[], token: i64, module: i64): i64 {
+    const pos = ir[token + 1];
+    const len = ir[token + 2];
     const base = PAT_BASE(ir);
     let i = ir[base + nameBucket(mem, pos, len)] - 1;
     let found = -1;
@@ -2486,12 +2486,12 @@ function importedName(ir: i64[], row: i64): i64 {
 function findFn(ir: i64[], mem: u8[], token: i64): i64 {
     let row = 0;
     if (ir[importBase(ir) + 129] != 0) { row = lookupImport(ir, mem, token, false); }
-    if (row == 0) { return lookupFn(ir, mem, ir[token + 1], ir[token + 2]); }
+    if (row == 0) { return lookupFn(ir, mem, token, moduleOf(ir, mem, ir[token + 1])); }
     const name = importedName(ir, row);
     const path = ir[row + 1];
     const p = ir[name + 1];
     const l = ir[name + 2];
-    if (ir[row + 3] >= 0) { return lookupModuleFn(ir, mem, p, l, ir[row + 3]); }
+    if (ir[row + 3] >= 0) { return lookupFn(ir, mem, name, ir[row + 3]); }
     if (systemModule(ir, mem, path) >= 0) { return -200 - row; }
     if (srcEqStr(mem, ir[path + 1], ir[path + 2], "std/math") || srcEqStr(mem, ir[path + 1], ir[path + 2], "math")) {
         const id = mathId(mem, p, l);
@@ -2501,7 +2501,7 @@ function findFn(ir: i64[], mem: u8[], token: i64): i64 {
         const id = socketId(mem, p, l);
         if (id >= 0 && linuxSocket(ir[ST_TARGET()], mem, id, p, l)) { return -100 - id; }
     }
-    return lookupFn(ir, mem, p, l);
+    return lookupFn(ir, mem, name, moduleOf(ir, mem, p));
 }
 
 function findMethod(ir: i64[], mem: u8[], stidLen: i64, pos: i64): i64 {
@@ -7665,8 +7665,8 @@ export function compileFrontend(ir: i64[], mem: u8[]): i64 {
                 adv(ir);
                 while (peekK(ir) == TK_IDENT()) {
                     if (peekNextK(ir) == TK_AS()) { adv(ir); adv(ir); }
-                    const local = lookupFn(ir, mem, peekPos(ir), peekLen(ir));
-                    if (local >= 0 && moduleOf(ir, mem, ir[FN_BASE(ir) + local * 6]) == moduleOf(ir, mem, peekPos(ir))) {
+                    const local = lookupFn(ir, mem, peekToken(ir), moduleOf(ir, mem, peekPos(ir)));
+                    if (local >= 0) {
                         reportAt(ir, mem, peekPos(ir), "error[E0202]: imported name is already taken");
                         println("  help: use 'as' to choose a different name");
                     }
