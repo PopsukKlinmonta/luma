@@ -5,7 +5,7 @@
 # ============================================================================
 # 1. Handle Table (r14[0..2047] = 256 slots x 8B, handles 1..255)
 # ============================================================================
-# xtls_alloc_obj(rdi=magic) -> rax=handle(1..255 or -1), rdx=obj_ptr(32768B zeroed)
+# xtls_alloc_obj(rdi=magic) -> rax=handle(1..255 or -1), rdx=obj_ptr(36864B zeroed)
 xtls_alloc_obj:
     push rbp; mov rbp, rsp
     push rbx; push r12
@@ -14,10 +14,10 @@ xtls_alloc_obj:
 1:  cmp rbx, 256; jae 8f
     cmp qword ptr [r14 + rbx*8], 0; je 2f
     inc rbx; jmp 1b
-2:  mov edi, 32768; call r13
+2:  mov edi, 36864; call r13
     test rax, rax; jz 8f
     push rax
-    mov rdi, rax; xor esi, esi; mov edx, 32768; call xpe_memset
+    mov rdi, rax; xor esi, esi; mov edx, 36864; call xpe_memset
     pop rdx
     mov qword ptr [rdx + 0], r12
     mov qword ptr [r14 + rbx*8], rdx
@@ -501,6 +501,42 @@ xtls_send_record:
     mov rax, -1
 9:  add rsp, 192; pop r12; pop rbx; pop rbp; ret
 
+# xtls_dtls_replay_accept(rdi=conn, rsi=seq64) -> rax=1 (accept) | 0 (drop)
+# Per-epoch 64-bit sliding replay window at conn+32896 (64 epochs x 16B: [max_seq, window])
+xtls_dtls_replay_accept:
+    mov rcx, rsi
+    shr rcx, 48
+    cmp rcx, 64; jae .Lxdr_drop
+    shl rcx, 4
+    lea r8, [rdi + rcx + 32896]
+    shl rsi, 16
+    shr rsi, 16
+    mov r9, qword ptr [r8 + 0]
+    mov r10, qword ptr [r8 + 8]
+    test r10, r10; jz .Lxdr_first
+    cmp rsi, r9; ja .Lxdr_advance
+    mov rcx, r9; sub rcx, rsi
+    cmp rcx, 64; jae .Lxdr_drop
+    mov eax, 1; shl rax, cl
+    test r10, rax; jnz .Lxdr_drop
+    or r10, rax
+    mov qword ptr [r8 + 8], r10
+    mov eax, 1; ret
+.Lxdr_advance:
+    mov rcx, rsi; sub rcx, r9
+    cmp rcx, 64; jae .Lxdr_first
+    shl r10, cl
+    or r10, 1
+    mov qword ptr [r8 + 0], rsi
+    mov qword ptr [r8 + 8], r10
+    mov eax, 1; ret
+.Lxdr_first:
+    mov qword ptr [r8 + 0], rsi
+    mov qword ptr [r8 + 8], 1
+    mov eax, 1; ret
+.Lxdr_drop:
+    xor eax, eax; ret
+
 # ============================================================================
 # 5. Unified 9-Version Record Receiver:
 #    xtls_recv_record(rdi=conn, rsi=out_buf, rdx=max_len) -> rax=plen|-1, rdx=rtype
@@ -581,8 +617,14 @@ xtls_recv_record:
     mov rax, qword ptr [rbx+48]
     cmp eax, 0x0304; je 1f; cmp eax, 0xFEFC; jne 2f
 1:  cmp qword ptr [rsp+96], 0x14; je .Lxrr_again
+    cmp qword ptr [rbx+24], 0; je .Lxrr_dec_tls13
+    mov rcx, qword ptr [rsp+19]; bswap rcx; mov qword ptr [rsp+120], rcx
+    shr rcx, 48; cmp rcx, qword ptr [rbx+88]; jne .Lxrr_again
     jmp .Lxrr_dec_tls13
-2:  cmp eax, 0x0303; je .Lxrr_dec_tls12
+2:  cmp qword ptr [rbx+24], 0; je 21f
+    mov rcx, qword ptr [rsp+19]; bswap rcx; mov qword ptr [rsp+120], rcx
+    shr rcx, 48; cmp rcx, qword ptr [rbx+88]; jne .Lxrr_again
+21: cmp eax, 0x0303; je .Lxrr_dec_tls12
     cmp eax, 0xFEFD; je .Lxrr_dec_tls12
     cmp eax, 0x0300; je .Lxrr_dec_ssl3
     cmp eax, 0x0002; je .Lxrr_dec_ssl2
@@ -591,10 +633,10 @@ xtls_recv_record:
 .Lxrr_dec_tls13:
     mov r11, qword ptr [rsp+104]; cmp r11, 17; jb .Lxrr_err
     sub r11, 16; cmp r11, qword ptr [rsp+88]; ja .Lxrr_err
-    mov rax, qword ptr [rbx+72]; inc qword ptr [rbx+72]
-    cmp qword ptr [rbx+24], 0; je 1f
-    mov rax, qword ptr [rsp+19]; bswap rax
-1:  mov r8, qword ptr [rbx+304]; mov qword ptr [rsp+0], r8
+    cmp qword ptr [rbx+24], 0; jne 1f
+    mov rax, qword ptr [rbx+72]; inc qword ptr [rbx+72]; jmp 11f
+1:  mov rax, qword ptr [rsp+120]
+11: mov r8, qword ptr [rbx+304]; mov qword ptr [rsp+0], r8
     mov r8d, dword ptr [rbx+312]; mov dword ptr [rsp+8], r8d
     bswap rax; xor qword ptr [rsp+4], rax
     lea rax, [r12 + r11]                            # tag16
@@ -618,15 +660,15 @@ xtls_recv_record:
     dec rax
     movzx edx, byte ptr [rcx+rax]
     test edx, edx; jz 4b
-    jmp 9f
+    jmp .Lxrr_dec_ok
 
 .Lxrr_dec_tls12:
     mov r11, qword ptr [rsp+104]; cmp r11, 24; jb .Lxrr_err
     sub r11, 24; cmp r11, qword ptr [rsp+88]; ja .Lxrr_err
-    mov rax, qword ptr [rbx+72]; inc qword ptr [rbx+72]
-    cmp qword ptr [rbx+24], 0; je 1f
-    mov rax, qword ptr [rsp+19]; bswap rax
-1:  mov r8d, dword ptr [rbx+304]; mov dword ptr [rsp+0], r8d
+    cmp qword ptr [rbx+24], 0; jne 1f
+    mov rax, qword ptr [rbx+72]; inc qword ptr [rbx+72]; jmp 11f
+1:  mov rax, qword ptr [rsp+120]
+11: mov r8d, dword ptr [rbx+304]; mov dword ptr [rsp+0], r8d
     mov r8, qword ptr [r12+0]; mov qword ptr [rsp+4], r8
     bswap rax; mov qword ptr [rsp+64], rax          # AAD13 at [rsp+64..76]
     mov cl, byte ptr [rsp+96]; mov byte ptr [rsp+72], cl
@@ -644,14 +686,13 @@ xtls_recv_record:
     call xpe_aes_gcm_raw
     add rsp, 48
     test rax, rax; js .Lxrr_err
-    mov rdx, qword ptr [rsp+96]; jmp 9f
+    mov rdx, qword ptr [rsp+96]; jmp .Lxrr_dec_ok
 
 .Lxrr_dec_cbc:
+    cmp qword ptr [rbx+24], 0; jne 1f
     mov rax, qword ptr [rbx+72]; inc qword ptr [rbx+72]
-    cmp qword ptr [rbx+24], 0; je 1f
-    mov rax, qword ptr [rsp+19]; bswap rax
-1:  mov qword ptr [rsp+120], rax                    # seq64
-    cmp qword ptr [rbx+48], 0x0301; je 2f
+    mov qword ptr [rsp+120], rax                    # seq64
+1:  cmp qword ptr [rbx+48], 0x0301; je 2f
     cmp qword ptr [rsp+104], 48; jb .Lxrr_err
     mov rdi, rsp; mov rsi, r12; mov edx, 16; call xpe_memcpy
     add r12, 16; sub qword ptr [rsp+104], 16
@@ -673,7 +714,15 @@ xtls_recv_record:
     push rax; call xtls_cbc_mac; add rsp, 8
     lea rdi, [rsp+32]; mov rsi, qword ptr [rsp+80]; add rsi, qword ptr [rsp+104]
     mov edx, 20; call xpe_ct_memcmp; test eax, eax; jnz .Lxrr_err
-    mov rax, qword ptr [rsp+104]; mov rdx, qword ptr [rsp+96]; jmp 9f
+    mov rax, qword ptr [rsp+104]; mov rdx, qword ptr [rsp+96]
+.Lxrr_dec_ok:
+    cmp qword ptr [rbx+24], 0; je 9f
+    push rax; push rdx
+    mov rdi, rbx; mov rsi, qword ptr [rsp+16+120]
+    call xtls_dtls_replay_accept
+    pop rdx; pop rcx
+    test eax, eax; jz .Lxrr_again
+    mov rax, rcx; jmp 9f
 
 .Lxrr_dec_ssl3:
     mov r11, qword ptr [rsp+104]; cmp r11, 20; jb .Lxrr_err

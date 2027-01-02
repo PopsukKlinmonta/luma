@@ -6,7 +6,7 @@
 // ============================================================================
 // 1. Handle Table (bss_ptr[0..2047] = 256 slots x 8B, handles 1..255)
 // ============================================================================
-// tls_alloc_obj(x0=magic) -> x0=handle(1..255 or -1), x1=obj_ptr(32768B zeroed)
+// tls_alloc_obj(x0=magic) -> x0=handle(1..255 or -1), x1=obj_ptr(36864B zeroed)
 tls_alloc_obj:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
@@ -19,12 +19,12 @@ tls_alloc_obj:
     cbz x9, 2f
     add x24, x24, #1
     b 1b
-2:  mov x0, #32768
-    blr x20                 // alloc_fn(32768)
+2:  mov x0, #36864
+    blr x20                 // alloc_fn(36864)
     cbz x0, 8f
     str x0, [sp, #32]
     mov w1, #0
-    mov x2, #32768
+    mov x2, #36864
     bl pe_memset
     ldr x1, [sp, #32]
     str x23, [x1, #0]       // magic
@@ -1066,6 +1066,50 @@ tls_send_record:
     ldp x29, x30, [sp], #192
     ret
 
+// tls_dtls_replay_accept(x0=conn, x1=seq64) -> x0=1 (accept) | 0 (drop)
+// Per-epoch 64-bit sliding replay window at conn+32896 (64 epochs x 16B: [max_seq, window])
+tls_dtls_replay_accept:
+    lsr x9, x1, #48
+    cmp x9, #64
+    b.hs .Ldr_drop
+    lsl x10, x9, #4
+    mov x11, #32896
+    add x11, x0, x11
+    add x11, x11, x10
+    ubfx x12, x1, #0, #48
+    ldp x13, x14, [x11]
+    cbz x14, .Ldr_first
+    cmp x12, x13
+    b.hi .Ldr_advance
+    sub x15, x13, x12
+    cmp x15, #64
+    b.hs .Ldr_drop
+    mov x9, #1
+    lsl x9, x9, x15
+    tst x14, x9
+    b.ne .Ldr_drop
+    orr x14, x14, x9
+    str x14, [x11, #8]
+    mov x0, #1
+    ret
+.Ldr_advance:
+    sub x15, x12, x13
+    cmp x15, #64
+    b.hs .Ldr_first
+    lsl x14, x14, x15
+    orr x14, x14, #1
+    stp x12, x14, [x11]
+    mov x0, #1
+    ret
+.Ldr_first:
+    mov x14, #1
+    stp x12, x14, [x11]
+    mov x0, #1
+    ret
+.Ldr_drop:
+    mov x0, #0
+    ret
+
 // ============================================================================
 // 5. Unified 9-Version Record Receiver:
 //    tls_recv_record(x0=conn, x1=out_buf, x2=max_len) -> x0=plen|-1, x1=rtype
@@ -1224,8 +1268,26 @@ tls_recv_record:
     b.ne 2f
 1:  cmp x26, #0x14
     b.eq .Lrr_again
+    ldr x12, [x23, #24]     // is_dtls
+    cbz x12, .Lrr_dec_tls13
+    ldr x13, [sp, #83]      // epoch16||seq48 BE from wire DTLS header!
+    rev x13, x13
+    str x13, [sp, #160]
+    lsr x14, x13, #48
+    ldr x15, [x23, #88]     // read_epoch
+    cmp x14, x15
+    b.ne .Lrr_again
     b .Lrr_dec_tls13
-2:  cmp x9, #0x0303
+2:  ldr x12, [x23, #24]     // is_dtls
+    cbz x12, 21f
+    ldr x13, [sp, #83]      // epoch16||seq48 BE from wire DTLS header!
+    rev x13, x13
+    str x13, [sp, #160]
+    lsr x14, x13, #48
+    ldr x15, [x23, #88]     // read_epoch
+    cmp x14, x15
+    b.ne .Lrr_again
+21: cmp x9, #0x0303
     b.eq .Lrr_dec_tls12
     mov x11, #0xFEFD
     cmp x9, x11
@@ -1243,13 +1305,13 @@ tls_recv_record:
     cmp x11, x25
     b.hi .Lrr_err
     ldr x12, [x23, #24]     // is_dtls
+    cbnz x12, 1f
     ldr x13, [x23, #72]     // read_seq
     add x14, x13, #1
     str x14, [x23, #72]
-    cbz x12, 1f
-    ldr x13, [sp, #83]      // epoch16||seq48 BE from wire DTLS header!
-    rev x13, x13
-1:  ldr x14, [x23, #304]    // read_iv[0..7]
+    b 11f
+1:  ldr x13, [sp, #160]     // epoch16||seq48 from wire DTLS header!
+11: ldr x14, [x23, #304]    // read_iv[0..7]
     ldr w15, [x23, #312]    // read_iv[8..11]
     str x14, [sp, #64]
     str w15, [sp, #72]
@@ -1301,7 +1363,7 @@ tls_recv_record:
     sub x0, x0, #1
     ldrb w1, [x24, x0]
     cbz w1, 4b
-    b 9f
+    b .Lrr_dec_ok
 
 .Lrr_dec_tls12:
     cmp x27, #24
@@ -1310,13 +1372,13 @@ tls_recv_record:
     cmp x11, x25
     b.hi .Lrr_err
     ldr x12, [x23, #24]
+    cbnz x12, 1f
     ldr x13, [x23, #72]     // read_seq
     add x14, x13, #1
     str x14, [x23, #72]
-    cbz x12, 1f
-    ldr x13, [sp, #83]      // epoch16||seq48 BE from DTLS header
-    rev x13, x13
-1:  // nonce12 = read_iv[0..3] || explicit_nonce8 (first 8 bytes of body!)
+    b 11f
+1:  ldr x13, [sp, #160]     // epoch16||seq48 from DTLS header
+11: // nonce12 = read_iv[0..3] || explicit_nonce8 (first 8 bytes of body!)
     ldr w14, [x23, #304]
     str w14, [sp, #64]
     ldr x14, [x28, #0]
@@ -1351,18 +1413,18 @@ tls_recv_record:
     cmp x0, #0
     b.lt .Lrr_err
     mov x1, x26
-    b 9f
+    b .Lrr_dec_ok
 
 .Lrr_dec_cbc:
     // TLS 1.0 (0x0301), TLS 1.1 (0x0302), DTLS 1.0 (0xFEFF)
     ldr x12, [x23, #24]
+    cbnz x12, 1f
     ldr x13, [x23, #72]
     add x14, x13, #1
     str x14, [x23, #72]
-    cbz x12, 1f
-    ldr x13, [sp, #83]
-    rev x13, x13
-1:  str x13, [sp, #128]
+    b 11f
+1:  ldr x13, [sp, #160]
+11: str x13, [sp, #128]
     ldr x9, [x23, #48]
     cmp x9, #0x0301
     b.eq 2f
@@ -1415,6 +1477,16 @@ tls_recv_record:
     cbnz x0, .Lrr_err
     mov x0, x27
     mov x1, x26
+.Lrr_dec_ok:
+    ldr x9, [x23, #24]      // is_dtls
+    cbz x9, 9f
+    stp x0, x1, [sp, #168]
+    mov x0, x23
+    ldr x1, [sp, #160]
+    bl tls_dtls_replay_accept
+    mov x9, x0
+    ldp x0, x1, [sp, #168]
+    cbz x9, .Lrr_again
     b 9f
 
 .Lrr_dec_ssl3:
