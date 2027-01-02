@@ -29,7 +29,7 @@ emit_tok:
     mov rax, qword ptr [rip + g_tok_count]
     mov r10, rax
     inc r10
-    cmp r10, TOK_MAX - 1024                 # the later passes add names of their own
+    cmp r10, TOK_MAX
     ja 1f
     mov qword ptr [rip + g_tok_count], r10
     shl rax, TOK_SHIFT

@@ -55,6 +55,8 @@ sema_libc_builtin:
     mov dword ptr [rbp + NODE_OFF_EXTRA], eax
 
     mov rax, qword ptr [rip + g_fn_count]
+    cmp rax, FN_MAX - 1
+    jae .Lsema_full
     push rax
     mov dword ptr [rbp + NODE_OFF_SYM], eax
     shl rax, FN_SHIFT

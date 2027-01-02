@@ -110,6 +110,10 @@ def main():
                                    check=True, timeout=30)
                     passed += 1
                     print("PASS", test)
+                subprocess.run([sys.executable, "-B", ROOT / "tests/regressions/table_limits.py", build[0]],
+                               check=True, timeout=180)
+                passed += 1
+                print("PASS token, AST node, and string pool limits")
                 subprocess.run([sys.executable, ROOT / "tests/net/readable.py", build[0]],
                                check=True, timeout=60)
                 passed += 1
