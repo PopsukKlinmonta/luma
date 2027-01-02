@@ -60,7 +60,7 @@ async def exercise(uri):
             async with connect(uri) as ninth:
                 await asyncio.wait_for(ninth.wait_closed(), timeout=3)
         await first.send("after limits")
-        assert await second.recv() == "Fern    after limits"
+        assert await second.recv() == await first.recv() == "Fern    after limits"
 
 
 def _read_line_with_timeout(stream, timeout):
