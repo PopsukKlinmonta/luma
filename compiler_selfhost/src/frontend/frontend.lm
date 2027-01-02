@@ -9289,7 +9289,6 @@ function parseStmtOpt(ir: i64[], mem: u8[], needSemi: bool) {
         adv(ir);
         expectTok(ir, mem, TK_LPAREN(), "error[E0002]: expected '(' after 'for'");
         if (peekK(ir) == TK_LET() || peekK(ir) == TK_CONST()) {
-            const forSymSaved = ir[ST_SYM_CNT()];
             let isMut: i64 = 0;
             if (peekK(ir) == TK_LET()) { isMut = 1; }
             adv(ir);
@@ -9469,224 +9468,159 @@ function parseStmtOpt(ir: i64[], mem: u8[], needSemi: bool) {
             const sid = addSymFull(ir, vp, vl, (TY_INT() << 5) | isMut, vln);
             emitIR(ir, OP_STORE(), ir[SYM_BASE(ir) + sid * 8 + 4], 0);
             expectTok(ir, mem, TK_SEMI(), "error[E0002]: expected ';' after for loop initializer");
-            const lBody = newLabel(ir);
-            const lStep = newLabel(ir);
-            const lCond = newLabel(ir);
-            const lEnd = newLabel(ir);
-            // Emit a complete loop header first. If it fits the small buffers we can
-            // rotate it below the body. Otherwise keep the original label targets.
-            const header = ir[ST_IR_CNT()];
-            emitIR(ir, OP_LABEL(), lCond, 0);
-            const condStart = ir[ST_IR_CNT()];
-            let hasCond = false;
-            if (peekK(ir) != TK_SEMI()) {
-                hasCond = true;
-                const condTy = parseExpr(ir, mem);
-                checkBoolCond(ir, mem, condTy, kwPos);
-            }
-            const condCnt = ir[ST_IR_CNT()] - condStart;
-            let condBuf: i64[96] = [0; 96];
-            let condBuffered = false;
-            if (hasCond && condCnt <= 32) {
-                for (let ci: i64 = 0; ci < condCnt; ci = ci + 1) {
-                    const cp0 = IR_BASE(ir) + (condStart + ci) * 3;
-                    condBuf[ci * 3 + 0] = ir[cp0 + 0];
-                    condBuf[ci * 3 + 1] = ir[cp0 + 1];
-                    condBuf[ci * 3 + 2] = ir[cp0 + 2];
-                }
-                condBuffered = true;
-            }
-            expectTok(ir, mem, TK_SEMI(), "error[E0002]: expected ';' after for loop condition");
-            if (hasCond) { emitIR(ir, OP_JZ(), lEnd, 0); }
-            emitIR(ir, OP_JMP(), lBody, 0);
-            emitIR(ir, OP_LABEL(), lStep, 0);
-            const stepStart = ir[ST_IR_CNT()];
-            if (peekK(ir) != TK_RPAREN()) {
-                parseStmtOpt(ir, mem, false);
-            }
-            const stepCnt = ir[ST_IR_CNT()] - stepStart;
-            let stepBuf: i64[192] = [0; 192];
-            let stepBuffered = false;
-            if (condBuffered && stepCnt <= 64) {
-                for (let si: i64 = 0; si < stepCnt; si = si + 1) {
-                    const sp0 = IR_BASE(ir) + (stepStart + si) * 3;
-                    stepBuf[si * 3 + 0] = ir[sp0 + 0];
-                    stepBuf[si * 3 + 1] = ir[sp0 + 1];
-                    stepBuf[si * 3 + 2] = ir[sp0 + 2];
-                }
-                ir[ST_IR_CNT()] = header;
-                stepBuffered = true;
-            }
-            expectTok(ir, mem, TK_RPAREN(), "error[E0002]: expected ')' after for loop header");
-            const prevBrk = ir[ST_BRK_LBL()];
-            const prevCnt = ir[ST_CNT_LBL()];
-            ir[ST_BRK_LBL()] = lEnd;
-            ir[ST_CNT_LBL()] = lStep;
-            ir[ST_LOOP_DEP()] = ir[ST_LOOP_DEP()] + 1;
-            const markSlot = ir[ST_SLOT_NEXT()];
-            const loopIrStart = ir[ST_IR_CNT()];
-            if (condBuffered && stepBuffered) {
-                emitIR(ir, OP_JMP(), lCond, 0);
-                emitIR(ir, OP_LABEL(), lBody, 0);
-                const bodyIrStart = ir[ST_IR_CNT()];
-                const beforeBody = ir[genericState(ir) + 14];
-                const movBefore = ir[resultTable(ir) + 42];
-                const bodyExits = parseBlock(ir, mem);
-                if (!bodyExits) {
-                    checkLoopReleases(ir, mem, beforeBody, loopTok);
-                    checkLoopMoves(ir, mem, movBefore, loopSymMark);
-                }
-                mergeMoves(ir, movBefore, ir[resultTable(ir) + 42], false);
-                const bodyIrEnd = ir[ST_IR_CNT()];
-                // Linux checks the complete body below, including stores to containers.
-                if (ir[ST_LOOP_DEP()] == 1 && ir[ST_TARGET()] == TGT_MACOS_A64()) {
-                    let hasAlloc = false;
-                    let canRewind = true;
-                    for (let bi = bodyIrStart; bi < bodyIrEnd; bi = bi + 1) {
-                        const bop = ir[IR_BASE(ir) + bi * 3];
-                        const ba = ir[IR_BASE(ir) + bi * 3 + 1];
-                        if (bop == OP_SB_TO_STR() || bop == OP_PROD_EXT()) { hasAlloc = true; }
-                        if (bop == OP_RET()) { canRewind = false; }
-                        if (bop == OP_CALL()) {
-                            if (ba < 0 || ba >= ir[ST_FN_CNT()] || (ir[FN_BASE(ir) + ba * 6 + 5] & 1073741824) == 0) { canRewind = false; }
-                        }
-                        if (bop == OP_STORE() && ba < markSlot) {
-                            // Reject only if storing to an outer str/unknown slot
-                            let isOuterStr = false;
-                            const sc = ir[ST_SYM_CNT()];
-                            for (let si2: i64 = 0; si2 < sc; si2 = si2 + 1) {
-                                const sb2 = SYM_BASE(ir) + si2 * 8;
-                                if (ir[sb2 + 4] == ba && (ir[sb2 + 3] == TY_STR() || ir[sb2 + 3] > TY_F64())) { isOuterStr = true; }
-                            }
-                            if (isOuterStr) { canRewind = false; }
-                        }
-                    }
-                    if (hasAlloc && canRewind) {
-                        // Insert OP_ALLOC_MARK before loopIrStart and OP_ALLOC_REWIND before step + after end
-                        emitIR(ir, OP_ALLOC_REWIND(), 0, 0);
-                        // Shift [loopIrStart .. end) right by 1 to insert OP_ALLOC_MARK at loopIrStart
-                        const endNow = ir[ST_IR_CNT()];
-                        if (endNow < IR_MAX(ir)) {
-                            ir[ST_IR_CNT()] = endNow + 1;
-                            for (let sh = endNow; sh > loopIrStart; sh = sh - 1) {
-                                const dp = IR_BASE(ir) + sh * 3;
-                                const sp = IR_BASE(ir) + (sh - 1) * 3;
-                                ir[dp + 0] = ir[sp + 0];
-                                ir[dp + 1] = ir[sp + 1];
-                                ir[dp + 2] = ir[sp + 2];
-                            }
-                            const mp = IR_BASE(ir) + loopIrStart * 3;
-                            ir[mp + 0] = OP_ALLOC_MARK();
-                            ir[mp + 1] = 0;
-                            ir[mp + 2] = 0;
-                        }
-                    }
-                }
-                emitIR(ir, OP_LABEL(), lStep, 0);
-                armTextBody(ir, bodyIrStart, markSlot, -1);
-                for (let si: i64 = 0; si < stepCnt; si = si + 1) {
-                    emitIR(ir, stepBuf[si * 3 + 0], stepBuf[si * 3 + 1], stepBuf[si * 3 + 2]);
-                }
-                emitIR(ir, OP_LABEL(), lCond, 0);
-                for (let ci: i64 = 0; ci < condCnt; ci = ci + 1) {
-                    emitIR(ir, condBuf[ci * 3 + 0], condBuf[ci * 3 + 1], condBuf[ci * 3 + 2]);
-                }
-                emitIR(ir, OP_NOT(), 0, 0);
-                emitIR(ir, OP_JZ(), lBody, 0);
-                emitIR(ir, OP_LABEL(), lEnd, 0);
-                if ((ir[ST_TARGET()] == TGT_LINUX_X64() || ir[ST_TARGET()] == TGT_MACOS_X64()) && ir[ST_LOOP_DEP()] == 1 &&
-                    ir[ST_SLOT_NEXT()] <= 786430 && (ir[ST_NEED_EXTRA()] & TEXT_MAY_ESCAPE()) == 0 &&
-                    localTextLoop(ir, IR_BASE(ir) + loopIrStart * 3, markSlot)) {
-                    ir[IR_BASE(ir) + loopIrStart * 3 + 2] = allocSlots(ir, 2) + 1;
-                }
-            } else {
-                emitIR(ir, OP_JMP(), lCond, 0);
-                emitIR(ir, OP_LABEL(), lBody, 0);
-                const beforeBody = ir[genericState(ir) + 14];
-                const movBefore = ir[resultTable(ir) + 42];
-                const bodyExits = parseBlock(ir, mem);
-                if (!bodyExits) {
-                    checkLoopReleases(ir, mem, beforeBody, loopTok);
-                    checkLoopMoves(ir, mem, movBefore, loopSymMark);
-                }
-                mergeMoves(ir, movBefore, ir[resultTable(ir) + 42], false);
-                emitIR(ir, OP_JMP(), lStep, 0);
-                emitIR(ir, OP_LABEL(), lEnd, 0);
-            }
-            ir[ST_LOOP_DEP()] = ir[ST_LOOP_DEP()] - 1;
-            ir[ST_BRK_LBL()] = prevBrk;
-            ir[ST_CNT_LBL()] = prevCnt;
-            ir[ST_SYM_CNT()] = forSymSaved;
-            return;
-        }
-        // C-style `for (init; cond; step)` without `let`/`const`
-        if (peekK(ir) != TK_SEMI()) {
+        } else if (peekK(ir) != TK_SEMI()) {
             parseStmt(ir, mem);
         } else {
             adv(ir);
         }
-        const lCond2 = newLabel(ir);
-        const lStep2 = newLabel(ir);
-        const lEnd2 = newLabel(ir);
-        const cStart2 = ir[ST_IR_CNT()];
-        let hasC2 = false;
+        const lBody = newLabel(ir);
+        const lStep = newLabel(ir);
+        const lCond = newLabel(ir);
+        const lEnd = newLabel(ir);
+        // Emit a complete loop header first. If it fits the small buffers we can
+        // rotate it below the body. Otherwise keep the original label targets.
+        const header = ir[ST_IR_CNT()];
+        emitIR(ir, OP_LABEL(), lCond, 0);
+        const condStart = ir[ST_IR_CNT()];
+        let hasCond = false;
         if (peekK(ir) != TK_SEMI()) {
-            hasC2 = true;
-            const condTy2 = parseExpr(ir, mem);
-            checkBoolCond(ir, mem, condTy2, kwPos);
+            hasCond = true;
+            const condTy = parseExpr(ir, mem);
+            checkBoolCond(ir, mem, condTy, kwPos);
         }
-        const cCnt2 = ir[ST_IR_CNT()] - cStart2;
-        let cBuf2: i64[96] = [0; 96];
-        if (hasC2 && cCnt2 <= 32) {
-            for (let ci: i64 = 0; ci < cCnt2; ci = ci + 1) {
-                const cp0 = IR_BASE(ir) + (cStart2 + ci) * 3;
-                cBuf2[ci * 3 + 0] = ir[cp0 + 0]; cBuf2[ci * 3 + 1] = ir[cp0 + 1]; cBuf2[ci * 3 + 2] = ir[cp0 + 2];
+        const condCnt = ir[ST_IR_CNT()] - condStart;
+        let condBuf: i64[96] = [0; 96];
+        let condBuffered = false;
+        if (hasCond && condCnt <= 32) {
+            for (let ci: i64 = 0; ci < condCnt; ci = ci + 1) {
+                const cp0 = IR_BASE(ir) + (condStart + ci) * 3;
+                condBuf[ci * 3 + 0] = ir[cp0 + 0];
+                condBuf[ci * 3 + 1] = ir[cp0 + 1];
+                condBuf[ci * 3 + 2] = ir[cp0 + 2];
             }
-            ir[ST_IR_CNT()] = cStart2;
+            condBuffered = true;
         }
         expectTok(ir, mem, TK_SEMI(), "error[E0002]: expected ';' after for loop condition");
-        const sStart2 = ir[ST_IR_CNT()];
-        if (peekK(ir) != TK_RPAREN()) { parseStmtOpt(ir, mem, false); }
-        const sCnt2 = ir[ST_IR_CNT()] - sStart2;
-        let sBuf2: i64[192] = [0; 192];
-        if (sCnt2 <= 64) {
-            for (let si: i64 = 0; si < sCnt2; si = si + 1) {
-                const sp0 = IR_BASE(ir) + (sStart2 + si) * 3;
-                sBuf2[si * 3 + 0] = ir[sp0 + 0]; sBuf2[si * 3 + 1] = ir[sp0 + 1]; sBuf2[si * 3 + 2] = ir[sp0 + 2];
+        if (hasCond) { emitIR(ir, OP_JZ(), lEnd, 0); }
+        emitIR(ir, OP_JMP(), lBody, 0);
+        emitIR(ir, OP_LABEL(), lStep, 0);
+        const stepStart = ir[ST_IR_CNT()];
+        if (peekK(ir) != TK_RPAREN()) {
+            parseStmtOpt(ir, mem, false);
+        }
+        const stepCnt = ir[ST_IR_CNT()] - stepStart;
+        let stepBuf: i64[192] = [0; 192];
+        let stepBuffered = false;
+        if (condBuffered && stepCnt <= 64) {
+            for (let si: i64 = 0; si < stepCnt; si = si + 1) {
+                const sp0 = IR_BASE(ir) + (stepStart + si) * 3;
+                stepBuf[si * 3 + 0] = ir[sp0 + 0];
+                stepBuf[si * 3 + 1] = ir[sp0 + 1];
+                stepBuf[si * 3 + 2] = ir[sp0 + 2];
             }
-            ir[ST_IR_CNT()] = sStart2;
+            ir[ST_IR_CNT()] = header;
+            stepBuffered = true;
         }
         expectTok(ir, mem, TK_RPAREN(), "error[E0002]: expected ')' after for loop header");
-        const pBrk2 = ir[ST_BRK_LBL()]; const pCnt2 = ir[ST_CNT_LBL()];
-        ir[ST_BRK_LBL()] = lEnd2; ir[ST_CNT_LBL()] = lStep2;
+        const prevBrk = ir[ST_BRK_LBL()];
+        const prevCnt = ir[ST_CNT_LBL()];
+        ir[ST_BRK_LBL()] = lEnd;
+        ir[ST_CNT_LBL()] = lStep;
         ir[ST_LOOP_DEP()] = ir[ST_LOOP_DEP()] + 1;
-        emitIR(ir, OP_LABEL(), lCond2, 0);
-        if (hasC2 && cCnt2 <= 32) {
-            for (let ci: i64 = 0; ci < cCnt2; ci = ci + 1) {
-                emitIR(ir, cBuf2[ci * 3 + 0], cBuf2[ci * 3 + 1], cBuf2[ci * 3 + 2]);
+        const markSlot = ir[ST_SLOT_NEXT()];
+        const loopIrStart = ir[ST_IR_CNT()];
+        if (condBuffered && stepBuffered) {
+            emitIR(ir, OP_JMP(), lCond, 0);
+            emitIR(ir, OP_LABEL(), lBody, 0);
+            const bodyIrStart = ir[ST_IR_CNT()];
+            const beforeBody = ir[genericState(ir) + 14];
+            const movBefore = ir[resultTable(ir) + 42];
+            const bodyExits = parseBlock(ir, mem);
+            if (!bodyExits) {
+                checkLoopReleases(ir, mem, beforeBody, loopTok);
+                checkLoopMoves(ir, mem, movBefore, loopSymMark);
             }
-            emitIR(ir, OP_JZ(), lEnd2, 0);
-        } else if (hasC2) {
-            emitIR(ir, OP_JZ(), lEnd2, 0);
-        }
-        const beforeBody = ir[genericState(ir) + 14];
-        const movBefore = ir[resultTable(ir) + 42];
-        const bodyExits = parseBlock(ir, mem);
-        if (!bodyExits) {
-            checkLoopReleases(ir, mem, beforeBody, loopTok);
-            checkLoopMoves(ir, mem, movBefore, loopSymMark);
-        }
-        mergeMoves(ir, movBefore, ir[resultTable(ir) + 42], false);
-        emitIR(ir, OP_LABEL(), lStep2, 0);
-        if (sCnt2 <= 64) {
-            for (let si: i64 = 0; si < sCnt2; si = si + 1) {
-                emitIR(ir, sBuf2[si * 3 + 0], sBuf2[si * 3 + 1], sBuf2[si * 3 + 2]);
+            mergeMoves(ir, movBefore, ir[resultTable(ir) + 42], false);
+            const bodyIrEnd = ir[ST_IR_CNT()];
+            // Linux checks the complete body below, including stores to containers.
+            if (ir[ST_LOOP_DEP()] == 1 && ir[ST_TARGET()] == TGT_MACOS_A64()) {
+                let hasAlloc = false;
+                let canRewind = true;
+                for (let bi = bodyIrStart; bi < bodyIrEnd; bi = bi + 1) {
+                    const bop = ir[IR_BASE(ir) + bi * 3];
+                    const ba = ir[IR_BASE(ir) + bi * 3 + 1];
+                    if (bop == OP_SB_TO_STR() || bop == OP_PROD_EXT()) { hasAlloc = true; }
+                    if (bop == OP_RET()) { canRewind = false; }
+                    if (bop == OP_CALL()) {
+                        if (ba < 0 || ba >= ir[ST_FN_CNT()] || (ir[FN_BASE(ir) + ba * 6 + 5] & 1073741824) == 0) { canRewind = false; }
+                    }
+                    if (bop == OP_STORE() && ba < markSlot) {
+                        // Reject only if storing to an outer str/unknown slot
+                        let isOuterStr = false;
+                        const sc = ir[ST_SYM_CNT()];
+                        for (let si2: i64 = 0; si2 < sc; si2 = si2 + 1) {
+                            const sb2 = SYM_BASE(ir) + si2 * 8;
+                            if (ir[sb2 + 4] == ba && (ir[sb2 + 3] == TY_STR() || ir[sb2 + 3] > TY_F64())) { isOuterStr = true; }
+                        }
+                        if (isOuterStr) { canRewind = false; }
+                    }
+                }
+                if (hasAlloc && canRewind) {
+                    // Insert OP_ALLOC_MARK before loopIrStart and OP_ALLOC_REWIND before step + after end
+                    emitIR(ir, OP_ALLOC_REWIND(), 0, 0);
+                    // Shift [loopIrStart .. end) right by 1 to insert OP_ALLOC_MARK at loopIrStart
+                    const endNow = ir[ST_IR_CNT()];
+                    if (endNow < IR_MAX(ir)) {
+                        ir[ST_IR_CNT()] = endNow + 1;
+                        for (let sh = endNow; sh > loopIrStart; sh = sh - 1) {
+                            const dp = IR_BASE(ir) + sh * 3;
+                            const sp = IR_BASE(ir) + (sh - 1) * 3;
+                            ir[dp + 0] = ir[sp + 0];
+                            ir[dp + 1] = ir[sp + 1];
+                            ir[dp + 2] = ir[sp + 2];
+                        }
+                        const mp = IR_BASE(ir) + loopIrStart * 3;
+                        ir[mp + 0] = OP_ALLOC_MARK();
+                        ir[mp + 1] = 0;
+                        ir[mp + 2] = 0;
+                    }
+                }
             }
+            emitIR(ir, OP_LABEL(), lStep, 0);
+            armTextBody(ir, bodyIrStart, markSlot, -1);
+            for (let si: i64 = 0; si < stepCnt; si = si + 1) {
+                emitIR(ir, stepBuf[si * 3 + 0], stepBuf[si * 3 + 1], stepBuf[si * 3 + 2]);
+            }
+            emitIR(ir, OP_LABEL(), lCond, 0);
+            for (let ci: i64 = 0; ci < condCnt; ci = ci + 1) {
+                emitIR(ir, condBuf[ci * 3 + 0], condBuf[ci * 3 + 1], condBuf[ci * 3 + 2]);
+            }
+            emitIR(ir, OP_NOT(), 0, 0);
+            emitIR(ir, OP_JZ(), lBody, 0);
+            emitIR(ir, OP_LABEL(), lEnd, 0);
+            if ((ir[ST_TARGET()] == TGT_LINUX_X64() || ir[ST_TARGET()] == TGT_MACOS_X64()) && ir[ST_LOOP_DEP()] == 1 &&
+                ir[ST_SLOT_NEXT()] <= 786430 && (ir[ST_NEED_EXTRA()] & TEXT_MAY_ESCAPE()) == 0 &&
+                localTextLoop(ir, IR_BASE(ir) + loopIrStart * 3, markSlot)) {
+                ir[IR_BASE(ir) + loopIrStart * 3 + 2] = allocSlots(ir, 2) + 1;
+            }
+        } else {
+            emitIR(ir, OP_JMP(), lCond, 0);
+            emitIR(ir, OP_LABEL(), lBody, 0);
+            const beforeBody = ir[genericState(ir) + 14];
+            const movBefore = ir[resultTable(ir) + 42];
+            const bodyExits = parseBlock(ir, mem);
+            if (!bodyExits) {
+                checkLoopReleases(ir, mem, beforeBody, loopTok);
+                checkLoopMoves(ir, mem, movBefore, loopSymMark);
+            }
+            mergeMoves(ir, movBefore, ir[resultTable(ir) + 42], false);
+            emitIR(ir, OP_JMP(), lStep, 0);
+            emitIR(ir, OP_LABEL(), lEnd, 0);
         }
-        emitIR(ir, OP_JMP(), lCond2, 0);
-        emitIR(ir, OP_LABEL(), lEnd2, 0);
         ir[ST_LOOP_DEP()] = ir[ST_LOOP_DEP()] - 1;
-        ir[ST_BRK_LBL()] = pBrk2; ir[ST_CNT_LBL()] = pCnt2;
+        ir[ST_BRK_LBL()] = prevBrk;
+        ir[ST_CNT_LBL()] = prevCnt;
+        ir[ST_SYM_CNT()] = loopSymMark;
         return;
     }
 
