@@ -6,6 +6,7 @@ in an empty folder. Each program must stop with exit code 101 and name error 2 (
 
 Usage: bench_file_errors.py COMPILER
 """
+import re
 import subprocess
 import sys
 import tempfile
@@ -37,7 +38,7 @@ def main():
                     continue
                 run = subprocess.run([str(exe), *args], cwd=empty, stdin=subprocess.DEVNULL,
                                      capture_output=True, text=True, timeout=60)
-                if run.returncode != 101 or expected not in run.stderr:
+                if run.returncode != 101 or not re.search(re.escape(expected) + r"(?!\d)", run.stderr):
                     print(f"{name}: exit {run.returncode}, stderr {run.stderr.strip()!r}, expected {expected!r}")
                     failures += 1
     return 1 if failures else 0
