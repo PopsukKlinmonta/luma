@@ -74,12 +74,23 @@ a64_patch_b19:
 # program that could be larger takes ADRP + ADD.
 .global a64_emit_fn_addr
 a64_emit_fn_addr:
+    mov edx, PATCH_CALL_FN
+    jmp a64_emit_addr_patched
+
+# a64_emit_async_thunk_addr(edi=rd, esi=fn_idx): rd = address of fn_idx's async thunk.
+.global a64_emit_async_thunk_addr
+a64_emit_async_thunk_addr:
+    mov edx, PATCH_ASYNC_THUNK
+
+a64_emit_addr_patched:
     push rbx
     push r12
+    push r13
     mov ebx, edi
     mov r12d, esi
+    mov r13d, edx
     mov rdi, qword ptr [rip + g_code_len]
-    mov esi, PATCH_CALL_FN
+    mov esi, r13d
     mov edx, r12d
     call patch_add_plain
     mov edi, 0x10000000
@@ -96,7 +107,8 @@ a64_emit_fn_addr:
     or edi, ebx
     or edi, 0x91000000                      # add rd, rd, #lo12
     call a64_emit32
-2:  pop r12
+2:  pop r13
+    pop r12
     pop rbx
     ret
 

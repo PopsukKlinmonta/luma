@@ -112,7 +112,7 @@ a64_emit_stmt:
 .Las_let_scalar:
     test r14d, VMETA_BYREF
     jnz .Las_let_int
-    cmp r14b, TY_F64
+    cmp r14d, TY_F64
     jne .Las_let_int
     cmp ebx, A64_MAX_VARS
     jae 1f
@@ -470,7 +470,7 @@ a64_emit_vec_assign_body:
 .Las_asg_scalar:
     test r14d, VMETA_BYREF
     jnz .Las_asg_int
-    cmp r14b, TY_F64
+    cmp r14d, TY_F64
     jne .Las_asg_int
     cmp ebx, A64_MAX_VARS
     jae 1f

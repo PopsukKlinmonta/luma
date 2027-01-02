@@ -25,10 +25,16 @@ a64_emit_sync_op:
 .Laso_disp_def:
     WORD_PAIR 0xD2800000, 0xD65F03C0  # mov x0, #0 ; ret
 
-    # op 0: spawn(x1=fn_ptr, x2=arg) -> x0=handle (1 MiB mmap TCB + stack)
+    # op 0: spawn(x1=fn_ptr, x2=arg_or_nwords, x3=args_buf_or_0) -> x0=handle (1 MiB mmap TCB + stack)
     mov edi, dword ptr [rbp - 4]; call a64_patch_b19_here
-    WORD_PAIR 0xA9BE53F3, 0xA9017BF5  # stp x19, x20, [sp, #-32]! ; stp x21, x30, [sp, #16]
-    WORD_PAIR 0xAA0103F4, 0xAA0203F5  # mov x20, x1 (fn_ptr) ; mov x21, x2 (arg)
+    WORDS
+    .long 0xA9BD53F3         # stp x19, x20, [sp, #-48]!
+    .long 0xA9015BF5         # stp x21, x22, [sp, #16]
+    .long 0xF90013FE         # str x30, [sp, #32]
+    .long 0xAA0103F4         # mov x20, x1 (fn_ptr)
+    .long 0xAA0203F5         # mov x21, x2 (arg or nwords)
+    .long 0xAA0303F6         # mov x22, x3 (args_buf_ptr or 0)
+    WORDS_END
     mov edi, 1; mov esi, 0x100000; call a64_mov_imm64
     call a64_emit_mmap_anon
     mov edi, 0xF100001F; call a64_word_b_le    # cmp x0, #0
@@ -41,6 +47,22 @@ a64_emit_sync_op:
     .long 0xF9000A75         # str x21, [x19, #16] (arg)
     .long 0xF9000E7F         # str xzr, [x19, #24] (ret_val)
     WORDS_END
+    # If x22 != 0, copy x21 words (<= 468) from [x22] into [x19 + 352] and set tcb.arg = x19 + 352
+    mov edi, 22; call a64_emit_cbz_ph; mov r15, rax # cbz x22, .copy_done
+    mov edi, 0xF10752BF; call a64_emit32    # cmp x21, #468
+    mov edi, 8; call a64_emit_bcond_ph; mov dword ptr [rbp - 88], eax # b.hi sp_unmap
+    WORDS
+    .long 0x91058269         # add x9, x19, #352
+    .long 0xF9000A69         # str x9, [x19, #16] (tcb.arg = &tcb.args[0])
+    .long 0xAA1603EA         # mov x10, x22 (src)
+    .long 0xAA1503EB         # mov x11, x21 (cnt)
+    .long 0xB40000AB         # cbz x11, +20 (.copy_done)
+    .long 0xF840854C         # ldr x12, [x10], #8
+    .long 0xF800852C         # str x12, [x9], #8
+    .long 0xD100056B         # sub x11, x11, #1
+    .long 0x17FFFFFC         # b -16
+    WORDS_END
+    mov edi, r15d; call a64_patch_b19_here  # .copy_done:
     cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
     je .Laso_sp_mac
     cmp qword ptr [rip + g_target], TARGET_FREEBSD_ARM64
@@ -54,8 +76,13 @@ a64_emit_sync_op:
     call a64_cbz_x0; mov r13, rax   # cbz x0, .child
     mov edi, 0xF100001F; call a64_word_b_lt    # cmp x0, #0
     mov r14, rax  # b.lt sp_unmap
-    WORD_PAIR 0xAA1303E0, 0xA9417BF5  # mov x0, x19 (handle) ; ldp x21, x30, [sp, #16]
-    WORD_PAIR 0xA8C253F3, 0xD65F03C0  # ldp x19, x20, [sp], #32 ; ret
+    WORDS
+    .long 0xAA1303E0         # mov x0, x19 (handle)
+    .long 0xF94013FE         # ldr x30, [sp, #32]
+    .long 0xA9415BF5         # ldp x21, x22, [sp, #16]
+    .long 0xA8C353F3         # ldp x19, x20, [sp], #48
+    .long 0xD65F03C0         # ret
+    WORDS_END
     # .child:
     mov edi, r13d; call a64_patch_b19_here
     WORDS
@@ -104,8 +131,13 @@ a64_emit_sync_op:
     xor edi, edi; mov esi, 455; call a64_emit_syscall_checked # FreeBSD SYS_thr_new
     WORD_PAIR 0x9101C3FF, 0xF100001F  # add sp, sp, #112 ; cmp x0, #0
     call a64_b_lt; mov r14, rax # b.lt sp_unmap
-    WORD_PAIR 0xAA1303E0, 0xA9417BF5  # mov x0, x19 (handle)
-    WORD_PAIR 0xA8C253F3, 0xD65F03C0
+    WORDS
+    .long 0xAA1303E0         # mov x0, x19 (handle)
+    .long 0xF94013FE         # ldr x30, [sp, #32]
+    .long 0xA9415BF5         # ldp x21, x22, [sp, #16]
+    .long 0xA8C353F3         # ldp x19, x20, [sp], #48
+    .long 0xD65F03C0         # ret
+    WORDS_END
     # .fbsd_child(x0=tcb): patch adr x9 above
     mov rdx, qword ptr [rip + g_code_len]
     sub edx, r13d
@@ -188,8 +220,9 @@ a64_emit_sync_op:
     .long 0xB9403E69         # ldr w9, [x19, #60]
     .long 0xB9000669         # str w9, [x19, #4]
     .long 0xAA1303E0         # mov x0, x19 (handle)
-    .long 0xA9417BF5         # ldp x21, x30, [sp, #16]
-    .long 0xA8C253F3         # ldp x19, x20, [sp], #32
+    .long 0xF94013FE         # ldr x30, [sp, #32]
+    .long 0xA9415BF5         # ldp x21, x22, [sp, #16]
+    .long 0xA8C353F3         # ldp x19, x20, [sp], #48
     .long 0xD65F03C0         # ret
     WORDS_END
     # .mac_child(x0=tcb): patch adr x9 above!
@@ -230,13 +263,19 @@ a64_emit_sync_op:
 .Laso_sp_common_fail:
     # .sp_unmap:
     mov edi, r14d; call a64_patch_b19_here
+    mov edi, dword ptr [rbp - 88]; call a64_patch_b19_here
     call a64_mov_x0_x19    # mov x0, x19
     mov edi, 1; mov esi, 0x100000; call a64_mov_imm64
     mov edi, 215; mov esi, 73; call a64_emit_syscall  # SYS_munmap
     # .sp_fail:
     mov edi, r12d; call a64_patch_b19_here
-    WORD_PAIR 0xD2800000, 0xA9417BF5  # mov x0, #0
-    WORD_PAIR 0xA8C253F3, 0xD65F03C0
+    WORDS
+    .long 0xD2800000         # mov x0, #0
+    .long 0xF94013FE         # ldr x30, [sp, #32]
+    .long 0xA9415BF5         # ldp x21, x22, [sp, #16]
+    .long 0xA8C353F3         # ldp x19, x20, [sp], #48
+    .long 0xD65F03C0         # ret
+    WORDS_END
 
     # op 1: join(x1=handle) -> x0=ret_val
     mov edi, dword ptr [rbp - 8]; call a64_patch_b19_here

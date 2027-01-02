@@ -450,7 +450,9 @@ a64_scan_node:
     mov rdx, qword ptr [rip + a64_var_flags]
     or byte ptr [rdx + rdi], 8              # pointer/value escapes beyond .len()!
     mov rcx, qword ptr [rip + a64_cur_vmeta]
-    movzx eax, byte ptr [rcx + rdi * 4]
+    mov eax, dword ptr [rcx + rdi * 4]
+    test eax, TY_FUTURE_FLAG; jnz .Lasn_ret
+    movzx eax, al
     cmp eax, TY_SLICE_BASE; jb .Lasn_ret
     cmp eax, TY_ARRAY_BASE; jae .Lasn_ret
     inc edi; mov esi, r13d; call a64_add_weight # slice len var (sym + 1)!
@@ -491,7 +493,9 @@ a64_scan_node:
     or byte ptr [rdx + rdi], 4
 .Lasn_la_slice:
     mov rcx, qword ptr [rip + a64_cur_vmeta]
-    movzx eax, byte ptr [rcx + rdi * 4]
+    mov eax, dword ptr [rcx + rdi * 4]
+    test eax, TY_FUTURE_FLAG; jnz .Lasn_a
+    movzx eax, al
     cmp eax, TY_SB; jb .Lasn_a
     cmp eax, TY_SLICE_BASE; jae 1f
     # Assigning through a borrowed parameter can call free/clone.
@@ -886,8 +890,8 @@ a64_var_is_scalar_eligible:
     jb 1f
     cmp edx, TY_ARRAY_BASE + 16
     jb .Lave_stk                            # fixed array (upper 16 bits = N, not VMETA_BYREF!)
-1:  test eax, VMETA_BYREF
-    jnz .Lave_int                           # byref pointer -> int register
+1:  test eax, VMETA_BYREF | TY_FUTURE_FLAG
+    jnz .Lave_int                           # byref pointer or Future<T> handle -> int register
     push rdx
     mov edi, eax
     call ty_agg_size
@@ -975,7 +979,7 @@ a64_analyze_fn:
     jae .Laaf_scan
     mov rcx, qword ptr [rip + a64_cur_vmeta]
     mov eax, dword ptr [rcx + rbx * 4]
-    test eax, VMETA_BYREF
+    test eax, VMETA_BYREF | TY_FUTURE_FLAG
     jnz .Laaf_dnext
     movzx edx, al
     cmp edx, TY_SB; jb .Laaf_dnext
@@ -1266,7 +1270,7 @@ a64_analyze_fn:
     cmp eax, 4; jne .Laaf_klen_next
     mov rsi, qword ptr [rip + a64_cur_vmeta]
     mov eax, dword ptr [rsi + r8 * 4]
-    test eax, VMETA_BYREF; jnz .Laaf_klen_next
+    test eax, VMETA_BYREF | TY_FUTURE_FLAG; jnz .Laaf_klen_next
     cmp al, TY_STR; jne .Laaf_klen_next
     lea rax, [r14 + r9 + 8]
     cmp rax, 255; ja .Laaf_klen_done
@@ -1592,7 +1596,11 @@ a64_emit_fexpr_into:
     mov rax, rbx; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
     test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXTERN
     jnz .Lafe_fallback
-    mov rdi, r12
+    test dword ptr [rax + FN_OFF_FLAGS], FLAG_FN_ASYNC
+    jz 1f
+    test dword ptr [r12 + NODE_OFF_FLAGS], FLAG_FN_ASYNC
+    jz .Lafe_fallback
+1:  mov rdi, r12
     mov esi, -1
     xor edx, edx
     call a64_emit_user_call                 # f64 result already in d0!
@@ -3797,7 +3805,11 @@ a64_inl_scan_node:
     cmp ecx, dword ptr [r12 + 52]; je .Laisn_no # no self-recursion
     mov rax, rcx; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
     test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXTERN; jnz .Laisn_no
-    test ebx, ebx; jnz 1f
+    test dword ptr [rax + FN_OFF_FLAGS], FLAG_FN_ASYNC
+    jz 10f
+    test dword ptr [r13 + NODE_OFF_FLAGS], FLAG_FN_ASYNC
+    jz .Laisn_no                            # non-fused async spawn calls HELPER_SYNC_OP
+10: test ebx, ebx; jnz 1f
     test dword ptr [rax + FN_OFF_FLAGS], FLAG_FN_SRET; jnz .Laisn_no
 1:  mov edx, dword ptr [r12 + 44]           # depth
     cmp edx, 2; jae .Laisn_no               # max nested inline depth = 3 (0 -> 1 -> 2 -> 3)
@@ -3928,7 +3940,7 @@ a64_inl_check_fn:
     movzx edx, al
     cmp edx, TY_ARRAY_BASE; jb 7f
     cmp edx, TY_ARRAY_BASE + 16; jb .Laic_no # fixed array -> reject
-7:  test eax, VMETA_BYREF; jnz .Laic_vx
+7:  test eax, VMETA_BYREF | TY_FUTURE_FLAG; jnz .Laic_vx
     push r8; push r9; push rdx
     mov edi, eax; call ty_agg_size
     pop rdx; pop r9; pop r8
@@ -4038,7 +4050,7 @@ a64_try_inline_body:
     cmp byte ptr [rsp + 8 + rbx], 0; je .Latib_anext
     mov rsi, qword ptr [rip + a64_cur_vmeta]
     mov eax, dword ptr [rsi + rbx * 4]
-    test eax, VMETA_BYREF; jnz .Latib_ax
+    test eax, VMETA_BYREF | TY_FUTURE_FLAG; jnz .Latib_ax
     movzx edx, al
     cmp edx, TY_F64; je .Latib_ad
 .Latib_ax:

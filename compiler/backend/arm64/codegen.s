@@ -55,6 +55,7 @@ a64_trap_tab:       .quad 0
 a64_time_cold_cnt:  .quad 0
 a64_time_cold_tab:  .quad 0                     # { bne_off(4), resume_off(4) }
 a64_fn_reach:       .quad 0                     # 1 byte per function: reachable from main/@test
+a64_async_thunk_off:.quad 0                     # u32 code_off per async fn thunk
 a64_dce_stack:      .quad 0                     # worklist for transitive DCE
 
 .include "compiler/backend/arm64/opt_emit.inc"

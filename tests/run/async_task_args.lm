@@ -1,0 +1,95 @@
+async function zero_i64(): i64 { return 42; }
+async function zero_f64(): f64 { return 3.25; }
+
+async function mix(a: i64, b: i64, c: i64): i64 {
+    return a * 10000 + b * 100 + c;
+}
+
+async function third(x: f64): i64 {
+    return (x * 4.0) as i64;
+}
+
+async function pair_u8_str(tag: u8, s: str): i64 {
+    return (tag as i64) * 100 + (s.len() as i64) + (s[0] as i64);
+}
+
+async function four_mixed_f64(a: f32, b: f64, c: i64, d: u8): f64 {
+    return (a as f64) + b * 2.0 + (c as f64) + (d as f64) * 0.25;
+}
+
+async function five_mixed(s: str, n: i64, x: f64, b: u8, y: f32): i64 {
+    return (s.len() as i64) * 1000 + n * 100 + ((x * 2.0) as i64) * 10 + (b as i64) + ((y * 4.0) as i64);
+}
+
+async function six_mixed(a: i64, b: u8, s: str, c: f32, d: f64, e: i64): i64 {
+    return a * 100000 + (b as i64) * 1000 + (s.len() as i64) * 100 + ((c * 2.0) as i64) * 10 + ((d * 4.0) as i64) + e;
+}
+
+async function add_f32(a: f32, b: f32, c: i64): f32 {
+    return a + b + (c as f32);
+}
+
+async function pick_str(tag: i8, flag: bool, s: str): str {
+    if (flag && tag < 0) { return s; }
+    return "none";
+}
+
+function spawn_in_helper(a: i64, b: i64): i64 {
+    const _t = mix(a, b, 1);
+    return a * 100 + b;
+}
+
+function main() {
+    const t0 = zero_i64();
+    const tf0 = zero_f64();
+
+    const p = mix(1, 2, 3);
+    const q = mix(4, 5, 6);
+
+    const f1 = third(1.5);
+    const f2 = third(25.0);
+
+    const p2a = pair_u8_str(7 as u8, "hello");
+    const p2b = pair_u8_str(200 as u8, "Z");
+
+    const p4a = four_mixed_f64(1.5 as f32, 2.25, 10, 4 as u8);
+    const p4b = four_mixed_f64(0.25 as f32, 10.5, -3, 12 as u8);
+
+    const p5 = five_mixed("luma", 3, 4.5, 2 as u8, 1.25 as f32);
+    const p6a = six_mixed(2, 9 as u8, "abc", 3.5 as f32, 1.25, 11);
+    const p6b = six_mixed(5, 12 as u8, "rusty", 0.5 as f32, 2.5, 3);
+
+    const f32t = add_f32(1.25 as f32, 2.5 as f32, 3);
+    const strt = pick_str(-5 as i8, true, "ok-async");
+
+    let mut_fut = four_mixed_f64(0.5 as f32, 1.0, 2, 8 as u8);
+    const mf1 = ((await mut_fut) * 4.0) as i64;
+    mut_fut = four_mixed_f64(1.0 as f32, 3.0, 4, 4 as u8);
+    const mf2 = ((await mut_fut) * 4.0) as i64;
+
+    println(await t0);
+    println(((await tf0) * 4.0) as i64);
+
+    println(await q);
+    println(await p);
+    println(await mix(7, 8, 9));
+
+    println(await f1);
+    println(await f2);
+
+    println(await p2b);
+    println(await p2a);
+
+    println(((await p4a) * 4.0) as i64);
+    println(((await p4b) * 4.0) as i64);
+
+    println(await p5);
+    println(await p6b);
+    println(await p6a);
+
+    println((((await f32t) as f64) * 4.0) as i64);
+    println(await strt);
+    println(mf1);
+    println(mf2);
+    println(spawn_in_helper(3, 14) + spawn_in_helper(5, 22));
+}
