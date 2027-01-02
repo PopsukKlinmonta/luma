@@ -812,6 +812,9 @@
 1:  ret
 .Lfne_add:
     xor r9d, r9d                            # add
+    test ecx, ecx
+    jnz .Lfne_ctl
+    mov ecx, 1                              # default EPOLLIN
     jmp .Lfne_ctl
 .Lfne_mod:
     mov r9d, 1                              # replace both filters
@@ -826,12 +829,7 @@
     mov r13, rdx                            # fd
     mov r14d, ecx                           # ev mask
     mov r15d, r9d
-    cmp r15d, 2
-    je 2f                                   # delete never adds a filter
-    test r14d, r14d
-    jnz 1f
-    mov r14d, 1                             # default EPOLLIN
-1:  mov ebx, 5                              # EV_ADD(1) | EV_ENABLE(4)
+    mov ebx, 5                              # EV_ADD(1) | EV_ENABLE(4)
     test r14d, 0x80000000                   # EPOLLET?
     jz 2f
     or ebx, 0x20                            # EV_CLEAR
