@@ -69,6 +69,7 @@ parse_binary:                   # edi = precedence of the enclosing operator
 # Pipe expressions prepend the left operand to the call on the right.
 .Lbinary_pipe:
     cmp rax, -1; je .Lbinary_done
+    cmp r12, -1; je .Lbinary_done
     mov rcx, rax
     shl rcx, NODE_SHIFT
     add rcx, qword ptr [rip + g_nodes]
