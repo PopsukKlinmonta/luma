@@ -39,6 +39,11 @@ a64_add_rodata:
 # a64_patch_b26(edi=insn_off, esi=target_off): patch B or BL imm26
 .global a64_patch_b26
 a64_patch_b26:
+    mov eax, esi
+    cmp rax, qword ptr [rip + a64_max_patch_target]
+    jbe .Lapb26_go
+    mov qword ptr [rip + a64_max_patch_target], rax
+.Lapb26_go:
     mov rax, qword ptr [rip + g_code_buf]
     mov ecx, esi
     sub ecx, edi
@@ -53,6 +58,11 @@ a64_patch_b26:
 # a64_patch_b19(edi=insn_off, esi=target_off): patch B.cond / CBZ / CBNZ imm19
 .global a64_patch_b19
 a64_patch_b19:
+    mov eax, esi
+    cmp rax, qword ptr [rip + a64_max_patch_target]
+    jbe .Lapb19_go
+    mov qword ptr [rip + a64_max_patch_target], rax
+.Lapb19_go:
     mov rax, qword ptr [rip + g_code_buf]
     mov ecx, esi
     sub ecx, edi
