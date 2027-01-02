@@ -2040,6 +2040,9 @@
 5:  mov rax, -9                            # EBADF
 4:
 .Lstream_io_end:
+.Lstream_replace:
+.include "compiler/backend/x86_64/modules/replace_linux.inc"
+.Lstream_replace_end:
 
 # __rt_fs_read_line(rdi=&out_opt) -> rax=&out_opt (str?) on Linux x86_64
 # Uses a 4 KiB BSS stdin buffer (single read syscall per 4 KiB) + 255B fast stack buffer.

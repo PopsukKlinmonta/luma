@@ -2984,6 +2984,7 @@ X64_VEC_PUSH 1, byte, sil
     CASE ebx, BUILTIN_FS_WRITE, .Lcc_stream_io
     CASE ebx, BUILTIN_FS_CLOSE, .Lcc_stream_close
     CASE ebx, BUILTIN_FS_WRITE_BYTES, .Lcc_fs_write_bytes
+    CASE ebx, BUILTIN_FS_REPLACE_BYTES, .Lcc_fs_write_bytes
     CASE ebx, BUILTIN_FS_WRITE_EXEC, .Lcc_fs_write_exec
     CASE ebx, BUILTIN_VEC_NEW, .Lcc_vec_new
     CASE ebx, BUILTIN_VEC_ZEROED, .Lcc_vec_zeroed

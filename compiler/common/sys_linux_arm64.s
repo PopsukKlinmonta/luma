@@ -294,6 +294,13 @@ sys_rename:
     svc #0
     ret
 
+.global sys_readlink
+sys_readlink:
+    mov x0, #AT_FDCWD
+    mov x8, #78                     // readlinkat(AT_FDCWD, path, buffer, size)
+    svc #0
+    ret
+
 .global sys_getpid
 sys_getpid:
     mov x8, #L64_GETPID

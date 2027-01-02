@@ -908,6 +908,7 @@ own_builtin_arg_kind:
     cmp edi, BUILTIN_NET_SEND_BYTES;     je .Lbak_sh1
     cmp edi, BUILTIN_FS_WRITE;           je .Lbak_sh1
     cmp edi, BUILTIN_FS_WRITE_BYTES;     je .Lbak_sh1
+    cmp edi, BUILTIN_FS_REPLACE_BYTES;  je .Lbak_sh1
     cmp edi, BUILTIN_FS_WRITE_EXEC;      je .Lbak_sh1
     cmp edi, BUILTIN_NET_FIND_HDR;       je .Lbak_sh0
     cmp edi, BUILTIN_NET_READ_U32BE;     je .Lbak_sh0

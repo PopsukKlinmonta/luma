@@ -2542,6 +2542,7 @@ sema_cache_loop_len:
     CASE ebx, BUILTIN_FS_READ_LINE, .Lsbf_read_line
     CASE ebx, BUILTIN_FS_READ_BYTES, .Lsbf_read_bytes
     CASE ebx, BUILTIN_FS_WRITE_BYTES, .Lsbf_write_bytes
+    CASE ebx, BUILTIN_FS_REPLACE_BYTES, .Lsbf_replace_bytes
     CASE ebx, BUILTIN_FS_WRITE_EXEC, .Lsbf_write_bytes
     CASE ebx, BUILTIN_FS_MKDIR, .Lsbf_remove
     CASE ebx, BUILTIN_FS_RMDIR, .Lsbf_remove

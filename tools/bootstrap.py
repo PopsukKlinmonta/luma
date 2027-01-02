@@ -110,7 +110,8 @@ export function textCursor(ir: i64[], mem: u8[], slots: i64, rewind: bool) {}
     # The bridge only builds the compiler core. Its frontend rejects
     # stream calls and inline assembly, so it needs no stream emitter.
     x86.with_name("streams.lm").write_text(
-        "export function emitStream(ir: i64[], mem: u8[], op: i64) {}\n")
+        "export function emitStream(ir: i64[], mem: u8[], op: i64) {}\n"
+        "export function emitReplace(ir: i64[], mem: u8[]) {}\n")
     formats = dest / "backend/formats/emitters.lm"
     elf, marker, _ = formats.read_text().partition("function emitELF32(")
     if not marker or "function emitELF64(" not in elf:
@@ -149,7 +150,7 @@ def supports_editor(seed, work):
     """Older seeds can build the compiler core without the editor commands."""
     source = work / "editor-probe.lm"
     source.write_text('import * as fs from "fs"; function main() { '
-                      'let b: u8[1] = [0]; fs.read(0, b, 0, 1); unsafe { asm(".byte 0x90"); } }')
+                      'let b: u8[1] = [0]; fs.read(0, b, 0, 1); fs.replaceBytes("unused", b, 0); unsafe { asm(".byte 0x90"); } }')
     return subprocess.run([seed, "check", source], cwd=work, timeout=10,
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
 

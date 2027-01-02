@@ -395,6 +395,9 @@ site site-deploy:
 	@test -f "$(WEBSITE_DIR)/Makefile" || { echo "Clone https://github.com/luma-lang/website with --recurse-submodules into $(WEBSITE_DIR)" >&2; exit 1; }
 	$(MAKE) -C "$(WEBSITE_DIR)" $@
 
+$(OBJ_DIR)/compiler/common/sys.o: compiler/common/linux_replace_mode.inc
+$(OBJ_DIR)/compiler/project/fmt.o $(OBJ_DIR)/arm64/compiler/project/fmt.o: compiler/project/replace_source.inc
+$(OBJ_DIR)/compiler/backend/x86_64/codegen.o $(OBJ_DIR)/arm64/compiler/backend/x86_64/codegen.o: compiler/project/replace_source.inc compiler/common/linux_replace_mode.inc
 $(OBJ_DIR)/compiler/project/packages.o: compiler/project/git.inc compiler/project/selectors.inc
 
 clean:

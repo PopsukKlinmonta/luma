@@ -223,6 +223,18 @@ formatted result reaches this limit, in-place formatting leaves the source
 unchanged. `--stdout` and `--stdin` can still print a larger result if it
 fits the output buffer. Size and I/O errors return exit code 1.
 
+On Linux and macOS, the full compiler formats a changed source file by writing
+a temporary file in the same directory, checking the write and close, then
+renaming it over the original. This requires write access to the directory.
+The formatter follows symlinks and preserves mode bits. It refuses files with
+multiple hard links. Replacement changes the inode and may affect ownership,
+extended attributes and ACLs.
+
+On Linux x86-64, both formatters use the same operation as
+`fs.replaceBytes(path, bytes, count)`. It replaces an existing writable regular
+file and returns the number of bytes written. Failure, including an invalid
+count, returns `-1`.
+
 The [HTTP template](../../human/guide/getting-started.md#start-a-local-http-server)
 records a pinned Git dependency without fetching it. Run `luma install` inside
 the project before `luma test` or `luma run`. The server listens on `127.0.0.1:8080`.

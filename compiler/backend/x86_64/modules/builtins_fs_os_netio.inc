@@ -174,7 +174,15 @@
     mov rdi, r13; call .Lcc_push_u8buf
     call .Lcc_next_arg_r13
     mov rdi, r13; call cg_emit_expr
-    movabs rdi, 0x5AC0310279C08548; call emit_u64
+    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_FS_REPLACE_BYTES
+    jne 1f
+    mov edi, 0x58C28948; call emit_u32  # mov rdx, rax (count); pop rax (capacity)
+    mov edi, 0x5F5E; call emit_u16      # pop rsi (buffer); pop rdi (path)
+    lea rdi, [rip + .Lstream_replace]
+    mov esi, .Lstream_replace_end - .Lstream_replace
+    call emit_bytes
+    jmp .Lce_ret
+1:  movabs rdi, 0x5AC0310279C08548; call emit_u64
     movabs rdi, 0x5ED0420F48D03948; call emit_u64
     mov edi, 7; call emit_pop_hw
     cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_NET_SEND_BYTES

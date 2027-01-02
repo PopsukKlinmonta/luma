@@ -4548,6 +4548,12 @@ if python3 -B "$ROOT/tests/cli/selfhost_runtime.py" "$TMP/rebuilt" --full "$LUMA
 else
     fail "Self-hosted runtime traps"
 fi
+if python3 -B "$ROOT/tests/cli/format_write.py" "$LUMA" &&
+        python3 -B "$ROOT/tests/cli/format_write.py" "$TMP/rebuilt"; then
+    ok "Both formatters preserve the original on failed writes and follow symlinks"
+else
+    fail "Formatter write-back"
+fi
 if python3 -B "$ROOT/tests/cli/build_safety.py" --selfhost "$TMP/rebuilt"; then
     ok "Self-hosted new, init and run preserve existing files"
 else

@@ -1583,8 +1583,12 @@ run_one_test_file:
     mov rdi, rbx
     mov rsi, qword ptr [rip + g_out_buf]
     mov rdx, r9
+.if (HOST_FREEBSD == 0) && (HOST_WIN64 == 0)
+    call fmt_replace_source
+.else
     mov ecx, 0644
     call write_entire_file
+.endif
     test rax, rax
     jns .Lcf_next_file
     lea rsi, [rip + .Lfmt_write_err]

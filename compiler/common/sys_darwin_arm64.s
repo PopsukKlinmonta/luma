@@ -231,6 +231,17 @@ sys_rename:
 1:  ret
 
 // sys_getpid() -> x0 (direct XNU getpid #20)
+.global sys_readlink
+sys_readlink:
+    mov x0, x1
+    mov x1, x2
+    mov x2, x3
+    movz x16, #58                   // readlink
+    svc #0x80
+    b.cc 1f
+    mov x0, #-1
+1:  ret
+
 .global sys_getpid
 sys_getpid:
     movz x16, #20
