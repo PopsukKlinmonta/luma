@@ -674,7 +674,13 @@ luma_entry:
     cmp qword ptr [rip + g_target], TARGET_ESP32S3_C
     je .Lcheck_component
     cmp qword ptr [rip + g_target], TARGET_KERNEL_C
+    je .Lcheck_component
+    cmp qword ptr [rip + g_target], TARGET_ARM_CM
     jne 1f
+    call cortex_m_check
+    test rax, rax
+    jnz .Lexit_fail
+    jmp 1f
 .Lcheck_component:
     call kernel_c_emit
     test rax, rax
