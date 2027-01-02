@@ -4110,6 +4110,11 @@ if python3 -B "$ROOT/tests/cli/selfhost_runtime.py" "$TMP/rebuilt" --full "$LUMA
 else
     fail "Self-hosted runtime traps"
 fi
+if python3 -B "$ROOT/tests/cli/selfhost_os_exec.py" "$TMP/rebuilt" "${SH_SLICE_ARGS[@]}"; then
+    ok "Self-hosted os.exec reports signal exit codes and fork failures"
+else
+    fail "Self-hosted os.exec signal and fork handling"
+fi
 if python3 -B "$ROOT/tests/cli/selfhost_diagnostics.py" "$TMP/rebuilt" --full "$LUMA"; then
     ok "Self-hosted diagnostic and safety error codes match the full compiler"
 else
