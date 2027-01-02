@@ -866,7 +866,7 @@ function findStruct(ir: i64[], mem: u8[], pos: i64, len: i64): i64 {
 }
 
 function findField(ir: i64[], mem: u8[], sidLen: i64, pos: i64): i64 {
-    const sid = (sidLen >> 16) & 255;
+    const sid = (sidLen >> 16) & 32767;
     const len = sidLen & 65535;
     const sb = STRUCT_BASE(ir) + sid * 4;
     const first = ir[sb + 2];
@@ -1249,6 +1249,28 @@ function recordWrite(ir: i64[], t: i64, actual: i64, line: i64) {
     else { emitIR(ir, OP_MEM_WRITE(), valueSize(ir, t), 0); }
 }
 
+function markStructField(ir: i64[], seen: u8[], index: i64, fields: i64, line: i64): bool {
+    if (index < 0 || index >= fields || index >= 32768) {
+        compilerLimit(ir, "struct literal fields");
+        return false;
+    }
+    const mask = 1 << (index & 7);
+    const prior = seen[index >> 3] as i64;
+    if ((prior & mask) != 0) {
+        reportErr(ir, "E0401", "duplicate struct field", "provide every field once", line);
+        return false;
+    }
+    seen[index >> 3] = (prior | mask) as u8;
+    return true;
+}
+
+function finishStructLiteral(ir: i64[], count: i64, fields: i64) {
+    if (ir[ST_ERR_CNT()] == 0 && (count != fields || peekK(ir) != TK_RBRACE())) {
+        reportErr(ir, "E0401", "incomplete struct literal", "provide every field once", peekLine(ir));
+    }
+    if (peekK(ir) == TK_RBRACE()) { adv(ir); }
+}
+
 function recordLiteral(ir: i64[], mem: u8[], t: i64): i64 {
     const base = recordStorage(ir, t);
     adv(ir);
@@ -1259,17 +1281,10 @@ function recordLiteral(ir: i64[], mem: u8[], t: i64): i64 {
     while (peekK(ir) != TK_RBRACE() && peekK(ir) != TK_EOF() && ir[ST_ERR_CNT()] == 0) {
         const line = peekLine(ir);
         const index = findField(ir, mem, ((t - TY_STRUCT_BASE()) << 16) | peekLen(ir), peekPos(ir));
-        if (index >= 0) {
-            const mask = 1 << (index & 7);
-            const prior = seen[index >> 3] as i64;
-            if ((prior & mask) != 0) {
-                reportErr(ir, "E0401", "duplicate struct field", "provide every field once", line);
-                break;
-            }
-            seen[index >> 3] = (prior | mask) as u8;
-        }
+        if (index >= 0 && !markStructField(ir, seen, index, fields, line)) { break; }
         emitIR(ir, OP_LEA_SLOT(), base, 0);
         const field = fieldAddress(ir, mem, t);
+        if (ir[ST_ERR_CNT()] != 0) { break; }
         if (peekK(ir) != TK_COLON()) {
             reportErr(ir, "E0002", "expected ':' in struct literal", "supply a field value", line);
             break;
@@ -1278,15 +1293,13 @@ function recordLiteral(ir: i64[], mem: u8[], t: i64): i64 {
         let actual = TY_VOID();
         if (callable(field) || optional(field)) { actual = typedExpr(ir, mem, field); }
         else { actual = parseExpr(ir, mem); }
+        if (ir[ST_ERR_CNT()] != 0) { break; }
         recordWrite(ir, field, actual, line);
         count += 1;
         if (peekK(ir) != TK_COMMA() && peekK(ir) != TK_SEMI()) { break; }
         adv(ir);
     }
-    if (count != fields || peekK(ir) != TK_RBRACE()) {
-        reportErr(ir, "E0401", "incomplete struct literal", "provide every field once", peekLine(ir));
-    }
-    if (peekK(ir) == TK_RBRACE()) { adv(ir); }
+    finishStructLiteral(ir, count, fields);
     emitIR(ir, OP_LEA_SLOT(), base, 0);
     return t;
 }
@@ -5972,22 +5985,30 @@ function parseStructInit(ir: i64[], mem: u8[], sb: i64, stid: i64) {
         emitIR(ir, OP_PUSH_INT(), 0, 0);
         emitIR(ir, OP_STORE(), baseSlot + f, 0);
     }
+    let seen: u8[4096] = [0; 4096];
+    let count = 0;
     if (peekK(ir) == TK_LBRACE()) { adv(ir); }
-    while (peekK(ir) != TK_RBRACE() && peekK(ir) != TK_EOF()) {
+    while (peekK(ir) != TK_RBRACE() && peekK(ir) != TK_EOF() && ir[ST_ERR_CNT()] == 0) {
         const fp = peekPos(ir); const fl = peekLen(ir); const fln = peekLine(ir);
         adv(ir);
-        if (peekK(ir) == TK_COLON()) { adv(ir); }
         const fidx = findField(ir, mem, (stid << 16) | (fl & 65535), fp);
-        parseExpr(ir, mem);
         if (fidx < 0) {
             reportErr(ir, "E0301", "unknown field in struct literal", "check struct field names", fln);
-            emitIR(ir, OP_POP(), 0, 0);
-        } else {
-            emitIR(ir, OP_STORE(), baseSlot + fidx, 0);
+            break;
         }
-        if (peekK(ir) == TK_COMMA() || peekK(ir) == TK_SEMI()) { adv(ir); }
+        if (!markStructField(ir, seen, fidx, nFields, fln)) { break; }
+        if (peekK(ir) != TK_COLON()) {
+            reportErr(ir, "E0002", "expected ':' in struct literal", "supply a field value", fln);
+            break;
+        }
+        adv(ir);
+        parseExpr(ir, mem);
+        emitIR(ir, OP_STORE(), baseSlot + fidx, 0);
+        count += 1;
+        if (peekK(ir) != TK_COMMA() && peekK(ir) != TK_SEMI()) { break; }
+        adv(ir);
     }
-    if (peekK(ir) == TK_RBRACE()) { adv(ir); }
+    finishStructLiteral(ir, count, nFields);
 }
 
 function ownVector(ir: i64[], sb: i64, elem: i64, slot: i64) {

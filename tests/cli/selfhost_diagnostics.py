@@ -293,6 +293,77 @@ function main() {
     check(entry, "E0502", site=(inner, 1, 7))
 
 
+def struct_literal_targets(compiler, work):
+    # Both struct-literal paths (recordLiteral and parseStructInit) must reject
+    # missing and repeated fields with E0401, including structs with >64 fields,
+    # while accepting complete literals in any field order.
+    targets = (
+        "macos-arm64", "riscv64", "linux-x86", "linux-arm32", "riscv32",
+        "windows-x86_64", "windows-x86", "windows-arm64", "windows-arm32",
+        "x86_64", "macos-x86_64", "linux-arm64",
+    )
+    fields70 = ", ".join(f"f{i}: i64" for i in range(70))
+    init70_rev = ", ".join(f"f{i}: {i}" for i in range(69, -1, -1))
+    init70_omit = ", ".join(f"f{i}: {i}" for i in range(69))
+    init70_dup = ", ".join(f"f{i}: {i}" for i in range(70)) + ", f64: 999"
+    cases = (
+        ("omit_str", 'struct P { x: i64, s: str }\nfunction main() { const p = P { x: 7 }; println(p.s); }\n', ("E0401", "incomplete struct literal")),
+        ("omit_num", 'struct P { x: i64, y: i64 }\nfunction main() { let p = P { x: 7 }; println(p.y); }\n', ("E0401", "incomplete struct literal")),
+        ("omit_all", 'struct P { x: i64, s: str }\nfunction main() { const p = P {}; println(p.x); }\n', ("E0401", "incomplete struct literal")),
+        ("dup_field", 'struct P { x: i64, s: str }\nfunction main() { const p = P { x: 1, x: 2, s: "a" }; println(p.x); }\n', ("E0401", "duplicate struct field")),
+        ("dup_omit", 'struct P { x: i64, y: i64 }\nfunction main() { let p = P { x: 1, x: 2 }; println(p.x); }\n', ("E0401", "duplicate struct field")),
+        ("omit_70", f"struct Big {{ {fields70} }}\nfunction main() {{ const b = Big {{ {init70_omit} }}; println(b.f69); }}\n", ("E0401", "incomplete struct literal")),
+        ("dup_70", f"struct Big {{ {fields70} }}\nfunction main() {{ const b = Big {{ {init70_dup} }}; println(b.f64); }}\n", ("E0401", "duplicate struct field")),
+        ("two_omit", 'struct P { x: i64, s: str }\nfunction main() { const a = P { x: 1, s: "ok" }; const b = P { x: 2 }; println(a.x); println(b.s); }\n', ("E0401", "incomplete struct literal")),
+        ("two_dup", 'struct P { x: i64, s: str }\nfunction main() { const a = P { x: 1, s: "ok" }; const b = P { x: 2, x: 3, s: "no" }; println(a.x); println(b.s); }\n', ("E0401", "duplicate struct field")),
+        ("missing_comma", 'struct P { x: i64, s: str }\nfunction main() { const p = P { x: 7 s: "ok" }; println(p.x); }\n', ("E0401", "incomplete struct literal")),
+        ("missing_colon", 'struct P { x: i64, s: str }\nfunction main() { const p = P { x, s: "ok" }; println(p.x); }\n', ("E0002", "expected ':' in struct literal")),
+        ("dup_comma", 'struct P { x: i64, s: str }\nfunction main() { const p = P { x: 7,, s: "ok" }; println(p.x); }\n', ("E0301", None)),
+        ("unknown_field", 'struct P { x: i64, s: str }\nfunction main() { const p = P { bogus: "str", x: 1, s: "ok" }; println(p.x); }\n', ("E0301", None)),
+        ("empty_ok", 'struct Empty {}\nfunction main() { const e = Empty {}; println("ok"); }\n', None),
+        ("two_ok", 'struct P { x: i64, s: str }\nfunction main() { const a = P { x: 1, s: "one" }; const b = P { s: "two", x: 2 }; println(a.x); println(a.s); println(b.x); println(b.s); }\n', None),
+        ("trailing_comma", 'struct P { x: i64, s: str }\nfunction main() { const p = P { x: 7, s: "ok", }; println(p.x); println(p.s); }\n', None),
+        ("valid_order", 'struct P { x: i64, s: str }\nfunction main() { const p = P { x: 7, s: "ok" }; println(p.x); println(p.s); }\n', None),
+        ("valid_rev", 'struct P { x: i64, s: str }\nfunction main() { const p = P { s: "ok", x: 7 }; println(p.x); println(p.s); }\n', None),
+        ("valid_70", f"struct Big {{ {fields70} }}\nfunction main() {{ const b = Big {{ {init70_rev} }}; println(b.f0); println(b.f64); println(b.f69); }}\n", None),
+    )
+    exe = work / "struct_target_app"
+    for name, source, expected in cases:
+        src = work / f"struct_{name}.lm"
+        src.write_text(source)
+        for target in targets:
+            for release in (False, True):
+                exe.unlink(missing_ok=True)
+                cmd = [compiler, "build", src, "--target", target, "-o", exe]
+                if release:
+                    cmd.append("--release")
+                result = subprocess.run(cmd, cwd=work, capture_output=True, text=True, timeout=15)
+                log = result.stdout + result.stderr
+                if expected is None:
+                    assert result.returncode == 0 and "error[" not in log and exe.exists(), (name, target, release, result)
+                else:
+                    assert result.returncode == 1 and not exe.exists(), (name, target, release, result)
+                    errors = re.findall(r"^error\[(E\d{4})\]: (.+)$", log, re.M)
+                    assert len(errors) == 1, (name, target, release, errors, result)
+                    assert errors[0][0] == expected[0] and (expected[1] is None or errors[0][1] == expected[1]), (name, target, release, expected, result)
+    for name, expected_out in (
+        ("empty_ok", b"ok\n"),
+        ("two_ok", b"1\none\n2\ntwo\n"),
+        ("trailing_comma", b"7\nok\n"),
+        ("valid_order", b"7\nok\n"),
+        ("valid_rev", b"7\nok\n"),
+        ("valid_70", b"0\n64\n69\n"),
+    ):
+        src = work / f"struct_{name}.lm"
+        for release in (False, True):
+            exe.unlink(missing_ok=True)
+            cmd = [compiler, "build", src, "-o", exe]
+            if release:
+                cmd.append("--release")
+            subprocess.run(cmd, cwd=work, capture_output=True, text=True, check=True, timeout=15)
+            assert subprocess.check_output([exe], cwd=work, timeout=15) == expected_out, (name, release)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -306,3 +377,4 @@ if __name__ == "__main__":
         retry_diagnostics(args.compiler.resolve(), work)
         batch_sites(args.compiler.resolve(), work)
         variants(args.compiler.resolve(), work)
+        struct_literal_targets(args.compiler.resolve(), work)
