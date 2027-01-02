@@ -11,6 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SUFFIX = ".exe" if os.name == "nt" else ""
 PROGRAMS = ("recursive_order", "par_mutable_index", "loop_live_values", "affine_widths", "loop_entry",
+            "if_products", "unsigned_guard",
             "tail_aggregates", "zero_compound", "loop_variants", "long_conditions", "mul_call", "loop_counter", "loop_stride", "float_rounding", "float_select",
             "string_lifetime", "string_scan", "reduction_order", "float_struct", "math",
             "large_fixed_arrays", "radix_sort", "vec_sort_boundaries", "net_strings", "slice_fold", "mask_width",

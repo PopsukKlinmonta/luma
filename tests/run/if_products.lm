@@ -1,0 +1,20 @@
+function twice(x: i64): i64 { return x * 2; }
+
+function selectProduct(x: i64, y: i64, xs: readonly i64[]): i64 {
+    let a = x;
+    if (y > 2) { a = x * 5 + 1; }
+    let b = x;
+    if (y > 2) { b = 5 * x + 1; } else { b = x * y + 1; }
+    let c = x;
+    if (y > 2) { c = (x - 1) * 3 + 1; } else { c = twice(x) * 7 + 1; }
+    let d = x;
+    if (y > 2) { d = xs[0] * 2 + 1; }
+    let e = x;
+    if (y > 2) { e = x * 3 + 1; } else { e = 3 * x + 1; }
+    return a + b + c + d + e;
+}
+
+function main() {
+    const xs = [6, 7];
+    for (const i of 0..6) { println(selectProduct(i + 10, i, xs)); }
+}

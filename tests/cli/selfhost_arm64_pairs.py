@@ -19,7 +19,7 @@ REQUIRED = frozenset("""
 addr_of affine_range affine_widths arrays ascii_case binrec binrec_base borrowed_containers bounded_mod
 byte_store checked_loops contextual_names div_empty_range divmod_pair early_continue
 enums_switch expression_calls float_expressions float_rounding float_select float_struct floats
-frame_copy frame_operands functional generics guard_assignment guard_chains ifconv ifconv2
+frame_copy frame_operands functional generics guard_assignment guard_chains if_products ifconv ifconv2
 imports index_updates inline_alias inplace_ops int_types int_widening integer_bases
 json_full large_fixed_arrays leaf_three_slices long_conditions loop_counter loop_entry
 loop_literal_cases loop_live_values loop_ranges loop_sink loop_stride loop_variants loops map_set_str
@@ -32,7 +32,7 @@ short_circuit signed_constants signed_division slice_fold slice_range_guards soc
 sort str_length_fold str_range_copy str_range_equal str_reclaim string_lifetime
 string_mutation string_records string_scan strings_mut_struct struct_methods structs
 tail_aggregates tail_calls template_strings trial_division ts_builtins u64_u8_ops
-unsigned_math vec_append vec_opt_agg vec_sb vec_sequence vec_slice_args vec_sort_boundaries vec_sum
+unsigned_guard unsigned_math vec_append vec_opt_agg vec_sb vec_sequence vec_slice_args vec_sort_boundaries vec_sum
 zero_compound
 """.split())
 

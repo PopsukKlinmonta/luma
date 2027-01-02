@@ -1132,20 +1132,20 @@ a64_icsel_rhs_ok:
     cmp dword ptr [r9 + NODE_OFF_KIND], NODE_BINARY; jne 3f
     cmp dword ptr [r9 + NODE_OFF_EXTRA], TOK_STAR; jne 3f
     # Either (3 * reg) or (reg * 3)
-    push rax; push r9
+    # The left operand is a product. If this special form fails, it
+    # cannot be a register in the ordinary binary matcher below.
+    push r9
     mov rdi, qword ptr [r9 + NODE_OFF_A]; call a64_try_ireg
-    pop r9; pop rdx
+    pop r9
     cmp eax, 10; jl 21f
     mov r8, qword ptr [r9 + NODE_OFF_B]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
-    cmp dword ptr [r8 + NODE_OFF_KIND], NODE_INT; jne 3f
+    cmp dword ptr [r8 + NODE_OFF_KIND], NODE_INT; jne .Liro_no
     cmp qword ptr [r8 + NODE_OFF_A], 3; je .Liro_may_ovf
-    jmp 3f
+    jmp .Liro_no
 21: mov r8, qword ptr [r9 + NODE_OFF_A]; shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
-    cmp dword ptr [r8 + NODE_OFF_KIND], NODE_INT; jne 3f
-    cmp qword ptr [r8 + NODE_OFF_A], 3; jne 3f
-    push rdx
+    cmp dword ptr [r8 + NODE_OFF_KIND], NODE_INT; jne .Liro_no
+    cmp qword ptr [r8 + NODE_OFF_A], 3; jne .Liro_no
     mov rdi, qword ptr [r9 + NODE_OFF_B]; call a64_try_ireg
-    pop rdx
     cmp eax, 10; jge .Liro_may_ovf
     jmp .Liro_no
 3:

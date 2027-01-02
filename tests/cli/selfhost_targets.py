@@ -31,7 +31,7 @@ MACOS_REJECTIONS = (
     ("E0501", "text formatting on this target",
      "recursive_order str_reclaim template_strings"),
     ("E0501", "unsigned 64-bit literals on this target",
-     "integer_bases loop_variants mul_call u64_u8_ops"),
+     "integer_bases loop_variants mul_call u64_u8_ops unsigned_guard"),
     ("E0501", "unsupported memory intrinsic on this target",
      "addr_of frame_copy frame_operands inline_alias large_fixed_arrays memory_intrinsics"
      " register_pressure string_mutation"),

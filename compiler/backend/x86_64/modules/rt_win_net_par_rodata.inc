@@ -934,6 +934,26 @@ cg_emit_inl_self:
     pop rbx
     ret
 
+# Emit the second byte of a near jump when a leading guard is false.
+# rdi points to the comparison. Its result is bool, its operands use AUX.
+cg_emit_guard_jcc:
+    mov ecx, dword ptr [rdi + NODE_OFF_EXTRA]
+    mov eax, dword ptr [rdi + NODE_OFF_AUX]
+    mov edi, 0x85                            # == -> jne
+    cmp ecx, TOK_EQ; je emit_u8
+    sub eax, TY_U8
+    cmp eax, TY_U64 - TY_U8
+    jbe .Lguard_unsigned
+    mov edi, 0x8D                            # signed < -> jge
+    cmp ecx, TOK_LT; je emit_u8
+    mov edi, 0x8F                            # signed <= -> jg
+    jmp emit_u8
+.Lguard_unsigned:
+    mov edi, 0x83                            # unsigned < -> jae
+    cmp ecx, TOK_LT; je emit_u8
+    mov edi, 0x87                            # unsigned <= -> ja
+    jmp emit_u8
+
 # cg_try_emit_shrinkwrap(rdi=body_block_idx)
 # Emits a zero-push early return guard when first stmt is `if (p0 <=|<|== imm8) { return p0|imm; }`.
 cg_try_emit_shrinkwrap:
@@ -1009,13 +1029,7 @@ cg_try_emit_shrinkwrap:
     mov edi, 0x48; call emit_u8; mov edi, 0x83; call emit_u8; mov edi, 0xFF; call emit_u8
     mov edi, r14d; call emit_u8
     mov edi, 0x0F; call emit_u8
-    cmp ebx, TOK_LE; je .Lsw_jg
-    cmp ebx, TOK_LT; je .Lsw_jge
-    mov edi, 0x85; jmp .Lsw_jcc             # == -> jne
-.Lsw_jg:  mov edi, 0x8F; jmp .Lsw_jcc
-.Lsw_jge: mov edi, 0x8D
-.Lsw_jcc:
-    call emit_u8
+    mov rdi, r13; call cg_emit_guard_jcc
     mov r13, qword ptr [rip + g_code_len]
     xor edi, edi; call emit_u32
 
@@ -1842,7 +1856,7 @@ cg_emit_par_binrec_wrapper:
     # Condition: cmp rbx, imm8 (48 83 FB <imm8>) -> j<inv> .split
     mov rax, qword ptr [r15 + NODE_OFF_A]   # cond binary
     shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    mov ebx, dword ptr [rax + NODE_OFF_EXTRA] # op (LE, LT, EQ)
+    mov rbx, rax                            # comparison node
     mov rcx, qword ptr [rax + NODE_OFF_B]
     shl rcx, NODE_SHIFT; add rcx, qword ptr [rip + g_nodes]
     mov rdx, qword ptr [rcx + NODE_OFF_A]   # imm8
@@ -1850,13 +1864,7 @@ cg_emit_par_binrec_wrapper:
     mov edi, 0x48; call emit_u8; mov edi, 0x83; call emit_u8; mov edi, 0xFB; call emit_u8
     pop rdi; call emit_u8
     mov edi, 0x0F; call emit_u8
-    cmp ebx, TOK_LE; je .Lpbw_jg
-    cmp ebx, TOK_LT; je .Lpbw_jge
-    mov edi, 0x85; jmp .Lpbw_jcc
-.Lpbw_jg:  mov edi, 0x8F; jmp .Lpbw_jcc
-.Lpbw_jge: mov edi, 0x8D
-.Lpbw_jcc:
-    call emit_u8
+    mov rdi, rbx; call cg_emit_guard_jcc
     mov rbx, qword ptr [rip + g_code_len]   # jcc_to_split_off
     xor edi, edi; call emit_u32
 
