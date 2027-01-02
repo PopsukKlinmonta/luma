@@ -9,6 +9,57 @@ import tempfile
 import time
 from pathlib import Path
 
+PAUSE_SRC = """\
+import * as net from "net";
+import * as os from "os";
+
+function main() {
+    let port = 0;
+    try {
+        port = i64.parse(os.argStr(1))?;
+    } catch (e) {
+        os.exit(3);
+    }
+    const srv = net.tcpListen("127.0.0.1", port);
+    const c = net.tcpConnect("127.0.0.1", port);
+    const s = net.tcpAccept(srv);
+    const ep = net.epollCreate();
+    assert(srv >= 0 && c >= 0 && s >= 0 && ep >= 0);
+
+    let ev: i64[4] = [0; 4];
+    // epollAdd with mask 0 defaults to EPOLLIN (1).
+    assert(net.epollAdd(ep, s, 0) == 0);
+    assert(net.epollWait(ep, ev, 0) == 0);
+    assert(net.send(c, "data") == 4);
+    assert(net.epollWait(ep, ev, 500) == 1 && ev[0] == s);
+
+    // epollMod with mask 4 selects write readiness.
+    assert(net.epollMod(ep, s, 4) == 0);
+    assert(net.epollWait(ep, ev, 500) == 1 && ev[0] == s);
+
+    // epollMod with mask 0 pauses notifications without removing the fd.
+    assert(net.epollMod(ep, s, 0) == 0);
+    assert(net.epollWait(ep, ev, 0) == 0);
+
+    // Re-enabling EPOLLIN (1) reports the unread data again.
+    assert(net.epollMod(ep, s, 1) == 0);
+    assert(net.epollWait(ep, ev, 500) == 1 && ev[0] == s);
+
+    // Pausing again leaves the fd registered so epollDel succeeds.
+    assert(net.epollMod(ep, s, 0) == 0);
+    assert(net.epollWait(ep, ev, 0) == 0);
+    assert(net.epollDel(ep, s) == 0);
+    assert(net.epollWait(ep, ev, 0) == 0);
+    assert(net.epollMod(-1, s, 0) < 0);
+
+    net.close(ep);
+    net.close(s);
+    net.close(c);
+    net.close(srv);
+    println("pause-ok");
+}
+"""
+
 SERVER_SRC = """\
 import * as net from "net";
 import * as os from "os";
@@ -126,6 +177,25 @@ def main() -> None:
             luma = args[i]
             i += 1
     with tempfile.TemporaryDirectory(prefix="luma_epoll_") as tmp:
+        pause_src = Path(tmp) / "pause.lm"
+        pause_src.write_text(PAUSE_SRC, encoding="utf-8")
+        for mode_name, extra in (("debug", []), ("release", ["--release"])):
+            pause_exe = Path(tmp) / f"pause_{mode_name}"
+            build_cmd = [luma, "build", *extra]
+            if target:
+                build_cmd += ["--target", target]
+            build_cmd += [str(pause_src), "-o", str(pause_exe)]
+            subprocess.run(build_cmd, check=True, stdout=subprocess.DEVNULL)
+            pause_port = find_free_port()
+            run_cmd = ([runner] if runner else []) + [str(pause_exe), str(pause_port)]
+            res = subprocess.run(run_cmd, capture_output=True, text=True, timeout=15)
+            assert res.returncode == 0, (
+                f"pause ({mode_name}) rc={res.returncode}, out={res.stdout!r}, err={res.stderr!r}"
+            )
+            assert res.stdout.strip() == "pause-ok", (
+                f"pause ({mode_name}) unexpected output: {res.stdout!r}"
+            )
+
         src = Path(tmp) / "server.lm"
         exe = Path(tmp) / "server"
         src.write_text(SERVER_SRC, encoding="utf-8")

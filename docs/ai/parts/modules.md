@@ -172,6 +172,12 @@ if the call read more bytes. The full compiler's optional
 [`--tcp-spin N` or `--tcp-spin auto`](cli.md) setting changes how a standalone Linux x86_64
 program waits for TCP data. It does not set a timeout or combine reads.
 
+In `net.epollAdd(ep, fd, events)`, an `events` mask of `0` defaults to `1`
+(`EPOLLIN`, read readiness). In `net.epollMod(ep, fd, events)`, the mask is
+passed unchanged, so `0` disables read and write readiness notifications
+without removing the descriptor from the epoll set; call `net.epollMod` again
+with a nonzero mask such as `1` to resume notifications.
+
 The Linux [epoll example](../../../examples/http_epoll/) accepts one
 request at a time by default. Run
 `luma examples/http_epoll/main.lm 8080 --pipeline` to read several HTTP/1.1

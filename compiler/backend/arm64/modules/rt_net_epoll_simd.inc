@@ -52,16 +52,17 @@ a64_emit_net_epoll:
 
     # op 2: epollAdd / op 3: epollMod (x1=epfd, x2=fd, x3=ev)
     mov edi, dword ptr [rbp - 16]; call a64_patch_b19_here
+    WORDS
+    .long 0x7100007F         # cmp w3, #0
+    .long 0x1A9F1463         # csinc w3, w3, wzr, ne (default EPOLLIN on epollAdd)
+    WORDS_END
     mov edi, 0xD2800029; call a64_word_b    # mov x9, #1 (EPOLL_CTL_ADD)
     mov r12, rax
     mov edi, dword ptr [rbp - 20]; call a64_patch_b19_here
     mov edi, 0xD2800069; call a64_emit32    # mov x9, #3 (EPOLL_CTL_MOD)
     mov edi, r12d; call a64_patch_b26_here
-    mov edi, 0xD10043FF; call a64_emit32    # sub sp, sp, #16 (16B ARM64 struct epoll_event)
-    mov edi, 3; call a64_emit_cbnz_ph; mov r12, rax
-    mov edi, 0xD2800023; call a64_emit32    # mov x3, #1 (default EPOLLIN)
-    mov edi, r12d; call a64_patch_b19_here
     WORDS
+    .long 0xD10043FF         # sub sp, sp, #16 (16B ARM64 struct epoll_event)
     .long 0xF90003FF         # str xzr, [sp, #0]
     .long 0xB90003E3         # str w3, [sp, #0] (events)
     .long 0xF90007E2         # str x2, [sp, #8] (data.u64 = fd)
@@ -300,8 +301,9 @@ a64_emit_net_epoll:
     .long 0xA9015BF5         # stp x21, x22, [sp, #16]
     .long 0xAA0103F3         # mov x19, x1               kqueue
     .long 0x2A0003F4         # mov w20, w0               operation
-    .long 0x7100007F         # cmp w3, #0
-    .long 0x1A9F1475         # csinc w21, w3, wzr, ne    A zero mask defaults to EPOLLIN.
+    .long 0x71000A9F         # cmp w20, #2
+    .long 0x7A400860         # ccmp w3, #0, #0, eq
+    .long 0x1A9F1475         # csinc w21, w3, wzr, ne    epollAdd defaults a zero mask to EPOLLIN.
     .long 0x7100129F         # cmp w20, #4
     .long 0x1A9503F5         # csel w21, wzr, w21, eq    epollDel removes both filters.
     .long 0x52800036         # mov w22, #1               EPOLLIN, then EPOLLOUT

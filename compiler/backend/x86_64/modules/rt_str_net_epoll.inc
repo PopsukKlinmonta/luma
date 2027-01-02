@@ -245,15 +245,15 @@
     ret
 .Lne_add:
     mov r9d, 1                              # EPOLL_CTL_ADD
+    test ecx, ecx
+    jnz .Lne_ctl
+    mov ecx, 1                              # default EPOLLIN
     jmp .Lne_ctl
 .Lne_mod:
     mov r9d, 3                              # EPOLL_CTL_MOD
 .Lne_ctl:
     sub rsp, 16                             # Linux x86_64 packed epoll_event: [0..3]=u32 events, [4..11]=u64 data
-    test ecx, ecx
-    jnz 2f
-    mov ecx, 1                              # default EPOLLIN
-2:  mov dword ptr [rsp], ecx
+    mov dword ptr [rsp], ecx
     mov qword ptr [rsp + 4], rdx            # data.u64 = fd
     mov rdi, rsi                            # epfd
     mov esi, r9d                            # op
