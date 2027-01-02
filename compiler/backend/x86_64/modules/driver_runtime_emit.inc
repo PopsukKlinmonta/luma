@@ -493,7 +493,7 @@ x86_64_codegen:
     jmp .Lcg_emit_common_helpers
 
 .Lcg_emit_helpers_kernel:
-    test rbx, HBIT_PRINT_STR | HBIT_PRINT_NL | HBIT_PRINT_I64 | HBIT_PRINT_BOOL | HBIT_PRINT_U64
+    test rbx, HBIT_PRINT_STR | HBIT_PRINT_NL | HBIT_PRINT_I64 | HBIT_PRINT_BOOL | HBIT_PRINT_U64 | HBIT_PRINT_F64
     jz .Lcg_kh3
     mov edi, TEXT_ERR_KERNEL_PRINT
     call text_err
@@ -1065,9 +1065,11 @@ x86_64_codegen:
     bt rbx, HELPER_MAP_SET; jnc 9f
     bts rbx, HELPER_VEC_GROW
     bts rbx, HELPER_VEC_FREE
-9:  bt rbx, HELPER_STR_TRIM;    jc 91f
-    bt rbx, HELPER_STR_REPLACE; jc 91f
-    bt rbx, HELPER_STR_CASE;    jnc 92f
+9:  bt rbx, HELPER_STR_CASE;    jnc 90f
+    bts rbx, HELPER_VEC_GROW
+    jmp 91f
+90: bt rbx, HELPER_STR_TRIM;    jc 91f
+    bt rbx, HELPER_STR_REPLACE; jnc 92f
 91: bts rbx, HELPER_STR_LEN
     bts rbx, HELPER_STR_ALLOC
 92: bt rbx, HELPER_FS_READ_LINE; jnc 10f
@@ -1120,8 +1122,11 @@ x86_64_codegen:
 
     bt rbx, HELPER_STR_ALLOC
     jnc .Lcg_ch_slen
+    cmp qword ptr [rip + g_target], TARGET_KERNEL
+    je .Lsa_alloc_bss
     bts rbx, HELPER_VEC_GROW
     bts qword ptr [rip + g_used_helpers], HELPER_VEC_GROW
+.Lsa_alloc_bss:
     mov rax, qword ptr [rip + g_bss_size]
     cmp qword ptr [rip + g_target], TARGET_UEFI
     jne 5f
@@ -1136,6 +1141,15 @@ x86_64_codegen:
     mov qword ptr [rip + g_bss_size], rax
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_STR_ALLOC * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_KERNEL
+    jne .Lsa_hosted
+    lea rdi, [rip + .Lrt_str_alloc_kern_start]
+    mov esi, .Lrt_str_alloc_kern_end - .Lrt_str_alloc_kern_start
+    call emit_bytes
+    lea edi, [r13 + .Lsak_bss - .Lrt_str_alloc_kern_start + 3]
+    mov esi, PATCH_BSS; pop rdx; call patch_add_plain
+    jmp .Lcg_ch_slen
+.Lsa_hosted:
     lea rdi, [rip + .Lrt_str_alloc_start]
     mov esi, .Lrt_str_alloc_end - .Lrt_str_alloc_start
     call emit_bytes
@@ -1526,6 +1540,8 @@ x86_64_codegen:
     je .Lcg_cv_grow_chk
     cmp qword ptr [rip + g_target], TARGET_UEFI
     je .Lcg_cv_grow_chk
+    cmp qword ptr [rip + g_target], TARGET_KERNEL
+    je .Lcg_cv_grow_chk
     bt rbx, HELPER_VEC_GROW; jc 1f
     bt rbx, HELPER_VEC_FREE; jnc .Lcg_cv_grow_chk
 1:  mov rax, qword ptr [rip + g_bss_size]
@@ -1547,9 +1563,14 @@ x86_64_codegen:
     je .Lcg_cv_grow_fbsd
     cmp qword ptr [rip + g_target], TARGET_UEFI
     je .Lcg_cv_grow_uefi
+    cmp qword ptr [rip + g_target], TARGET_KERNEL
+    je .Lcg_cv_grow_kern
     lea rdi, [rip + .Llin_vec_grow_start]; mov esi, .Llin_vec_grow_end - .Llin_vec_grow_start; call emit_bytes
     lea edi, [r13 + .Lvg_vcache - .Llin_vec_grow_start + 3]
     mov esi, PATCH_BSS; mov rdx, qword ptr [rip + cg_vcache_bss_off]; call patch_add_plain
+    jmp .Lcg_cv_free
+.Lcg_cv_grow_kern:
+    mov edi, 0xB0F; call emit_u16
     jmp .Lcg_cv_free
 .Lcg_cv_grow_fbsd:
     lea rdi, [rip + .Lfbsd_vec_grow_start]; mov esi, .Lfbsd_vec_grow_end - .Lfbsd_vec_grow_start; call emit_bytes
@@ -1579,9 +1600,14 @@ x86_64_codegen:
     je .Lcg_cv_free_fbsd
     cmp qword ptr [rip + g_target], TARGET_UEFI
     je .Lcg_cv_free_uefi
+    cmp qword ptr [rip + g_target], TARGET_KERNEL
+    je .Lcg_cv_free_kern
     lea rdi, [rip + .Llin_vec_free_start]; mov esi, .Llin_vec_free_end - .Llin_vec_free_start; call emit_bytes
     lea edi, [r13 + .Lvf_vcache - .Llin_vec_free_start + 3]
     mov esi, PATCH_BSS; mov rdx, qword ptr [rip + cg_vcache_bss_off]; call patch_add_plain
+    jmp .Lcg_cv_push
+.Lcg_cv_free_kern:
+    mov edi, 0xC3; call emit_u8
     jmp .Lcg_cv_push
 .Lcg_cv_free_fbsd:
     lea rdi, [rip + .Lfbsd_vec_free_start]; mov esi, .Lfbsd_vec_free_end - .Lfbsd_vec_free_start; call emit_bytes

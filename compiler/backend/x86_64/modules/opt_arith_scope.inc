@@ -3149,6 +3149,7 @@ cg_mark_var_reads:
     mov dword ptr [rdx + rax * 4], 1
     jmp .Lmvr_weight
 .Lmvr_chk_case:
+    cmp qword ptr [rip + g_target], TARGET_KERNEL; je .Lmvr_weight
     mov edx, dword ptr [rcx + NODE_OFF_SYM]
     cmp edx, BUILTIN_STR_LOWER; je 1f
     cmp edx, BUILTIN_STR_UPPER; jne .Lmvr_weight

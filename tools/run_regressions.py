@@ -97,6 +97,10 @@ def main():
                                check=True, timeout=90)
                 passed += 1
                 print("PASS build output aliases")
+                subprocess.run([sys.executable, ROOT / "tests/regressions/kernel_hosted_builtins.py", build[0]],
+                               check=True, timeout=90)
+                passed += 1
+                print("PASS linux-kernel hosted builtins and zero-syscall check")
                 subprocess.run([sys.executable, ROOT / "tests/cli/packages.py", build[0]],
                                check=True, timeout=90)
                 passed += 1
