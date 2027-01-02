@@ -39,7 +39,7 @@ int64_t service(const uint8_t *req, size_t size, const int64_t *catalog,
     size_t index = (sku - 1) * 2;
     if (index + 1 >= count) return -404;
     int64_t price = catalog[index], stock = catalog[index + 1];
-    // Six positive integers with at most 19 digits each and fixed JSON keys.
+    // Six nonnegative integers with at most 19 digits each and fixed JSON keys.
     if (capacity < 256) return -1;
     size_t p = 0;
 #define APPEND(s) do { memcpy(out + p, s, sizeof(s) - 1); p += sizeof(s) - 1; } while (0)

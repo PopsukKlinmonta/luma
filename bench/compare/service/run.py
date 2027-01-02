@@ -110,7 +110,10 @@ def server(exe, cpu, clients, warm, each):
         try:
             if not select.select([proc.stdout], [], [], 5)[0]:
                 raise RuntimeError(f"{exe.name} did not start")
-            port = int(proc.stdout.readline())
+            line = proc.stdout.readline().strip()
+            if not line.isascii() or not line.isdecimal() or len(line) > 5 or not 1 <= int(line) <= 65535:
+                raise RuntimeError(f"{exe.name} did not start, expected a port and got {line!r}")
+            port = int(line)
             if len(list(Path(f"/proc/{proc.pid}/task").iterdir())) != 1:
                 raise RuntimeError(f"{exe.name} must run with one worker")
             yield proc, port
