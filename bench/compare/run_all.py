@@ -97,6 +97,11 @@ def section(title: str) -> None:
     print("=" * 106)
 
 
+def check_output(name: str, output: str, expected: str) -> None:
+    if output.strip() != expected:
+        sys.exit(f"FAILED {name}: wrong output\nExpected:\n{expected}\nGot:\n{output.strip()}")
+
+
 def run_math_bench(runs: int) -> dict[str, dict]:
     section("1. INTEGER MATH BENCHMARK — SINGLE-CORE & MULTI-CORE (primes, fib, collatz, gcd, mod_pow)")
     mdir = ROOT / "math"
@@ -167,7 +172,7 @@ def run_math_bench(runs: int) -> dict[str, dict]:
 
     bins["Python 3 (multiproc)"] = ([sys.executable, str(mdir / "math_mt.py")], None, (mdir / "math_mt.py").stat().st_size, "manual fork Pool")
 
-    ref_out = None
+    expected = (mdir / "expected.txt").read_text(encoding="ascii").strip()
     results: dict[str, dict] = {}
     for name, (cmd, ct, sz, note) in bins.items():
         n_iters = min(runs, 3) if "Python" in name else runs
@@ -176,11 +181,7 @@ def run_math_bench(runs: int) -> dict[str, dict]:
             el, rc, out, err = run_measured(cmd)
             if rc != 0:
                 sys.exit(f"FAILED {name}: rc={rc} stderr={err}")
-            out_s = out.strip()
-            if ref_out is None:
-                ref_out = out_s
-            elif out_s != ref_out:
-                sys.exit(f"CHECKSUM MISMATCH in {name}!\nExpected:\n{ref_out}\nGot:\n{out_s}")
+            check_output(name, out, expected)
             times.append(el * 1000.0)
         rss = measure_rss_kib(cmd)
         results[name] = {
@@ -193,7 +194,7 @@ def run_math_bench(runs: int) -> dict[str, dict]:
         }
 
     print(f"Verified identical output across all {len(bins)} builds:")
-    for line in (ref_out or "").splitlines():
+    for line in expected.splitlines():
         print(f"  {line}")
 
     print("\n--- Single-Core (1 thread) ---")
@@ -271,7 +272,7 @@ def run_sort_bench(runs: int) -> dict[str, dict]:
 
     bins["Python 3"] = ([sys.executable, str(sdir / "sort.py")], None, (sdir / "sort.py").stat().st_size, "bounds checks ON")
 
-    ref_out = None
+    expected = (sdir / "expected.txt").read_text(encoding="ascii").strip()
     results: dict[str, dict] = {}
     for name, (cmd, ct, sz, note) in bins.items():
         n_iters = min(runs, 3) if "Python" in name else runs
@@ -280,11 +281,7 @@ def run_sort_bench(runs: int) -> dict[str, dict]:
             el, rc, out, err = run_measured(cmd)
             if rc != 0:
                 sys.exit(f"FAILED {name}: rc={rc} stderr={err}")
-            out_s = out.strip()
-            if ref_out is None:
-                ref_out = out_s
-            elif out_s != ref_out:
-                sys.exit(f"SORT MISMATCH in {name}!\nExpected:\n{ref_out}\nGot:\n{out_s}")
+            check_output(name, out, expected)
             times.append(el * 1000.0)
         rss = measure_rss_kib(cmd)
         results[name] = {
@@ -297,7 +294,7 @@ def run_sort_bench(runs: int) -> dict[str, dict]:
         }
 
     print("Verified identical sorting & checksum output across all languages:")
-    for line in (ref_out or "").splitlines():
+    for line in expected.splitlines():
         print(f"  {line}")
     print()
     print(f"{'Target':<22} | {'Median ms':>9} | {'Min ms':>8} | {'Compile ms':>10} | {'Size (B)':>10} | {'Peak RSS':>9} | Notes")
@@ -611,22 +608,17 @@ def run_algo_bench(runs: int) -> dict[str, dict]:
         ("Python 3", None, [sys.executable, str(adir / "algo.py")], adir / "algo.py", "interpreted"),
     ]
     results = {}
-    ref_out = None
+    expected = (adir / "expected.txt").read_text(encoding="ascii").strip()
     for name, ccmd, rcmd, bin_path, note in builds:
         ctime = compile_cmd(ccmd) * 1000.0 if ccmd else 0.0
         n_runs = min(runs, 3) if "Python" in name else runs
         times = []
-        out = ""
         for _ in range(n_runs):
             sec, rc, stdout, stderr = run_measured(rcmd)
             if rc != 0:
                 sys.exit(f"{name} failed (rc={rc}): {stderr}")
+            check_output(name, stdout, expected)
             times.append(sec * 1000.0)
-            out = stdout
-        if ref_out is None:
-            ref_out = out
-        elif out != ref_out:
-            sys.exit(f"ALGORITHM OUTPUT MISMATCH for {name}!\nExpected:\n{ref_out}\nGot:\n{out}")
         rss = measure_rss_kib(rcmd)
         results[name] = {
             "median": statistics.median(times),
@@ -637,7 +629,7 @@ def run_algo_bench(runs: int) -> dict[str, dict]:
             "note": note,
         }
     print(f"Verified identical algorithm checksum across all {len(results)} builds:")
-    for line in (ref_out or "").splitlines():
+    for line in expected.splitlines():
         print(f"  {line}")
     fastest = min(r["median"] for r in results.values())
     print(f"{'Target':<18} | {'Median ms':>9} | {'Min ms':>8} | {'vs Fast':>7} | {'Compile ms':>10} | {'Size (B)':>10} | {'Peak RSS':>9} | Notes")

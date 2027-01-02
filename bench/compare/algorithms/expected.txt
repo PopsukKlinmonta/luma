@@ -1,0 +1,5 @@
+sieve(20x60k): 121140
+bsearch(400k): 1078418349
+splitmix(4M): 587457395
+matmul(6x64x64): 2146920550
+checksum: 1665433786
