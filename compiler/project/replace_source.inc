@@ -1,6 +1,7 @@
 # Replace a writable, single-link regular file. rdi = NUL-terminated path,
 # rsi = bytes, rdx = count. Return count or -1. The caller supplies rf_call
-# for the native host or for the freestanding Linux x86-64 template.
+# for the native POSIX formatter or the Linux x86-64 template. Both use
+# POSIX paths and check write access, even when cross-compiling on Windows.
     push rbp
     mov rbp, rsp
     push rbx; push r12; push r13; push r14; push r15
@@ -52,7 +53,6 @@
 
 .Lrf_regular:
     mov dword ptr [rbp - 56], eax
-.if HOST_WIN64 == 0
     # Check write access without truncation. On Linux the kernel reports
     # ETXTBSY here for a running executable. Let the build command retry.
     mov rdi, r14; mov esi, 1; xor edx, edx
@@ -61,7 +61,6 @@
     mov edi, eax
     rf_call close
     test eax, eax; jnz .Lrf_fail
-.endif
     call .Lrf_directory
     cmp eax, 4096 - 18; ja .Lrf_fail
     mov ecx, eax; mov rdi, r15; mov rsi, r14
@@ -134,10 +133,6 @@
     test dl, dl; jz .Lrf_end
     inc ecx
     cmp dl, '/'; je .Lrf_sep
-.if HOST_WIN64
-    cmp dl, 92; je .Lrf_sep
-    cmp dl, ':'; je .Lrf_sep
-.endif
     jmp .Lrf_scan
 .Lrf_sep:
     mov eax, ecx

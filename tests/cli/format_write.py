@@ -60,6 +60,50 @@ def exercise(compiler, root, fill):
         assert path.stat().st_ino == previous, "unchanged source was replaced"
 
 
+def check_linux_template(root):
+    # Execute the Linux template with both host configurations. argv[1] is
+    # the destination. Exit with the byte count or 255 for a refused write.
+    harness = """
+.intel_syntax noprefix
+.include "compiler/common/defs.inc"
+.text
+.global _start
+_start:
+    mov rdi, [rsp + 16]
+    lea rsi, [rip + data]
+    mov edx, 3
+    mov eax, 3
+.include "compiler/backend/x86_64/modules/replace_linux.inc"
+    mov edi, eax
+    mov eax, SYS_EXIT
+    syscall
+data: .ascii "new"
+"""
+    obj = root / "template.o"
+    program = root / "template"
+    original = root / "original.lm"
+    for win64 in (0, 1):
+        subprocess.run(["as", "--64", "--defsym", "LUMA_VER_MAJOR=0", "--defsym",
+                        f"HOST_WIN64={win64}", "-o", obj], input=harness, text=True,
+                       cwd=Path(__file__).resolve().parents[2], check=True)
+        subprocess.run(["ld", "-o", program, obj], check=True)
+        for sep in (":", "\\"):
+            link = root / f"model{sep}v1.lm"
+            sibling = root / f"model{sep}original.lm"
+            link.symlink_to(original.name)
+            original.write_bytes(b"old")
+            sibling.write_bytes(b"keep")
+            result = subprocess.run([program, link.name], cwd=root, timeout=5)
+            assert result.returncode == 3, (win64, link, result)
+            assert original.read_bytes() == b"new" and link.is_symlink(), (win64, link)
+            assert sibling.read_bytes() == b"keep", (win64, sibling)
+            link.unlink()
+        # Opening the running program for writing must fail with ETXTBSY.
+        before = program.read_bytes()
+        result = subprocess.run([program, program.name], cwd=root, timeout=5)
+        assert result.returncode == 255 and program.read_bytes() == before, win64
+
+
 def check_replace(compiler, root):
     src = root / "replace.lm"
     src.write_text("""import * as fs from "fs";
@@ -99,4 +143,5 @@ if __name__ == "__main__":
         exercise(args.compiler, Path(tmp), args.tiny_tmpfs is not None)
         if args.tiny_tmpfs is None and os.uname().sysname == "Linux" and os.uname().machine == "x86_64":
             check_replace(args.compiler, Path(tmp))
+            check_linux_template(Path(tmp))
     print("PASS formatter write-back, failed writes, permissions and symlinks")

@@ -22,7 +22,13 @@ def stream(name):
     templates = ROOT / "compiler/backend/x86_64/modules/rt_str_collections.inc"
     label = ".Lstream_" + name
     body = templates.read_text().split(label + ":", 1)[1].split(label + "_end:", 1)[0]
-    code = assemble('.intel_syntax noprefix\n.include "compiler/common/defs.inc"\n.text\n' + body)
+    # These Linux templates only need syscall constants. Use the defs.inc
+    # guard to avoid importing the build host's generated version and flags.
+    code = assemble(""".intel_syntax noprefix
+.equ LUMA_VER_MAJOR, 0
+.include "compiler/common/defs.inc"
+.text
+""" + body)
     lines = []
     while len(code) >= 4:
         value = int.from_bytes(code[:4], "little")
