@@ -3322,6 +3322,18 @@ else
     fail "luma test mismatch: pass=[$UT_PASS_OUT] fail_rc=$UT_FAIL_RC fail=[$UT_FAIL_OUT]"
 fi
 
+# An empty directory is valid. An incomplete file list must never look empty.
+python3 - "$LUMA" "$TMP" <<'PY' && ok "luma test reports oversized file lists" || fail "luma test directory enumeration"
+import pathlib, subprocess, sys, tempfile
+with tempfile.TemporaryDirectory(dir=sys.argv[2]) as root:
+    cmd = [sys.argv[1], "test", root]
+    assert subprocess.run(cmd, capture_output=True).returncode == 0
+    for i in range(320):
+        (pathlib.Path(root) / (str(i) + "x" * 205 + ".lm")).touch()
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    assert result.returncode == 1 and "cannot enumerate test files" in result.stderr, result
+PY
+
 # Issue #128: luma test must run files with >256 tests without silently skipping later tests
 python3 - "$LUMA" "$TMP" <<'PY' && ok "luma test runs more than 256 tests without silent truncation (257 failing + 1000 passing)" || fail "luma test >256 tests check failed"
 import subprocess, sys, os

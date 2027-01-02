@@ -2604,25 +2604,26 @@ list_dir_lm_files:
     call sys_spawn_path
     mov qword ptr [rip + g_run_argv], rbx
 
+    test eax, eax
+    jnz .Llist_spawn_error
     lea rdi, [rip + m_test_list_path]
     lea rsi, [rip + m_test_list_buf]
-    mov edx, 65535
+    mov edx, 65536                # read_entire_file reserves one byte for NUL
     call read_entire_file
+    jmp .Llist_cleanup
+.Llist_spawn_error:
+    mov rax, -1
+.Llist_cleanup:
     push rax
     lea rdi, [rip + m_test_list_path]
     call sys_unlink
     pop rax
-    test rax, rax
-    jns 3f
-    xor eax, eax
-3:  lea rcx, [rip + m_test_list_buf]
-    mov byte ptr [rcx + rax], 0
     pop r12
     pop rbx
-    ret
 .else
     lea rsi, [rip + m_test_list_buf]
     call win64_list_lm_files
+.endif
     test rax, rax
     jns 1f
     mov edi, STDERR_FD
@@ -2630,7 +2631,6 @@ list_dir_lm_files:
     call write_cstr
     jmp .Lexit_fail
 1:  ret
-.endif
 
 .if .Lcan_package
 # build_tmp_exe_path(): populates m_tmp_exe_path with "/tmp/luma_run_<pid>"
@@ -2921,7 +2921,7 @@ SEC_RODATA
 .Lsh_exe:       .asciz "/bin/sh"
 .Lsh_c:         .asciz "-c"
 .Lsh_under:     .asciz "_"
-.Lsh_listlm:    .asciz "for f in \"$1\"/*.lm; do [ -f \"$f\" ] && printf \"%s\\n\" \"$f\"; done > \"$2\""
+.Lsh_listlm:    .asciz "for f in \"$1\"/*.lm; do if [ -f \"$f\" ]; then printf \"%s\\n\" \"$f\" || exit 1; fi; done > \"$2\""
 .Ldef_tests_dir:.asciz "tests"
 .Ls_main_name:  .asciz "main"
 .Ls_orig_main:  .asciz "__luma_orig_main"
@@ -2983,9 +2983,7 @@ SEC_RODATA
 .Ltname_mx64:   .asciz "macos-x86_64"
 .Ltname_wx64:   .asciz "windows-x86_64"
 .Ltname_fx64:   .asciz "freebsd-x86_64"
-.if HOST_WIN64
 .Lerr_test_enum: .asciz "error: cannot enumerate test files or the file list exceeds 65535 bytes\n"
-.endif
 .Lerr_test_sig1:.asciz "error[E0104]: @test function '"
 .Lerr_test_sig2:.asciz "' cannot take parameters or type parameters\n  help / what you can do: remove parameters from '@test' functions, or remove '@test' from helper functions\n"
 .Lerr_test_native: .asciz "error[E0501]: luma test with extern \"C\" or native libraries requires a Linux x86_64 host and target\n"
