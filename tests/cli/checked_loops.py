@@ -116,9 +116,52 @@ function mix(seed: i64): i64 {{
             "function main() { println(mix(i64.MAX)); }", None, runner)
 
 
+def check_seed_cost(compiler, folder):
+    # #629. A shorter run keeps QEMU's trace small, while startup and
+    # printing still account for well under 1% of the instruction count.
+    trips = 20000
+    counts = {}
+    # Some QEMU builds lack a disassembler and dump a whole block as
+    # one line. Force single-instruction blocks and trace each execution.
+    help_text = subprocess.check_output(["qemu-aarch64", "-help"], timeout=10)
+    step = "-one-insn-per-tb" if b"-one-insn-per-tb" in help_text else "-singlestep"
+    trace = folder / "seed.trace"
+    for seed in (12, 1000, 123456789, -5):
+        source = f"""
+function run(seed: i64): i64 {{
+    let s = seed;
+    for (const i of 0..{trips}) {{
+        s = (s * 31 + i) % 1000;
+        s = s ^ (s >> 3);
+    }}
+    return s;
+}}
+println(run({seed}));
+"""
+        state = seed
+        for i in range(trips):
+            x = state * 31 + i
+            state = (abs(x) % 1000) * (-1 if x < 0 else 1)
+            state ^= state >> 3
+        run(compiler, folder, ["--release", "--target", "linux-arm64"],
+            source, f"{state}\n".encode(),
+            ["qemu-aarch64", step, "-d", "exec,nochain", "-D", trace])
+        with trace.open("rb") as lines:
+            counts[seed] = sum(line.startswith(b"Trace ") for line in lines)
+
+    # The fast loop uses seven instructions per trip. Guard the absolute
+    # budget as well, so falling back to division for every seed fails.
+    assert min(counts.values()) >= 2 * trips, ("incomplete instruction trace", counts)
+    assert max(counts.values()) * 100 <= min(counts.values()) * 105, counts
+    assert max(counts.values()) * 100 <= 7 * trips * 105, counts
+    print("PASS #629 ARM64 guest instructions by seed", counts)
+
+
 def main():
     compiler = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory() as tmp:
+        if shutil.which("qemu-aarch64"):
+            check_seed_cost(compiler, Path(tmp))
         for flags in ([], ["--release", "--single-core"]):
             recurrence(compiler, Path(tmp), flags, [])
             if shutil.which("qemu-aarch64"):

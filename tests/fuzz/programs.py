@@ -12,6 +12,7 @@ A failure prints the seed of its program: `--seed S --count 1` makes it again.
 """
 import argparse
 import os
+import platform
 import random
 import re
 import shlex
@@ -652,6 +653,11 @@ def check(seeds, a):
         for mode, flags in MODES.items():
             if a.modes and mode not in a.modes.split(","):
                 continue
+            # Only ARM64 implements bounds-check elision. Still exercise
+            # unchecked arithmetic for the same seeds on every other target.
+            target = a.target or platform.machine()
+            if mode == "fast" and "arm64" not in target and "aarch64" not in target:
+                flags = ["--release", "--no-overflow-checks"]
             exe = Path(d, mode)
             b = subprocess.run([a.compiler, "build", *flags, *(["--target", a.target] if a.target else []), "-o", str(exe), str(src)],
                                capture_output=True, text=True, timeout=60)

@@ -49,14 +49,20 @@ def main():
     args = parser.parse_args()
     if args.rounds < 5:
         parser.error("use at least five paired rounds")
+    before = args.before.resolve()
+    after = args.after.resolve()
+    before_version = subprocess.check_output([before, "-V"], text=True).strip()
+    after_version = subprocess.check_output([after, "-V"], text=True).strip()
+    print(f"before: {before_version}\nafter:  {after_version}", flush=True)
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
         for seed in (123456789, 422462129, 42, 0, 2147483647):
-            rows.extend(measure(Path(tmp), args.before.resolve(), args.after.resolve(), seed, args.rounds))
+            for row in measure(Path(tmp), before, after, seed, args.rounds):
+                rows.append((*row, before_version, after_version))
     if args.csv:
         with args.csv.open("w", newline="") as file:
             writer = csv.writer(file, lineterminator="\n")
-            writer.writerow(("seed", "round", "before_ms", "after_ms"))
+            writer.writerow(("seed", "round", "before_ms", "after_ms", "before", "after"))
             writer.writerows(rows)
 
 

@@ -5,7 +5,7 @@
 # Dispatch header (fixed 5-byte relative jmp entries at +0, +5, +10):
 #   +0:  jmp Lsimd_indexof  (rdi=hay, rsi=needle) -> rax=idx or -1
 #   +5:  jmp Lstr_ext       (rdi=op, rsi=s, rdx=arg1, rcx=arg2, r8=alloc_fn) -> rax=res
-#   +10: jmp Lvec_ops       (rdi=&vec, rsi=arg1, rdx=op_and_sz) -> void
+#   +10: jmp Lvec_ops       (rdi=&vec, rsi=arg1, rdx=op_and_sz) -> void (op 3: rax=sum)
 .intel_syntax noprefix
 .text
 .globl _luma_x64_simd_str_start
@@ -14,7 +14,7 @@ _luma_x64_simd_str_start:
     .byte 0xE9; .long Lstr_ext      - (. + 4)
     .byte 0xE9; .long Lvec_ops      - (. + 4)
 
-# Helper: Lstrlen_sse2(rdi=s) -> rax=len (preserves rsi, rdx, rcx, r8..r11)
+# Helper: Lstrlen_sse2(rdi=s) -> rax=len (clobbers r9, xmm0..xmm1; preserves rdi, rsi, rdx, rcx, r8, r10, r11)
 Lstrlen_sse2:
     mov rax, rdi
     pxor xmm0, xmm0
@@ -151,8 +151,6 @@ Lio_multi:
     inc r9
     add r9, r12                     # limit = hay + hlen - nlen + 1
     lea r10, [r9 - 16]
-    cmp r9, 16
-    jb Lio_sc
 Liom_vec:
     cmp r8, r10
     ja Lio_sc
@@ -423,8 +421,8 @@ Lse_done:
     ret
 
 # ============================================================================
-# 3. Vector Native Operations (O(n) In-Place MSB American Flag Radix Sort, Reverse, Fill)
-#    (rdi=&vec, rsi=arg1, rdx=op_and_sz)
+# 3. Vector Native Operations (O(n) In-Place MSB American Flag Radix Sort, Reverse, Fill, Sum)
+#    (rdi=&vec, rsi=arg1, rdx=op_and_sz) -> void (op 3: rax=sum)
 # ============================================================================
 Lvec_ops:
     mov eax, edx
@@ -452,11 +450,19 @@ Lvs_pre_i:
     inc rcx; cmp rcx, r13; jb Lvs_pre_i
     jmp Lvs_go
 Lvs_pre_f:
+    lea r8, [rbx - 1]               # 0x7FFFFFFFFFFFFFFF (abs mask)
+    mov r9, 0x7FF0000000000000      # +Inf
+    mov r10, 0x7FF8000000000000     # +qNaN (canonical NaN -> sorts last, #379)
+Lvs_pre_f_l:
     mov rax, qword ptr [r12 + rcx * 8]
+    mov rdx, rax
+    and rdx, r8                     # |bits|
+    cmp rdx, r9                     # |bits| > +Inf iff NaN
+    cmova rax, r10                  # canonicalize any NaN to +qNaN
     mov rdx, rax; sar rdx, 63; or rdx, rbx
     xor rax, rdx
     mov qword ptr [r12 + rcx * 8], rax
-    inc rcx; cmp rcx, r13; jb Lvs_pre_f
+    inc rcx; cmp rcx, r13; jb Lvs_pre_f_l
 
 Lvs_go:
     mov rdi, r12; mov rsi, r13; mov edx, 56

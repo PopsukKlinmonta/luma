@@ -10,7 +10,15 @@ import tempfile
 
 
 def main():
-    compiler = Path(sys.argv[1]).resolve()
+    args = sys.argv[1:]
+    require_tools = "--require-tools" in args
+    positional = [a for a in args if a != "--require-tools"]
+    compiler = Path(positional[0]).resolve()
+    has_tar = bool(shutil.which("tar"))
+    if not has_tar:
+        if require_tools:
+            raise AssertionError("targets.py: tar not found (--require-tools)")
+        print("SKIP targets packaging: tar not found")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         source = root / "app.lm"
@@ -71,14 +79,14 @@ def main():
         manifest.write_text(initial + f"targets = [{names}]\n")
         run("build", "--all-targets", "--release")
         assert {p.name for p in folder.iterdir()} == {f"portable-{s}" for s in selected.values()}
-        if shutil.which("tar"):
+        if has_tar:
             run("package", "--all-targets")
             assert len(list(folder.glob("*.tar"))) == len(selected)
         for target, suffix in selected.items():
             binary = folder / f"portable-{suffix}"
             run("build", "--target", target, "--release", "-o", output)
             assert binary.read_bytes() == output.read_bytes(), target
-            if shutil.which("tar"):
+            if has_tar:
                 with tarfile.open(folder / f"{binary.name}.tar") as tar:
                     assert tar.getnames() == [binary.name]
                     assert tar.extractfile(binary.name).read() == binary.read_bytes()
@@ -92,7 +100,7 @@ def main():
         assert run("package", "--help") == run("help", "package")
         for flags in (["-o", "out"], ["--lib"], ["--obj"], ["src/main.lm"]):
             run("package", *flags, status=1, error="luma package")
-        if shutil.which("tar"):
+        if has_tar:
             # A fresh archive must contain only the requested executable.
             (folder / "local.env").write_text("ignored")
             run("package", "--all-targets")
@@ -197,6 +205,9 @@ name="compact"
                                  capture_output=True, text=True, timeout=15)
         assert missing.returncode == 1 and "musl-gcc" in missing.stderr
         if not shutil.which("cc"):
+            if require_tools:
+                raise AssertionError("targets.py: cc not found (--require-tools)")
+            print("SKIP targets native linking and library output: cc not found")
             return
         math = Path(__file__).resolve().parents[2] / "examples/scripts/ffi_math.lm"
         expected = "hypot(3, 4) = 5\nsqrt(144)   = 12\nsin^2+cos^2 = 1\n"

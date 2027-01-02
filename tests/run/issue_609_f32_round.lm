@@ -1,0 +1,17 @@
+// Protects IEEE-754 round-to-nearest-even rounding for f32 decimal literals near midpoint boundaries (#609).
+function main() {
+    const above: f32 = 16777217.000000001;
+    const tie_even: f32 = 16777217.0;
+    const tie_odd: f32 = 16777219.0;
+    const below: f32 = 16777216.999999999;
+    const neg_above: f32 = -16777217.000000001;
+    const one_above: f32 = 1.00000005960464478;
+    const one_below: f32 = 1.00000005960464477;
+    println(above == 16777218.0);
+    println(tie_even == 16777216.0);
+    println(tie_odd == 16777220.0);
+    println(below == 16777216.0);
+    println(neg_above == -16777218.0);
+    println(one_above > 1.0);
+    println(one_below == 1.0);
+}

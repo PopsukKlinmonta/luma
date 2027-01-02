@@ -1,3 +1,4 @@
+// Protects binary and ternary recursive calls (fib, trib) and callee-saved accumulator preservation.
 function fib(n: i64): i64 {
     if (n <= 1) {
         return n;

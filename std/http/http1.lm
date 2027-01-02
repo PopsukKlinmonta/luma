@@ -13,7 +13,7 @@ function hasCloseToken(buf: readonly u8[], start: i64, end: i64): bool {
         let stop = pos;
         while (stop > token && (buf[stop - 1] == 32 || buf[stop - 1] == 9)) { stop -= 1; }
         if (stop - token == 5 && (net.readU32BE(buf, token) | 0x20202020) == 0x636C6F73
-            && (buf[token + 4] | 32) == 101) { return true; }
+                && (buf[token + 4] | 32) == 101) { return true; }
         if (pos == end || buf[pos] != 44) { return false; }
         pos += 1;
     }
@@ -27,9 +27,9 @@ export function hasConnectionClose(buf: readonly u8[], start: i64, end: i64): bo
     // Fold the ASCII letters in "connecti" and "on" before comparing.
     while (i < end - 20) {
         if (buf[i] == 10 && buf[i + 11] == 58
-            && (net.readU64BE(buf, i + 1) | 0x2020202020202020) == 0x636F6E6E65637469
-            && (buf[i + 9] | 32) == 111 && (buf[i + 10] | 32) == 110
-            && hasCloseToken(buf, i + 12, end)) { return true; }
+                && (net.readU64BE(buf, i + 1) | 0x2020202020202020) == 0x636F6E6E65637469
+                && (buf[i + 9] | 32) == 111 && (buf[i + 10] | 32) == 110
+                && hasCloseToken(buf, i + 12, end)) { return true; }
         i += 1;
     }
     return false;

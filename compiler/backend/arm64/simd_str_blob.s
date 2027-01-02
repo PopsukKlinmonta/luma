@@ -1,11 +1,12 @@
 // compiler/backend/arm64/simd_str_blob.s
-// Pure-Assembly ARM64 NEON String SIMD + TypeScript String Ext + O(n) In-Place MSB Radix Sort
+// Pure-Assembly ARM64 NEON String SIMD + TypeScript String Ext + O(n) Hybrid Radix Sort
+// (v-min fused 11-bit LSD & L1D-blocked MSB+LSD for n>8192, L1 LSD <=8192, insertion <=48)
 // Zero libc, zero syscalls, 100% position-independent (0 relocations).
 //
-// Dispatch header (fixed 4-instruction jump table at offset 0):
-//   +0:  b _luma_a64_simd_indexof   (x0=hay, x1=needle) -> x0=idx or -1
-//   +4:  b _luma_a64_str_ext        (x0=op, x1=s, x2=arg1, x3=arg2, x4=alloc_fn) -> x0=res
-//   +8:  b _luma_a64_vec_ops        (x0=&vec, x1=arg1, x2=op_and_sz, x3=vgrow_fn, x4=vfree_fn) -> void
+// Dispatch header (fixed 3-instruction jump table at offset 0):
+//   +0:  b .Lsimd_indexof   (x0=hay, x1=needle) -> x0=idx or -1
+//   +4:  b .Lstr_ext        (x0=op, x1=s, x2=arg1, x3=arg2, x4=alloc_fn) -> x0=res
+//   +8:  b .Lvec_ops        (x0=&vec, x1=arg1, x2=op_and_sz, x3=vgrow_fn, x4=vfree_fn) -> x0/void
 .text
 .p2align 2
 .globl _luma_a64_simd_str_start
@@ -15,7 +16,7 @@ _luma_a64_simd_str_start:
     b .Lvec_ops
 
 // ============================================================================
-// Helper: .Lstrlen_neon(x0=s) -> x0=len (preserves x1..x7, clobbers x8..x11, v0)
+// Helper: .Lstrlen_neon(x0=s) -> x0=len (preserves x1..x7, clobbers x8, x9, v0)
 // ============================================================================
 .Lstrlen_neon:
     mov x8, x0
@@ -240,7 +241,7 @@ _luma_a64_simd_str_start:
 
 // ============================================================================
 // 2. TypeScript String Extended Operations
-//    _luma_a64_str_ext(x0=op, x1=s, x2=arg1, x3=arg2, x4=alloc_fn) -> x0
+//    .Lstr_ext(x0=op, x1=s, x2=arg1, x3=arg2, x4=alloc_fn) -> x0
 //    op: 0=trimStart, 1=trimEnd, 2=repeat, 3=padStart, 4=padEnd,
 //        5=lastIndexOf, 6=charAt, 7=charCodeAt
 // ============================================================================
@@ -292,51 +293,38 @@ _luma_a64_simd_str_start:
     b.lt .Lse_empty_str
     cmp x21, x24
     b.ge .Lse_empty_str
-    mov x0, #2
-    blr x23
     ldrb w1, [x20, x21]
-    strb w1, [x0]
-    strb wzr, [x0, #1]
+    adr x0, .Lchar_table
+    add x0, x0, x1, lsl #1
     b .Lse_ret
 
 .Lse_empty_str:
-    mov x0, #1
-    blr x23
-    strb wzr, [x0]
+    adr x0, .Lchar_table            // entry 0 is {0, 0} == ""
     b .Lse_ret
 
 .Lse_trim_start:
     mov x1, #0
 .Lts_loop:
     cmp x1, x24
-    b.hs .Lts_copy
+    b.hs .Lts_done
     ldrb w2, [x20, x1]
     cmp w2, #32
     b.eq .Lts_adv
     sub w3, w2, #9
     cmp w3, #4
     b.ls .Lts_adv
-    b .Lts_copy
+    b .Lts_done
 .Lts_adv:
     add x1, x1, #1
     b .Lts_loop
-.Lts_copy:
-    sub x25, x24, x1                // new_len
-    add x26, x20, x1                // src
-    add x0, x25, #1
-    blr x23
-    mov x19, x0                     // dst
-    mov x1, x26
-    mov x2, x25
-    bl .Lmemcpy_fast
-    strb wzr, [x19, x25]
-    mov x0, x19
+.Lts_done:
+    add x0, x20, x1
     b .Lse_ret
 
 .Lse_trim_end:
     mov x25, x24
 .Lte_loop:
-    cbz x25, .Lte_copy
+    cbz x25, .Lse_empty_str
     sub x1, x25, #1
     ldrb w2, [x20, x1]
     cmp w2, #32
@@ -349,6 +337,8 @@ _luma_a64_simd_str_start:
     mov x25, x1
     b .Lte_loop
 .Lte_copy:
+    cmp x25, x24
+    b.eq .Lse_ret_orig
     add x0, x25, #1
     blr x23
     mov x19, x0
@@ -501,12 +491,63 @@ _luma_a64_simd_str_start:
     ldp x29, x30, [sp], #16
     ret
 
+// Constant 256 x 2-byte NUL-terminated table for charAt and empty string (512B, 4B aligned)
+// Kept before .Lvec_ops so tools/selfhost_arm64.py includes it in the StringExt slice.
+.p2align 2
+.Lchar_table:
+    .set _ct_i, 0
+    .rept 256
+    .byte _ct_i, 0
+    .set _ct_i, _ct_i + 1
+    .endr
+
 // ============================================================================
-// 3. Vector Native Operations (O(n) In-Place MSB American Flag Radix Sort, Reverse, Fill)
-//    _luma_a64_vec_ops(x0=&vec, x1=arg1, x2=op_and_sz)
-//    x2 & 0xFF: 0=sort (arg1: 0=i64, 1=u64, 2=f64), 1=reverse (arg1=elem_sz), 2=fill (arg1=val, x2>>8=elem_sz)
+// 3. Vector Native Operations (O(n) Hybrid Radix Sort, Reverse, Fill, Sum)
+//    .Lvec_ops(x0=&vec, x1=arg1, x2=op_and_sz, x3=vgrow_fn, x4=vfree_fn) -> x0 (op 3) / void
+//    x2 & 0xFF: 0=sort (arg1: 0=i64, 1=u64, 2=f64; x3=vgrow_fn, x4=vfree_fn),
+//               1=reverse (arg1=elem_sz), 2=fill (arg1=val, x2>>8=elem_sz), 3=sum
 // ============================================================================
 .Lvec_ops:
+passes .req x16
+
+.macro hist11_3way val, c0, c1, c2
+    and x6, \val, #2047
+    ubfx x7, \val, #11, #11
+    ubfx x10, \val, #22, #11
+    ldr w8, [\c0, x6, lsl #2]
+    add w8, w8, #1
+    str w8, [\c0, x6, lsl #2]
+    ldr w8, [\c1, x7, lsl #2]
+    add w8, w8, #1
+    str w8, [\c1, x7, lsl #2]
+    ldr w8, [\c2, x10, lsl #2]
+    add w8, w8, #1
+    str w8, [\c2, x10, lsl #2]
+.endm
+
+.macro scatter11_step val, base, shift, tbl, dst
+    sub x6, \val, \base
+.if \shift == 0
+    and x6, x6, #2047
+.else
+    ubfx x6, x6, #\shift, #11
+.endif
+    ldr w7, [\tbl, x6, lsl #2]
+    add w8, w7, #1
+    str w8, [\tbl, x6, lsl #2]
+    str \val, [\dst, x7, lsl #3]
+.endm
+
+.macro scatter11_tail val, base, shift, tbl, dst
+    sub x6, \val, \base
+.if \shift == 0
+    and x6, x6, #2047
+.else
+    ubfx x6, x6, #\shift, #11
+.endif
+    ldr w7, [\tbl, x6, lsl #2]
+    str \val, [\dst, x7, lsl #3]
+.endm
     and x6, x2, #255
     ldr x7, [x0]                    // data_ptr
     ldr x5, [x0, #8]                // len
@@ -540,13 +581,18 @@ _luma_a64_simd_str_start:
     cbz x23, .Lvs_inplace_path
     cbz x24, .Lvs_inplace_path
 
-    // For f64 (kind==2), branchless bijection to sortable u64 first
+    // For f64 (kind==2), canonicalize NaN to +qNaN (sorts last) and map to sortable u64
     cmp x21, #2
     b.ne .Lvs_f11_mm
     mov x6, #0
     mov x7, #0x8000000000000000
+    movz x11, #0x7ff0, lsl #48
+    movz x12, #0x7ff8, lsl #48
 .Lvs_f11_pf:
     ldr x8, [x19, x6, lsl #3]
+    and x10, x8, #0x7fffffffffffffff
+    cmp x10, x11
+    csel x8, x12, x8, hi
     asr x9, x8, #63
     orr x9, x9, x7
     eor x8, x8, x9
@@ -654,13 +700,13 @@ _luma_a64_simd_str_start:
 
     // ---- 1..3-pass Fused 11-bit LSD Radix Sort (bits 0..32, covers ALL i32 ranges!) ----
     // Decide pass count: <=11 -> 1 pass, <=22 -> 2 passes, <=33 -> 3 passes
-    mov x16, #3
+    mov passes, #3
     cmp x8, #22
     b.hi 2f
-    mov x16, #2
+    mov passes, #2
     cmp x8, #11
     b.hi 2f
-    mov x16, #1
+    mov passes, #1
 2:  // Zero 24KB (c0[2048] at sp+0, c1[2048] at sp+8192, c2[2048] at sp+16384)
     movi v0.16b, #0
     mov x3, sp
@@ -676,9 +722,9 @@ _luma_a64_simd_str_start:
     add x14, sp, #16384             // c2
     mov x9, x19
     mov x4, x20
-    cmp x16, #3
+    cmp passes, #3
     b.eq .Lf11_h3
-    cmp x16, #2
+    cmp passes, #2
     b.eq .Lf11_h2
 .Lf11_h1:
     ldr x5, [x9], #8
@@ -708,59 +754,15 @@ _luma_a64_simd_str_start:
     cmp x4, #4
     b.lo .Lf11_h3_2
     ldp x5, x11, [x9], #16
-    ldp x15, x16, [x9], #16
+    ldp x15, x17, [x9], #16
     sub x5, x5, x25
     sub x11, x11, x25
     sub x15, x15, x25
-    sub x16, x16, x25
-    and x6, x5, #2047
-    ubfx x7, x5, #11, #11
-    ubfx x10, x5, #22, #11
-    ldr w8, [x12, x6, lsl #2]
-    add w8, w8, #1
-    str w8, [x12, x6, lsl #2]
-    ldr w8, [x13, x7, lsl #2]
-    add w8, w8, #1
-    str w8, [x13, x7, lsl #2]
-    ldr w8, [x14, x10, lsl #2]
-    add w8, w8, #1
-    str w8, [x14, x10, lsl #2]
-    and x6, x11, #2047
-    ubfx x7, x11, #11, #11
-    ubfx x10, x11, #22, #11
-    ldr w8, [x12, x6, lsl #2]
-    add w8, w8, #1
-    str w8, [x12, x6, lsl #2]
-    ldr w8, [x13, x7, lsl #2]
-    add w8, w8, #1
-    str w8, [x13, x7, lsl #2]
-    ldr w8, [x14, x10, lsl #2]
-    add w8, w8, #1
-    str w8, [x14, x10, lsl #2]
-    and x6, x15, #2047
-    ubfx x7, x15, #11, #11
-    ubfx x10, x15, #22, #11
-    ldr w8, [x12, x6, lsl #2]
-    add w8, w8, #1
-    str w8, [x12, x6, lsl #2]
-    ldr w8, [x13, x7, lsl #2]
-    add w8, w8, #1
-    str w8, [x13, x7, lsl #2]
-    ldr w8, [x14, x10, lsl #2]
-    add w8, w8, #1
-    str w8, [x14, x10, lsl #2]
-    and x6, x16, #2047
-    ubfx x7, x16, #11, #11
-    ubfx x10, x16, #22, #11
-    ldr w8, [x12, x6, lsl #2]
-    add w8, w8, #1
-    str w8, [x12, x6, lsl #2]
-    ldr w8, [x13, x7, lsl #2]
-    add w8, w8, #1
-    str w8, [x13, x7, lsl #2]
-    ldr w8, [x14, x10, lsl #2]
-    add w8, w8, #1
-    str w8, [x14, x10, lsl #2]
+    sub x17, x17, x25
+    hist11_3way x5, x12, x13, x14
+    hist11_3way x11, x12, x13, x14
+    hist11_3way x15, x12, x13, x14
+    hist11_3way x17, x12, x13, x14
     sub x4, x4, #4
     b .Lf11_h3
 .Lf11_h3_2:
@@ -769,48 +771,15 @@ _luma_a64_simd_str_start:
     ldp x5, x11, [x9], #16
     sub x5, x5, x25
     sub x11, x11, x25
-    and x6, x5, #2047
-    ubfx x7, x5, #11, #11
-    ubfx x10, x5, #22, #11
-    ldr w8, [x12, x6, lsl #2]
-    add w8, w8, #1
-    str w8, [x12, x6, lsl #2]
-    ldr w8, [x13, x7, lsl #2]
-    add w8, w8, #1
-    str w8, [x13, x7, lsl #2]
-    ldr w8, [x14, x10, lsl #2]
-    add w8, w8, #1
-    str w8, [x14, x10, lsl #2]
-    and x6, x11, #2047
-    ubfx x7, x11, #11, #11
-    ubfx x10, x11, #22, #11
-    ldr w8, [x12, x6, lsl #2]
-    add w8, w8, #1
-    str w8, [x12, x6, lsl #2]
-    ldr w8, [x13, x7, lsl #2]
-    add w8, w8, #1
-    str w8, [x13, x7, lsl #2]
-    ldr w8, [x14, x10, lsl #2]
-    add w8, w8, #1
-    str w8, [x14, x10, lsl #2]
+    hist11_3way x5, x12, x13, x14
+    hist11_3way x11, x12, x13, x14
     sub x4, x4, #2
     b .Lf11_h3_2
 .Lf11_h3t:
     cbz x4, .Lf11_pref
     ldr x5, [x9]
     sub x5, x5, x25
-    and x6, x5, #2047
-    ubfx x7, x5, #11, #11
-    ubfx x10, x5, #22, #11
-    ldr w8, [x12, x6, lsl #2]
-    add w8, w8, #1
-    str w8, [x12, x6, lsl #2]
-    ldr w8, [x13, x7, lsl #2]
-    add w8, w8, #1
-    str w8, [x13, x7, lsl #2]
-    ldr w8, [x14, x10, lsl #2]
-    add w8, w8, #1
-    str w8, [x14, x10, lsl #2]
+    hist11_3way x5, x12, x13, x14
 
 .Lf11_pref:
     mov w4, #0
@@ -839,59 +808,26 @@ _luma_a64_simd_str_start:
     b.lo .Lf11_s0_2
     ldp x5, x11, [x9], #16
     ldp x15, x17, [x9], #16
-    sub x6, x5, x25
-    and x6, x6, #2047
-    ldr w7, [x12, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x12, x6, lsl #2]
-    str x5, [x22, x7, lsl #3]
-    sub x6, x11, x25
-    and x6, x6, #2047
-    ldr w7, [x12, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x12, x6, lsl #2]
-    str x11, [x22, x7, lsl #3]
-    sub x6, x15, x25
-    and x6, x6, #2047
-    ldr w7, [x12, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x12, x6, lsl #2]
-    str x15, [x22, x7, lsl #3]
-    sub x6, x17, x25
-    and x6, x6, #2047
-    ldr w7, [x12, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x12, x6, lsl #2]
-    str x17, [x22, x7, lsl #3]
+    scatter11_step x5, x25, 0, x12, x22
+    scatter11_step x11, x25, 0, x12, x22
+    scatter11_step x15, x25, 0, x12, x22
+    scatter11_step x17, x25, 0, x12, x22
     sub x4, x4, #4
     b .Lf11_s0
 .Lf11_s0_2:
     cmp x4, #2
     b.lo .Lf11_s0t
     ldp x5, x11, [x9], #16
-    sub x6, x5, x25
-    and x6, x6, #2047
-    ldr w7, [x12, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x12, x6, lsl #2]
-    str x5, [x22, x7, lsl #3]
-    sub x6, x11, x25
-    and x6, x6, #2047
-    ldr w7, [x12, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x12, x6, lsl #2]
-    str x11, [x22, x7, lsl #3]
+    scatter11_step x5, x25, 0, x12, x22
+    scatter11_step x11, x25, 0, x12, x22
     sub x4, x4, #2
     b .Lf11_s0_2
 .Lf11_s0t:
     cbz x4, .Lf11_p0d
     ldr x5, [x9]
-    sub x6, x5, x25
-    and x6, x6, #2047
-    ldr w7, [x12, x6, lsl #2]
-    str x5, [x22, x7, lsl #3]
+    scatter11_tail x5, x25, 0, x12, x22
 .Lf11_p0d:
-    cmp x16, #1
+    cmp passes, #1
     b.eq .Lf11_cb
 
     // Pass 1: tmp -> arr (bits 11..21, 4x unrolled!)
@@ -902,59 +838,26 @@ _luma_a64_simd_str_start:
     b.lo .Lf11_s1_2
     ldp x5, x11, [x9], #16
     ldp x15, x17, [x9], #16
-    sub x6, x5, x25
-    ubfx x6, x6, #11, #11
-    ldr w7, [x13, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x13, x6, lsl #2]
-    str x5, [x19, x7, lsl #3]
-    sub x6, x11, x25
-    ubfx x6, x6, #11, #11
-    ldr w7, [x13, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x13, x6, lsl #2]
-    str x11, [x19, x7, lsl #3]
-    sub x6, x15, x25
-    ubfx x6, x6, #11, #11
-    ldr w7, [x13, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x13, x6, lsl #2]
-    str x15, [x19, x7, lsl #3]
-    sub x6, x17, x25
-    ubfx x6, x6, #11, #11
-    ldr w7, [x13, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x13, x6, lsl #2]
-    str x17, [x19, x7, lsl #3]
+    scatter11_step x5, x25, 11, x13, x19
+    scatter11_step x11, x25, 11, x13, x19
+    scatter11_step x15, x25, 11, x13, x19
+    scatter11_step x17, x25, 11, x13, x19
     sub x4, x4, #4
     b .Lf11_s1
 .Lf11_s1_2:
     cmp x4, #2
     b.lo .Lf11_s1t
     ldp x5, x11, [x9], #16
-    sub x6, x5, x25
-    ubfx x6, x6, #11, #11
-    ldr w7, [x13, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x13, x6, lsl #2]
-    str x5, [x19, x7, lsl #3]
-    sub x6, x11, x25
-    ubfx x6, x6, #11, #11
-    ldr w7, [x13, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x13, x6, lsl #2]
-    str x11, [x19, x7, lsl #3]
+    scatter11_step x5, x25, 11, x13, x19
+    scatter11_step x11, x25, 11, x13, x19
     sub x4, x4, #2
     b .Lf11_s1_2
 .Lf11_s1t:
     cbz x4, .Lf11_p1d
     ldr x5, [x9]
-    sub x6, x5, x25
-    ubfx x6, x6, #11, #11
-    ldr w7, [x13, x6, lsl #2]
-    str x5, [x19, x7, lsl #3]
+    scatter11_tail x5, x25, 11, x13, x19
 .Lf11_p1d:
-    cmp x16, #2
+    cmp passes, #2
     b.eq .Lf11_free
 
     // Pass 2: arr -> tmp (bits 22..32, 4x unrolled!)
@@ -965,57 +868,24 @@ _luma_a64_simd_str_start:
     b.lo .Lf11_s2_2
     ldp x5, x11, [x9], #16
     ldp x15, x17, [x9], #16
-    sub x6, x5, x25
-    ubfx x6, x6, #22, #11
-    ldr w7, [x14, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x14, x6, lsl #2]
-    str x5, [x22, x7, lsl #3]
-    sub x6, x11, x25
-    ubfx x6, x6, #22, #11
-    ldr w7, [x14, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x14, x6, lsl #2]
-    str x11, [x22, x7, lsl #3]
-    sub x6, x15, x25
-    ubfx x6, x6, #22, #11
-    ldr w7, [x14, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x14, x6, lsl #2]
-    str x15, [x22, x7, lsl #3]
-    sub x6, x17, x25
-    ubfx x6, x6, #22, #11
-    ldr w7, [x14, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x14, x6, lsl #2]
-    str x17, [x22, x7, lsl #3]
+    scatter11_step x5, x25, 22, x14, x22
+    scatter11_step x11, x25, 22, x14, x22
+    scatter11_step x15, x25, 22, x14, x22
+    scatter11_step x17, x25, 22, x14, x22
     sub x4, x4, #4
     b .Lf11_s2
 .Lf11_s2_2:
     cmp x4, #2
     b.lo .Lf11_s2t
     ldp x5, x11, [x9], #16
-    sub x6, x5, x25
-    ubfx x6, x6, #22, #11
-    ldr w7, [x14, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x14, x6, lsl #2]
-    str x5, [x22, x7, lsl #3]
-    sub x6, x11, x25
-    ubfx x6, x6, #22, #11
-    ldr w7, [x14, x6, lsl #2]
-    add w8, w7, #1
-    str w8, [x14, x6, lsl #2]
-    str x11, [x22, x7, lsl #3]
+    scatter11_step x5, x25, 22, x14, x22
+    scatter11_step x11, x25, 22, x14, x22
     sub x4, x4, #2
     b .Lf11_s2_2
 .Lf11_s2t:
     cbz x4, .Lf11_cb
     ldr x5, [x9]
-    sub x6, x5, x25
-    ubfx x6, x6, #22, #11
-    ldr w7, [x14, x6, lsl #2]
-    str x5, [x22, x7, lsl #3]
+    scatter11_tail x5, x25, 22, x14, x22
 
 .Lf11_cb:
     // 128B NEON copyback tmp -> arr with prefetch!
@@ -1213,7 +1083,7 @@ _luma_a64_simd_str_start:
 //   sp + 32768: cnt[256] (1024B)
 //   sp + 33792: off[256] (1024B)
 //   sp + 34816: cur[256] (1024B)
-//   sp + 35840: tmp_vec header (32B) + saved x27/x28 (16B) + nb (8B)
+//   sp + 35840: tmp_vec header (32B) + saved x27/x28 (16B)
 .Lvs_msb_l1d:
     // x8 = bit_len (23..32); compute nb = 128 if <=31 else 256
     mov x15, #128
@@ -1229,7 +1099,6 @@ _luma_a64_simd_str_start:
     add x16, sp, #32768
     add x16, x16, #3072
     stp x27, x28, [x16, #32]
-    str x15, [x16, #48]             // nb (128 or 256)
     mov x27, x15                    // x27 = nb
 
     // Zero cnt[256] (1024B at sp + 32768)
@@ -1651,12 +1520,20 @@ _luma_a64_simd_str_start:
 
 .Lvs_pre_f64:
     mov x6, #0
+    movz x13, #0x7ff0, lsl #48
+    movz x14, #0x7ff8, lsl #48
     ldr x8, [x19]
+    and x10, x8, #0x7fffffffffffffff
+    cmp x10, x13
+    csel x8, x14, x8, hi
     asr x9, x8, #63
     orr x9, x9, x7
     eor x12, x8, x9                 // first_transformed
 .Lvs_pf_l:
     ldr x8, [x19, x6, lsl #3]
+    and x10, x8, #0x7fffffffffffffff
+    cmp x10, x13
+    csel x8, x14, x8, hi
     asr x9, x8, #63
     orr x9, x9, x7
     eor x8, x8, x9
@@ -1855,8 +1732,10 @@ _luma_a64_simd_str_start:
 // .Llsd_l1(x0=arr, x1=n, x2=max_shift) — L1-cache-resident branchless LSD Radix Sort for 49 <= n <= 8192!
 .Llsd_l1:
     cmp x2, #16
-    b.eq .Llsd_l1_24
-    stp x29, x30, [sp, #-16]!
+    b.ne 10f
+    cmp x1, #1024
+    b.hi .Llsd_l1_24
+10: stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
@@ -2011,7 +1890,7 @@ _luma_a64_simd_str_start:
     b.ls .Llsd_l1                   // L1-cache-resident branchless LSD sort!
     b .Lmr_big
 .Lmr_ins:
-    // Insertion sort for n <= 32 (unsigned u64)
+    // Insertion sort for n <= 48 (unsigned u64)
     mov x3, #1
 .Lins_outer:
     cmp x3, x1
@@ -2299,7 +2178,7 @@ _luma_a64_simd_str_start:
     sub x7, x7, #1
     b .Lvr_4
 .Lvr_8:
-    // NEON 128B/side/iter swap with prefetch (lane-reverse via ext #8!)
+    // NEON 128B/side/iter swap (lane-reverse via ext #8!)
     add x8, x4, x5, lsl #3          // end_ptr
     mov x9, x4                      // left_ptr
 .Lvr_8v128:
@@ -2420,7 +2299,7 @@ _luma_a64_simd_str_start:
     b.lo .Lvf_4
     ret
 .Lvf_8:
-    // 2x unrolled 16B NEON store!
+    // 16B NEON store (2 elements per iter)!
     dup v0.2d, x1
     mov x8, x4
     mov x9, x5

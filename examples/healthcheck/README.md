@@ -140,8 +140,14 @@ cancel a pending wait and exit with code 0. Remove it before restarting.
   86400000. Checks run sequentially. If a cycle runs long, the watcher skips
   missed starts. It never queues more work.
 - `--timeout-ms` sets an optional budget per cycle in the same range. It
-  includes config loading and the shared heartbeat window. Late probes get
-  `deadline_exceeded`. The stop file is checked at most 50 ms apart during
+  includes config loading and the shared heartbeat window, so when a config
+  contains a heartbeat check `--timeout-ms` must be greater than `--window-ms`.
+  Late probes get `deadline_exceeded`. On Linux and macOS, `--timeout-ms` uses
+  the system calendar clock (`os.nowMs`, because the monotonic `time.nowNs`
+  builtin is not yet available on `riscv64`), so a calendar clock adjustment
+  can fail or extend one cycle; the heartbeat sampling wait is always capped at
+  `--window-ms` even if the clock steps backward before the wait. The stop file
+  is checked at most 50 ms apart during
   sleeps. Both limits are cooperative. A blocked filesystem call or a full
   stdout pipe can still stall the process. Use the [systemd user service](#install-as-a-user-service)
   for a separate shutdown deadline.
@@ -186,9 +192,10 @@ who can connect to the port can see the counts.
 
 Give one watcher exclusive use of the directory. Reserve `health.json` and
 `.health-*.tmp` for the watcher. Keep config files, inputs and logs elsewhere.
-The watcher stages the summary, then renames it over `health.json`. If it
-cannot publish, it exits with code 1. Without `--state-dir` it writes only
-to stdout.
+The watcher stages the summary, then renames it over `health.json`. A forced
+kill can leave a `.health-*.tmp` staging directory, which can be safely
+deleted while no watcher runs. If it cannot publish, it exits with code 1.
+Without `--state-dir` it writes only to stdout.
 
 The [HTTP reader](../http_epoll/) checks the file on each request.
 Missing or malformed data returns 503 with `{"error":"unavailable"}`.

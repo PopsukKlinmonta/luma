@@ -1,3 +1,4 @@
+// Protects contextual keywords (await, match) used as function and parameter identifiers.
 function await(x: i64): i64 {
     println("called");
     return x + 1;

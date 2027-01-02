@@ -1,23 +1,14 @@
 // Loopback HTTP/1.1 and h2c server with an experimental UDP packet handler.
 import { serveMulti } from "../../std/http/server";
+import { decimal } from "../healthcheck/src/rules";
 import * as os from "os";
-
-function parseInt(s: str): i64 {
-    let v = 0;
-    for (const i of 0..s.len()) {
-        const c = s[i] as i64;
-        if (c < 48 || c > 57) { return -1; }
-        v = v * 10 + (c - 48);
-    }
-    return v;
-}
 
 function main() {
     let port = 8080;
     let workers = 1;
-    if (os.argc() > 1) { port = parseInt(os.argStr(1)); }
-    if (os.argc() > 2) { workers = parseInt(os.argStr(2)); }
-    if (port < 1 || port > 65535 || workers < 1 || workers > 64) {
+    if (os.argc() > 1) { port = decimal(os.argStr(1)); }
+    if (os.argc() > 2) { workers = decimal(os.argStr(2)); }
+    if (os.argc() > 3 || port < 1 || port > 65535 || workers < 1 || workers > 64) {
         println("Usage: http_multi [port] [workers]");
         os.exit(2);
     }

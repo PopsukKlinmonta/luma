@@ -3,6 +3,7 @@
 from itertools import product
 import json
 from pathlib import Path
+import platform
 import random
 import shutil
 import subprocess
@@ -17,6 +18,48 @@ LINUX = {
     "riscv32": "qemu-riscv32",
     "riscv64": "qemu-riscv64",
 }
+
+MACOS = {
+    "macos-arm64": None,
+    "macos-x86_64": None,
+}
+
+WINDOWS = {
+    "windows-x86_64": None,
+    "windows-x86": None,
+}
+
+
+def host_targets():
+    machine = platform.machine().lower()
+    if sys.platform == "win32":
+        targets = dict(WINDOWS)
+        if machine in ("arm64", "aarch64"):
+            targets["windows-arm64"] = None
+        return targets, set(targets)
+    if sys.platform == "darwin":
+        runnable = set()
+        if machine in ("arm64", "aarch64"):
+            runnable.add("macos-arm64")
+            probe = subprocess.run(["/usr/bin/arch", "-x86_64", "/usr/bin/true"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if probe.returncode == 0:
+                runnable.add("macos-x86_64")
+        elif machine in ("x86_64", "amd64"):
+            runnable.add("macos-x86_64")
+        return dict(MACOS), runnable
+    linux = dict(LINUX)
+    if machine in ("arm64", "aarch64"):
+        linux["x86_64"] = "qemu-x86_64"
+        linux["linux-arm64"] = None
+    targets = {
+        **linux,
+        "windows-x86_64": None,
+        "windows-x86": None,
+        "windows-arm32": None,
+    }
+    runnable = {t for t, runner in linux.items() if runner is None or shutil.which(runner)}
+    return targets, runnable
 
 
 def pairs():
@@ -53,11 +96,9 @@ def program(batch, methods):
 
 def exercise(luma, root):
     cases = list(pairs())
-    windows = sys.platform == "win32"
-    targets = {"windows-x86": None} if windows else {
-        **LINUX, "windows-x86": None, "windows-arm32": None,
-    }
+    targets, runnable = host_targets()
     ran = set()
+    built_only = set()
     src = root / "strings.lm"
     for methods in (["startsWith"], ["endsWith"], ["startsWith", "endsWith"]):
         for start in range(0, len(cases), 96):
@@ -68,14 +109,19 @@ def exercise(luma, root):
                 for mode in ([], ["--release"]):
                     subprocess.run([luma, "build", "--target", target, *mode, src, "-o", exe],
                                    check=True, timeout=10, stdout=subprocess.DEVNULL)
-                    if not windows and (target not in LINUX or (runner and not shutil.which(runner))):
+                    if target not in runnable:
+                        built_only.add(target)
                         continue
                     cmd = [runner, exe] if runner else [exe]
                     result = subprocess.check_output(cmd, timeout=10, encoding="utf-8")
                     ran.add(target)
                     if result != expected:
                         raise AssertionError((target, mode, methods, start, expected, result))
-    print(f"PASS {len(cases)} string pairs, each method alone and together on {', '.join(sorted(ran))}")
+    assert ran, f"no runnable targets on {sys.platform}/{platform.machine()}"
+    summary = f"PASS {len(cases)} string pairs, each method alone and together on {', '.join(sorted(ran))}"
+    if built_only:
+        summary += f" (built only: {', '.join(sorted(built_only))})"
+    print(summary)
 
 
 if __name__ == "__main__":

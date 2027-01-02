@@ -156,6 +156,46 @@ long_mode:
     mov dword ptr [0x512c], 1
     mov qword ptr [0x48000], 0x1234        # check that Luma leaves it alone
 .endif
+.ifdef TEST_RESERVED_FIRST
+    # A reserved 4 KiB frame listed before the usable interval still overrides it.
+    mov qword ptr [0x5008], 2
+    mov qword ptr [0x5100], 0x48000
+    mov qword ptr [0x5108], 4096
+    mov dword ptr [0x5110], 2
+    mov dword ptr [0x5114], 1
+    mov qword ptr [0x5118], 0
+    mov qword ptr [0x5120], 0x9f000
+    mov dword ptr [0x5128], 1
+    mov dword ptr [0x512c], 1
+    mov qword ptr [0x48000], 0x1234        # check that Luma leaves it alone
+.endif
+.ifdef TEST_ATTR_BIT3
+    # An overlapping range with ACPI extended attribute bit 3 set is rejected.
+    mov qword ptr [0x5008], 1
+    mov qword ptr [0x5100], 0
+    mov qword ptr [0x5108], 0x9f000
+    mov dword ptr [0x5110], 1
+    mov dword ptr [0x5114], 9
+    mov qword ptr [0x48000], 0x1234        # check that Luma leaves it alone
+.endif
+.ifdef TEST_DISABLED
+    # A disabled usable range (attribute bit 0 clear) cannot cover the pool.
+    mov qword ptr [0x5008], 1
+    mov qword ptr [0x5100], 0
+    mov qword ptr [0x5108], 0x9f000
+    mov dword ptr [0x5110], 1
+    mov dword ptr [0x5114], 0
+    mov qword ptr [0x48000], 0x1234        # check that Luma leaves it alone
+.endif
+.ifdef TEST_PARTIAL
+    # A usable range that ends inside the page pool does not cover all 16 frames.
+    mov qword ptr [0x5008], 1
+    mov qword ptr [0x5100], 0
+    mov qword ptr [0x5108], 0x48000
+    mov dword ptr [0x5110], 1
+    mov dword ptr [0x5114], 1
+    mov qword ptr [0x48000], 0x1234        # check that Luma leaves it alone
+.endif
     call main
     cmp qword ptr [0x5000], 0
     je fatal

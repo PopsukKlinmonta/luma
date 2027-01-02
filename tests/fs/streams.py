@@ -106,6 +106,59 @@ function main() {{
     assert result.stdout == data
 
 
+def check_writeall_short_write(tmp, release):
+    """Verify writeAll and copy keep retrying after a partial write and return EAGAIN (#254)."""
+    for mode in ("writeAll", "copy"):
+        read_fd, write_fd = os.pipe()
+        os.set_blocking(write_fd, False)
+        fcntl.fcntl(write_fd, fcntl.F_SETPIPE_SZ, 4096)
+        capacity = fcntl.fcntl(write_fd, fcntl.F_GETPIPE_SZ)
+        count = capacity * 2
+        src_file = tmp / f"short_{mode}.bin"
+        payload = bytes((i * 37 + 11) & 255 for i in range(count))
+        src_file.write_bytes(payload)
+        source = tmp / f"short_{mode}.lm"
+        if mode == "writeAll":
+            source.write_text(f'''import {{ writeAll }} from "{MODULE}";
+import * as os from "os";
+function main() {{
+    let data: u8[{count}] = [0; {count}];
+    for (const i of 0..data.len()) {{ data[i] = ((i * 37 + 11) & 255) as u8; }}
+    switch (writeAll({write_fd}, data, data.len())) {{
+        case ok(n): {{ os.exit(0); }}
+        case err(code): {{ os.exit(code); }}
+    }}
+}}
+''')
+        else:
+            source.write_text(f'''import * as fs from "fs";
+import {{ copy }} from "{MODULE}";
+import * as os from "os";
+function main() {{
+    const fd = fs.openRead("{src_file}");
+    assert(fd >= 0);
+    let buf: u8[{count}] = [0; {count}];
+    switch (copy(fd, {write_fd}, buf)) {{
+        case ok(n): {{ fs.close(fd); os.exit(0); }}
+        case err(code): {{ fs.close(fd); os.exit(code); }}
+    }}
+}}
+''')
+        exe = tmp / f"short_{mode}"
+        build(source, exe, release)
+        try:
+            res = subprocess.run([exe], pass_fds=(write_fd,), capture_output=True, timeout=10)
+            os.close(write_fd)
+            write_fd = -1
+            got = b"".join(iter(lambda: os.read(read_fd, 65536), b""))
+            assert res.returncode == 11, (mode, res.returncode, len(got), res.stdout, res.stderr)
+            assert len(got) == capacity and got == payload[:capacity], (mode, len(got), capacity)
+        finally:
+            os.close(read_fd)
+            if write_fd >= 0:
+                os.close(write_fd)
+
+
 def check_descriptor(tmp):
     source = tmp / "descriptor.lm"
     source.write_text('''import * as fs from "fs";
@@ -157,6 +210,9 @@ def check_copy(tmp, release):
     result = subprocess.run([exe, src, tmp / "missing-dir/out"], capture_output=True, timeout=5)
     assert result.returncode == 1 and b"open destination failed" in result.stdout
     src.write_bytes(b"data")
+    result = subprocess.run([exe, src, src], capture_output=True, timeout=5)
+    assert result.returncode == 2, (result.returncode, result.stdout, result.stderr)
+    assert src.read_bytes() == b"data", "stream_copy clobbered source when src == dst"
     result = subprocess.run([exe, src, "/dev/full"], capture_output=True, timeout=5)
     assert result.returncode == 1 and b"copy failed: 28" in result.stdout
 
@@ -169,7 +225,7 @@ def check_diagnostics(tmp):
         result = subprocess.run([CC, "check", *flags, source], capture_output=True, text=True, timeout=5)
         # The self-hosted frontend currently reports compiler errors on stdout.
         errors = result.stdout + result.stderr if native else result.stderr
-        assert result.returncode != 0 and expected in errors, (flags, errors)
+        assert result.returncode == 1 and expected in errors, (flags, result.returncode, errors)
 
     for body, expected in [
         ('const b: u8[2] = [0; 2]; fs.read(0, b, 0, 2);', "E0201"),
@@ -210,6 +266,7 @@ with tempfile.TemporaryDirectory(prefix="luma-streams-") as directory:
         assert (tmp / "truncate").read_bytes() == b""
         check_buffered_retry(tmp, release)
         check_short_reads(tmp, release)
+        check_writeall_short_write(tmp, release)
         check_copy(tmp, release)
     check_descriptor(tmp)
     check_diagnostics(tmp)

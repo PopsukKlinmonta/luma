@@ -64,7 +64,38 @@ sema_run:
     # Generic function template: store in s_gfns (monomorphized on demand in Pass 2)
     test dword ptr [r13 + NODE_OFF_FLAGS], FLAG_GENERIC
     jz .Ls1_non_generic
-    mov rdx, rax
+    mov r15, rax                            # r15d = mod
+    mov eax, r14d
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    mov edx, r15d
+    xor ecx, ecx
+    push rdi
+    push rsi
+    call sema_find_gfn_in_mod
+    pop rsi
+    pop rdi
+    cmp rax, -1
+    je .Ls1_reg_gfn
+
+    # Duplicate generic function error E0202 (#332)
+    shl rax, 5
+    lea rcx, [rip + s_gfns]
+    mov r9d, dword ptr [rcx + rax + 20]     # existing def_tok
+    inc r9                                  # def_tok_plus1
+    mov rdi, r14
+    lea rsi, [rip + .Le_dup_code]
+    lea rdx, [rip + .Le_dup_fn_title]
+    lea rcx, [rip + .Le_dup_fn_cause]
+    lea r8, [rip + .Le_dup_fn_help]
+    push 0
+    call diag_report_tok
+    add rsp, 8
+    jmp .Ls1_next
+
+.Ls1_reg_gfn:
     mov rbx, qword ptr [rip + s_gfn_count]
     cmp rbx, GFN_MAX
     jae .Lsema_full
@@ -72,18 +103,13 @@ sema_run:
     shl rbx, 5                              # 32B per GFn entry
     lea rcx, [rip + s_gfns]
     add rcx, rbx
-    mov eax, r14d
-    mov dword ptr [rcx + 20], eax           # def_tok
-    shl rax, TOK_SHIFT
-    add rax, qword ptr [rip + g_toks]
-    mov r8, qword ptr [rax + TOK_OFF_PTR]
-    mov r9d, dword ptr [rax + TOK_OFF_LEN]
     mov dword ptr [rcx + 0], r12d           # node_idx
     mov eax, dword ptr [r13 + NODE_OFF_D]
     mov dword ptr [rcx + 4], eax            # ntparams
-    mov qword ptr [rcx + 8], r8             # name_ptr
-    mov dword ptr [rcx + 16], r9d           # name_len
-    mov dword ptr [rcx + 24], edx           # mod
+    mov qword ptr [rcx + 8], rdi            # name_ptr
+    mov dword ptr [rcx + 16], esi           # name_len
+    mov dword ptr [rcx + 20], r14d          # def_tok
+    mov dword ptr [rcx + 24], r15d          # mod
     jmp .Ls1_next
 .Ls1_non_generic:
     mov qword ptr [rip + g_cur_mod], rax
@@ -313,6 +339,7 @@ sema_run:
     mov qword ptr [rip + g_scope_depth], 0
     mov qword ptr [rip + s_cur_stack_off], 0
     mov qword ptr [rip + s_loop_depth], 0
+    mov qword ptr [rip + s_switch_depth], 0
     mov qword ptr [rip + s_fn_var_total], 0
     mov qword ptr [rip + s_narrow_cnt], 0
     mov qword ptr [rip + s_try_depth], 0
@@ -426,6 +453,8 @@ sema_run:
     jmp .Ls2_loop
 
 .Ls2_done:
+    call sema_compute_sync_frees
+    call sema_ownership_all
     xor edi, edi
     call mod_set
     cmp qword ptr [rip + g_err_count], 0
@@ -450,7 +479,14 @@ sema_err_arg_at:                    # the same at token edi
     lea rsi, [rip + .Le_ty_code]
     lea rdx, [rip + .Le_ty_arg_title]
     lea rcx, [rip + .Le_ty_arg_cause]
-    lea r8, [rip + .Le_ty_arg_help]
+    lea r8, [rip + .Le_ty_arg_bi_help]
+    xor r9d, r9d
+    jmp diag_report_fn
+sema_err_buf_var_at:                # byte buffer argument must be a named variable (at token edi)
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_buf_var_title]
+    lea rcx, [rip + .Le_buf_var_cause]
+    lea r8, [rip + .Le_buf_var_help]
     xor r9d, r9d
     jmp diag_report_fn
 sema_err_unsafe:                    # an unsafe operation in safe code
@@ -552,65 +588,10 @@ sema_check_extern:
     call diag_report
     ret
 
-# Resolve an immutable alias by its unique ID, even if the name is shadowed.
-# rdi = expression node, rax = constructor slot or 0.
+# Legacy Pass-2 sync-lifetime hooks (superseded by unified ownership.inc pass #63).
 sema_sync_owner:
-    cmp dword ptr [rdi + NODE_OFF_KIND], NODE_IDENT
-    jne .Lsync_no_owner
-    mov edx, dword ptr [rdi + NODE_OFF_SYM]
-    mov rcx, qword ptr [rip + g_var_count]
-.Lsync_lookup:
-    dec rcx
-    js .Lsync_no_owner
-    mov rax, rcx
-    shl rax, VAR_SHIFT
-    add rax, qword ptr [rip + g_vars]
-    cmp dword ptr [rax + VAR_OFF_ID], edx
-    jne .Lsync_lookup
-    mov rax, qword ptr [rax + SEM_SYNC_OWNER]
-    ret
-.Lsync_no_owner:
-    xor eax, eax
-    ret
-
-# rax = new variable slot, r12 = declaration. Mutable bindings, computed
-# values and arguments are plain integers with unknown provenance.
-sema_sync_bind:
-    test dword ptr [rax + VAR_OFF_FLAGS], FLAG_MUT
-    jnz .Lsync_bound
-    cmp dword ptr [rax + VAR_OFF_TYPE], TY_I64
-    jne .Lsync_bound
-    mov rdi, qword ptr [r12 + NODE_OFF_A]
-    cmp rdi, -1
-    je .Lsync_bound
-    shl rdi, NODE_SHIFT
-    add rdi, qword ptr [rip + g_nodes]
-    cmp dword ptr [rdi + NODE_OFF_KIND], NODE_CALL
-    jne .Lsync_alias
-    mov edx, dword ptr [rdi + NODE_OFF_SYM]
-    cmp edx, BUILTIN_SYNC_ATOMIC_NEW
-    je .Lsync_new
-    cmp edx, BUILTIN_SYNC_MUTEX_NEW
-    je .Lsync_new
-    cmp edx, BUILTIN_SYNC_CHAN_NEW
-    jne .Lsync_bound
-.Lsync_new:
-    mov qword ptr [rax + SEM_SYNC_OWNER], rax
-.Lsync_bound:
-    ret
-.Lsync_alias:
-    push rax
-    call sema_sync_owner
-    pop rcx
-    mov qword ptr [rcx + SEM_SYNC_OWNER], rax
-    ret
-
-# A sync operation consumes its first argument as the handle.
 sema_sync_arg:
-    mov rdi, qword ptr [rdi + NODE_OFF_A]
-    cmp rdi, -1
-    je .Lsync_no_owner
-    shl rdi, NODE_SHIFT
-    add rdi, qword ptr [rip + g_nodes]
-    jmp sema_sync_owner
+    xor eax, eax
+sema_sync_bind:
+    ret
 

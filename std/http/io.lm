@@ -1,0 +1,68 @@
+// Shared socket write and partial-request carryover helpers for HTTP servers and examples.
+import * as net from "net";
+
+export function fillBytes(dst: u8[], s: str): i64 {
+    const n = s.len();
+    for (const i of 0..n) {
+        dst[i] = s[i];
+    }
+    return n;
+}
+
+export function tileBytes(dst: u8[], src: readonly u8[], unitLen: i64, copies: i64) {
+    let off = 0;
+    for (const c of 0..copies) {
+        off = net.copyBytes(dst, off, src, unitLen);
+    }
+}
+
+// Slow-path partial write finisher (keeps the 64 KiB scratch buffer off the full-write fast path).
+function sendRest(fd: i64, buf: readonly u8[], sent0: i64, len: i64): bool {
+    let sent = sent0;
+    let retries = 0;
+    if (sent0 == -4 || sent0 == -11 || sent0 == -35) {
+        sent = 0;
+        retries = 1;
+    } else if (sent0 <= 0) {
+        return false;
+    }
+    let rem: u8[65500] = [0; 65500];
+    while (sent < len) {
+        let chunk = len - sent;
+        if (chunk > 65500) { chunk = 65500; }
+        for (const k of 0..chunk) { rem[k] = buf[sent + k]; }
+        const m = net.sendBytes(fd, rem, chunk);
+        if (m == -4 || m == -11 || m == -35) {
+            retries += 1;
+            if (retries > 10000) { return false; }
+            continue;
+        }
+        if (m <= 0) { return false; }
+        sent += m;
+        retries = 0;
+    }
+    return true;
+}
+
+export function flushBuf(fd: i64, buf: readonly u8[], len: i64): bool {
+    if (len <= 0) { return true; }
+    let first = len;
+    if (first > 65500) { first = 65500; }
+    const n = net.sendBytes(fd, buf, first);
+    if (n == len) { return true; }
+    return sendRest(fd, buf, n, len);
+}
+
+export function sendAll(fd: i64, buf: readonly u8[], len: i64): bool {
+    return flushBuf(fd, buf, len);
+}
+
+export function saveCarry(carry: u8[], fd: i64, slotSize: i64, src: readonly u8[], off: i64, rem: i64) {
+    const base = fd * slotSize;
+    for (const k of 0..rem) { carry[base + k] = src[off + k]; }
+}
+
+export function restoreCarry(carry: readonly u8[], fd: i64, slotSize: i64, dst: u8[], prev: i64) {
+    const base = fd * slotSize;
+    for (const k of 0..prev) { dst[k] = carry[base + k]; }
+}

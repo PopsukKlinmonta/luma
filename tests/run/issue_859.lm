@@ -1,0 +1,17 @@
+// Protects path.dirname and path.basename behavior on paths containing repeated internal slashes (#859).
+import * as path from "path";
+
+function check(p: str) {
+    const d1 = path.dirname(p);
+    println("[" + d1 + "] " + d1.len().toString());
+    const b = path.basename(p);
+    const d2 = path.dirname(p);
+    println("[" + b + "] [" + d2 + "] " + d2.len().toString());
+}
+
+function main() {
+    check("a//b");
+    check("a///b");
+    check("/usr//lib");
+    check("///a");
+}

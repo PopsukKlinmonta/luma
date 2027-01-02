@@ -1,3 +1,4 @@
+// Protects compound indexed assignments (a[i] -= 3, a[j] += 7) when indices alias or differ.
 function update(i: i64, j: i64) {
     let a = [10, 20, 30, 40];
     a[i] -= 3;

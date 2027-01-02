@@ -324,9 +324,11 @@ def wrap_program(mods, body_lines):
         "function worker(x: i64): i64 { return x; }",
         "function main() {",
         "    let m_u8: u8[64] = [0; 64];",
+        "    let m_u8_2: u8[64] = [0; 64];",
         "    const c_u8: u8[64] = [0; 64];",
         "    const cv_u8 = Vec<u8>.new();",
         "    let m_i64: i64[8] = [0; 8];",
+        "    let m_i64_2: i64[8] = [0; 8];",
         "    const c_i64: i64[8] = [0; 8];",
         "    const cv_i64 = Vec<i64>.new();",
     ]
@@ -334,6 +336,21 @@ def wrap_program(mods, body_lines):
         lines.append("    " + b)
     lines.append("}")
     return "\n".join(lines) + "\n"
+
+
+def valid_args_for(arg_kinds):
+    # Use distinct mutable buffers when a builtin takes multiple mutable buffers
+    # of the same type so the Epic #63 borrow checker accepts the call (#886).
+    seen_mut = {}
+    out = []
+    for k in arg_kinds:
+        if k in ("mut_u8", "mut_i64"):
+            n = seen_mut.get(k, 0)
+            seen_mut[k] = n + 1
+            out.append(ARG_KINDS[k][0] if n == 0 else f"{ARG_KINDS[k][0]}_{n + 1}")
+        else:
+            out.append(ARG_KINDS[k][0])
+    return out
 
 
 def fmt_call(spec, arg_exprs, wrap_unsafe=True):
@@ -374,9 +391,9 @@ def main():
     hosted_lines = []
     for s in SPECS:
         if s.target_rule != "uefi":
-            hosted_lines.append(fmt_call(s, [ARG_KINDS[k][0] for k in s.args]))
+            hosted_lines.append(fmt_call(s, valid_args_for(s.args)))
             if s.alt_args:
-                hosted_lines.append(fmt_call(s, [ARG_KINDS[k][0] for k in s.alt_args]))
+                hosted_lines.append(fmt_call(s, valid_args_for(s.alt_args)))
     cases.append(("x86_64", wrap_program(hosted_mods, hosted_lines), None, "all hosted+pure accepted on x86_64", None))
 
     # 2. Batch accepted calls: all 61 uefi + all pure builtins on uefi and uefi-arm64
@@ -384,7 +401,7 @@ def main():
     uefi_lines = []
     for s in SPECS:
         if s.target_rule in ("uefi", "pure"):
-            uefi_lines.append(fmt_call(s, [ARG_KINDS[k][0] for k in s.args]))
+            uefi_lines.append(fmt_call(s, valid_args_for(s.args)))
     uefi_ok_src = wrap_program(uefi_mods, uefi_lines)
     cases.append(("uefi",       uefi_ok_src, None, "all uefi+pure accepted on uefi", None))
     cases.append(("uefi-arm64", uefi_ok_src, None, "all uefi+pure accepted on uefi-arm64", None))
@@ -392,7 +409,7 @@ def main():
     # 3. Per-builtin negative checks: arity, every arg type, const dest, unsafe, target
     for s in SPECS:
         ok_target = "uefi" if s.target_rule == "uefi" else "x86_64"
-        valid = [ARG_KINDS[k][0] for k in s.args]
+        valid = valid_args_for(s.args)
 
         # 3a. Arity check (E0303): too few args, or 1 arg for 0-arg builtins
         bad_arity = ["1"] if len(s.args) == 0 else valid[:-1]
@@ -405,7 +422,7 @@ def main():
         ))
         if s.alt_args:
             # Too many args for variadic 1..2 builtins
-            too_many = [ARG_KINDS[k][0] for k in s.alt_args] + ["1"]
+            too_many = valid_args_for(s.alt_args) + ["1"]
             cases.append((
                 ok_target,
                 wrap_program((s.mod,), [fmt_call(s, too_many)]),

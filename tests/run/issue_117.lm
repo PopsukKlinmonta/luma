@@ -1,0 +1,54 @@
+// Regression test for #117: ARM64 Vec.sort() with >8192 elements and 23..33-bit range
+// where element at index 4*(n/4)-1 (8999) is min+1 or min+2.
+
+function buildCounts(n: i64, seed: i64): Vec<i64> {
+    let v = Vec<i64>.new();
+    let s = seed;
+    let i = 0;
+    while (i < n) {
+        s = (s * 1103515245 + 12345) % 2147483648;
+        const r = s / 65536;
+        if (r % 500 == 0) { v.push(4000000 + r * 100); } else { v.push(r % 4); }
+        i += 1;
+    }
+    return v;
+}
+
+function breaks(v: readonly i64[]): i64 {
+    let bad = 0;
+    let i = 1;
+    while (i < v.len()) {
+        if (v[i] < v[i - 1]) { bad += 1; }
+        i += 1;
+    }
+    return bad;
+}
+
+function checkSpecial(n: i64, delta: i64): i64 {
+    let v = Vec<i64>.new();
+    let i = 0;
+    while (i < n) {
+        v.push(1000 + (i * 7907) % 20000000);
+        i += 1;
+    }
+    v[0] = 1000;
+    v[8999] = 1000 + delta;
+    v.sort();
+    return breaks(v);
+}
+
+function main() {
+    let wrong = 0;
+    let t = 1;
+    while (t <= 100) {
+        let v = buildCounts(9000, t * 7919);
+        v.sort();
+        if (breaks(v) > 0) { wrong += 1; }
+        t += 1;
+    }
+    println(wrong);
+    println(checkSpecial(9000, 1));
+    println(checkSpecial(9000, 2));
+    println(checkSpecial(9003, 1));
+    println(checkSpecial(9003, 2));
+}

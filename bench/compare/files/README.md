@@ -56,7 +56,9 @@ Add `--clang clang` to test both C compilers. The comparison uses
 `-O3` and Rust `-C opt-level=3`. The optional `--tuned` flag adds native
 CPU and native LTO builds. With `--pgo` each compiler also trains a
 native LTO build on a different seed using 16,381-byte files. This needs
-a compatible `llvm-profdata` and support for linking with LTO. Luma keeps
+a compatible `llvm-profdata` matching each LLVM-based compiler (Clang
+and `rustc`, e.g. the `llvm-tools` rustup component) and support for linking
+with LTO. Luma keeps
 its release checks. The JSON output includes build flags and samples.
 
 ```sh

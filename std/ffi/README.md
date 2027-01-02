@@ -1,7 +1,5 @@
-# `std/ffi` — Native Library Interoperability (`.so` / `.dll` / `.a`)
+# `std/ffi` — Native Library Interoperability
 
-> **Placeholder.** Not implemented in v0.2.3.
+Luma provides C-ABI interoperability through `extern "C"`, `export "C"`, `[dependencies.native]` in `luma.toml`, and `luma build --lib` (shared `.so` libraries on Linux x86-64).
 
-Planned: C-ABI bindings that let Luma programs link against native libraries written in C, Rust, or other languages, and export Luma libraries as `.so`, `.dll`, or `.a`.
-
-See [docs/architecture/abi-and-ffi.md](../../docs/architecture/abi-and-ffi.md).
+See the FFI guide at [docs/human/guide/ffi.md](../../docs/human/guide/ffi.md) and the ABI design notes at [docs/architecture/abi-and-ffi.md](../../docs/architecture/abi-and-ffi.md).

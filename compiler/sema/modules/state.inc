@@ -5,6 +5,7 @@ s_cur_ret_type:  .quad 0
 s_cur_stack_off: .quad 0    # grows downward: -8, -16, ...
 s_in_unsafe:     .quad 0    # nesting depth of unsafe blocks/fns
 s_loop_depth:    .quad 0    # nesting depth of while/for loops
+s_switch_depth:  .quad 0    # nesting depth of switch statements
 s_fn_var_total:  .quad 0    # monotonic per-function unique var_id counter
 .global g_recv_used
 g_recv_used:     .quad 0    # network receive buffers can be reused at the same address
@@ -53,3 +54,34 @@ s_narrow_ty:     .space NARROW_MAX * 4
 s_lam_narrow:    .space 4 * NARROW_MAX * 8  # of the outer functions of a closure
 s_var_ht:        .space VAR_HT_SLOTS * 4  # newest variable + 1 per name hash; each links to the one before
 s_comb_cache:    .space 4096 * 16  # { op(4), param0_ty(4), cb_ty(4), fn_idx(4) }
+
+# Unified ownership, borrow, sync lifetime & async task tracking (#63)
+.equ OWN_MAX_VARS,      4096
+.equ OWN_SNAP_POOL_CAP, 524288     # 512 KiB bump pool for control-flow state snapshots
+own_nvars:       .quad 0
+own_cur_fn:      .quad 0
+own_vmeta_base:  .quad 0
+own_diverged:    .quad 0
+own_silent:      .quad 0
+own_defer_depth: .quad 0
+own_bind_task:   .quad 0           # -1 or task var_id receiving an unfused async call
+own_break_ptr:   .quad 0           # active break join snapshot (0 = none)
+own_break_hit:   .quad 0
+own_cont_ptr:    .quad 0           # active continue join snapshot (0 = none)
+own_cont_hit:    .quad 0
+own_catch_ptr:   .quad 0           # active try-catch join snapshot (0 = none)
+own_catch_hit:   .quad 0
+own_defer_ptr:   .quad 0           # active defer exit join snapshot (0 = none)
+own_defer_hit:   .quad 0
+own_snap_sp:     .quad 0           # byte offset into own_snap_pool
+own_sync_mask:   .quad 0           # scratch mask in sema_compute_sync_frees
+own_state:       .space OWN_MAX_VARS        # u8[4096]: 0=LIVE,1=MOVED,2=MMOVED,3=FREED,4=MFREED
+own_kind:        .space OWN_MAX_VARS        # u8[4096]: 0=NONE,1=CONT,2=SYNC,3=TASK
+own_sync_grp:    .space OWN_MAX_VARS * 2    # u16[4096]: root sync var_id + 1 (0 = none)
+own_async_task:  .space OWN_MAX_VARS * 2    # u16[4096]: borrowing task var_id + 1 (0=none, 0xFFFE=reported)
+own_tok:         .space OWN_MAX_VARS * 4    # u32[4096]: move/free site token
+own_async_tok:   .space OWN_MAX_VARS * 4    # u32[4096]: async call token
+own_def_tok:     .space OWN_MAX_VARS * 4    # u32[4096]: declaration token per var_id
+own_sync_pbit:   .space OWN_MAX_VARS        # u8[4096]: scratch param bitmask for sync-free analysis
+g_fn_frees_mask: .space FN_MAX              # u8[FN_MAX]: bitmask of params 0..7 freed by fn_idx
+own_snap_pool:   .space OWN_SNAP_POOL_CAP

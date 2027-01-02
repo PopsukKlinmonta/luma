@@ -1,0 +1,38 @@
+// Protects switch arms allocating temporary strings (toLower) on both integer and enum discriminants (issue #523).
+enum Mode {
+    Up,
+    Down,
+}
+
+function label(kind: i64, text: str): i64 {
+    switch (kind) {
+        case 1: {
+            const low = text.toLower();
+            println(low.len());
+        }
+        case 2: { println("two"); }
+        default: { println("other"); }
+    }
+    return 0;
+}
+
+function firstByte(m: Mode, s: str): i64 {
+    switch (m) {
+        case Mode.Up: {
+            const u = s.toUpper();
+            return u[0] as i64;
+        }
+        case Mode.Down: {
+            const d = s.toLower();
+            return d[0] as i64;
+        }
+    }
+}
+
+function main() {
+    label(1, "AbC");
+    label(2, "AbC");
+    label(3, "AbC");
+    println(firstByte(Mode.Up, "abc"));
+    println(firstByte(Mode.Down, "ABC"));
+}

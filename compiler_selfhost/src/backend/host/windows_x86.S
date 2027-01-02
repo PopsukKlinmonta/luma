@@ -70,8 +70,23 @@
     mov rdx, r12
     jmp .Ldone
 .Loom:
+    mov ecx, -12                          // STD_ERROR_HANDLE
+    call [rbx+8]                          // GetStdHandle(STD_ERROR_HANDLE)
+    test rax, rax
+    jz .Loom_exit
+    cmp rax, -1
+    je .Loom_exit
+    mov rcx, rax
+    lea rdx, [rip + .Loom_msg]
+    mov r8d, 21
+    lea r9, [rsp+208]
+    mov qword ptr [rsp+32], 0
+    call [rbx+2*8]                        // WriteFile
+.Loom_exit:
     mov ecx, 101
-    call [rbx]
+    call [rbx]                            // ExitProcess(101)
+.Loom_msg:
+    .ascii "error: out of memory\n"
 .Lfree:
     test rdi, rdi
     jz .Ldone
@@ -97,13 +112,18 @@
     jz .Leof
     cmp dword ptr [rsp+208], 0
     je .Leof
-    cmp byte ptr [rdi+rsi], 13
-    je .Lread
     cmp byte ptr [rdi+rsi], 10
-    je .Lendline
+    je .Lnl
     inc esi
     cmp esi, 4095
     jb .Lread
+    jmp .Lendline
+.Lnl:
+    test esi, esi
+    jz .Lendline
+    cmp byte ptr [rdi+rsi-1], 13
+    jne .Lendline
+    dec esi
 .Lendline:
     mov byte ptr [rdi+rsi], 0
     mov rax, rdi
@@ -184,13 +204,18 @@
     jz .Leof
     cmp dword ptr [ebp-32], 0
     je .Leof
-    cmp byte ptr [ebx+esi+0x1000], 13
-    je .Lread
     cmp byte ptr [ebx+esi+0x1000], 10
-    je .Lendline
+    je .Lnl
     inc esi
     cmp esi, 4095
     jb .Lread
+    jmp .Lendline
+.Lnl:
+    test esi, esi
+    jz .Lendline
+    cmp byte ptr [ebx+esi+0x0fff], 13
+    jne .Lendline
+    dec esi
 .Lendline:
     mov byte ptr [ebx+esi+0x1000], 0
     lea eax, [ebx+0x1000]

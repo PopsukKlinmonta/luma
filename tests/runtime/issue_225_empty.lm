@@ -1,0 +1,11 @@
+// expect-error: index out of bounds (index 0, length 0)
+// expect-release: index out of bounds (index 0, length 0)
+function main() {
+    let v = Vec<i64>.new();
+    let acc: i64 = 0;
+    for (const i of 0..4) {
+        v[0] = i;
+        acc += v.sum();
+    }
+    println(acc);
+}

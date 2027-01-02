@@ -6,12 +6,18 @@ import { copy } from "../../std/io/stream.lm";
 
 function main() {
     if (os.argc() != 3) {
-        println("usage: luma stream_copy.lm SOURCE DESTINATION");
+        println("usage: luma stream_copy.lm SOURCE DESTINATION (source and destination must be different files)");
         os.exit(2);
     }
-    const input = fs.openRead(os.argStr(1));
+    const src = os.argStr(1);
+    const dst = os.argStr(2);
+    if (src == dst) {
+        println("error: source and destination must be different files");
+        os.exit(2);
+    }
+    const input = fs.openRead(src);
     if (input < 0) { println(`open source failed: ${-input}`); os.exit(1); }
-    const output = fs.openWrite(os.argStr(2));
+    const output = fs.openWrite(dst);
     if (output < 0) {
         fs.close(input);
         println(`open destination failed: ${-output}`);

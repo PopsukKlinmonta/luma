@@ -6,16 +6,15 @@ import json
 import os
 from pathlib import Path
 import resource
-import socket
 import statistics
 import subprocess
+import sys
 import tempfile
-import time
-
-from persistent import SEED, orders, versions
-
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from persistent import SEED, orders, require_linux, reserve_ports, run_server, versions
+from profiles import c_compiler, compiler_version
 REQUEST = b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
 REPLY = (b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\n"
          b"Connection: close\r\n\r\nHello Luma\n")
@@ -27,16 +26,21 @@ def cpu_list(cpus):
     return ",".join(map(str, cpus))
 
 
-def reserve_ports(count):
-    with ExitStack() as stack:
-        sockets = [stack.enter_context(socket.socket()) for _ in range(count)]
-        for sock in sockets:
-            sock.bind(("127.0.0.1", 0))
-        return [sock.getsockname()[1] for sock in sockets]
+def build_port_literal_server(compiler, flags, source, work, name, ports):
+    if source.count("18951") != 1:
+        raise RuntimeError("Update the Luma port substitution")
+    commands = []
+    for i, port in enumerate(ports):
+        src, exe = work / "server.lm", work / f"{name}-{i}"
+        src.write_text(source.replace("18951", str(port)))
+        subprocess.run([compiler.resolve(), "build", "--release", *flags, src, "-o", exe],
+                       check=True, stdout=subprocess.DEVNULL)
+        commands.append([exe])
+    return commands
 
 
 def build(args, work, ports):
-    cc = [os.environ.get("CC", "gcc"), "-O3", "-march=native", "-pthread"]
+    cc = [*c_compiler(), "-O3", "-march=native", "-pthread"]
     if args.epoll_before:
         cc.append("-DHEALTH")
     subprocess.run([*cc, "-DSYNC_CLIENTS", HERE / "client.c", "-o", work / "client"], check=True)
@@ -61,9 +65,9 @@ def build(args, work, ports):
         if args.spin:
             servers["Rust-spin"] = [[*cmd, str(args.spin)] for cmd in servers["Rust"]]
     program = "branch.lm" if args.branch else "split.lm" if args.split else "server.lm"
-    source = (HERE / program).read_text()
-    if source.count("18951") != 1:
-        raise RuntimeError("Update the server.lm port substitution")
+    src_path = HERE / program
+    source = src_path.read_text()
+    takes_port_arg = "os.argStr" in source
     compilers = [("Luma", args.luma), ("Before", args.baseline)]
     if args.spin:
         compilers.append(("Luma-spin", args.luma))
@@ -72,59 +76,44 @@ def build(args, work, ports):
     for name, compiler in compilers:
         if compiler is None:
             continue
-        servers[name] = []
-        for i, port in enumerate(ports):
-            src, exe = work / "server.lm", work / f"{name}-{i}"
-            src.write_text(source.replace("18951", str(port)))
-            flags = [] if threads > 1 else ["--single-core"]
-            if name == "Luma-spin":
-                flags += ["--tcp-spin", str(args.spin)]
-            elif name == "Luma-auto":
-                flags += ["--tcp-spin", "auto"]
-            subprocess.run([compiler.resolve(), "build", "--release", *flags, src, "-o", exe],
+        flags = [] if threads > 1 else ["--single-core"]
+        if name == "Luma-spin":
+            flags += ["--tcp-spin", str(args.spin)]
+        elif name == "Luma-auto":
+            flags += ["--tcp-spin", "auto"]
+        if takes_port_arg:
+            exe = work / name
+            subprocess.run([compiler.resolve(), "build", "--release", *flags, src_path, "-o", exe],
                            check=True, stdout=subprocess.DEVNULL)
-            servers[name].append([exe])
+            servers[name] = [[exe, str(port)] for port in ports]
+        else:
+            servers[name] = build_port_literal_server(compiler, flags, source, work, name, ports)
     return servers
-
-
-def ready(proc, port, reply):
-    deadline = time.monotonic() + 5
-    while True:
-        if proc.poll() is not None:
-            raise RuntimeError(f"{proc.args} exited during startup")
-        try:
-            conn = socket.create_connection(("127.0.0.1", port), timeout=5)
-            break
-        except ConnectionRefusedError:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(0.005)
-    with conn:
-        conn.sendall(REQUEST)
-        with conn.makefile("rb") as stream:
-            if stream.read(len(reply) + 1) != reply:
-                raise RuntimeError(f"{proc.args} failed response or EOF check")
 
 
 def sample(args, commands, client, ports):
     def measure(requests, clients):
         cmd = ["taskset", "-c", cpu_list(args.client_cpus), client,
                ",".join(map(str, ports)), str(requests), str(clients)]
-        line = subprocess.check_output(cmd, text=True, timeout=60)
-        fields = dict(field.split("=") for field in line.split())
-        if int(fields["ok"]) != requests or int(fields["errs"]):
-            raise RuntimeError(line)
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, timeout=60)
+        line = proc.stdout.strip()
+        if proc.returncode != 0:
+            raise RuntimeError(f"client failed (exit {proc.returncode}): {line}")
+        fields = dict(field.split("=", 1) for field in line.split() if "=" in field)
+        if int(fields.get("ok", -1)) != requests or int(fields.get("errs", 1)):
+            raise RuntimeError(f"client reported errors: {line}")
         return {k: float(fields[k]) for k in ("rps", "p50_us", "p99_us")}
 
+    reply = HEALTH_REPLY if args.epoll_before else REPLY
     with ExitStack() as stack:
         processes = []
         for i, (port, cmd) in enumerate(zip(ports, commands)):
             cpus = args.server_cpus if args.pool else [args.server_cpus[i]]
-            proc = stack.enter_context(subprocess.Popen(
-                ["taskset", "-c", cpu_list(cpus), *cmd], stdout=subprocess.DEVNULL))
-            stack.callback(proc.kill)
+            proc = stack.enter_context(
+                run_server(["taskset", "-c", cpu_list(cpus), *cmd], port, probe=(REQUEST, reply))
+            )
             processes.append(proc)
-            ready(proc, port, HEALTH_REPLY if args.epoll_before else REPLY)
         measure(256, args.clients)
         expected = len(args.server_cpus) if args.pool else 1
         for proc in processes:
@@ -162,6 +151,7 @@ def main():
     p.add_argument("--rounds", type=int, default=12)
     p.add_argument("--json", type=Path)
     args = p.parse_args()
+    require_linux(p, "fresh.py")
     if (args.branch or args.split) and not args.baseline:
         p.error("use --baseline with --branch or --split")
     if args.epoll_before and (not args.baseline or args.pool or args.spin or args.auto):
@@ -176,9 +166,8 @@ def main():
     if not (workers <= 8 and workers <= args.clients <= 128 and args.rounds > 0
             and args.clients <= args.requests <= 1000000):
         p.error("use 1..8 workers, workers..128 clients, clients..1000000 requests and positive rounds")
-    info = versions(args)
-    info["cc"] = subprocess.check_output([os.environ.get("CC", "gcc"), "--version"],
-                                         text=True).splitlines()[0]
+    info = versions(args, include_rust=not (args.split or args.branch or args.epoll_before))
+    info["cc"] = compiler_version(c_compiler())
     print(info, flush=True)
     layout = "shared listener" if args.pool else "separate listeners"
     print(f"Workers: {workers} ({layout}), clients: {args.clients}, "

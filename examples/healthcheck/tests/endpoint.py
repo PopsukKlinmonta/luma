@@ -3,12 +3,13 @@
 import http.client
 import json
 from pathlib import Path
-import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+
+from service import available_targets
 
 PROJECT = Path(__file__).resolve().parents[1]
 REQUEST = b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n"
@@ -119,10 +120,7 @@ def exercise(root, watcher, server):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    for target in ("x86_64", "linux-arm64"):
-        if target == "linux-arm64" and not shutil.which("qemu-aarch64"):
-            continue
-        runner = [] if target == "x86_64" else ["qemu-aarch64"]
+    for target, runner in available_targets(("x86_64", "linux-arm64")):
         folder = Path(tmp) / target
         folder.mkdir()
         for name, src in [("watch", PROJECT / "src/main.lm"),

@@ -1,0 +1,69 @@
+// Issue #554: ARM64 fast paths — wrapping multiply constants (variable & call LHS)
+// and fib(92) exact signed 64-bit limit.
+
+function bump(x: i64, cnt: i64[]): i64 {
+    cnt[0] += 1;
+    return x;
+}
+
+function mulAllVar(x: i64): i64 {
+    let a = 0;
+    a = a ^ (x *% 0);
+    a = a ^ (x *% 1);
+    a = a ^ (x *% 2);
+    a = a ^ (x *% 3);
+    a = a ^ (x *% 5);
+    a = a ^ (x *% 7);
+    a = a ^ (x *% 10);
+    a = a ^ (x *% 96);
+    a = a ^ (x *% 4611686018427387904);
+    a = a ^ (x *% 4611686018427387903);
+    a = a ^ (x *% 4611686018427387905);
+    a = a ^ (x *% 9223372036854775807);
+    return a;
+}
+
+function mulAllCall(x: i64, cnt: i64[]): i64 {
+    let a = 0;
+    a = a ^ (bump(x, cnt) *% 0);
+    a = a ^ (bump(x, cnt) *% 1);
+    a = a ^ (bump(x, cnt) *% 2);
+    a = a ^ (bump(x, cnt) *% 3);
+    a = a ^ (bump(x, cnt) *% 5);
+    a = a ^ (bump(x, cnt) *% 7);
+    a = a ^ (bump(x, cnt) *% 10);
+    a = a ^ (bump(x, cnt) *% 96);
+    a = a ^ (bump(x, cnt) *% 4611686018427387904);
+    a = a ^ (bump(x, cnt) *% 4611686018427387903);
+    a = a ^ (bump(x, cnt) *% 4611686018427387905);
+    a = a ^ (bump(x, cnt) *% 9223372036854775807);
+    return a;
+}
+
+function fib(n: i64): i64 {
+    if (n <= 1) { return n; }
+    let a = 0;
+    let b = 1;
+    for (const i of 2..n + 1) {
+        const next = a + b;
+        a = b;
+        b = next;
+    }
+    return b;
+}
+
+function main() {
+    const vals = [-9223372036854775807, -17, -1, 0, 1, 13, 123456789];
+    let cnt = [0];
+    let accVar = 0;
+    let accCall = 0;
+    for (const x of vals) {
+        accVar = accVar ^ mulAllVar(x);
+        accCall = accCall ^ mulAllCall(x, cnt);
+    }
+    assert(accVar == accCall);
+    assert(cnt[0] == 7 * 12);
+    println(accVar);
+    println(cnt[0]);
+    println(fib(92));
+}

@@ -220,7 +220,8 @@ sema_find_import:
     jae .Lfi_none
     lea rcx, [rip + g_mod_imp_start]
     mov ebx, dword ptr [rcx + rax * 4]
-    mov r14d, dword ptr [rcx + rax * 4 + 4]
+    lea rcx, [rip + g_mod_imp_end]
+    mov r14d, dword ptr [rcx + rax * 4]
 .Lfi_loop:
     cmp rbx, r14
     jae .Lfi_none
@@ -270,7 +271,8 @@ sema_find_ns_import:
     jae .Lfni_none
     lea rcx, [rip + g_mod_imp_start]
     mov ebx, dword ptr [rcx + rax * 4]
-    mov r14d, dword ptr [rcx + rax * 4 + 4]
+    lea rcx, [rip + g_mod_imp_end]
+    mov r14d, dword ptr [rcx + rax * 4]
 .Lfni_loop:
     cmp rbx, r14
     jae .Lfni_none
@@ -381,17 +383,17 @@ resolve_imports:
     mov eax, dword ptr [r12 + IMP_OFF_MOD]
     mov qword ptr [rip + g_cur_mod], rax
     test r13, r13
-    js .Lri_missing
+    js .Lri_try_type
     cmp r13, BUILTIN_BASE
-    jae .Lri_missing
+    jae .Lri_try_type
     mov rax, r13
     shl rax, FN_SHIFT
     add rax, qword ptr [rip + g_fns]
     movzx ecx, word ptr [rax + FN_OFF_MOD]
     cmp ecx, dword ptr [r12 + IMP_OFF_TARGET]
-    jne .Lri_missing                        # imported there, not defined there
+    jne .Lri_try_type                       # imported fn there, not defined there
     test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXPORT
-    jz .Lri_private
+    jz .Lri_fn_private
     mov eax, dword ptr [r12 + IMP_OFF_LOCAL]
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
@@ -473,6 +475,64 @@ resolve_imports:
     lea rcx, [rip + .Le_dup_imp_cause]
     lea r8, [rip + .Le_dup_imp_help]
     jmp .Lri_report
+.Lri_try_type:
+    mov eax, dword ptr [r12 + IMP_OFF_REMOTE]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov r14, qword ptr [rax + TOK_OFF_PTR]
+    mov r15d, dword ptr [rax + TOK_OFF_LEN]
+    mov rdi, r14
+    mov rsi, r15
+    mov edx, dword ptr [r12 + IMP_OFF_TARGET]
+    call struct_find_in_mod
+    cmp eax, -1
+    je .Lri_try_enum
+    mov r13d, eax
+    shl rax, STRUCT_SHIFT
+    lea rcx, [rip + g_structs]
+    mov r9d, dword ptr [rcx + rax + STRUCT_OFF_DEF_TOK]
+    lea rcx, [rip + g_struct_exported]
+    cmp byte ptr [rcx + r13], 0
+    je .Lri_private
+    jmp .Lri_type_ok
+.Lri_try_enum:
+    mov rdi, r14
+    mov rsi, r15
+    mov edx, dword ptr [r12 + IMP_OFF_TARGET]
+    call enum_find_in_mod
+    cmp eax, -1
+    je .Lri_try_gstruct
+    mov r13d, eax
+    shl rax, ENUM_SHIFT
+    lea rcx, [rip + g_enums]
+    mov r9d, dword ptr [rcx + rax + ENUM_OFF_DEF_TOK]
+    lea rcx, [rip + g_enum_exported]
+    cmp byte ptr [rcx + r13], 0
+    je .Lri_private
+    jmp .Lri_type_ok
+.Lri_try_gstruct:
+    mov rdi, r14
+    mov rsi, r15
+    mov edx, dword ptr [r12 + IMP_OFF_TARGET]
+    call gstruct_find_in_mod
+    cmp eax, -1
+    je .Lri_missing
+    mov edi, eax
+    call gstruct_export_info
+    mov r9d, edx
+    test eax, eax
+    jz .Lri_private
+.Lri_type_ok:
+    mov dword ptr [r12 + IMP_OFF_FN], -3    # resolved exported struct/enum import
+    cmp qword ptr [rip + g_lsp_mode], 0; je .Lri_next
+    mov r13d, r9d
+    mov edi, dword ptr [r12 + IMP_OFF_REMOTE]
+    mov esi, r13d
+    call sema_lsp_bind
+    mov edi, dword ptr [r12 + IMP_OFF_LOCAL]
+    mov esi, r13d
+    call sema_lsp_bind
+    jmp .Lri_next
 .Lri_missing:
     mov edi, dword ptr [r12 + IMP_OFF_REMOTE]
     lea rsi, [rip + .Le_imp_code]
@@ -481,8 +541,9 @@ resolve_imports:
     lea r8, [rip + .Le_imp_none_help]
     xor r9d, r9d
     jmp .Lri_report
-.Lri_private:
+.Lri_fn_private:
     mov r9d, dword ptr [rax + FN_OFF_DEF_TOK]
+.Lri_private:
     inc r9
     mov edi, dword ptr [r12 + IMP_OFF_REMOTE]
     lea rsi, [rip + .Le_imp_code]
@@ -929,11 +990,12 @@ process_directive:
     lea rdx, [rip + .Ldir_target]
     call slice_eq_cstr
     test eax, eax
-    jz .Lpd_done
+    jz .Lpd_unknown_dir
 
     mov rax, qword ptr [rbx + NODE_OFF_A]
     cmp rax, -1
-    je .Lpd_done
+    je .Lpd_target_missing
+    push rax                                # save arg tok idx
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
     mov rdi, qword ptr [rax + TOK_OFF_PTR]
@@ -945,9 +1007,36 @@ process_directive:
     sub esi, 2
 .Lpd_tcmp:
     call target_parse_slice
+    pop rdi                                 # arg tok idx
     cmp eax, -1
-    je .Lpd_done
+    je .Lpd_target_bad
     mov qword ptr [rip + g_target], rax
+    jmp .Lpd_done
+
+.Lpd_unknown_dir:
+    mov edi, dword ptr [rbx + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_fsos_code]
+    lea rdx, [rip + .Le_dir_unk_title]
+    lea rcx, [rip + .Le_dir_unk_cause]
+    lea r8, [rip + .Le_dir_unk_help]
+    call diag_report
+    jmp .Lpd_done
+
+.Lpd_target_missing:
+    mov edi, dword ptr [rbx + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_fsos_code]
+    lea rdx, [rip + .Le_dir_tmiss_title]
+    lea rcx, [rip + .Le_dir_tmiss_cause]
+    lea r8, [rip + .Le_dir_tbad_help]
+    call diag_report
+    jmp .Lpd_done
+
+.Lpd_target_bad:
+    lea rsi, [rip + .Le_fsos_code]
+    lea rdx, [rip + .Le_dir_tbad_title]
+    lea rcx, [rip + .Le_dir_tbad_cause]
+    lea r8, [rip + .Le_dir_tbad_help]
+    call diag_report
 .Lpd_done:
     pop r12
     pop rbx

@@ -1,0 +1,17 @@
+// expect-error: integer overflow
+// expect-release: integer overflow
+function fib(n: i64): i64 {
+    if (n <= 1) { return n; }
+    let a = 0;
+    let b = 1;
+    for (const i of 2..n + 1) {
+        const next = a + b;
+        a = b;
+        b = next;
+    }
+    return b;
+}
+
+function main() {
+    println(fib(93));
+}

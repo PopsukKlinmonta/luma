@@ -1,3 +1,4 @@
+// Protects JSON parsing/getters for escaped strings, integers, floats, booleans, arrays, and nested objects.
 import * as json from "json";
 
 function main() {

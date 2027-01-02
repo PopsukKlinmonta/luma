@@ -19,10 +19,12 @@
     lea rsi, [rip+.Lindex]
     jmp .Lstatic
 .Lpanic:
-    # r9 is the user message. Append a newline as a third iovec.
-    lea rsi, [rip+.Lnewline]
-    mov [rsp+32], rsi
-    mov qword ptr [rsp+40], 1
+    # The stub saved the dynamic message in r8. The suffix includes a newline.
+    mov rdi, r9
+    call .Lsize
+    mov [rsp+32], r9
+    mov [rsp+40], rdx
+    mov r9, r8
     mov r10d, 3
     lea rsi, [rip+.Lpanic_text]
 .Lstatic:

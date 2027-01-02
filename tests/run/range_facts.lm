@@ -1,3 +1,4 @@
+// Protects value-range / non-negative fact tracking across branches, loops, break/continue, and signed division.
 function join_if(c: i64): i64 {
     let a = 6;
     if (c > 0) {
@@ -107,6 +108,7 @@ function main() {
     println(loop_down(3));
     println(loop_break(-1));
     println(loop_break(-7));
+    println(loop_break(1));
     println(for_continue(5));
     println(each_neg(5));
     println(parity(13));

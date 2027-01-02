@@ -1,10 +1,27 @@
 """Fixed arrays return by value on the full hosted 64-bit backends."""
 
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
 import tempfile
+
+
+def runnable_targets():
+    mach = platform.machine().lower()
+    if sys.platform == "darwin":
+        return {"macos-arm64" if mach in ("arm64", "aarch64") else "macos-x86_64": []}
+    if sys.platform == "win32":
+        return {"windows-arm64" if mach in ("arm64", "aarch64") else "windows-x86_64": []}
+    if mach in ("arm64", "aarch64"):
+        return {"linux-arm64": []}
+    runnable = {"x86_64": []}
+    if shutil.which("qemu-aarch64"):
+        runnable["linux-arm64"] = ["qemu-aarch64"]
+    else:
+        print("SKIP array_returns linux-arm64 run: qemu-aarch64 not found")
+    return runnable
 
 
 PROGRAM = Path(__file__).with_suffix(".lm")
@@ -13,14 +30,15 @@ UNSUPPORTED = "unsupported array or slice return type"
 
 
 def check(compiler):
-    runner = shutil.which("qemu-aarch64")
+    runnable = runnable_targets()
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "test.lm"
         app = Path(tmp) / "app"
 
-        def build(path, target, *flags, error=None):
+        def build(path, target, *flags, error=None, out_path=None):
+            dest = out_path or app
             result = subprocess.run(
-                [compiler, "build", "--target", target, *flags, path, "-o", app],
+                [compiler, "build", "--target", target, *flags, path, "-o", dest],
                 capture_output=True, text=True, timeout=15,
             )
             if error is None:
@@ -32,19 +50,22 @@ def check(compiler):
         source.write_text(PAIR + "const v = pair(); const i = v.len(); println(v[i]);\n")
         for target in ("x86_64", "linux-arm64", "macos-x86_64", "macos-arm64",
                        "windows-x86_64", "windows-arm64", "freebsd-x86_64", "freebsd-arm64", "obj"):
+            ext = ".exe" if target.startswith("windows") else ""
+            exe = Path(tmp) / f"app_{target}{ext}"
             for flags in ([], ["--release"]):
-                build(PROGRAM, target, *flags)
-                if target != "x86_64" and not (target == "linux-arm64" and runner):
+                build(PROGRAM, target, *flags, out_path=exe)
+                if target not in runnable:
                     continue
-                command = [runner, app] if target == "linux-arm64" else [app]
-                output = subprocess.check_output(command, timeout=10)
+                command = [*runnable[target], exe]
+                output = subprocess.check_output(command, timeout=10).replace(b"\r\n", b"\n")
                 if output != b"array returns ok\n":
                     raise AssertionError((target, flags, output))
 
-                build(source, target, *flags)
+                build(source, target, *flags, out_path=exe)
                 result = subprocess.run(command, capture_output=True, timeout=10)
                 if result.returncode != 101 or b"index out of bounds" not in result.stderr:
                     raise AssertionError((target, flags, result))
+        print(f"PASS array_returns ({', '.join(runnable)})")
 
         for target in ("riscv64", "linux-arm32", "linux-x86", "arm-cortex-m", "uefi-arm64"):
             build(source, target, error=UNSUPPORTED)

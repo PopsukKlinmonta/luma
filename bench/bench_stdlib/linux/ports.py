@@ -1,42 +1,69 @@
 """Linux clock and library bindings for the existing macOS workload sources."""
 
 
+def _replace_exact(src, old, new, count=1):
+    found = src.count(old)
+    if found != count:
+        raise ValueError(f"port pattern mismatch (expected {count}, found {found}): {old!r}")
+    return src.replace(old, new)
+
+
+def _drop_lines_containing(src, needle, count=1):
+    lines = src.splitlines()
+    kept = [line for line in lines if needle not in line]
+    removed = len(lines) - len(kept)
+    if removed != count:
+        raise ValueError(f"port line pattern mismatch (expected {count}, found {removed}): {needle!r}")
+    return '\n'.join(kept)
+
+
+def _require_exact(src, needle, count=1):
+    found = src.count(needle)
+    if found != count:
+        raise ValueError(f"port required pattern mismatch (expected {count}, found {found}): {needle!r}")
+
+
+def _replace_span(src, start_marker, stop_marker, replacement, start_count=1, stop_count=1):
+    _require_exact(src, start_marker, count=start_count)
+    _require_exact(src, stop_marker, count=stop_count)
+    start = src.index(start_marker)
+    stop = src.index(stop_marker)
+    if start >= stop:
+        raise ValueError(f"port marker order mismatch: {start_marker!r} after {stop_marker!r}")
+    return src[:start] + replacement + src[stop:]
+
+
 def zig(src):
-    start = src.index('var g_freq:')
-    stop = src.index('const HEX_LUT')
-    src = src[:start] + '''inline fn nowNs() i64 {
+    src = _replace_span(src, 'var g_freq:', 'const HEX_LUT', '''inline fn nowNs() i64 {
     const stamp = std.os.linux.clock_gettime;
     var ts: std.os.linux.timespec = undefined;
     if (stamp(.MONOTONIC, &ts) != 0) unreachable;
     return ts.sec * 1_000_000_000 + ts.nsec;
 }
 
-''' + src[stop:]
-    return '\n'.join(line for line in src.splitlines() if 'cntfrq_el0' not in line)
+''')
+    return _drop_lines_containing(src, 'cntfrq_el0', count=1)
 
 
 def luajit(src, libcrypto):
-    start = src.index('uint8_t *CC_SHA256')
-    stop = src.index('local ts =')
-    src = src[:start] + '''
+    src = _replace_span(src, 'uint8_t *CC_SHA256', 'local ts =', '''
 uint8_t *SHA256(const void *, size_t, uint8_t *);
 uint8_t *MD5(const void *, size_t, uint8_t *);
 const void *EVP_sha256(void);
 uint8_t *HMAC(const void *, const void *, int, const void *, size_t, void *, unsigned *);
 ]]
 local crypto = ffi.load("''' + libcrypto + '''")
-''' + src[stop:]
-    return (src.replace('clock_gettime(6, ts) -- CLOCK_MONOTONIC on macOS', 'clock_gettime(1, ts)')
-            .replace('ffi.C.CC_SHA256', 'crypto.SHA256')
-            .replace('ffi.C.CC_MD5', 'crypto.MD5')
-            .replace('ffi.C.CCHmac(2, key_b, #key_s, msg_b, #msg_s, dig)',
-                     'crypto.HMAC(crypto.EVP_sha256(), key_b, #key_s, msg_b, #msg_s, dig, nil)'))
+''')
+    src = _replace_exact(src, 'clock_gettime(6, ts) -- CLOCK_MONOTONIC on macOS', 'clock_gettime(1, ts)')
+    src = _replace_exact(src, 'ffi.C.CC_SHA256', 'crypto.SHA256')
+    src = _replace_exact(src, 'ffi.C.CC_MD5', 'crypto.MD5')
+    src = _replace_exact(src, 'ffi.C.CCHmac(2, key_b, #key_s, msg_b, #msg_s, dig)',
+                         'crypto.HMAC(crypto.EVP_sha256(), key_b, #key_s, msg_b, #msg_s, dig, nil)')
+    return src
 
 
 def nim(src):
-    start = src.index('#include <CommonCrypto')
-    stop = src.index('static inline uint64_t nim_wyrand_loop')
-    src = src[:start] + '''
+    src = _replace_span(src, '#include <CommonCrypto', 'static inline uint64_t nim_wyrand_loop', '''
 #include <time.h>
 #include <openssl/hmac.h>
 #include <openssl/md5.h>
@@ -50,29 +77,31 @@ static void nim_hmac(unsigned ignored, const void *k, size_t kn,
                      const void *m, size_t mn, void *out) {
     HMAC(EVP_sha256(), k, kn, m, mn, out, NULL);
 }
-''' + src[stop:]
-    src = '\n'.join(line for line in src.splitlines() if 'nimInitFreq' not in line)
-    return (src.replace('CC_SHA256', 'SHA256').replace('CC_MD5', 'MD5')
-            .replace('header: "<CommonCrypto/CommonDigest.h>"', 'nodecl')
-            .replace('importc: "CCHmac", header: "<CommonCrypto/CommonHMAC.h>"',
-                     'importc: "nim_hmac", nodecl'))
+''', start_count=2)
+    src = _drop_lines_containing(src, 'nimInitFreq', count=2)
+    src = _replace_exact(src, 'CC_SHA256', 'SHA256')
+    src = _replace_exact(src, 'CC_MD5', 'MD5')
+    src = _replace_exact(src, 'header: "<CommonCrypto/CommonDigest.h>"', 'nodecl', count=2)
+    src = _replace_exact(src, 'importc: "CCHmac", header: "<CommonCrypto/CommonHMAC.h>"',
+                         'importc: "nim_hmac", nodecl')
+    return src
 
 
 def lua(src):
-    """Run the actual iteration counts instead of extrapolating from small loops."""
-    return (src.replace('315, 319 do last', '0, 319 do last')
-            .replace('1, 500 do last', '1, 20000 do last')
-            .replace('1, 32 do s', '1, 320 do s')
-            .replace('1, 12 do s3', '1, 240 do s3')
-            .replace(' * (320 / 5)', '').replace(' * (20000 / 500)', '')
-            .replace('1e9 * 10, s1 * 10', '1e9, s1')
-            .replace('1e9 * 10, s2 * 10', '1e9, s2')
-            .replace('1e9 * 20, s3 * 20', '1e9, s3'))
+    """Lua source runs full iteration counts directly; verify expected loops remain intact."""
+    _require_exact(src, 'for i = 0, 319 do last = to_hex(sha256_raw(')
+    _require_exact(src, 'for i = 0, 319 do last = to_hex(md5_raw(')
+    _require_exact(src, 'for i = 1, 20000 do last = to_hex(sha256_raw(')
+    _require_exact(src, 'for i = 1, 320 do last_b64e = b64_enc(s32k)')
+    _require_exact(src, 'for i = 1, 320 do last_b64d = b64_dec(b64s)')
+    _require_exact(src, 'for i = 1, 240 do last_he = to_hex(s32k)')
+    return src
 
 
 def swift(src):
-    return (src.replace('import CommonCrypto', '')
-            .replace('CC_SHA256(', 'bench_sha256(')
-            .replace('CC_MD5(', 'bench_md5(')
-            .replace('CCHmac(CCHmacAlgorithm(kCCHmacAlgSHA256), key, key.count,',
-                     'bench_hmac(key, Int32(key.count),'))
+    src = _replace_exact(src, 'import CommonCrypto', '')
+    src = _replace_exact(src, 'CC_SHA256(', 'bench_sha256(')
+    src = _replace_exact(src, 'CC_MD5(', 'bench_md5(')
+    src = _replace_exact(src, 'CCHmac(CCHmacAlgorithm(kCCHmacAlgSHA256), key, key.count,',
+                         'bench_hmac(key, Int32(key.count),')
+    return src

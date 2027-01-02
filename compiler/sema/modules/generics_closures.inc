@@ -1,12 +1,16 @@
 # compiler/sema/modules/generics_closures.inc — Generics, indirect calls, lambdas & FP
 # --- Generic Function Monomorphization (compile-time specialization) ---
-# sema_find_gfn(rdi=ptr, rsi=len) -> rax (gfn_idx 0..31 or -1)
-sema_find_gfn:
+# sema_find_gfn_in_mod(rdi=ptr, rsi=len, edx=mod, ecx=need_export) -> rax (gfn_idx or -1)
+sema_find_gfn_in_mod:
     push rbx
     push r12
     push r13
+    push r14
+    push r15
     mov r12, rdi
     mov r13d, esi
+    mov r14d, edx
+    mov r15d, ecx
     xor ebx, ebx
 1:  cmp rbx, qword ptr [rip + s_gfn_count]
     jae 2f
@@ -14,19 +18,67 @@ sema_find_gfn:
     shl rax, 5
     lea r8, [rip + s_gfns]
     add r8, rax
-    mov rdi, qword ptr [r8 + 8]
+    cmp dword ptr [r8 + 24], r14d
+    jne 5f
+    test r15d, r15d
+    jz 6f
+    mov eax, dword ptr [r8 + 0]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    test dword ptr [rax + NODE_OFF_FLAGS], FLAG_EXPORT
+    jz 5f
+6:  mov rdi, qword ptr [r8 + 8]
     mov esi, dword ptr [r8 + 16]
     mov rdx, r12
     mov ecx, r13d
     call slice_eq
     test eax, eax
     jnz 3f
-    inc rbx
+5:  inc rbx
     jmp 1b
 2:  mov rax, -1
     jmp 4f
 3:  mov rax, rbx
-4:  pop r13
+4:  pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# sema_find_gfn(rdi=ptr, rsi=len) -> rax (gfn_idx or -1, scoped to g_cur_mod and its explicit imports, issue #521)
+sema_find_gfn:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    mov r13d, esi
+    mov edx, dword ptr [rip + g_cur_mod]
+    xor ecx, ecx
+    call sema_find_gfn_in_mod
+    cmp rax, -1
+    jne 9f
+    # Not defined in current module: check explicit imports for an exported generic template
+    mov rdi, r12
+    mov esi, r13d
+    call sema_find_import
+    test rax, rax
+    js 8f
+    shl rax, IMP_SHIFT
+    add rax, qword ptr [rip + g_imp_tab]
+    mov edx, dword ptr [rax + IMP_OFF_TARGET]
+    mov ecx, dword ptr [rax + IMP_OFF_REMOTE]
+    shl rcx, TOK_SHIFT
+    add rcx, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rcx + TOK_OFF_PTR]
+    mov esi, dword ptr [rcx + TOK_OFF_LEN]
+    mov ecx, 1
+    call sema_find_gfn_in_mod
+    jmp 9f
+8:  mov rax, -1
+9:  pop r14
+    pop r13
     pop r12
     pop rbx
     ret
@@ -132,6 +184,7 @@ sema_clone_ast:
     cmp eax, NODE_CASE;         je .Lsca_case
     cmp eax, NODE_IF;           je .Lsca_abc
     cmp eax, NODE_FOR_RANGE;    je .Lsca_abc
+    cmp eax, NODE_SLICE_EXPR;   je .Lsca_abc
     cmp eax, NODE_FOR;          je .Lsca_abcd
     cmp eax, NODE_FOR_EACH;     je .Lsca_ac
     cmp eax, NODE_WHILE;        je .Lsca_ab
@@ -145,7 +198,7 @@ sema_clone_ast:
     cmp eax, NODE_RETURN;       je .Lsca_a
     cmp eax, NODE_EXPR_STMT;    je .Lsca_a
     cmp eax, NODE_UNARY;        je .Lsca_a
-    cmp eax, NODE_INDEX;        je .Lsca_a
+    cmp eax, NODE_INDEX;        je .Lsca_index
     cmp eax, NODE_FIELD;        je .Lsca_a
     cmp eax, NODE_FIELD_INIT;   je .Lsca_a
     cmp eax, NODE_OPT_WRAP;     je .Lsca_a
@@ -258,6 +311,16 @@ sema_clone_ast:
     mov rdi, qword ptr [rbx + NODE_OFF_A]; mov rsi, r13; call sema_clone_ast
     mov qword ptr [r15 + NODE_OFF_A], rax
     jmp .Lsca_done
+.Lsca_index:
+    mov rdi, qword ptr [rbx + NODE_OFF_B]
+    test rdi, rdi
+    jz .Lsca_a
+    dec rdi
+    mov rsi, r13
+    call sema_clone_ast
+    inc rax
+    mov qword ptr [r15 + NODE_OFF_B], rax
+    jmp .Lsca_a
 .Lsca_ac:
     mov rdi, qword ptr [rbx + NODE_OFF_A]; mov rsi, r13; call sema_clone_ast
     mov qword ptr [r15 + NODE_OFF_A], rax
@@ -782,10 +845,10 @@ sema_find_struct_method:
     jmp .Lse_pt_loop
 
 .Lse_check_borrows:
-    # A slice captures the current data pointer and length. A mutable Vec
-    # argument in this call or a later argument expression can change both.
-    test dword ptr [rbx + FN_OFF_FLAGS], FLAG_FN_SLICE_PARAMS
-    jz .Lse_cu_ret
+    # Unified ownership & borrow verification (#63) now runs in ownership.inc
+    # (sema_ownership_all) covering every call/method/indirect call with full
+    # path overlap and zero duplicate E0205 diagnostics.
+    jmp .Lse_cu_ret
     mov r13, qword ptr [r12 + NODE_OFF_A]
     mov r15d, dword ptr [rbx + FN_OFF_NODE]
     shl r15, NODE_SHIFT; add r15, qword ptr [rip + g_nodes]
@@ -798,18 +861,27 @@ sema_find_struct_method:
     movzx ecx, byte ptr [r15 + NODE_OFF_TYPE]
     cmp ecx, TY_SLICE_BASE; jb .Lse_borrow_next
     cmp ecx, TY_ARRAY_BASE; jae .Lse_borrow_next
-    cmp dword ptr [r13 + NODE_OFF_KIND], NODE_IDENT; jne .Lse_borrow_next
-    movzx ecx, byte ptr [r13 + NODE_OFF_TYPE]
+    mov rdx, r13
+.Lse_borrow_unwrap:
+    cmp dword ptr [rdx + NODE_OFF_KIND], NODE_SLICE_EXPR
+    jne 1f
+    mov rdx, qword ptr [rdx + NODE_OFF_A]
+    shl rdx, NODE_SHIFT; add rdx, qword ptr [rip + g_nodes]
+    jmp .Lse_borrow_unwrap
+1:  cmp dword ptr [rdx + NODE_OFF_KIND], NODE_IDENT; jne .Lse_borrow_next
+    movzx ecx, byte ptr [rdx + NODE_OFF_TYPE]
     cmp ecx, TY_VEC_BASE; jbe .Lse_borrow_next
     cmp ecx, TY_MAP; jae .Lse_borrow_next
-    mov rdi, r13
+    mov rdi, rdx
+    push rdx
     call sema_var_ref
+    pop rdx
     test rax, rax; jz .Lse_borrow_next
     mov ecx, dword ptr [rax + VAR_OFF_VEC_BORROWS]
-    cmp ecx, dword ptr [r13 + NODE_OFF_D]; je .Lse_borrow_next
+    cmp ecx, dword ptr [rdx + NODE_OFF_D]; je .Lse_borrow_next
     mov r9d, dword ptr [rax + VAR_OFF_DEF_TOK]
     inc r9
-    mov edi, dword ptr [r13 + NODE_OFF_TOK]
+    mov edi, dword ptr [rdx + NODE_OFF_TOK]
     lea rsi, [rip + .Le_borrow_code]
     lea rdx, [rip + .Le_borrow_title]
     lea rcx, [rip + .Le_borrow_cause]
@@ -1067,6 +1139,124 @@ sema_find_struct_method:
     jmp .Lse_ret
 
 .Lse_field:
+    # Check for namespace-imported function value (`lib.dbl`) or bad type member (`i32.MXA`, `Color.Bad`)
+    # when the receiver is a plain NODE_IDENT that is NOT a local variable.
+    mov r14, qword ptr [r12 + NODE_OFF_A]
+    cmp r14, -1
+    je .Lse_field_eval
+    shl r14, NODE_SHIFT
+    add r14, qword ptr [rip + g_nodes]
+    cmp dword ptr [r14 + NODE_OFF_KIND], NODE_IDENT
+    jne .Lse_field_eval
+    mov eax, dword ptr [r14 + NODE_OFF_TOK]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rbx, qword ptr [rax + TOK_OFF_PTR]
+    mov r15d, dword ptr [rax + TOK_OFF_LEN]
+    mov rdi, rbx
+    mov rsi, r15
+    call find_var
+    cmp rax, -1
+    jne .Lse_field_eval
+    # Not a local variable: check namespace import first (`import * as lib`)
+    mov rdi, rbx
+    mov rsi, r15
+    call sema_find_ns_import
+    test rax, rax
+    js .Lse_field_chk_type
+    shl rax, IMP_SHIFT
+    add rax, qword ptr [rip + g_imp_tab]
+    mov eax, dword ptr [rax + IMP_OFF_TARGET]
+    push rax
+    call sema_builtin_module
+    pop rax
+    test rdx, rdx
+    jnz .Lse_field_ns_miss
+    # Look up exported function `r12->TOK` in target module `eax`
+    mov r13d, eax                           # target mod
+    mov eax, dword ptr [r12 + NODE_OFF_TOK]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    push qword ptr [rip + g_cur_mod]
+    mov qword ptr [rip + g_cur_mod], r13
+    call sema_find_fn
+    pop qword ptr [rip + g_cur_mod]
+    test rax, rax
+    js .Lse_field_ns_miss
+    cmp rax, BUILTIN_BASE
+    jae .Lse_field_ns_miss
+    mov rcx, rax
+    shl rcx, FN_SHIFT
+    add rcx, qword ptr [rip + g_fns]
+    movzx edx, word ptr [rcx + FN_OFF_MOD]
+    cmp edx, r13d
+    jne .Lse_field_ns_miss
+    test dword ptr [rcx + FN_OFF_FLAGS], FLAG_EXPORT
+    jz .Lse_field_ns_miss
+    # Turn NODE_FIELD into first-class non-capturing NODE_CLOSURE via shared .Lse_ident_fn_val!
+    jmp .Lse_ident_fn_val
+.Lse_field_ns_miss:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_undef_fn_code]
+    lea rdx, [rip + .Le_ns_export_title]
+    lea rcx, [rip + .Le_ns_export_cause]
+    lea r8, [rip + .Le_ns_export_help]
+    xor r9d, r9d
+    call diag_report_fn
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    jmp .Lse_i64
+.Lse_field_chk_type:
+    # Check if left side is a type/collection name (e.g. `i32.MXA`, `Color.Bad`, `Point.bad`, `Set.foo`)
+    mov rdi, rbx; mov rsi, r15; lea rdx, [rip + .Lbi_ty_vec]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_field_bad_tprop
+    mov rdi, rbx; mov rsi, r15; lea rdx, [rip + .Lbi_ty_map]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_field_bad_tprop
+    mov rdi, rbx; mov rsi, r15; lea rdx, [rip + .Lbi_ty_set]
+    call slice_eq_cstr; test eax, eax; jnz .Lse_field_bad_tprop
+    mov rdi, rbx; mov rsi, r15; mov edx, dword ptr [rip + g_cur_mod]
+    call type_from_slice_mod
+    cmp eax, -1
+    je .Lse_field_eval
+    cmp eax, TY_ENUM_BASE
+    jae .Lse_field_bad_evar
+    cmp eax, TY_STRUCT_BASE
+    jae .Lse_field_bad_tprop
+    cmp eax, TY_SB
+    je .Lse_field_bad_tprop
+    # Number type (i8..u64, f32, f64, isize, usize, ptr)
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_undef_fn_code]
+    lea rdx, [rip + .Le_num_prop_title]
+    lea rcx, [rip + .Le_num_prop_cause]
+    lea r8, [rip + .Le_num_prop_help]
+    xor r9d, r9d
+    call diag_report_fn
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    jmp .Lse_i64
+.Lse_field_bad_evar:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_undef_fn_code]
+    lea rdx, [rip + .Le_enum_var_title]
+    lea rcx, [rip + .Le_enum_var_cause]
+    lea r8, [rip + .Le_enum_var_help]
+    xor r9d, r9d
+    call diag_report_fn
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    jmp .Lse_i64
+.Lse_field_bad_tprop:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_undef_fn_code]
+    lea rdx, [rip + .Le_type_prop_title]
+    lea rcx, [rip + .Le_type_prop_cause]
+    lea r8, [rip + .Le_type_prop_help]
+    xor r9d, r9d
+    call diag_report_fn
+    mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
+    jmp .Lse_i64
+
+.Lse_field_eval:
     call sema_expr_a
     mov r13d, eax
     cmp r13d, TY_STRUCT_BASE
@@ -2488,7 +2678,7 @@ sema_scan_captures:
 
     cmp eax, NODE_IDENT;        je .Lscap_tok
     cmp eax, NODE_LEN;          je .Lscap_tok
-    cmp eax, NODE_INDEX;        je .Lscap_tok_a
+    cmp eax, NODE_INDEX;        je .Lscap_index
     cmp eax, NODE_ASSIGN;       je .Lscap_tok_a
     cmp eax, NODE_INDEX_ASSIGN; je .Lscap_tok_ab
     cmp eax, NODE_BLOCK;        je .Lscap_block
@@ -2508,6 +2698,7 @@ sema_scan_captures:
     cmp eax, NODE_STRUCT_LIT;   je .Lscap_list_a
     cmp eax, NODE_ENUM_VAL;     je .Lscap_list_a
     cmp eax, NODE_IF;           je .Lscap_abc
+    cmp eax, NODE_SLICE_EXPR;   je .Lscap_abc
     cmp eax, NODE_WHILE;        je .Lscap_ab
     cmp eax, NODE_BINARY;       je .Lscap_ab
     cmp eax, NODE_COALESCE;     je .Lscap_ab
@@ -2530,6 +2721,14 @@ sema_scan_captures:
     mov rsi, r13
     call sema_cap_try_var
     jmp .Lscap_ret
+.Lscap_index:
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    test rdi, rdi
+    jz .Lscap_tok_a
+    dec rdi
+    mov rsi, r13
+    call sema_scan_captures
+    jmp .Lscap_a
 .Lscap_tok_a:
     mov edi, dword ptr [r12 + NODE_OFF_TOK]
     mov rsi, r13

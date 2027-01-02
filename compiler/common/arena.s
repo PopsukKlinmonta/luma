@@ -34,6 +34,9 @@ g_root_node:    .quad 0
 
 .global g_fns
 g_fns:          .quad 0
+.global g_fns_raw
+g_fns_raw:      .quad 0
+g_fns_gen:      .quad 0
 .global g_fn_count
 g_fn_count:     .quad 0
 
@@ -100,6 +103,8 @@ g_release:      .quad 0
 g_no_ovf_checks: .quad 0
 .global g_no_bounds_checks
 g_no_bounds_checks: .quad 0
+.global g_no_kernels
+g_no_kernels:   .quad 0
 .global g_tcp_spin
 g_tcp_spin:     .quad 0     # Linux x86-64: probe count before a blocking TCP read (-1 for auto)
 .global g_used_helpers
@@ -170,9 +175,10 @@ arena_init_independent:
     test rax, rax; js .Lai_fail
     mov qword ptr [rip + g_nodes], rax
 
-    mov rdi, FN_BUF_CAP
+    mov rdi, FN_BUF_CAP + 65536
     call sys_mmap_anon
     test rax, rax; js .Lai_fail
+    mov qword ptr [rip + g_fns_raw], rax
     mov qword ptr [rip + g_fns], rax
 
     mov rdi, VAR_BUF_CAP
@@ -216,7 +222,20 @@ arena_init_independent:
     mov rax, -1
     ret
 
-# arena_reset() - resets per-compilation counters for instant reuse
+# analysis_begin(rdi=start_target, rsi=single_core_flag)
+# Single entrypoint that initializes per-analysis target, single-core mode, and counters (#292).
+.global analysis_begin
+analysis_begin:
+    push rdi
+    push rsi
+    call arena_reset
+    pop rax
+    mov qword ptr [rip + g_single_core], rax
+    pop rax
+    mov qword ptr [rip + g_target], rax
+    ret
+
+# arena_reset() - resets per-compilation counters for instant reuse (#292)
 .global arena_reset
 arena_reset:
     xor eax, eax
@@ -230,10 +249,15 @@ arena_reset:
     mov qword ptr [rip + g_scope_depth], rax
     mov qword ptr [rip + g_code_len], rax
     mov qword ptr [rip + g_rodata_len], rax
+    mov qword ptr [rip + g_bss_size], rax
     mov qword ptr [rip + g_out_len], rax
     mov qword ptr [rip + g_str_pool_len], rax
     mov qword ptr [rip + g_patch_count], rax
     mov qword ptr [rip + g_err_count], rax
+    mov qword ptr [rip + g_limit_msg], rax
+    mov qword ptr [rip + g_libc_used], rax
+    mov qword ptr [rip + g_libc_ssl], rax
+    mov qword ptr [rip + g_recv_used], rax
     mov qword ptr [rip + g_used_helpers], rax
     mov qword ptr [rip + g_used_helpers2], rax
     mov qword ptr [rip + g_os_used], rax
@@ -245,7 +269,31 @@ arena_reset:
     mov qword ptr [rip + g_struct_count], rax
     mov qword ptr [rip + g_sfield_count], rax
     mov qword ptr [rip + g_result_count], rax
-    ret
+    mov qword ptr [rip + g_mod_count], rax
+    mov qword ptr [rip + g_imp_count], rax
+    mov qword ptr [rip + g_cur_mod], rax
+    mov qword ptr [rip + g_trait_count], rax
+    mov qword ptr [rip + g_trait_meth_cnt], rax
+    mov qword ptr [rip + g_gfn_bound_cnt], rax
+    mov qword ptr [rip + g_gstruct_count], rax
+    mov qword ptr [rip + g_call_targ_cnt], rax
+    mov qword ptr [rip + g_lsp_diag_cnt], rax
+    # In LSP mode, reset per-document @singleCore state between analyses
+    cmp qword ptr [rip + g_lsp_mode], 0
+    je 1f
+    mov qword ptr [rip + g_single_core], rax
+1:  # Rotate g_fns across 1024 64-byte slots so sema_find_fn invalidates its cached table (#292)
+    mov rcx, qword ptr [rip + g_fns_raw]
+    test rcx, rcx
+    jz 2f
+    mov rdx, qword ptr [rip + g_fns_gen]
+    inc rdx
+    and edx, 1023
+    mov qword ptr [rip + g_fns_gen], rdx
+    shl rdx, FN_SHIFT
+    add rcx, rdx
+    mov qword ptr [rip + g_fns], rcx
+2:  ret
 
 # arena_release_after_sema() - release dead sema symbol table pages immediately
 .global arena_release_after_sema
@@ -593,7 +641,7 @@ ty_elem_stride:
     mov eax, 8                              # unit enum = 8-byte scalar
 2:  ret
 
-# enum_find(rdi=ptr, rsi=len) -> eax (enum_id 0..61, or -1)
+# enum_find(rdi=ptr, rsi=len) -> eax (enum_id 0..31 [ENUM_MAX - 1], or -1)
 .global enum_find
 enum_find:
     push rbx

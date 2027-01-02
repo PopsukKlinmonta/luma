@@ -1,48 +1,57 @@
 #!/usr/bin/env python3
 """
-17-Language Maximally-Optimized Benchmark Suite on Apple Silicon (macOS ARM64).
+Shared benchmark sources and timing helpers for Apple Silicon (macOS ARM64).
 Measures:
-  1. Runtime execution speed across all 11 race kernels (verified identical checksums)
-  2. Code checking & bug-fix iteration loop speed (cold check + 10-cycle edit-error-fix loop + Luma LSP)
-  3. Full max-opt build speed, executable size, and cold startup latency (print 42)
+  1. Runtime execution speed across all 11 race kernels (verified identical checksums;
+     5 warmup seeds dropped out of 14 for compiled/JIT languages, 1 warmup seed dropped
+     out of 4 for interpreted languages)
+  2. Repeated code checking (2 warmups dropped out of 9 runs, or 1 out of 4 for slow
+     checkers) and bug-fix iteration loop speed (1 warmup cycle dropped + 8 or 3 timed
+     cycles, plus persistent Luma LSP with 2 warmup cycles dropped + 10 timed cycles)
+  3. Release build speed (1 warmup dropped out of 5 runs, or 0 dropped out of 2 for slow
+     compilers), executable size, and process startup latency (print 42; 2 warmups
+     dropped out of 9 runs)
 """
 
+import argparse
 import json
-import math
 import os
-import shutil
+import platform
+import select
+import signal
 import statistics
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "bench"))
 sys.path.insert(0, str(ROOT / "bench/race"))
+import bench_tools
 import build as rb
 import kernels
 
 LUMA = str(ROOT / "build/luma")
-RUSTC = "/Users/popsuk/.cargo/bin/rustc"
-ZIG = "/opt/homebrew/bin/zig"
-GO = "/opt/homebrew/bin/go"
-BUN = "/Users/popsuk/.bun/bin/bun"
-NODE = "/opt/homebrew/opt/node@22/bin/node"
-DENO = "/opt/homebrew/bin/deno"
-PHP = "/opt/homebrew/bin/php"
-RUBY = "/opt/homebrew/bin/ruby"
-PYTHON = "/opt/homebrew/bin/python3"
-LUA = "/opt/homebrew/bin/lua"
-LUAC = "/opt/homebrew/bin/luac"
-PERL = "/usr/bin/perl"
-TCL = "/usr/bin/tclsh"
+RUSTC = bench_tools.tool_name("rustc")
+ZIG = bench_tools.tool_name("zig")
+GO = bench_tools.tool_name("go")
+BUN = bench_tools.tool_name("bun")
+NODE = bench_tools.tool_name("node")
+DENO = bench_tools.tool_name("deno")
+PHP = bench_tools.tool_name("php")
+RUBY = bench_tools.tool_name("ruby")
+PYTHON = bench_tools.tool_name("python3")
+LUA = bench_tools.tool_name("lua")
+LUAC = bench_tools.tool_name("luac")
+PERL = bench_tools.tool_name("perl")
+TCL = bench_tools.tool_name("tclsh")
 
 KERNEL_NAMES = [fn.__name__ for fn in kernels.TESTS]
 
 # ---------------------------------------------------------------------------
-# Maximally-optimized idiomatic sources for languages beyond bench/race/build.py
+# Idiomatic sources for languages beyond bench/race/build.py
 # ---------------------------------------------------------------------------
 
 CPP_SRC = r"""#include <cstdint>
@@ -700,10 +709,20 @@ for fn in fns {
 }
 """
 
-DENO_JS_SRC = rb.source("js").replace(
-    'const fs = require("node:fs");',
-    'import fs from "node:fs";\nimport process from "node:process";'
-)
+_JS_DENO_TARGET = 'const fs = require("node:fs");'
+_JS_DENO_REPLACEMENT = 'import fs from "node:fs";\nimport process from "node:process";'
+
+
+def make_deno_src(js_src=None):
+    src = rb.source("js") if js_src is None else js_src
+    if _JS_DENO_TARGET not in src:
+        raise ValueError(
+            f"Expected JS header {_JS_DENO_TARGET!r} not found when generating Deno source"
+        )
+    return src.replace(_JS_DENO_TARGET, _JS_DENO_REPLACEMENT, 1)
+
+
+DENO_JS_SRC = make_deno_src()
 
 PHP_SRC = r"""<?php
 function load_bytes($name) {
@@ -1391,11 +1410,11 @@ sub files {
     my ($s) = @_;
     for (my $i = 0; $i < 64; $i++) {
         my $text = load_bytes("block.dat");
-        $s += ord(substr($text, ($i * 1009 + $s*0 + $_[0]) & 32767, 1));
+        $s += ord(substr($text, ($i * 1009 + $_[0]) & 32767, 1));
     }
     return $s;
 }
-my $reps = $ARGV[0] || 3;
+my $reps = $ARGV[0] || 4;
 print "0\n";
 for my $fn (\&nest,\&recursion,\&primes,\&arithmetic,\&matrix,\&quick,\&radix,\&strings,\&numbers,\&growing,\&files) {
     for my $s (1..$reps) { print $fn->($s), "\n"; }
@@ -1573,19 +1592,43 @@ proc files {seed} {
     }
     return $s
 }
-set reps [expr {$argc > 0 ? [lindex $argv 0] : 2}]
+set reps [expr {$argc > 0 ? [lindex $argv 0] : 4}]
 puts 0
 foreach fn {nest recursion primes arithmetic matrix quick radix strings numbers growing files} {
     for {set s 1} {$s <= $reps} {incr s} { puts [$fn $s] }
 }
 """
 
-def py_src(reps=3):
-    code = Path(kernels.__file__).read_text().split("def inputs():")[0]
-    return (
-        code
-        + f"print(0, flush=True)\nfor f in TESTS:\n    for i in range(1, {reps + 1}):\n        print(f(i), flush=True)\n"
-    )
+def py_src(reps=4):
+    src = rb.source("py")
+    target = f"range(1, {rb.WARM + rb.SAMPLES + 1})"
+    if target not in src:
+        raise ValueError(f"Expected {target!r} in bench/race/build.py Python source")
+    return src.replace(target, f"range(1, {reps + 1})", 1)
+
+
+def cpu_brand():
+    """Return the system CPU brand string (sysctl on macOS, /proc/cpuinfo on Linux)."""
+    if sys.platform == "darwin":
+        try:
+            p = subprocess.run(
+                ["sysctl", "-n", "machdep.cpu.brand_string"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if p.returncode == 0 and p.stdout.strip():
+                return p.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    elif Path("/proc/cpuinfo").is_file():
+        try:
+            for line in Path("/proc/cpuinfo").read_text(errors="replace").splitlines():
+                if line.lower().startswith("model name") and ":" in line:
+                    val = line.split(":", 1)[1].strip()
+                    if val:
+                        return val
+        except OSError:
+            pass
+    return platform.processor() or platform.machine() or "unknown"
 
 # ---------------------------------------------------------------------------
 # Timing helpers
@@ -1603,461 +1646,507 @@ def measure_cmd(cmd, reps=7, warm=2, cwd=None, timeout=60, env=None):
             times.append(dt)
     return statistics.median(times)
 
-def run_race_stream(cmd, cwd, warm, samples, timeout_total=90):
-    total_reps = warm + samples
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd)
-    res = [None]
-    def worker():
+def _kill_proc(proc):
+    """Terminate a subprocess and its process group if started in a new session."""
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
         try:
-            ready = proc.stdout.readline()
-            if not ready:
-                err = proc.stderr.read()
-                proc.wait(timeout=2)
-                res[0] = (None, None, f"no ready rc={proc.returncode} err={err[:200]}")
-                return
-            times_map = {}
-            vals_map = {}
-            for name in KERNEL_NAMES:
-                ts = []
-                vs = []
-                for s in range(total_reps):
-                    t0 = time.perf_counter()
-                    line = proc.stdout.readline()
-                    dt = (time.perf_counter() - t0) * 1000.0
-                    if not line:
-                        err = proc.stderr.read()
-                        res[0] = (times_map, vals_map, f"EOF at {name}[{s}] err={err[:200]}")
-                        return
-                    vs.append(line.strip())
-                    if s >= warm:
-                        ts.append(dt)
-                times_map[name] = statistics.median(ts)
-                vals_map[name] = vs
-            proc.wait(timeout=5)
-            res[0] = (times_map, vals_map, None)
-        except Exception as e:
-            res[0] = (None, None, str(e))
-    th = threading.Thread(target=worker, daemon=True)
-    th.start()
-    th.join(timeout=timeout_total)
-    if th.is_alive():
-        proc.kill()
-        return None, None, "TIMEOUT"
-    return res[0]
+            proc.kill()
+        except OSError:
+            pass
 
-def measure_luma_lsp_loop(src_ok, src_bad, uri_path, cycles=10):
+
+def run_race_stream(cmd, cwd, warm, samples, timeout_total=90, max_attempts=5):
+    total_reps = warm + samples
+    collected_times = {name: [] for name in KERNEL_NAMES}
+    final_vals = None
+
+    for _attempt in range(max_attempts):
+        try:
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd,
+                start_new_session=True,
+            )
+        except OSError as e:
+            return None, None, str(e)
+
+        res = [None]
+
+        def worker():
+            try:
+                fd = proc.stdout.fileno()
+                pending = bytearray()
+
+                def read_line_with_state():
+                    was_buffered = (b"\n" in pending) or bool(select.select([fd], [], [], 0)[0])
+                    multi = False
+                    while b"\n" not in pending:
+                        chunk = os.read(fd, 4096)
+                        if not chunk:
+                            return None, was_buffered, False
+                        pending.extend(chunk)
+                        if pending.count(b"\n") > 1:
+                            multi = True
+                    idx = pending.index(b"\n")
+                    line = bytes(pending[:idx])
+                    del pending[:idx + 1]
+                    if b"\n" in pending:
+                        multi = True
+                    return line, was_buffered, multi
+
+                ready, _, _ = read_line_with_state()
+                if ready is None:
+                    err = proc.stderr.read().decode(errors="replace")
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        _kill_proc(proc)
+                        proc.wait(timeout=2)
+                    res[0] = (None, None, f"no ready rc={proc.returncode} err={err[:200]}", False)
+                    return
+
+                times_attempt = {}
+                vals_map = {}
+                prev_t1 = None
+                in_stall = False
+                need_retry = False
+
+                for name in KERNEL_NAMES:
+                    clean_ts = []
+                    all_ts = []
+                    vs = []
+                    for s in range(total_reps):
+                        t0 = time.perf_counter()
+                        gap_ms = ((t0 - prev_t1) * 1000.0) if prev_t1 is not None else 0.0
+                        line_b, was_buffered, multi = read_line_with_state()
+                        t1 = time.perf_counter()
+                        if line_b is None:
+                            err = proc.stderr.read().decode(errors="replace")
+                            try:
+                                proc.wait(timeout=2)
+                            except subprocess.TimeoutExpired:
+                                _kill_proc(proc)
+                                proc.wait(timeout=2)
+                            res[0] = (times_attempt, vals_map, f"EOF at {name}[{s}] rc={proc.returncode} err={err[:200]}", False)
+                            return
+                        text = line_b.decode(errors="replace").strip()
+                        parts = text.split()
+                        self_timed = False
+                        if len(parts) >= 2:
+                            try:
+                                dt = float(parts[1]) / 1e6
+                                text = parts[0]
+                                self_timed = True
+                            except ValueError:
+                                dt = (t1 - t0) * 1000.0
+                        else:
+                            dt = (t1 - t0) * 1000.0
+                        prev_t1 = t1
+                        vs.append(text)
+
+                        if self_timed:
+                            if s >= warm:
+                                clean_ts.append(dt)
+                                all_ts.append(dt)
+                            continue
+
+                        if gap_ms > 0.05:
+                            in_stall = True
+                        if not was_buffered:
+                            if multi and dt > 0.03:
+                                in_stall = True
+                                tainted = True
+                            else:
+                                in_stall = False
+                                tainted = False
+                        else:
+                            tainted = in_stall or (gap_ms > 0.05)
+
+                        if s >= warm:
+                            all_ts.append(dt)
+                            if not tainted:
+                                clean_ts.append(dt)
+
+                    vals_map[name] = vs
+                    if clean_ts:
+                        times_attempt[name] = clean_ts
+                    elif not in_stall and all_ts:
+                        times_attempt[name] = all_ts
+                    else:
+                        times_attempt[name] = []
+                        need_retry = True
+
+                rc = proc.wait(timeout=5)
+                if rc != 0:
+                    err = proc.stderr.read().decode(errors="replace")
+                    res[0] = (times_attempt, vals_map, f"exit rc={rc} err={err[:200]}", False)
+                    return
+                res[0] = (times_attempt, vals_map, None, need_retry)
+            except Exception as e:
+                res[0] = (None, None, str(e), False)
+
+        timed_out = False
+        th = threading.Thread(target=worker, daemon=True)
+        try:
+            th.start()
+            th.join(timeout=timeout_total)
+            if th.is_alive():
+                timed_out = True
+                _kill_proc(proc)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                th.join(timeout=2)
+                return None, None, "TIMEOUT"
+        finally:
+            if proc.poll() is None:
+                _kill_proc(proc)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            if not timed_out:
+                th.join(timeout=1)
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+
+        if res[0] is None:
+            return None, None, "worker failed"
+        times_attempt, vals_map, err, need_retry = res[0]
+        if err is not None:
+            if times_attempt:
+                partial = {k: statistics.median(v) for k, v in times_attempt.items() if v}
+                return partial or None, vals_map, err
+            return None, vals_map, err
+
+        final_vals = vals_map
+        for k, ts in times_attempt.items():
+            collected_times[k].extend(ts)
+
+        if all(len(collected_times[k]) >= max(1, (samples + 1) // 2) for k in KERNEL_NAMES) and not need_retry:
+            return {k: statistics.median(collected_times[k]) for k in KERNEL_NAMES}, final_vals, None
+
+    if final_vals is not None and all(collected_times[k] for k in KERNEL_NAMES):
+        return {k: statistics.median(collected_times[k]) for k in KERNEL_NAMES}, final_vals, None
+    missing = [k for k in KERNEL_NAMES if not collected_times[k]]
+    return None, final_vals, f"stalled/buffered pipe read on {', '.join(missing)}"
+
+
+def measure_luma_lsp_loop(src_ok, src_bad, uri_path, cycles=10, timeout=8.0):
     """Measure persistent `luma lsp` edit -> diagnostic -> fix loop (exact IDE/agent workflow!)."""
-    proc = subprocess.Popen([LUMA, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = subprocess.Popen(
+        [LUMA, "lsp"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    stderr_chunks = []
+
+    def drain_stderr():
+        try:
+            while True:
+                chunk = proc.stderr.read(4096)
+                if not chunk:
+                    break
+                stderr_chunks.append(chunk)
+        except OSError:
+            pass
+
+    stderr_thread = threading.Thread(target=drain_stderr, daemon=True)
+    stderr_thread.start()
+
+    timed_out = [False]
+
+    def on_timeout():
+        timed_out[0] = True
+        _kill_proc(proc)
+
+    timer = threading.Timer(timeout, on_timeout)
+    timer.daemon = True
+    timer.start()
+
+    def collect_stderr():
+        try:
+            proc.wait(timeout=1)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        stderr_thread.join(timeout=1)
+        return b"".join(stderr_chunks).decode("utf-8", errors="replace").strip()
+
     def send(obj):
         body = json.dumps(obj).encode("utf-8")
         hdr = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
-        proc.stdin.write(hdr + body)
-        proc.stdin.flush()
+        try:
+            proc.stdin.write(hdr + body)
+            proc.stdin.flush()
+        except (BrokenPipeError, OSError) as exc:
+            err_text = collect_stderr()
+            if timed_out[0]:
+                raise TimeoutError(
+                    f"LSP server timed out after {timeout}s during send; stderr={err_text}"
+                ) from exc
+            raise RuntimeError(
+                f"LSP server exited during send (rc={proc.poll()}): {err_text or exc}"
+            ) from exc
+
     def recv():
         clen = 0
         while True:
             line = proc.stdout.readline()
             if not line:
-                return None
+                err_text = collect_stderr()
+                if timed_out[0]:
+                    raise TimeoutError(
+                        f"LSP server timed out after {timeout}s; stderr={err_text}"
+                    )
+                raise RuntimeError(
+                    f"LSP server closed stdout unexpectedly (rc={proc.poll()}): {err_text}"
+                )
             if line in (b"\r\n", b"\n"):
                 break
             if line.lower().startswith(b"content-length:"):
-                clen = int(line.split(b":")[1].strip())
-        return json.loads(proc.stdout.read(clen).decode("utf-8"))
-
-    uri = f"file://{uri_path}"
-    send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}})
-    _ = recv()
-    send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
-    send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
-        "textDocument": {"uri": uri, "languageId": "luma", "version": 1, "text": src_ok}
-    }})
-    d0 = recv()
-    assert len(d0["params"]["diagnostics"]) == 0, d0
-
-    ver = 2
-    # Warmup 2 cycles
-    for _ in range(2):
-        send({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
-            "textDocument": {"uri": uri, "version": ver}, "contentChanges": [{"text": src_bad}]
-        }}); ver += 1
-        db = recv()
-        assert len(db["params"]["diagnostics"]) > 0
-        send({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
-            "textDocument": {"uri": uri, "version": ver}, "contentChanges": [{"text": src_ok}]
-        }}); ver += 1
-        dg = recv()
-        assert len(dg["params"]["diagnostics"]) == 0
-
-    cycle_times = []
-    for _ in range(cycles):
-        t0 = time.perf_counter()
-        send({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
-            "textDocument": {"uri": uri, "version": ver}, "contentChanges": [{"text": src_bad}]
-        }}); ver += 1
-        db = recv()
-        assert len(db["params"]["diagnostics"]) > 0
-        send({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
-            "textDocument": {"uri": uri, "version": ver}, "contentChanges": [{"text": src_ok}]
-        }}); ver += 1
-        dg = recv()
-        assert len(dg["params"]["diagnostics"]) == 0
-        cycle_times.append((time.perf_counter() - t0) * 1000.0)
-
-    send({"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": None})
-    _ = recv()
-    send({"jsonrpc": "2.0", "method": "exit", "params": None})
-    proc.wait(timeout=5)
-    return statistics.median(cycle_times), sum(cycle_times)
-
-# ---------------------------------------------------------------------------
-# Main benchmark runner
-# ---------------------------------------------------------------------------
-
-def main():
-    with tempfile.TemporaryDirectory(prefix="luma_bench17_") as td:
-        tdp = Path(td)
-        cwd0 = os.getcwd()
-        os.chdir(tdp)
-        kernels.inputs()
-        os.chdir(cwd0)
-
-        # Prepare all 17 language specs
-        # (name, kind, ext, race_src, tiny_src, build_cmd_fn, run_cmd_fn, check_cmd_fn, warm, samples, bad_mutator)
-        def make_bad(src, kind):
-            if kind == "lm":
-                return src.replace("return checksum;", "let _bad: i64 = \"err\"; return checksum;", 1)
-            if kind in ("c", "cpp"):
-                return src.replace("return checksum;", "int64_t _bad = unknown_sym_xyz; return checksum;", 1)
-            if kind == "rs":
-                return src.replace("return checksum;", "let _bad: i64 = \"err\"; return checksum;", 1)
-            if kind == "zig":
-                return src.replace("return checksum;", "const _bad: i64 = \"err\"; _ = _bad; return checksum;", 1)
-            if kind == "go":
-                return src.replace("return checksum", "var _bad int = \"err\"; _ = _bad; return checksum", 1)
-            if kind == "swift":
-                return src.replace("return checksum", "let _bad: Int = \"err\"; return checksum", 1)
-            if kind == "java":
-                return src.replace("return checksum;", "int _bad = \"err\"; return checksum;", 1)
-            if kind in ("js", "deno"):
-                return src.replace("return checksum;", "return checksum + ;", 1)
-            if kind == "php":
-                return src.replace("return $checksum;", "return $checksum + ;", 1)
-            if kind == "rb":
-                return src.replace("checksum\nend", "checksum +\nend", 1)
-            if kind == "py":
-                return src.replace("return checksum", "return checksum +", 1)
-            if kind == "lua":
-                return src.replace("return checksum", "return checksum +", 1)
-            if kind == "pl":
-                return src.replace("return $checksum;", "return $checksum + ;", 1)
-            if kind == "tcl":
-                return src.replace("return $checksum", "return $checksum [unclosed", 1)
-            return src + "\nSYNTAX_ERR(\n"
-
-        langs = [
-            {
-                "name": "Luma", "ext": "lm", "kind": "lm", "compiled": True,
-                "src": rb.source("lm"), "tiny": rb.source("lm", tiny=True),
-                "build": lambda d, s, o: [LUMA, "build", "--release", "--single-core", str(s), "-o", str(o)],
-                "run":   lambda d, s, o: [str(o)],
-                "check": lambda d, s: [LUMA, "check", str(s)],
-                "warm": 5, "samples": 9,
-            },
-            {
-                "name": "C", "ext": "c", "kind": "c", "compiled": True,
-                "src": rb.source("c"), "tiny": rb.source("c", tiny=True),
-                "build": lambda d, s, o: ["clang", "-O3", "-mcpu=native", "-flto", str(s), "-o", str(o), "-lm"],
-                "run":   lambda d, s, o: [str(o)],
-                "check": lambda d, s: ["clang", "-fsyntax-only", str(s)],
-                "warm": 5, "samples": 9,
-            },
-            {
-                "name": "C++", "ext": "cpp", "kind": "cpp", "compiled": True,
-                "src": CPP_SRC, "tiny": '#include <cstdio>\nint main(){ std::printf("42\\n"); return 0; }\n',
-                "build": lambda d, s, o: ["clang++", "-O3", "-mcpu=native", "-flto", "-std=c++20", str(s), "-o", str(o)],
-                "run":   lambda d, s, o: [str(o)],
-                "check": lambda d, s: ["clang++", "-std=c++20", "-fsyntax-only", str(s)],
-                "warm": 5, "samples": 9,
-            },
-            {
-                "name": "Rust", "ext": "rs", "kind": "rs", "compiled": True,
-                "src": rb.source("rs"), "tiny": rb.source("rs", tiny=True),
-                "build": lambda d, s, o: [RUSTC, "-C", "opt-level=3", "-C", "target-cpu=native", "-C", "lto=fat", "-C", "codegen-units=1", str(s), "-o", str(o)],
-                "run":   lambda d, s, o: [str(o)],
-                "check": lambda d, s: [RUSTC, "--emit=metadata", "-o", str(d / "chk.rmeta"), str(s)],
-                "warm": 5, "samples": 9,
-            },
-            {
-                "name": "Zig", "ext": "zig", "kind": "zig", "compiled": True,
-                "src": ZIG_SRC, "tiny": ZIG_TINY,
-                "build": lambda d, s, o: [ZIG, "build-exe", "-OReleaseFast", "-mcpu=native", "-lc", str(s), f"-femit-bin={o}"],
-                "run":   lambda d, s, o: [str(o)],
-                "check": lambda d, s: [ZIG, "ast-check", str(s)],
-                "warm": 5, "samples": 9,
-            },
-            {
-                "name": "Go", "ext": "go", "kind": "go", "compiled": True,
-                "src": rb.source("go"), "tiny": rb.source("go", tiny=True),
-                "build": lambda d, s, o: [GO, "build", "-ldflags=-s -w", "-o", str(o), str(s)],
-                "run":   lambda d, s, o: [str(o)],
-                "check": lambda d, s: [GO, "build", "-o", "/dev/null", str(s)],
-                "warm": 5, "samples": 9,
-            },
-            {
-                "name": "Swift", "ext": "swift", "kind": "swift", "compiled": True,
-                "src": SWIFT_SRC, "tiny": "print(42)\n",
-                "build": lambda d, s, o: ["swiftc", "-O", "-whole-module-optimization", str(s), "-o", str(o)],
-                "run":   lambda d, s, o: [str(o)],
-                "check": lambda d, s: ["swiftc", "-typecheck", str(s)],
-                "warm": 5, "samples": 9,
-            },
-            {
-                "name": "Java", "ext": "java", "kind": "java", "compiled": True,
-                "src": rb.source("java"), "tiny": rb.source("java", tiny=True),
-                "build": lambda d, s, o: ["javac", "-d", str(d), str(s)],
-                "run":   lambda d, s, o: ["java", "-server", "-cp", str(d), "Race"],
-                "check": lambda d, s: ["javac", "-d", str(d / "chk"), str(s)],
-                "warm": 5, "samples": 9,
-            },
-            {
-                "name": "Bun", "ext": "js", "kind": "js", "compiled": False,
-                "src": rb.source("js"), "tiny": rb.source("js", tiny=True),
-                "build": None,
-                "run":   lambda d, s, o: [BUN, "run", str(s)],
-                "check": lambda d, s: [BUN, "build", str(s), "--outfile", str(d / "chk.js")],
-                "warm": 5, "samples": 9,
-            },
-            {
-                "name": "Node.js", "ext": "js", "kind": "js", "compiled": False,
-                "src": rb.source("js"), "tiny": rb.source("js", tiny=True),
-                "build": None,
-                "run":   lambda d, s, o: [NODE, str(s)],
-                "check": lambda d, s: [NODE, "--check", str(s)],
-                "warm": 5, "samples": 9,
-            },
-            {
-                "name": "Deno", "ext": "mjs", "kind": "deno", "compiled": False,
-                "src": DENO_JS_SRC, "tiny": "console.log(42);\n",
-                "build": None,
-                "run":   lambda d, s, o: [DENO, "run", "--allow-read", str(s)],
-                "check": lambda d, s: [DENO, "check", str(s)],
-                "warm": 5, "samples": 9,
-            },
-            {
-                "name": "PHP", "ext": "php", "kind": "php", "compiled": False,
-                "src": PHP_SRC, "tiny": "<?php echo \"42\\n\";\n",
-                "build": None,
-                "run":   lambda d, s, o: [PHP, "-d", "opcache.enable_cli=1", "-d", "opcache.jit=1255", "-d", "opcache.jit_buffer_size=64M", str(s), "4"],
-                "check": lambda d, s: [PHP, "-l", str(s)],
-                "warm": 1, "samples": 3,
-            },
-            {
-                "name": "Ruby", "ext": "rb", "kind": "rb", "compiled": False,
-                "src": RUBY_SRC, "tiny": "puts 42\n",
-                "build": None,
-                "run":   lambda d, s, o: [RUBY, "--yjit", str(s), "4"],
-                "check": lambda d, s: [RUBY, "-c", str(s)],
-                "warm": 1, "samples": 3,
-            },
-            {
-                "name": "Python3", "ext": "py", "kind": "py", "compiled": False,
-                "src": py_src(4), "tiny": "print(42)\n",
-                "build": None,
-                "run":   lambda d, s, o: [PYTHON, "-O", str(s)],
-                "check": lambda d, s: [PYTHON, "-m", "py_compile", str(s)],
-                "warm": 1, "samples": 3,
-            },
-            {
-                "name": "Lua", "ext": "lua", "kind": "lua", "compiled": False,
-                "src": LUA_SRC, "tiny": "print(42)\n",
-                "build": None,
-                "run":   lambda d, s, o: [LUA, str(s), "4"],
-                "check": lambda d, s: [LUAC, "-p", str(s)],
-                "warm": 1, "samples": 3,
-            },
-            {
-                "name": "Perl", "ext": "pl", "kind": "pl", "compiled": False,
-                "src": PERL_SRC, "tiny": 'print "42\\n";\n',
-                "build": None,
-                "run":   lambda d, s, o: [PERL, str(s), "3"],
-                "check": lambda d, s: [PERL, "-c", str(s)],
-                "warm": 1, "samples": 2,
-            },
-            {
-                "name": "Tcl", "ext": "tcl", "kind": "tcl", "compiled": False,
-                "src": TCL_SRC, "tiny": "puts 42\n",
-                "build": None,
-                "run":   lambda d, s, o: [TCL, str(s), "2"],
-                "check": lambda d, s: [TCL, str(d / "tcl_chk.tcl"), str(s)],
-                "warm": 0, "samples": 2,
-            },
-        ]
-
-        results = {}
-        ref_vals = None
-
-        print("=== Running 17-Language Maximally-Optimized Benchmark on Apple M4 Max ===", flush=True)
-        for spec in langs:
-            name = spec["name"]
-            ldir = tdp / name.replace("+", "p").replace(".", "_")
-            ldir.mkdir(parents=True, exist_ok=True)
-            (ldir / "chk").mkdir(exist_ok=True)
-            if name == "Tcl":
-                (ldir / "tcl_chk.tcl").write_text(
-                    'set f [open [lindex $argv 0] r]; set s [read $f]; close $f; '
-                    'if {![info complete $s]} { exit 1 }\n'
-                )
-
-            src = ldir / f"Race.{spec['ext']}"
-            tiny_src = ldir / f"Tiny.{spec['ext']}"
-            bin_path = ldir / "app"
-            tiny_bin = ldir / "tiny_app"
-            src.write_text(spec["src"])
-            tiny_src.write_text(spec["tiny"])
-            if name == "Java":
-                tiny_src.write_text(spec["tiny"].replace("class Race", "class Tiny"))
-
-            entry = {"name": name, "compiled": spec["compiled"], "kernels": {}, "verified": False}
-            print(f"[{name:<7}] building & benchmarking...", flush=True)
-
-            # 1. Build time & Binary size (for compiled languages)
-            if spec["build"]:
-                # Warm 1 + 3 reps for fast compilers, 1+1 for slow (zig/rust/swift)
-                slow_comp = name in ("Zig", "Rust", "Swift")
-                reps_b = 2 if slow_comp else 5
-                warm_b = 0 if slow_comp else 1
-                try:
-                    b_ms = measure_cmd(spec["build"](ldir, src, bin_path), reps=reps_b, warm=warm_b, timeout=120)
-                    entry["build_ms"] = round(b_ms, 2)
-                    if name == "Java":
-                        entry["bin_bytes"] = (ldir / "Race.class").stat().st_size
-                    else:
-                        entry["bin_bytes"] = bin_path.stat().st_size
-                    # Build tiny for cold startup
-                    if name == "Java":
-                        subprocess.run(["javac", "-d", str(ldir), str(tiny_src)], check=True, timeout=30)
-                    else:
-                        subprocess.run(spec["build"](ldir, tiny_src, tiny_bin), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
-                except Exception as e:
-                    print(f"  BUILD ERR {name}: {e}", flush=True)
-                    entry["error"] = f"build: {e}"
-                    results[name] = entry
-                    continue
-            else:
-                entry["build_ms"] = None
-                entry["bin_bytes"] = None
-
-            # 2. Cold startup latency (print 42)
-            try:
-                if name == "Java":
-                    t_cmd = ["java", "-cp", str(ldir), "Tiny"]
-                elif spec["compiled"]:
-                    t_cmd = [str(tiny_bin)]
-                else:
-                    t_cmd = [c.replace(str(src), str(tiny_src)) for c in spec["run"](ldir, src, bin_path) if c not in ("4", "3", "2")]
-                entry["startup_ms"] = round(measure_cmd(t_cmd, reps=9, warm=2, timeout=15), 2)
-            except Exception as e:
-                entry["startup_ms"] = None
-
-            # 3. Cold syntax/type check latency & 10-cycle Bug-Fix Loop
-            try:
-                chk_cmd = spec["check"](ldir, src)
-                slow_chk = name in ("Rust", "Swift", "Java", "Go", "Deno")
-                entry["check_ms"] = round(measure_cmd(chk_cmd, reps=4 if slow_chk else 9, warm=1 if slow_chk else 2, timeout=30), 2)
-
-                # Bug-fix loop: write bad -> check (expect fail) -> write good -> check (expect pass)
-                bad_text = make_bad(spec["src"], spec["kind"])
-                good_text = spec["src"]
-                cycles = 3 if slow_chk else 10
-                cyc_times = []
-                for c_i in range(cycles + 1):
-                    t0 = time.perf_counter()
-                    src.write_text(bad_text)
-                    pb = subprocess.run(chk_cmd, capture_output=True, text=True, timeout=30)
-                    src.write_text(good_text)
-                    pg = subprocess.run(chk_cmd, capture_output=True, text=True, timeout=30)
-                    dt = (time.perf_counter() - t0) * 1000.0
-                    if pb.returncode == 0:
-                        # fallback if bad didn't trigger error
-                        pass
-                    if pg.returncode != 0:
-                        raise RuntimeError(f"fix check failed: {pg.stderr[:200]}")
-                    if c_i >= 1:
-                        cyc_times.append(dt)
-                entry["fix_cycle_ms"] = round(statistics.median(cyc_times), 2)
-            except Exception as e:
-                print(f"  CHECK ERR {name}: {e}", flush=True)
-                entry["check_ms"] = None
-                entry["fix_cycle_ms"] = None
-                src.write_text(spec["src"])
-
-            # Luma persistent LSP edit-check-fix loop
-            if name == "Luma":
-                try:
-                    lsp_med, _ = measure_luma_lsp_loop(spec["src"], make_bad(spec["src"], "lm"), str(src), cycles=10)
-                    entry["lsp_fix_cycle_ms"] = round(lsp_med, 3)
-                except Exception as e:
-                    print(f"  LSP ERR: {e}", flush=True)
-
-            # 4. Runtime execution across all 11 kernels
-            t_map, v_map, r_err = run_race_stream(
-                spec["run"](ldir, src, bin_path),
-                cwd=tdp,
-                warm=spec["warm"],
-                samples=spec["samples"],
-                timeout_total=90 if not spec["compiled"] else 45,
+                clen = int(line.split(b":", 1)[1].strip())
+        if clen <= 0:
+            err_text = collect_stderr()
+            raise RuntimeError(
+                f"LSP server sent invalid Content-Length={clen}; stderr={err_text}"
             )
-            if r_err and not t_map:
-                print(f"  RUN ERR {name}: {r_err}", flush=True)
-                entry["error"] = f"run: {r_err}"
-                results[name] = entry
+        buf = bytearray()
+        while len(buf) < clen:
+            chunk = proc.stdout.read(clen - len(buf))
+            if not chunk:
+                err_text = collect_stderr()
+                if timed_out[0]:
+                    raise TimeoutError(
+                        f"LSP server timed out after {timeout}s reading body; stderr={err_text}"
+                    )
+                raise RuntimeError(
+                    f"LSP server closed stdout mid-message (rc={proc.poll()}): {err_text}"
+                )
+            buf.extend(chunk)
+        return json.loads(buf.decode("utf-8"))
+
+    try:
+        uri = f"file://{uri_path}"
+        send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}})
+        _ = recv()
+        send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+        send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+            "textDocument": {"uri": uri, "languageId": "luma", "version": 1, "text": src_ok}
+        }})
+        d0 = recv()
+        if len(d0["params"]["diagnostics"]) != 0:
+            raise AssertionError(f"expected 0 diagnostics on didOpen, got {d0}")
+
+        ver = 2
+        # Warmup 2 cycles
+        for i in range(2):
+            send({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": uri, "version": ver}, "contentChanges": [{"text": src_bad}]
+            }})
+            ver += 1
+            db = recv()
+            if len(db["params"]["diagnostics"]) == 0:
+                raise AssertionError(f"expected diagnostics for bad edit in warmup {i}, got {db}")
+            send({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": uri, "version": ver}, "contentChanges": [{"text": src_ok}]
+            }})
+            ver += 1
+            dg = recv()
+            if len(dg["params"]["diagnostics"]) != 0:
+                raise AssertionError(f"expected 0 diagnostics for good edit in warmup {i}, got {dg}")
+
+        cycle_times = []
+        for i in range(cycles):
+            t0 = time.perf_counter()
+            send({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": uri, "version": ver}, "contentChanges": [{"text": src_bad}]
+            }})
+            ver += 1
+            db = recv()
+            if len(db["params"]["diagnostics"]) == 0:
+                raise AssertionError(f"expected diagnostics for bad edit in cycle {i}, got {db}")
+            send({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": uri, "version": ver}, "contentChanges": [{"text": src_ok}]
+            }})
+            ver += 1
+            dg = recv()
+            if len(dg["params"]["diagnostics"]) != 0:
+                raise AssertionError(f"expected 0 diagnostics for good edit in cycle {i}, got {dg}")
+            cycle_times.append((time.perf_counter() - t0) * 1000.0)
+
+        send({"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": None})
+        _ = recv()
+        send({"jsonrpc": "2.0", "method": "exit", "params": None})
+        proc.wait(timeout=5)
+        return statistics.median(cycle_times), sum(cycle_times)
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            _kill_proc(proc)
+        try:
+            proc.wait(timeout=5)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+        stderr_thread.join(timeout=1)
+
+
+def verify_sources(only=None, sources_override=None):
+    """Run one seed of every installed benchmark language and compare with kernels.py."""
+    bench20_dir = str(ROOT / "bench/bench20")
+    if bench20_dir not in sys.path:
+        sys.path.insert(0, bench20_dir)
+    import bench_compute_dev as suite
+
+    overrides = dict(sources_override or {})
+    selected = set(only) if only is not None else None
+    verified = []
+    skipped = []
+    failures = []
+
+    with suite.compute_cases() as (tdp, langs, _make_bad):
+        specs = list(langs)
+        if not any(s["name"] == "Tcl" for s in specs):
+            specs.append({
+                "name": "Tcl", "ext": "tcl", "kind": "tcl", "compiled": False,
+                "src": TCL_SRC, "tiny": "puts 42\n", "build": None,
+                "run": lambda d, s, o: [TCL, str(s), "4"],
+                "check": lambda d, s: [TCL, str(d / "tcl_chk.tcl"), str(s)],
+                "warm": 1, "samples": 3,
+            })
+
+        cwd0 = os.getcwd()
+        try:
+            os.chdir(tdp)
+            ref_seed1 = {fn.__name__: str(fn(1)) for fn in kernels.TESTS}
+        finally:
+            os.chdir(cwd0)
+
+        for spec in specs:
+            name = spec["name"]
+            if selected is not None and name not in selected:
+                continue
+            ldir = tdp / f"verify_{name.replace('+', 'p').replace('.', '_')}"
+            ldir.mkdir(parents=True, exist_ok=True)
+            if name == "Blood":
+                (ldir / "package.blood").write_text(
+                    'Package {\n    name: "race"\n    version: "0.1.0"\n    entry: "race.main"\n}\n'
+                )
+                src = ldir / "main.blood"
+            else:
+                src = ldir / f"Race.{spec['ext']}"
+            bin_path = ldir / "app"
+
+            build_cmd = spec["build"](ldir, src, bin_path) if spec["build"] else None
+            run_cmd = list(spec["run"](ldir, src, bin_path))
+            primary_tool = build_cmd[0] if build_cmd else run_cmd[0]
+            if not bench_tools.tool_available(primary_tool):
+                skipped.append((name, primary_tool))
                 continue
 
-            if name == "C":
-                ref_vals = v_map
+            src_text = overrides.get(name)
+            if src_text is None:
+                src_text = py_src(1) if name == "Python3" else spec["src"]
+            src.write_text(src_text)
 
-            all_ok = True
-            for k in KERNEL_NAMES:
-                if t_map and k in t_map:
-                    entry["kernels"][k] = round(t_map[k], 4)
-                    if ref_vals and k in ref_vals:
-                        n_cmp = min(len(v_map[k]), len(ref_vals[k]))
-                        if v_map[k][:n_cmp] != ref_vals[k][:n_cmp]:
-                            all_ok = False
-                            print(f"  MISMATCH {name}/{k}: {v_map[k][:2]} != {ref_vals[k][:2]}", flush=True)
+            if name in ("PHP", "Ruby", "Lua", "Perl", "Tcl"):
+                run_cmd = run_cmd[:-1] + ["1"]
+                reps = 1
+            elif name == "Python3":
+                reps = 1
+            else:
+                reps = spec["warm"] + spec["samples"]
+
+            try:
+                if build_cmd is not None:
+                    bcwd = ldir if name == "Blood" else None
+                    subprocess.run(
+                        build_cmd,
+                        cwd=bcwd,
+                        env=spec.get("env"),
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
+                    )
+                _, vals, err = run_race_stream(
+                    run_cmd, cwd=tdp, warm=0, samples=reps, timeout_total=90, max_attempts=1
+                )
+                if err is not None:
+                    failures.append((name, f"run error: {err}"))
+                    continue
+                mismatches = []
+                for k in KERNEL_NAMES:
+                    got = vals.get(k, [None])[0] if vals else None
+                    if got != ref_seed1[k]:
+                        mismatches.append(f"{k}: got {got!r}, expected {ref_seed1[k]!r}")
+                if mismatches:
+                    failures.append((name, "; ".join(mismatches)))
                 else:
-                    all_ok = False
-                    entry["kernels"][k] = None
-            entry["verified"] = all_ok
-            tot = sum(v for v in entry["kernels"].values() if v is not None)
-            print(f"  -> sum11={tot:8.2f}ms  build={entry['build_ms']}ms  check={entry['check_ms']}ms  fix_loop={entry['fix_cycle_ms']}ms  ok={all_ok}", flush=True)
-            results[name] = entry
+                    verified.append(name)
+            except Exception as exc:
+                failures.append((name, str(exc)))
 
-        # Verify Luma against C ref_vals too (since Luma ran before C)
-        if ref_vals and "Luma" in results:
-            # Re-verify Luma outputs against C!
-            luma_bin = tdp / "Luma/app"
-            _, lv, _ = run_race_stream([str(luma_bin)], cwd=tdp, warm=5, samples=9, timeout_total=30)
-            results["Luma"]["verified"] = all(lv[k] == ref_vals[k] for k in KERNEL_NAMES)
+    return verified, skipped, failures
 
-        out_path = ROOT / "bench/bench17/results.json"
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(results, indent=2))
-        print(f"\nSaved full results to {out_path}")
 
-        # Print summary tables
-        print("\n=== SUMMARY: RUNTIME (sum of 11 kernels, ms — lower is better) ===")
-        ranked = sorted(
-            results.values(),
-            key=lambda x: (len([v for v in x["kernels"].values() if v is not None]) < 11,
-                           sum(v for v in x["kernels"].values() if v is not None) if x["kernels"] else 1e18)
-        )
-        for rank, r in enumerate(ranked, 1):
-            vals = [r["kernels"].get(k) for k in KERNEL_NAMES]
-            done = sum(1 for v in vals if v is not None)
-            tot = sum(v for v in vals if v is not None)
-            print(f"{rank:2d}. {r['name']:<8}  total={tot:10.3f} ms  ({done}/11 ok={r['verified']})")
+def main():
+    parser = argparse.ArgumentParser(
+        description="Shared sources and timing helpers for the compute benchmark suite."
+    )
+    parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="Run seed 1 of every installed benchmark language and compare against kernels.py",
+    )
+    parser.add_argument(
+        "--only",
+        help="Comma-separated language names (used with --verify)",
+    )
+    args, rest = parser.parse_known_args()
+    if args.verify:
+        if rest:
+            parser.error(f"unrecognized arguments: {' '.join(rest)}")
+        only = [s.strip() for s in args.only.split(",") if s.strip()] if args.only else None
+        verified, skipped, failures = verify_sources(only=only)
+        print(f"Verified ({len(verified)}): {', '.join(verified)}", flush=True)
+        if skipped:
+            print(
+                f"Skipped ({len(skipped)}): "
+                + ", ".join(f"{n} (missing {t})" for n, t in skipped),
+                flush=True,
+            )
+        if failures:
+            for name, msg in failures:
+                print(f"FAIL {name}: {msg}", file=sys.stderr, flush=True)
+            return 1
+        return 0
+
+    print(f"=== Running Compute Benchmark Suite on {cpu_brand()} ===", flush=True)
+    bench20_dir = str(ROOT / "bench/bench20")
+    if bench20_dir not in sys.path:
+        sys.path.insert(0, bench20_dir)
+    import bench_compute_dev
+    delegated = list(rest)
+    if args.only:
+        delegated += ["--only", args.only]
+    return bench_compute_dev.main(delegated)
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

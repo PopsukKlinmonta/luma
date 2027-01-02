@@ -53,7 +53,6 @@ function reverse(text: str, seed: i64): i64 {
 function readSeed(): i64 {
     try { return i64.parse(os.argStr(2))?; }
     catch (e) { panic(e); }
-    return 0;
 }
 
 function main() {

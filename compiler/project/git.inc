@@ -19,10 +19,13 @@ pg_expected: .quad 0
 pg_cache:    .space 64
 pg_stage:    .space 64
 pg_head:     .space 96
+pg_vlock:    .space 96
 pg_hash:     .space 64
+pg_rm_argv:  .space 4 * 8
 pg_verified: .space PK_MAX * 8
 pg_count:    .quad 0
 pg_has_ver:  .quad 0
+pg_err_buf:  .space PK_CAP + 256
 
 SEC_RODATA
 .Lpg_git:      .asciz "--git"
@@ -37,12 +40,18 @@ SEC_RODATA
 .Lpg_verkey:   .asciz "version"
 .Lpg_env_luma: .asciz "LUMA_HOME"
 .Lpg_env_home: .asciz "HOME"
+.if HOST_WIN64
+.Lpg_env_prof: .asciz "USERPROFILE"
+.endif
 .Lpg_reg_luma: .asciz "/registry/"
 .Lpg_reg_home: .asciz "/.luma/registry/"
 .Lpg_dir:      .asciz ".luma"
 .Lpg_prefix:   .asciz ".luma/"
 .Lpg_tmp:      .asciz ".luma/tmp-"
 .Lpg_head:     .asciz "/.git/HEAD"
+.Lpg_vlock_suf:.asciz "/.git/luma-verify.lock"
+.Lpg_rm_exe:   .asciz "/bin/rm"
+.Lpg_rm_rf:    .asciz "-rf"
 .Lpg_source:   .asciz " = { git = \""
 .Lpg_revision: .asciz "\", rev = \""
 .Lpg_subdir:   .asciz "\", subdir = \""
@@ -60,9 +69,16 @@ SEC_RODATA
 .Lpg_write:    .asciz "cannot update luma.lock, check permissions and .luma.lock.tmp"
 .Lpg_fail:     .asciz "cannot fetch pinned commit, check Git, URL and revision"
 .Lpg_dirty:    .asciz "cached checkout differs from the pin, inspect .luma/ before restoring"
+.Lpg_verify_err:.asciz "cannot verify cached checkout in .luma/, check permissions or Git"
 .Lpg_absent:   .asciz "checkout unavailable offline, run luma install with network access"
 .Lpg_stage:    .asciz "cannot create checkout in .luma/"
 .Lpg_entry:    .asciz "cannot read package manifest or library entry"
+.Lpg_ver_note1:.asciz "note: "
+.Lpg_ver_note2:.asciz " ("
+.Lpg_ver_note3:.asciz ") is read from the local registry and is not locked\n"
+.Lpg_err_locked_git: .asciz "error: --locked cannot be combined with --git\n"
+.Lpg_err_need_git:   .asciz "error: --rev and --subdir require --git\n"
+.Lpg_err_dup_opt:    .asciz "error: duplicate option in luma install\n"
 
 SEC_TEXT
 # pkg_git_cli(rdi=count, rsi=args) -> exit status, 2 requests usage.
@@ -108,39 +124,65 @@ pkg_git_cli:
     lea rcx, [rip + pg_request + DEP_SUB]
     test eax, eax; jz .Lpg_usage
 .Lpg_argval:
-    cmp qword ptr [rcx], 0; jne .Lpg_usage
+    cmp qword ptr [rcx], 0; jne .Lpg_dup_opt_err
     mov rax, qword ptr [r13]
     mov qword ptr [rcx], rax
     add r13, 8
     dec r12
     jmp .Lpg_arg
+.Lpg_dup_opt_err:
+    lea rsi, [rip + .Lpg_err_dup_opt]
+    mov edi, STDERR_FD
+    call write_cstr
+    jmp .Lpg_usage
 .Lpg_args_end:
     mov rax, qword ptr [rip + ps_tag]
     or rax, qword ptr [rip + ps_branch]
     or rax, qword ptr [rip + ps_spec]
     jz 1f
-    cmp qword ptr [rip + pg_locked], 0; jne .Lpg_usage
+    cmp qword ptr [rip + pg_locked], 0; jne .Lpg_locked_err
     call ps_prepare
-    test rax, rax; jz .Lpg_usage
+    test rax, rax; jz .Lpg_ps_err
     mov qword ptr [rip + ps_ref], rax
     cmp qword ptr [rip + pg_offline], 0; jne .Lpg_need_online
     xor edi, edi
     jmp .Lpg_run
+.Lpg_locked_err:
+    lea rsi, [rip + .Lps_err_locked]
+    mov edi, STDERR_FD
+    call write_cstr
+    jmp .Lpg_usage
+.Lpg_ps_err:
+    mov rsi, qword ptr [rip + ps_err]
+    test rsi, rsi; jz .Lpg_usage
+    mov edi, STDERR_FD
+    call write_cstr
+    jmp .Lpg_usage
 1:
     lea rdi, [rip + pg_request]
     cmp qword ptr [rdi + DEP_URL], 0; jne .Lpg_add
-    cmp qword ptr [rdi + DEP_REV], 0; jne .Lpg_usage
-    cmp qword ptr [rdi + DEP_SUB], 0; jne .Lpg_usage
+    cmp qword ptr [rdi + DEP_REV], 0; jne .Lpg_need_git_err
+    cmp qword ptr [rdi + DEP_SUB], 0; jne .Lpg_need_git_err
     xor edi, edi
     jmp .Lpg_run
+.Lpg_need_git_err:
+    lea rsi, [rip + .Lpg_err_need_git]
+    mov edi, STDERR_FD
+    call write_cstr
+    jmp .Lpg_usage
 .Lpg_add:
-    cmp qword ptr [rip + pg_locked], 0; jne .Lpg_usage
+    cmp qword ptr [rip + pg_locked], 0; jne .Lpg_locked_git_err
     lea rsi, [rip + pg_new_path]
     call pg_path
     mov rdi, rax
     test rdi, rdi; jnz .Lpg_run
     lea rsi, [rip + .Lpg_invalid]
     jmp .Lpg_cli_error
+.Lpg_locked_git_err:
+    lea rsi, [rip + .Lpg_err_locked_git]
+    mov edi, STDERR_FD
+    call write_cstr
+    jmp .Lpg_usage
 .Lpg_need_online:
     lea rsi, [rip + .Lps_online]
 .Lpg_cli_error:
@@ -282,7 +324,7 @@ pg_parse_source:
 .Lpgs_key:
     mov rdi, r12
     call pk_space
-    call pk_key
+    call pk_toml_key
     mov r12, rdi
     mov rdi, rax
     lea rdx, [rip + .Lpg_pathkey]
@@ -409,12 +451,22 @@ pg_resolve_version:
 .Lprv_home:
     lea rdi, [rip + .Lpg_env_home]
     call pg_getenv
+    test rax, rax; jnz 1f
+.if HOST_WIN64
+    lea rdi, [rip + .Lpg_env_prof]
+    call pg_getenv
     test rax, rax; jz .Lprv_fail
-    mov r14, rax
+.else
+    jmp .Lprv_fail
+.endif
+1:  mov r14, rax
     lea r15, [rip + .Lpg_reg_home]
 .Lprv_len:
     mov rdi, r14; call cstr_len; mov rbx, rax
-    mov rdi, r15; call cstr_len; add rbx, rax
+    test rbx, rbx; jz .Lprv_fail
+    cmp byte ptr [r14 + rbx - 1], '/'; jne 2f
+    inc r15                                 # avoid double slash when LUMA_HOME/HOME ends with '/'
+2:  mov rdi, r15; call cstr_len; add rbx, rax
     mov rdi, r12; call cstr_len; add rbx, rax
     mov rdi, r13; call cstr_len; add rbx, rax
     add rbx, 2                              # '-' and '\0'
@@ -564,6 +616,27 @@ pg_check_head:
     pop rbx
     ret
 
+# pg_cleanup_stage(): remove temporary staging directory pg_stage (.luma/tmp-*)
+pg_cleanup_stage:
+.if HOST_WIN64 == 0
+    push rbx
+    mov rbx, qword ptr [rip + g_run_argv]
+    lea rdi, [rip + pg_rm_argv]
+    lea rax, [rip + .Lpg_rm_exe]
+    mov qword ptr [rdi], rax
+    lea rax, [rip + .Lpg_rm_rf]
+    mov qword ptr [rdi + 8], rax
+    lea rax, [rip + pg_stage]
+    mov qword ptr [rdi + 16], rax
+    mov qword ptr [rdi + 24], 0
+    mov qword ptr [rip + g_run_argv], rdi
+    lea rdi, [rip + .Lpg_rm_exe]
+    call sys_spawn_path
+    mov qword ptr [rip + g_run_argv], rbx
+    pop rbx
+.endif
+    ret
+
 # pg_materialize(rdi=Git dependency) -> 0 or error. Existing checkouts are
 # never reset. Fetch in a fresh directory, verify the pin and publish by rename.
 pg_materialize:
@@ -639,34 +712,94 @@ pg_materialize:
     mov rdi, r13
     mov rsi, r12
     call sys_rename
+    test eax, eax; jz .Lpgm_verify
+    # Another parallel install may have published the same commit first (#105).
+    call pg_cleanup_stage
+    mov rdi, r12
+    mov rsi, qword ptr [rbx + DEP_REV]
+    call pg_check_head
     test eax, eax; jnz .Lpgm_stage
 .Lpgm_verify:
+    # Serialize private cache index verification across parallel installs (#105).
+    lea rdi, [rip + pg_vlock]
+    mov rsi, r12
+    lea rdx, [rip + .Lpg_vlock_suf]
+    call cstr_concat
+    mov r13d, 2000
+.Lpgm_lock_try:
+    lea rdi, [rip + pg_vlock]
+    mov esi, O_WCX
+    mov edx, 0600
+    call sys_open
+    test rax, rax; jns .Lpgm_lock_ok
+    dec r13d
+    jz .Lpgm_lock_stale
+    push rcx
+    mov ecx, 8192
+1:  push rcx
+    call sys_getpid
+    pop rcx
+    dec ecx
+    jnz 1b
+    pop rcx
+    jmp .Lpgm_lock_try
+.Lpgm_lock_stale:
+    lea rdi, [rip + pg_vlock]
+    call sys_unlink
+    lea rdi, [rip + pg_vlock]
+    mov esi, O_WCX
+    mov edx, 0600
+    call sys_open
+    test rax, rax; js .Lpgm_lock_none
+.Lpgm_lock_ok:
+    mov rdi, rax
+    call sys_close
+    mov r13d, 1
+    jmp .Lpgm_run_verify
+.Lpgm_lock_none:
+    xor r13d, r13d
+.Lpgm_run_verify:
     # In the private cache index, make untracked files (even ignored ones)
     # visible to diff. No file contents are staged, reset or discarded.
     lea rdi, [rip + .Lpg_intent_args]
     mov rsi, r12
     mov rdx, rbx
     call pg_git
-    test eax, eax; jnz .Lpgm_dirty
+    test eax, eax; jnz .Lpgm_verify_fail
     lea rdi, [rip + .Lpg_diff_args]
     mov rsi, r12
     mov rdx, rbx
     call pg_git
-    test eax, eax; jnz .Lpgm_dirty
-    mov rdx, qword ptr [rip + pg_count]
-    cmp rdx, PK_MAX; jae .Lpgm_done
+    test eax, eax; jnz .Lpgm_dirty_unlock
+    test r13d, r13d; jz 1f
+    lea rdi, [rip + pg_vlock]
+    call sys_unlink
+1:  mov rdx, qword ptr [rip + pg_count]
+    cmp rdx, PK_MAX; jae .Lpgm_ok
     lea rcx, [rip + pg_verified]
     mov rsi, qword ptr [rbx + DEP_REV]
     mov qword ptr [rcx + rdx * 8], rsi
     inc qword ptr [rip + pg_count]
+.Lpgm_ok:
+    xor eax, eax
     jmp .Lpgm_done
-.Lpgm_dirty:
-    lea rax, [rip + .Lpg_dirty]
+.Lpgm_verify_fail:
+    test r13d, r13d; jz 1f
+    lea rdi, [rip + pg_vlock]
+    call sys_unlink
+1:  lea rax, [rip + .Lpg_verify_err]
+    jmp .Lpgm_done
+.Lpgm_dirty_unlock:
+    test r13d, r13d; jz 1f
+    lea rdi, [rip + pg_vlock]
+    call sys_unlink
+1:  lea rax, [rip + .Lpg_dirty]
     jmp .Lpgm_done
 .Lpgm_stage:
     lea rax, [rip + .Lpg_stage]
     jmp .Lpgm_done
 .Lpgm_fetch:
+    call pg_cleanup_stage
     lea rax, [rip + .Lpg_fail]
     jmp .Lpgm_done
 .Lpgm_offline:
@@ -824,7 +957,39 @@ pg_resolve:
     lea rax, [rip + .Lpg_mismatch]
     jmp .Lpgw_ret
 .Lpgw_child:
-    mov rax, qword ptr [rip + g_pkg_error]
+    # Include the missing/failing child manifest path so `luma install` names
+    # the folder it looked in (including local registry version folders, #565).
+    mov rdx, qword ptr [rip + g_pkg_error]
+    mov rsi, qword ptr [rip + g_mod_last_path]
+    test rsi, rsi; jz .Lpgw_child_plain
+    cmp byte ptr [rsi], 0; je .Lpgw_child_plain
+    lea rdi, [rip + pg_err_buf]
+    mov ecx, PK_CAP
+1:  mov al, byte ptr [rsi]
+    test al, al; jz 2f
+    mov byte ptr [rdi], al
+    inc rsi
+    inc rdi
+    dec ecx
+    jnz 1b
+2:  mov byte ptr [rdi], ':'
+    mov byte ptr [rdi + 1], ' '
+    add rdi, 2
+    test rdx, rdx; jz 4f
+    mov rsi, rdx
+    mov ecx, 240
+3:  mov al, byte ptr [rsi]
+    test al, al; jz 4f
+    mov byte ptr [rdi], al
+    inc rsi
+    inc rdi
+    dec ecx
+    jnz 3b
+4:  mov byte ptr [rdi], 0
+    lea rax, [rip + pg_err_buf]
+    jmp .Lpgw_ret
+.Lpgw_child_plain:
+    mov rax, rdx
     jmp .Lpgw_ret
 .Lpgw_missing:
     lea rax, [rip + .Lpg_entry]
@@ -865,3 +1030,35 @@ pg_abort:
     lea rdi, [rip + .Lpg_locktmp]
     jmp sys_unlink
 1:  ret
+
+# pg_note_unpinned(): note any local registry ({ version = "X.Y.Z" }) deps
+# that are not recorded in luma.lock (#580).
+pg_note_unpinned:
+    push rbx
+    push r12
+    push r13
+    xor r13d, r13d
+.Lpnu_manifest:
+    cmp r13, qword ptr [rip + pk_count]; jae .Lpnu_done
+    imul rax, r13, PK_SIZE
+    mov rbx, qword ptr [rip + pk_tab]
+    add rbx, rax
+    inc r13
+    mov r12, qword ptr [rbx + PK_FIRST]
+.Lpnu_dep:
+    cmp r12, qword ptr [rbx + PK_END]; jae .Lpnu_manifest
+    cmp qword ptr [r12 + DEP_URL], 0; jne .Lpnu_next
+    cmp qword ptr [r12 + DEP_SUB], 0; je .Lpnu_next
+    mov edi, STDOUT_FD; lea rsi, [rip + .Lpg_ver_note1]; call write_cstr
+    mov edi, STDOUT_FD; mov rsi, qword ptr [r12 + DEP_NAME]; call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + .Lpg_ver_note2]; call write_cstr
+    mov edi, STDOUT_FD; mov rsi, qword ptr [r12 + DEP_SUB]; call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + .Lpg_ver_note3]; call write_cstr
+.Lpnu_next:
+    add r12, DEP_SIZE
+    jmp .Lpnu_dep
+.Lpnu_done:
+    pop r13
+    pop r12
+    pop rbx
+    ret

@@ -16,6 +16,8 @@ def imports(data):
     vsize, base, raw_size, offset = struct.unpack_from("<IIII", data, section + 8)
     reloc = struct.unpack_from("<I", data, section + 40 + 12)[0]
     assert base == iat and vsize <= raw_size and base + vsize <= reloc
+    alignment = struct.unpack_from("<I", data, opt + 32)[0]
+    assert reloc == base + (vsize + alignment - 1) // alignment * alignment
 
     def pos(rva):
         assert base <= rva < base + vsize
@@ -54,6 +56,8 @@ def main():
                            check=True, stdout=subprocess.DEVNULL, timeout=15)
             return imports(exe.read_bytes())
 
+        api = build(Path(__file__).resolve().parents[2] / "examples/scripts/windows_api.lm")
+        assert "GetProcessId" in api["kernel32.dll"]
         names = build(Path(__file__).with_name("windows.lm"))
         assert set(names) == {"kernel32.dll", "msvcrt.dll"}
         assert names["kernel32.dll"].count("GetCurrentProcessId") == 1
@@ -67,7 +71,7 @@ def main():
         (project / "src/main.lm").write_text('@target("windows-x86_64")\nprintln(42);\n')
         subprocess.run([luma, "build"], check=True, cwd=project,
                        stdout=subprocess.DEVNULL, timeout=15)
-        assert (project / "build/debug/demo.exe").read_bytes().startswith(b"MZ")
+        assert (project / "build/debug/demo-windows-x86_64.exe").read_bytes().startswith(b"MZ")
 
         symbols = [f"ApiFunction_{i}" for i in range(160)]
         declarations = [f'extern "sample.dll" function {name}(): void;' for name in symbols]

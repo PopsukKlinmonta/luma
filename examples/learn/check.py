@@ -128,6 +128,7 @@ def course(work, luma):
 
     find = HERE / "find.lm"
     run(ROOT, luma, find, "integer division", contains="docs/human/learn/reference.md:")
+    run(ROOT, luma, find, "getPath", contains="docs/human/learn/builtins.md:")
     run(ROOT, luma, find, "WAITREADABLE", contains="docs/ai/parts/modules.md:")
     run(ROOT, luma, find, "sqlite", contains="docs/human/learn/reference.md:")
     run(ROOT, luma, find, "NoSuchLookupKey", code=1, contains="No matching reference entries")

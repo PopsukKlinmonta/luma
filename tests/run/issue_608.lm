@@ -1,0 +1,25 @@
+// Protects compound string concatenation assignment (+=) on struct fields, nested struct fields, array elements, and Vec<str> elements (#608).
+struct Person { name: str, age: i64 }
+struct Box { p: Person }
+
+function main() {
+    let p = Person { name: "Ada", age: 3 };
+    p.age += 1;
+    p.name += " L";
+    println(p.name);
+    println(p.age);
+
+    let b = Box { p: Person { name: "hi", age: 1 } };
+    b.p.name += "!";
+    println(b.p.name);
+
+    let a = ["x", "y"];
+    a[0] += "z";
+    println(a[0]);
+    println(a[1]);
+
+    let v = Vec<str>.new();
+    v.push("ab");
+    v[0] += "cd";
+    println(v[0]);
+}

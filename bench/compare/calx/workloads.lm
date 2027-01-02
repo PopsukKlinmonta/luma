@@ -53,9 +53,11 @@ function logs(fixed: bool) {
     let requests = 0;
     let errors = 0;
     let bytes = 0;
+    let path = "";
     try {
         for (const arg of 2..os.argc()) {
-            const data = fs.readFile(os.argStr(arg))?;
+            path = os.argStr(arg);
+            const data = fs.readFile(path)?;
             // Each row is ddd,ddddd followed by LF. Only the first digit decides status >= 500.
             if (fixed) {
                 const rows = data.len() / 10;
@@ -87,7 +89,7 @@ function logs(fixed: bool) {
                 }
             }
         }
-    } catch (e) { panic("cannot read log"); }
+    } catch (e) { panic("cannot read " + path + ", error " + e.toString()); }
     println(requests);
     println(errors);
     println(bytes);

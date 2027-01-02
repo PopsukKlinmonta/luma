@@ -1,0 +1,22 @@
+// Regression test for issue #238: a `for (let i of 0..n)` loop that mutates `i`
+// must not be parallelized across chunks with a step that does not divide chunk size.
+function weight(n: i64): i64 {
+    let k = 0;
+    while (k < n % 5) {
+        k += 1;
+    }
+    return k;
+}
+
+function total(n: i64): i64 {
+    let s = 0;
+    for (let i of 0..n) {
+        s += weight(i) + i;
+        i += 6;
+    }
+    return s;
+}
+
+function main() {
+    println(total(20000));
+}

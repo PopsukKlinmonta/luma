@@ -17,10 +17,27 @@ export unsafe function restore(chunk: ptr, path: str, limit: i64, mut history: V
         const id = sql.textAt(rows, i, 1)?;
         const seat = sql.textAt(rows, i, 2)?;
         const text = sql.textAt(rows, i, 3)?;
-        if (seq <= last || !wire.validId(id) || !wire.validId(seat)) { return err(-1); }
-        if (text != "" && !wire.validBody(text)) { return err(-1); }
+        if (seq <= last) {
+            println("Invalid chat history row in " + path + " at seq " + seq.toString() + ": sequence is not increasing");
+            return err(-1);
+        }
+        if (!wire.validId(id)) {
+            println("Invalid chat history row in " + path + " at seq " + seq.toString() + ": invalid message ID");
+            return err(-1);
+        }
+        if (!wire.validId(seat)) {
+            println("Invalid chat history row in " + path + " at seq " + seq.toString() + ": invalid seat name");
+            return err(-1);
+        }
+        if (text != "" && !wire.validBody(text)) {
+            println("Invalid chat history row in " + path + " at seq " + seq.toString() + ": invalid message body");
+            return err(-1);
+        }
         const event = wire.message(chunk, seq, id, seat, text);
-        if (event.len() > 4096) { return err(-1); }
+        if (event.len() > 4096) {
+            println("Invalid chat history row in " + path + " at seq " + seq.toString() + ": encoded message exceeds 4096 bytes");
+            return err(-1);
+        }
         history.push(event);
         last = seq;
     }
@@ -58,5 +75,14 @@ export function change(path: str, seq: i64, id: str, text: str): Result<i64, i64
     sql.bindText(q, text);
     sql.bindInt(q, seq);
     sql.bindText(q, id);
-    return sql.transaction(path, q);
+    const updated = sql.transaction(path, q)?;
+    q.clear();
+    sql.statement(q, "SELECT seq FROM chat_messages WHERE seq = ?1 AND id = ?2 AND body = ?3");
+    sql.bindInt(q, seq);
+    sql.bindText(q, id);
+    sql.bindText(q, text);
+    let rows = sql.rows();
+    const n = sql.queryRows(path, q, 1, rows)?;
+    if (n != 1) { return err(-9); }
+    return sql.intAt(rows, 0, 0);
 }

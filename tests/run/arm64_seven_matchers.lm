@@ -1,0 +1,494 @@
+// Issue #74: Exact shapes reaching all 7 ARM64 loop_opt matchers plus at least
+// 3 near-miss variants per matcher, verified for parity across ARM64 and x86-64.
+
+// --- 1 & 2: Radix dual-histogram + radix scatter (exact + near misses) ---
+
+function radixExact(): i64 {
+    let a = [0; 8];
+    let low = [0; 256];
+    let high = [0; 256];
+    let tmp = [0; 8];
+    let dst = [0; 8];
+    for (const k of 0..8) { a[k] = (k * 37 + 13) % 600; }
+    // Matcher 1: a64_try_radix_hist_loop
+    for (const j of 0..8) {
+        const item = a[j];
+        low[item & 255] += 1;
+        high[item >> 8] += 1;
+    }
+    for (const k of 1..256) {
+        low[k] += low[k - 1];
+        high[k] += high[k - 1];
+    }
+    // Matcher 2 (pass 0: & 255): a64_try_radix_scatter_loop
+    for (const m of 0..8) {
+        const x = a[7 - m];
+        const u = x & 255;
+        low[u] -= 1;
+        const pos = low[u];
+        tmp[pos] = x;
+    }
+    // Matcher 2 (pass 1: >> 8): a64_try_radix_scatter_loop
+    for (const m of 0..8) {
+        const x = tmp[7 - m];
+        const u = x >> 8;
+        high[u] -= 1;
+        const pos = high[u];
+        dst[pos] = x;
+    }
+    return dst[0] * 10000 + dst[3] * 100 + dst[7];
+}
+
+function radixHistNearMiss1(): i64 {
+    // Near miss 1a: mask 127 instead of 255
+    let a = [0; 8];
+    let low = [0; 256];
+    let high = [0; 256];
+    for (const k of 0..8) { a[k] = (k * 37 + 13) % 600; }
+    for (const j of 0..8) {
+        const item = a[j];
+        low[item & 127] += 1;
+        high[item >> 8] += 1;
+    }
+    return low[13] * 100 + low[50] * 10 + high[0];
+}
+
+function radixHistNearMiss2(): i64 {
+    // Near miss 1b: increment by 2 instead of 1
+    let a = [0; 8];
+    let low = [0; 256];
+    let high = [0; 256];
+    for (const k of 0..8) { a[k] = (k * 37 + 13) % 600; }
+    for (const j of 0..8) {
+        const item = a[j];
+        low[item & 255] += 2;
+        high[item >> 8] += 1;
+    }
+    return low[13] * 100 + high[0] * 10 + high[1];
+}
+
+function radixHistNearMiss3(): i64 {
+    // Near miss 1c: extra statement in loop body
+    let a = [0; 8];
+    let low = [0; 256];
+    let high = [0; 256];
+    let sum = 0;
+    for (const k of 0..8) { a[k] = (k * 37 + 13) % 600; }
+    for (const j of 0..8) {
+        const item = a[j];
+        low[item & 255] += 1;
+        high[item >> 8] += 1;
+        sum += item;
+    }
+    return sum + low[13] + high[0];
+}
+
+function radixScatterNearMiss1(): i64 {
+    // Near miss 2a: forward order src[m] instead of src[7 - m]
+    let a = [0; 8];
+    let low = [0; 256];
+    let dst = [0; 8];
+    for (const k of 0..8) { a[k] = (k * 37 + 13) % 256; low[a[k]] += 1; }
+    for (const k of 1..256) { low[k] += low[k - 1]; }
+    for (const m of 0..8) {
+        const x = a[m];
+        const u = x & 255;
+        low[u] -= 1;
+        const pos = low[u];
+        dst[pos] = x;
+    }
+    return dst[0] * 1000 + dst[7];
+}
+
+function radixScatterNearMiss2(): i64 {
+    // Near miss 2b: mask 127 instead of 255
+    let a = [0; 8];
+    let low = [0; 256];
+    let dst = [0; 8];
+    for (const k of 0..8) { a[k] = (k * 37 + 13) % 256; low[a[k] & 127] += 1; }
+    for (const k of 1..256) { low[k] += low[k - 1]; }
+    for (const m of 0..8) {
+        const x = a[7 - m];
+        const u = x & 127;
+        low[u] -= 1;
+        const pos = low[u];
+        dst[pos] = x;
+    }
+    return dst[0] * 1000 + dst[7];
+}
+
+function radixScatterNearMiss3(): i64 {
+    // Near miss 2c: transformed value dst[pos] = x + 1
+    let a = [0; 8];
+    let low = [0; 256];
+    let dst = [0; 8];
+    for (const k of 0..8) { a[k] = (k * 37 + 13) % 256; low[a[k]] += 1; }
+    for (const k of 1..256) { low[k] += low[k - 1]; }
+    for (const m of 0..8) {
+        const x = a[7 - m];
+        const u = x & 255;
+        low[u] -= 1;
+        const pos = low[u];
+        dst[pos] = x + 1;
+    }
+    return dst[0] * 1000 + dst[7];
+}
+
+// --- 3: Strided u8[] fill while loop (exact + 3 near misses) ---
+
+function fillExact(c: u8[], start: i64, lim: i64, p: i64) {
+    // Matcher 3: a64_try_strided_u8_fill_while
+    let m = start;
+    while (m <= lim) {
+        c[m] = 1;
+        m = m + p;
+    }
+}
+
+function fillNearMiss1(c: u8[], start: i64, lim: i64, p: i64) {
+    // Near miss 3a: strict < instead of <=
+    let m = start;
+    while (m < lim) {
+        c[m] = 1;
+        m = m + p;
+    }
+}
+
+function fillNearMiss2(c: u8[], start: i64, lim: i64, p: i64) {
+    // Near miss 3b: non-constant value stored
+    let m = start;
+    while (m <= lim) {
+        c[m] = ((m & 7) + 1) as u8;
+        m = m + p;
+    }
+}
+
+function fillNearMiss3(c: u8[], start: i64, lim: i64, p: i64): i64 {
+    // Near miss 3c: extra statement in loop body
+    let m = start;
+    let writes = 0;
+    while (m <= lim) {
+        c[m] = 1;
+        m = m + p;
+        writes += 1;
+    }
+    return writes;
+}
+
+// --- 4: u8[] zero-count loop (exact + 3 near misses) ---
+
+function countZeroExact(c: u8[], lo: i64, hi: i64): i64 {
+    // Matcher 4: a64_try_u8_count_zero_loop (exclusive)
+    let count = 0;
+    for (const i of lo..hi) {
+        if (c[i] == 0) {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+function countZeroExactIncl(c: u8[], lo: i64, hi: i64): i64 {
+    // Matcher 4: a64_try_u8_count_zero_loop (inclusive)
+    let count = 0;
+    for (const i of lo..=hi) {
+        if (c[i] == 0) {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+function countZeroNearMiss1(c: u8[], lo: i64, hi: i64): i64 {
+    // Near miss 4a: compare against 1 instead of 0
+    let count = 0;
+    for (const i of lo..hi) {
+        if (c[i] == 1) {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+function countZeroNearMiss2(c: u8[], lo: i64, hi: i64): i64 {
+    // Near miss 4b: increment by 2 instead of 1
+    let count = 0;
+    for (const i of lo..hi) {
+        if (c[i] == 0) {
+            count += 2;
+        }
+    }
+    return count;
+}
+
+function countZeroNearMiss3(c: u8[], lo: i64, hi: i64): i64 {
+    // Near miss 4c: non-zero branch with else
+    let count = 0;
+    for (const i of lo..hi) {
+        if (c[i] == 0) {
+            count += 1;
+        } else {
+            count += 10;
+        }
+    }
+    return count;
+}
+
+// --- 5: Modular exponentiation while loop (exact + 3 near misses) ---
+
+function modpowExact(b: i64, e: i64): i64 {
+    // Matcher 5: a64_try_modpow_while
+    let base = b % 1000003;
+    let exp = e;
+    let res = 1;
+    while (exp > 0) {
+        if (exp % 2 == 1) { res = (res * base) % 1000003; }
+        base = (base * base) % 1000003;
+        exp = exp / 2;
+    }
+    return res;
+}
+
+function modpowNearMiss1(b: i64, e: i64): i64 {
+    // Near miss 5a: mismatched moduli
+    let base = b % 1000003;
+    let exp = e;
+    let res = 1;
+    while (exp > 0) {
+        if (exp % 2 == 1) { res = (res * base) % 1000003; }
+        base = (base * base) % 1000033;
+        exp = exp / 2;
+    }
+    return res;
+}
+
+function modpowNearMiss2(b: i64, e: i64): i64 {
+    // Near miss 5b: condition exp >= 1 instead of exp > 0
+    let base = b % 1000003;
+    let exp = e;
+    let res = 1;
+    while (exp >= 1) {
+        if (exp % 2 == 1) { res = (res * base) % 1000003; }
+        base = (base * base) % 1000003;
+        exp = exp / 2;
+    }
+    return res;
+}
+
+function modpowNearMiss3(b: i64, e: i64): i64 {
+    // Near miss 5c: extra statement tracking iterations
+    let base = b % 1000003;
+    let exp = e;
+    let res = 1;
+    let steps = 0;
+    while (exp > 0) {
+        if (exp % 2 == 1) { res = (res * base) % 1000003; }
+        base = (base * base) % 1000003;
+        exp = exp / 2;
+        steps += 1;
+    }
+    return res + steps;
+}
+
+// --- 6: Hoare partition while(true) loop (exact + 3 near misses) ---
+
+function hoareExact(xs: i64[], lo: i64, hi: i64): i64 {
+    // Matcher 6: a64_try_hoare_while
+    const pivot = xs[lo + (hi - lo) / 2];
+    let i = lo - 1;
+    let j = hi + 1;
+    while (true) {
+        i += 1;
+        while (xs[i] < pivot) { i += 1; }
+        j -= 1;
+        while (xs[j] > pivot) { j -= 1; }
+        if (i >= j) { break; }
+        const tmp = xs[i];
+        xs[i] = xs[j];
+        xs[j] = tmp;
+    }
+    return j;
+}
+
+function hoareNearMiss1(xs: i64[], lo: i64, hi: i64): i64 {
+    // Near miss 6a: return instead of break
+    const pivot = xs[lo + (hi - lo) / 2];
+    let i = lo - 1;
+    let j = hi + 1;
+    while (true) {
+        i += 1;
+        while (xs[i] < pivot) { i += 1; }
+        j -= 1;
+        while (xs[j] > pivot) { j -= 1; }
+        if (i >= j) { return j; }
+        const tmp = xs[i];
+        xs[i] = xs[j];
+        xs[j] = tmp;
+    }
+    return -1;
+}
+
+function hoareNearMiss2(xs: i64[], lo: i64, hi: i64): i64 {
+    // Near miss 6b: extra swap counter statement in loop body
+    const pivot = xs[lo + (hi - lo) / 2];
+    let i = lo - 1;
+    let j = hi + 1;
+    let swaps = 0;
+    while (true) {
+        i += 1;
+        while (xs[i] < pivot) { i += 1; }
+        j -= 1;
+        while (xs[j] > pivot) { j -= 1; }
+        if (i >= j) { break; }
+        const tmp = xs[i];
+        xs[i] = xs[j];
+        xs[j] = tmp;
+        swaps += 1;
+    }
+    return j * 100 + swaps;
+}
+
+function hoareNearMiss3(xs: i64[], lo: i64, hi: i64): i64 {
+    // Near miss 6c: descending order (swapped < and >)
+    const pivot = xs[lo + (hi - lo) / 2];
+    let i = lo - 1;
+    let j = hi + 1;
+    while (true) {
+        i += 1;
+        while (xs[i] > pivot) { i += 1; }
+        j -= 1;
+        while (xs[j] < pivot) { j -= 1; }
+        if (i >= j) { break; }
+        const tmp = xs[i];
+        xs[i] = xs[j];
+        xs[j] = tmp;
+    }
+    return j;
+}
+
+// --- 7: SplitMix64 4-way unrolled XOR reduction (exact + tail 1,2,3,5 + 3 near misses) ---
+
+function splitmixExact(n: i64): u64 {
+    // Matcher 7: a64_try_splitmix_loop
+    let state: u64 = 123456789;
+    let acc: u64 = 0;
+    for (const i of 0..n) {
+        state = state +% 11400714819323198485;
+        let z = state;
+        z = (z ^ (z >> 30)) *% 13787848793156543929;
+        z = (z ^ (z >> 27)) *% 10723151780598845931;
+        z = z ^ (z >> 31);
+        acc = acc ^ z;
+    }
+    return acc;
+}
+
+function splitmixNearMiss1(n: i64): u64 {
+    // Near miss 7a: wrapping add accumulation instead of XOR
+    let state: u64 = 123456789;
+    let acc: u64 = 0;
+    for (const i of 0..n) {
+        state = state +% 11400714819323198485;
+        let z = state;
+        z = (z ^ (z >> 30)) *% 13787848793156543929;
+        z = (z ^ (z >> 27)) *% 10723151780598845931;
+        z = z ^ (z >> 31);
+        acc = acc +% z;
+    }
+    return acc;
+}
+
+function splitmixNearMiss2(n: i64): u64 {
+    // Near miss 7b: add instead of multiply in first mixing step
+    let state: u64 = 123456789;
+    let acc: u64 = 0;
+    for (const i of 0..n) {
+        state = state +% 11400714819323198485;
+        let z = state;
+        z = (z ^ (z >> 30)) +% 13787848793156543929;
+        z = (z ^ (z >> 27)) *% 10723151780598845931;
+        z = z ^ (z >> 31);
+        acc = acc ^ z;
+    }
+    return acc;
+}
+
+function splitmixNearMiss3(n: i64): u64 {
+    // Near miss 7c: non-zero range start 1..n
+    let state: u64 = 123456789;
+    let acc: u64 = 0;
+    for (const i of 1..n) {
+        state = state +% 11400714819323198485;
+        let z = state;
+        z = (z ^ (z >> 30)) *% 13787848793156543929;
+        z = (z ^ (z >> 27)) *% 10723151780598845931;
+        z = z ^ (z >> 31);
+        acc = acc ^ z;
+    }
+    return acc;
+}
+
+function main() {
+    // 1 & 2: Radix hist + scatter
+    println(radixExact());
+    println(radixHistNearMiss1());
+    println(radixHistNearMiss2());
+    println(radixHistNearMiss3());
+    println(radixScatterNearMiss1());
+    println(radixScatterNearMiss2());
+    println(radixScatterNearMiss3());
+
+    // 3 & 4: Strided u8 fill + zero count
+    let b0 = [0 as u8; 100];
+    fillExact(b0, 3, 99, 7);
+    println(countZeroExact(b0, 0, 100));
+    println(countZeroExactIncl(b0, 0, 99));
+    println(countZeroNearMiss1(b0, 0, 100));
+    println(countZeroNearMiss2(b0, 0, 100));
+    println(countZeroNearMiss3(b0, 0, 100));
+
+    let b1 = [0 as u8; 100];
+    fillNearMiss1(b1, 3, 94, 7);
+    println(countZeroExact(b1, 0, 100));
+
+    let b2 = [0 as u8; 100];
+    fillNearMiss2(b2, 3, 99, 7);
+    println(countZeroExact(b2, 0, 100));
+    println(b2[10] as i64);
+
+    let b3 = [0 as u8; 100];
+    println(fillNearMiss3(b3, 3, 99, 7));
+
+    // 5: Modpow
+    println(modpowExact(7, 1000));
+    println(modpowNearMiss1(7, 1000));
+    println(modpowNearMiss2(7, 1000));
+    println(modpowNearMiss3(7, 1000));
+
+    // 6: Hoare partition
+    let h0 = [9, 3, 7, 1, 5, 8, 2, 6, 4];
+    let p0 = hoareExact(h0, 0, 8);
+    println(p0 * 100 + h0[0] * 10 + h0[8]);
+
+    let h1 = [9, 3, 7, 1, 5, 8, 2, 6, 4];
+    let p1 = hoareNearMiss1(h1, 0, 8);
+    println(p1 * 100 + h1[0] * 10 + h1[8]);
+
+    let h2 = [9, 3, 7, 1, 5, 8, 2, 6, 4];
+    let p2 = hoareNearMiss2(h2, 0, 8);
+    println(p2 * 100 + h2[0] * 10 + h2[8]);
+
+    let h3 = [9, 3, 7, 1, 5, 8, 2, 6, 4];
+    let p3 = hoareNearMiss3(h3, 0, 8);
+    println(p3 * 100 + h3[0] * 10 + h3[8]);
+
+    // 7: SplitMix with non-multiples of 4 (1, 2, 3, 5) and 100 + near misses
+    println(splitmixExact(1));
+    println(splitmixExact(2));
+    println(splitmixExact(3));
+    println(splitmixExact(5));
+    println(splitmixExact(100));
+    println(splitmixNearMiss1(5));
+    println(splitmixNearMiss2(5));
+    println(splitmixNearMiss3(6));
+}

@@ -1,3 +1,4 @@
+// Protects Vec.sum() on signed i64 and unsigned u64 vectors, including borrowed Vec parameters.
 function borrowedSum(values: Vec<i64>): i64 {
     return values.sum();
 }

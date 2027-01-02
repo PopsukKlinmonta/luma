@@ -1,3 +1,4 @@
+// Protects nested expression calls including match expressions and async calls as arguments.
 function inc(x: i64): i64 { return x + 1; }
 async function next(x: i64): i64 { return x + 1; }
 

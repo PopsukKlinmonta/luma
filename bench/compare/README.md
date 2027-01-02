@@ -1,6 +1,6 @@
 # Measuring Luma performance
 
-Run these commands from the repository root on Linux x86_64. The full suite also needs GCC, Rust, Go and Python 3. Use a quiet machine and record CPU affinity, compiler versions and flags.
+Run these commands from the repository root on Linux x86_64. The full suite also needs GCC, Rust, Go, Python 3, and GNU `time` (for Peak RSS reporting; otherwise Peak RSS is shown as `n/a`). Use a quiet machine and record CPU affinity, compiler versions and flags.
 
 ```sh
 make

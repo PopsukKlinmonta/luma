@@ -43,6 +43,12 @@ def exercise(command, root):
         {"name": "limit", "kind": "max-bytes", "status": "ok", "observed": 7, "threshold": 7},
     ], "failed": 0}
 
+    # UTF-8 BOM at the start of a config must be skipped (#486).
+    conf.write_bytes(b"\xef\xbb\xbfweb ready ready state file\n")
+    assert report() == {"checks": [{"name": "web", "kind": "ready", "status": "ok"}], "failed": 0}
+    conf.write_bytes(b"\xef\xbb\xbf# BOM comment\nweb ready ready state file\n")
+    assert report("--check") == {"valid": True, "count": 1}
+
     # Validate all rules before accessing the (nonexistent) service file.
     conf.write_bytes(b"web ready ok missing\nweb min-bytes 1 missing\n")
     assert report(code=2) == {"error": "duplicate check name", "line": 2}
@@ -51,17 +57,112 @@ def exercise(command, root):
                     b"job max-bytes 9223372036854775808 log", b"#" * 16385):
         conf.write_bytes(invalid)
         assert "error" in report(code=2)
-    for args in ([], ["--window-ms"], ["--bad-option"], [relative, relative]):
-        assert "error" in json.loads(invoke("--json", *args, code=2))
-    for invalid in ("-1", "0", "60001", "1s"):
-        assert "error" in report("--window-ms", invalid, code=2)
 
-    for args in (["--watch-ms", "0"], ["--watch-ms", "86400001"], ["--timeout-ms", "5"],
-                 ["--state-dir", "reports"], ["--watch-ms", "5", "--state-dir", ""],
-                 ["--watch-ms", "5", "--state-dir", "reports", "--stop-file", "reports/health.json"],
-                 ["--stop-file", "stop"], ["--watch-ms", "5", "--check"],
-                 ["--watch-ms", "5", "--timeout-ms", "-1"], ["--watch-ms", "5", "--stop-file", ""]):
-        assert "error" in report(*args, code=2)
+    # Restore a valid config before testing CLI option errors so an option bug
+    # cannot silently fall through to a config error with the same exit code.
+    conf.write_bytes(b"web min-bytes 0 state file\n")
+    for args, expected in (
+        ([], "missing config path, see --help"),
+        (["--window-ms"], "window must be 1 to 60000 ms"),
+        (["--bad-option"], "unknown option"),
+        ([relative, relative], "expected one config path"),
+    ):
+        assert json.loads(invoke("--json", *args, code=2))["error"] == expected
+    for invalid in ("-1", "0", "60001", "1s"):
+        assert report("--window-ms", invalid, code=2)["error"] == "window must be 1 to 60000 ms"
+
+    for args, expected in (
+        (["--watch-ms", "0"], "interval must be 1 to 86400000 ms"),
+        (["--watch-ms", "86400001"], "interval must be 1 to 86400000 ms"),
+        (["--timeout-ms", "5"], "stop file and timeout require --watch-ms"),
+        (["--state-dir", "reports"], "state directory requires --watch-ms"),
+        (["--watch-ms", "5", "--state-dir", ""], "expected state directory"),
+        (["--watch-ms", "5", "--state-dir", "reports", "--stop-file", "reports/health.json"],
+         "health.json is reserved for the status file"),
+        (["--watch-ms", "5", "--state-dir", "reports/", "--stop-file", "reports/health.json"],
+         "health.json is reserved for the status file"),
+        (["--watch-ms", "5", "--state-dir", "./reports", "--stop-file", "reports/health.json"],
+         "health.json is reserved for the status file"),
+        (["--watch-ms", "5", "--state-dir", "reports/", "--stop-file", "./reports/health.json"],
+         "health.json is reserved for the status file"),
+        (["--watch-ms", "5", "--stop-file", relative], "stop file cannot match config path"),
+        (["--watch-ms", "5", "--stop-file", "./" + relative], "stop file cannot match config path"),
+        (["--stop-file", "stop"], "stop file and timeout require --watch-ms"),
+        (["--watch-ms", "5", "--check"], "cannot combine --check and --watch-ms"),
+        (["--watch-ms", "5", "--timeout-ms", "-1"], "timeout must be 1 to 86400000 ms"),
+        (["--watch-ms", "5", "--timeout-ms", "86400001"], "timeout must be 1 to 86400000 ms"),
+        (["--watch-ms", "5", "--stop-file", ""], "expected stop file path"),
+    ):
+        assert report(*args, code=2)["error"] == expected
+
+    # Reject --timeout-ms <= --window-ms for configs with heartbeats (#393),
+    # while still accepting the same timeout for configs without heartbeats.
+    hb_conf = folder / "hb.conf"
+    hb_conf.write_bytes(b"web ready ready state file\njob heartbeat 1 worker.count\n")
+    for args in (
+        ("--watch-ms", "900", "--timeout-ms", "400"),
+        ("--watch-ms", "900", "--window-ms", "400", "--timeout-ms", "400"),
+    ):
+        err_msg = json.loads(invoke("--json", *args, str(hb_conf.relative_to(root)), code=2))["error"]
+        assert "--window-ms" in err_msg and "--timeout-ms" in err_msg, err_msg
+    no_hb_stop = root / "no_hb_stop"
+    no_hb_stop.unlink(missing_ok=True)
+    with subprocess.Popen(
+        [*command, "--json", "--watch-ms", "900", "--timeout-ms", "400",
+         "--stop-file", str(no_hb_stop), relative],
+        cwd=root, stdout=subprocess.PIPE, text=True,
+    ) as proc:
+        try:
+            line = proc.stdout.readline()
+            assert line and json.loads(line)["failed"] == 0, line
+            no_hb_stop.touch()
+            assert proc.wait(timeout=5) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+    # Guard against overwriting a config named health.json with trailing slashes (#394).
+    rep = root / "rep"
+    rep.mkdir(exist_ok=True)
+    reserved_conf = rep / "health.json"
+    reserved_body = b"web ready ready state file\n"
+    reserved_conf.write_bytes(reserved_body)
+    assert json.loads(invoke("--json", "--watch-ms", "300", "--state-dir", "rep/",
+                             "rep/health.json", code=2))["error"] == "health.json is reserved for the status file"
+    assert reserved_conf.read_bytes() == reserved_body
+
+    # Watcher must still publish when a leftover .health-PID.tmp directory exists (#395).
+    if os.name != "nt":
+        staging_dir = root / "staging_test"
+        staging_dir.mkdir(exist_ok=True)
+        staging_stop = staging_dir / "stop"
+        staging_stop.unlink(missing_ok=True)
+        staging_status = staging_dir / "health.json"
+        staging_status.unlink(missing_ok=True)
+        def create_leftover():
+            (staging_dir / f".health-{os.getpid()}.tmp").mkdir(exist_ok=True)
+        with subprocess.Popen(
+            [*command, "--json", "--watch-ms", "20", "--stop-file", str(staging_stop),
+             "--state-dir", str(staging_dir), relative],
+            cwd=root, stdout=subprocess.DEVNULL, preexec_fn=create_leftover,
+        ) as proc:
+            try:
+                deadline = time.monotonic() + 5
+                while not staging_status.exists():
+                    assert proc.poll() is None and time.monotonic() < deadline, "did not publish health.json"
+                    time.sleep(0.01)
+                summary = json.loads(staging_status.read_bytes())
+                assert summary["total"] == 1 and summary["failed"] == 0, summary
+                staging_stop.touch()
+                assert proc.wait(timeout=5) == 0
+                leftovers = [p.name for p in staging_dir.glob(".health-*.tmp")]
+                assert leftovers == [f".health-{proc.pid}.tmp"], leftovers
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                leftover = staging_dir / f".health-{proc.pid}.tmp"
+                if leftover.exists():
+                    leftover.rmdir()
 
     state.write_bytes(b"not-ready")
     count.write_bytes(b"0")

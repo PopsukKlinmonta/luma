@@ -1,3 +1,4 @@
+// Protects addrOf on locals, structs, and indexed elements (including side-effecting index evaluation).
 struct Pair {
     first: i32,
     second: i32,

@@ -1,3 +1,4 @@
+// Protects net.waitReadable timeout/readiness on a loopback TCP listener socket.
 import { tcpListen, waitReadable, close } from "net";
 
 function main() {

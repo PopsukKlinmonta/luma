@@ -275,6 +275,15 @@ static void t_numeric(long iters) {
     cmp_ai(h[i], s[rnd() % 7], AI_NUMERICHOST | (rnd() & 1 ? AI_CANONNAME : 0) | (rnd() % 4 ? 0 : AI_V4MAPPED), (int[]){0, 2, 10}[f], t, 0);
   for (size_t i = 0; i < 7; i++) for (int t = 0; t < 4; t++) for (int p = 0; p < 2; p++) { if (!s[i]) continue; cmp_ai(0, s[i], p, 2, t, 0); cmp_ai(0, s[i], p, 10, t, 0); }
   cmp_ai("127.0.0.1", "80", 0, 99, 0, 0); cmp_ai("127.0.0.1", "80", 0, 0, 99, 0); cmp_ai("127.0.0.1", "80", 0, 0, 1, 17); cmp_ai("127.0.0.1", "http", AI_NUMERICSERV, 0, 1, 0);
+  // IANA and distribution services files may disagree about http/sctp.
+  // Compare with libc on the same machine, with and without socket hints.
+  for (int i = 0; i < 2; ++i) {
+    const char *service = i ? "http" : "80";
+    cmp_ai("127.0.0.1", service, AI_NUMERICHOST, AF_INET, 0, 0);
+    cmp_ai("127.0.0.1", service, AI_NUMERICHOST, AF_INET, 0, 132);
+    cmp_ai("127.0.0.1", service, AI_NUMERICHOST, AF_INET, SOCK_STREAM, 132);
+    cmp_ai("127.0.0.1", service, AI_NUMERICHOST, AF_INET, SOCK_SEQPACKET, 0);
+  }
   cmp_ai(0, 0, 0, 0, 0, 0); cmp_ai(0, "80", AI_CANONNAME, 0, 1, 0);
   for (long i = 0; i < iters; i++) { // parser fuzzing against inet_aton / inet_pton
     char b[48]; int n = rnd() % 24; static const char c[] = "0123456789abcdefx:.::.1%"; for (int k = 0; k < n; k++) b[k] = c[rnd() % 23]; b[n] = 0;

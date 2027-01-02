@@ -62,6 +62,10 @@ for options in ([], ["--single-core"], ["--release"], ["--release", "--single-co
 request([], [b"HEAD / HTTP/1.0\r\n\r\n"], b"200", b"", 12)
 request([], [b"GET /missing HTTP/1.0\r\n\r\n"], b"404", b"{}\n", 3)
 request([], [b"PUT / HTTP/1.0\r\n\r\n"], b"405", b"{}\n", 3)
+request([], [b"PUT / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 65536\r\n\r\n" + b"a" * 65536],
+        b"405", b"{}\n", 3)
 request([], [b"invalid\r\n\r\n"], b"400", b"{}\n", 3)
 request([], [b"x" * 8192], b"431", b"{}\n", 3)
+request([], [b"GET / HTTP/1.1\r\nHost: localhost\r\nX-Pad: " + b"x" * 20480 + b"\r\n\r\n"],
+        b"431", b"{}\n", 3)
 request([], [b"GET /health HTTP/1.1\r\nHost: a\0b\r\n\r\n"], b"400", b"{}\n", 3)

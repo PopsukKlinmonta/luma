@@ -3,7 +3,47 @@
 //
 // Entry: _luma_a64_stdlib_ext(x0=op, x1=a1, x2=a2, x3=a3, x4=out_opt, x5=alloc_fn, x6=bss_ptr, x7=os_flag)
 //   os_flag: 0 = Linux ARM64, 1 = macOS ARM64 (Apple Silicon FEAT_SHA256 + Darwin syscalls), 2 = FreeBSD ARM64
-//   bss_ptr: 64-byte aligned BSS block: [0..31] = xoshiro256** state (4 x u64), [32] = init_flag
+//   bss_ptr: 64-byte aligned BSS block (at bss+0x60100, 0x50100 bytes above string arena):
+//     [0x00..0x07]   WyRand PRNG 64-bit state (0 = unseeded)
+//     [0x08..0x17]   Cached time.nowNs() clock conversion factors {mul_k, mul_hi}
+//     [0x18..0x3F]   Reserved (alignment padding to 64-byte cache line)
+//     [0x40..0x4F]   String length cache output slot 0 {ptr, len} (join, b64, hexDecode)
+//     [0x50..0x5F]   String length cache output slot 1 {ptr, len} (path.basename, hexEncode)
+//     [0x60..0x6F]   String length cache output slot 2 {ptr, len} (path.dirname)
+//     [0x70..0x7F]   String length cache output slot 3 {ptr, len} (path.ext)
+//     [0x80..0x8F]   String length cache input slot 0 {ptr, len} (Slot 4)
+//     [0x90..0x9F]   String length cache input slot 1 {ptr, len} (Slot 5)
+//     [0xA0..0xAF]   Path last-slash cache {ptr, slash_pos}
+//     [0xB0..0xBF]   Path extension-length cache {ptr, ext_len}
+//     [0xC0..0xDF]   Reserved
+//     [0xE0..0xE7]   Cached hardware capability flags (HWCAP: SHA-2, etc.)
+//     [0xE8..0xFF]   Reserved
+//     [0x100..0x107] path.join literal template total_len (0 = empty)
+//     [0x108..0x10F] path.join literal template last_slash
+//     [0x110..0x117] path.join literal template ext_len
+//     [0x118..0x11F] path.join literal template key a pointer
+//     [0x120..0x127] path.join literal template key b pointer
+//     [0x128..0x1FF] Reserved
+//     [0x200..0x2FF] path.join literal template bytes (up to 256B, without NUL)
+//
+// Symbolic BSS field offsets (#688):
+.equ BSS_WYRAND,        0x00
+.equ BSS_CLOCK_FACTORS, 0x08
+.equ BSS_STR_OUT0,      0x40
+.equ BSS_STR_OUT1,      0x50
+.equ BSS_STR_OUT2,      0x60
+.equ BSS_STR_OUT3,      0x70
+.equ BSS_STR_IN0,       0x80
+.equ BSS_STR_IN1,       0x90
+.equ BSS_PATH_SLASH,    0xA0
+.equ BSS_PATH_EXT,      0xB0
+.equ BSS_HWCAP,         0xE0
+.equ BSS_PJL_LEN,       0x100
+.equ BSS_PJL_SLASH,     0x108
+.equ BSS_PJL_EXT,       0x110
+.equ BSS_PJL_KEY_A,     0x118
+.equ BSS_PJL_KEY_B,     0x120
+.equ BSS_PJL_BUF,       0x200
 //
 // Ops:
 //   0:  crypto.sha256(s: str) -> str (64-char hex)
@@ -28,7 +68,15 @@
 //   19: path.dirname(p) -> str
 //   20: path.ext(p) -> str
 //   21: os.cpuCount() -> i64
+//   22: rand.reduceXor(count, init_acc) -> u64
+//   23: rand.reduceAdd(count, init_acc) -> u64
+//   24: crypto.md5(s: str) -> str (32-char hex)
+//   25: crypto.md5Bytes(ptr, len) -> str (32-char hex)
+//   26: path.dirname(p).len() -> i64
 //   27: path.join(a, b) with two immutable string literals
+//   28: encoding.base64UrlDecode(s: str, out_opt) -> out_opt (str?)
+//   29: encoding.base32Decode(s: str, out_opt) -> out_opt (str?)
+//   30: encoding.urlDecode(s: str, out_opt) -> out_opt (str?)
 
 .text
 .p2align 2
@@ -61,8 +109,12 @@ _luma_a64_stdlib_ext_start:
     b.eq .Lse_rand_reduce_xor_leaf
     cmp x0, #23
     b.eq .Lse_rand_reduce_add_leaf
+    cmp x0, #0
+    b.eq .Lse_sha256_str_fast
     cmp x0, #1
     b.eq .Lse_sha256_bytes_fast
+    cmp x0, #2
+    b.eq .Lse_hmac_sha256_fast
     cmp x0, #25
     b.eq .Lse_md5_bytes_fast
     cmp x0, #24
@@ -111,14 +163,6 @@ _luma_a64_stdlib_ext_start:
     b.eq .Lse_time_sleep_us
     cmp x19, #16
     b.eq .Lse_rand_secure_u64
-    cmp x19, #17
-    b.eq .Lse_path_join
-    cmp x19, #18
-    b.eq .Lse_path_basename
-    cmp x19, #19
-    b.eq .Lse_path_dirname
-    cmp x19, #20
-    b.eq .Lse_path_ext
     cmp x19, #21
     b.eq .Lse_os_cpucount
     cmp x19, #28
@@ -144,9 +188,11 @@ _luma_a64_stdlib_ext_start:
 
 .Lse_time_now_ns_leaf:
     // macOS and Linux let programs read the counter. On Linux a system call here also made the next
-    // 15 us of vector code slower.
-    cmp x7, #1
-    b.hi .Lse_now_ns_freebsd
+    // 15 us of vector code slower. UEFI/Windows (os_flag >= 3) must never execute POSIX svc.
+    cmp x7, #3
+    b.hs .Lse_now_ns_unavail
+    cmp x7, #2
+    b.eq .Lse_now_ns_freebsd
     mrs x0, cntvct_el0
     mrs x9, cntfrq_el0
     movz x10, #0xca00
@@ -156,7 +202,7 @@ _luma_a64_stdlib_ext_start:
     // Cache {mul_k=2, mul_hi=2^63} in [x6+0x08..0x17] for 1GHz branchless inline calls!
     mov x12, #2
     mov x13, #0x8000000000000000
-    stp x12, x13, [x6, #0x08]
+    stp x12, x13, [x6, #BSS_CLOCK_FACTORS]
     ret
 .Lse_now_ns_not1g:
     movz x11, #0x3600
@@ -168,10 +214,9 @@ _luma_a64_stdlib_ext_start:
     movk x13, #0x5555, lsl #16
     movk x13, #0x5555, lsl #32
     movk x13, #0x5555, lsl #48
-    stp x12, x13, [x6, #0x08]       // Cache {mul_k=125, mul_hi=ceil(2^64/3)} for 24MHz branchless inline calls!
+    stp x12, x13, [x6, #BSS_CLOCK_FACTORS] // Cache {mul_k=125, mul_hi=ceil(2^64/3)} for 24MHz branchless inline calls!
     mul x0, x0, x12
     umulh x0, x0, x13               // exact floor((ticks * 125) / 3)
-.Lse_now_ns_done:
     ret
 .Lse_now_ns_gen:
     udiv x11, x0, x9                // secs
@@ -194,11 +239,20 @@ _luma_a64_stdlib_ext_start:
     movk x11, #0x3b9a, lsl #16      // 1,000,000,000
     madd x0, x9, x11, x10
     ret
+.Lse_now_ns_unavail:
+    mov x0, #0
+    ret
 
-// WyRand seed: sets [x6] = s | 1 (non-zero 64-bit state, passes BigCrush & PractRand 32TB)
+// WyRand seed: mixes with golden-ratio constant so even/odd seeds stay distinct; avoids 0 (#530)
 .Lse_rand_seed_leaf:
-    orr x8, x1, #1
-    str x8, [x6]
+    movz x9, #0x7c15
+    movk x9, #0x7f4a, lsl #16
+    movk x9, #0x79b9, lsl #32
+    movk x9, #0x9e37, lsl #48
+    eor x8, x1, x9
+    cbnz x8, 1f
+    mov x8, #1
+1:  str x8, [x6]
     mov x0, #0
     ret
 
@@ -227,8 +281,10 @@ _luma_a64_stdlib_ext_start:
     movk x9, #0x78bd, lsl #16
     movk x9, #0x1d64, lsl #32
     movk x9, #0xa076, lsl #48
+1:  ldaxr x8, [x6]
     add x8, x8, x9
-    str x8, [x6]
+    stlxr w11, x8, [x6]
+    cbnz w11, 1b
     movz x10, #0x28db
     movk x10, #0xa0b4, lsl #16
     movk x10, #0x7ed1, lsl #32
@@ -239,10 +295,11 @@ _luma_a64_stdlib_ext_start:
     eor x0, x0, x11
     ret
 
-// rand.range(x1=min, x2=max): Lemire's division-free unbiased range in [min, max)
+// rand.range(x1=min, x2=max): Lemire's exact unbiased range in [min, max) (#530)
 .Lse_rand_range_leaf:
-    subs x14, x2, x1                // span = max - min
+    cmp x2, x1
     b.le .Lse_rr_bad
+    sub x14, x2, x1                 // unsigned span = (u64)max - (u64)min
     ldr x8, [x6]
     cbnz x8, .Lse_rr_go
     stp x1, x2, [sp, #-16]!
@@ -256,17 +313,35 @@ _luma_a64_stdlib_ext_start:
     movk x9, #0x78bd, lsl #16
     movk x9, #0x1d64, lsl #32
     movk x9, #0xa076, lsl #48
+    movz x12, #0x28db
+    movk x12, #0xa0b4, lsl #16
+    movk x12, #0x7ed1, lsl #32
+    movk x12, #0xe703, lsl #48
     add x8, x8, x9
-    str x8, [x6]
-    movz x10, #0x28db
-    movk x10, #0xa0b4, lsl #16
-    movk x10, #0x7ed1, lsl #32
-    movk x10, #0xe703, lsl #48
-    eor x10, x8, x10
+    eor x10, x8, x12
     mul x0, x8, x10
     umulh x11, x8, x10
     eor x0, x0, x11
-    umulh x0, x0, x14               // floor((u64 * span) / 2^64)
+    mul x13, x0, x14                // lo = r * span
+    umulh x0, x0, x14               // hi = floor((r * span) / 2^64)
+    cmp x13, x14
+    b.hs .Lse_rr_done               // fast path: lo >= span (no division!)
+    neg x15, x14
+    udiv x10, x15, x14
+    msub x15, x10, x14, x15         // t = (-span) % span
+.Lse_rr_rej:
+    cmp x13, x15
+    b.hs .Lse_rr_done
+    add x8, x8, x9
+    eor x10, x8, x12
+    mul x0, x8, x10
+    umulh x11, x8, x10
+    eor x0, x0, x11
+    mul x13, x0, x14
+    umulh x0, x0, x14
+    b .Lse_rr_rej
+.Lse_rr_done:
+    str x8, [x6]
     add x0, x0, x1
     ret
 .Lse_rr_bad:
@@ -362,24 +437,30 @@ _luma_a64_stdlib_ext_start:
 
 // 2-slot L1 cached strlen for immutable input strings (x0=s, x25=bss_ptr -> x0=len)
 .Lse_strlen_cached:
-    ldp x8, x9, [x25, #0x80]
+    mov x6, x25
+// Same cached strlen taking bss_ptr in x6 (clobbers only x0,x8,x9,x11,x12,v0..v5)
+.Lse_strlen_cached_x6:
+    ldp x8, x9, [x6, #BSS_STR_IN0]
     cmp x0, x8
     b.eq .Lslc_hit
-    ldp x8, x9, [x25, #0x90]
+    ldp x8, x9, [x6, #BSS_STR_IN1]
     cmp x0, x8
     b.eq .Lslc_hit
-    // Check output slot 0 too
-    ldp x8, x9, [x25, #0x40]
+    // Check output slot 0 & slot 1 (b64/hexEncode outputs!)
+    ldp x8, x9, [x6, #BSS_STR_OUT0]
+    cmp x0, x8
+    b.eq .Lslc_hit
+    ldp x8, x9, [x6, #BSS_STR_OUT1]
     cmp x0, x8
     b.eq .Lslc_hit
     mov x11, x0
     mov x12, x30
     bl .Lse_strlen
     mov x30, x12
-    // Rotate [0x80] -> [0x90], store (s, len) -> [0x80]
-    ldp x8, x9, [x25, #0x80]
-    stp x8, x9, [x25, #0x90]
-    stp x11, x0, [x25, #0x80]
+    // Rotate [BSS_STR_IN0] -> [BSS_STR_IN1], store (s, len) -> [BSS_STR_IN0]
+    ldp x8, x9, [x6, #BSS_STR_IN0]
+    stp x8, x9, [x6, #BSS_STR_IN1]
+    stp x11, x0, [x6, #BSS_STR_IN0]
     ret
 .Lslc_hit:
     mov x0, x9
@@ -396,31 +477,12 @@ _luma_a64_stdlib_ext_start:
     stp q0, q1, [x0]
     ret
 
-// .Lsha256_blocks(x0=state_ptr, x1=data_ptr, x2=num_blocks, x3=use_hw_crypto)
+// .Lsha256_blocks(x0=state_ptr, x1=data_ptr, x2=num_blocks): scalar SHA-256 block compression
 .Lsha256_blocks:
     cbz x2, .Lsb_done
-    cbnz x3, .Lsb_hw
 
 .include "compiler/backend/arm64/sha256_scalar.inc"
 .Lsb_done:
-    ret
-
-    // --- ARMv8 Hardware Crypto SHA-256 (Software-Pipelined Apple Silicon ~3.6+ GB/s!) ---
-.Lsb_hw:
-    stp d8, d9, [sp, #-16]!
-    stp d10, d11, [sp, #-16]!
-    adr x8, .Lsha256_k
-    ldp q0, q1, [x0]                // q0 = {a,b,c,d}, q1 = {e,f,g,h}
-    ld1 {v16.4s, v17.4s, v18.4s, v19.4s}, [x8], #64
-    ld1 {v20.4s, v21.4s, v22.4s, v23.4s}, [x8], #64
-    ld1 {v24.4s, v25.4s, v26.4s, v27.4s}, [x8], #64
-    ld1 {v28.4s, v29.4s, v30.4s, v31.4s}, [x8]
-    mov x9, x30
-    bl .Lsb_hw_kloaded
-    mov x30, x9
-    stp q0, q1, [x0]
-    ldp d10, d11, [sp], #16
-    ldp d8, d9, [sp], #16
     ret
 
 // .Lsb_hw_kloaded(q0/q1=state, x1=data_ptr, x2=num_blocks>=1, v16..v31=K[0..63]) -> q0/q1=new state
@@ -568,7 +630,6 @@ _luma_a64_stdlib_ext_start:
     sha256h2 q1, q9, v8.4s
     add v0.4s, v0.4s, v2.4s
     add v1.4s, v1.4s, v3.4s
-.Lsbh_end:
     ret
 
 .include "compiler/backend/arm64/hwcap.inc"
@@ -577,7 +638,7 @@ HWCAP .Lse_hwcap, x26
 // .Lse_has_sha2(x25=bss_ptr, x26=os_flag) -> x3=1 if the processor has the SHA-2 instructions
 .Lse_has_sha2:
     mov x3, x30
-    add x8, x25, #0xE0
+    add x8, x25, #BSS_HWCAP
     bl .Lse_hwcap
     mov x30, x3
     ubfx x3, x9, #HWCAP_BIT_SHA2, #1
@@ -594,7 +655,6 @@ HWCAP .Lse_hwcap, x26
     mov x19, x0                     // data
     mov x20, x1                     // len
     mov x21, x2                     // out32
-    mov x22, x3                     // use_hw
 
     mov x0, sp
     bl .Lsha256_init
@@ -604,7 +664,6 @@ HWCAP .Lse_hwcap, x26
     cbz x2, .Lsr_pad
     mov x0, sp
     mov x1, x19
-    mov x3, x22
     bl .Lsha256_blocks
     and x8, x20, #~63
     add x19, x19, x8
@@ -643,7 +702,6 @@ HWCAP .Lse_hwcap, x26
 .Lsr_fin:
     mov x0, sp
     add x1, sp, #32
-    mov x3, x22
     bl .Lsha256_blocks
     // Byte-swap state words into out32
     ldp q0, q1, [sp]
@@ -656,13 +714,58 @@ HWCAP .Lse_hwcap, x26
     ldp x29, x30, [sp], #16
     ret
 
+// Shared hash tail copy (0..64 bytes, 16B/8B/1B fast path) and 16-byte NEON hex expansion (#814)
+.macro HASH_COPY_TAIL pfx, src, dst, rem, qtmp
+    cbz \rem, .L\pfx\()_cpd
+    cmp \rem, #16
+    b.lo .L\pfx\()_cp8
+    mov x9, #0
+    sub x10, \rem, #16
+.L\pfx\()_cp16:
+    ldr \qtmp, [\src, x9]
+    str \qtmp, [\dst, x9]
+    add x9, x9, #16
+    cmp x9, x10
+    b.lo .L\pfx\()_cp16
+    ldr \qtmp, [\src, x10]
+    str \qtmp, [\dst, x10]
+    b .L\pfx\()_cpd
+.L\pfx\()_cp8:
+    cmp \rem, #8
+    b.lo .L\pfx\()_cp1
+    sub x10, \rem, #8
+    ldr x9, [\src]
+    str x9, [\dst]
+    ldr x9, [\src, x10]
+    str x9, [\dst, x10]
+    b .L\pfx\()_cpd
+.L\pfx\()_cp1:
+    mov x9, #0
+.L\pfx\()_cp1l:
+    ldrb w10, [\src, x9]
+    strb w10, [\dst, x9]
+    add x9, x9, #1
+    cmp x9, \rem
+    b.lo .L\pfx\()_cp1l
+.L\pfx\()_cpd:
+.endm
+
+.macro HEX16_NEON vsrc, vt0, vt1, vout0, vout1
+    ushr \vt0\().16b, \vsrc\().16b, #4
+    and \vt1\().16b, \vsrc\().16b, v5.16b
+    tbl \vt0\().16b, {v4.16b}, \vt0\().16b
+    tbl \vt1\().16b, {v4.16b}, \vt1\().16b
+    zip1 \vout0\().16b, \vt0\().16b, \vt1\().16b
+    zip2 \vout1\().16b, \vt0\().16b, \vt1\().16b
+.endm
+
 // Fast single-K-load HW SHA-256 (0 redundant K reloads, state kept in q0/q1!)
 // Entry: x0=data_ptr, x1=len, x2=out32_ptr
 .Lsha256_raw_hw:
-    stp x29, x30, [sp, #-16]!
-    stp d8, d9, [sp, #-16]!
-    stp d10, d11, [sp, #-16]!
-    sub sp, sp, #128                // [0..127]=128B pad buffer
+    sub sp, sp, #176                // [0..127]=128B pad buffer, [128..159]=d8..d11, [160..175]=x29,x30
+    stp x29, x30, [sp, #160]
+    stp d8, d9, [sp, #128]
+    stp d10, d11, [sp, #144]
     mov x3, x0                      // data
     mov x4, x1                      // len
     mov x5, x2                      // out32
@@ -685,15 +788,7 @@ HWCAP .Lse_hwcap, x26
     stp q4, q4, [sp, #64]
     stp q4, q4, [sp, #96]
     and x8, x4, #63
-    cbz x8, .Lsrh_cp_done
-    mov x10, #0
-.Lsrh_cp:
-    ldrb w11, [x3, x10]
-    strb w11, [sp, x10]
-    add x10, x10, #1
-    cmp x10, x8
-    b.lo .Lsrh_cp
-.Lsrh_cp_done:
+    HASH_COPY_TAIL srh, x3, sp, x8, q5
     mov w11, #0x80
     strb w11, [sp, x8]
     lsl x12, x4, #3
@@ -712,10 +807,10 @@ HWCAP .Lse_hwcap, x26
     rev32 v0.16b, v0.16b
     rev32 v1.16b, v1.16b
     stp q0, q1, [x5]
-    add sp, sp, #128
-    ldp d10, d11, [sp], #16
-    ldp d8, d9, [sp], #16
-    ldp x29, x30, [sp], #16
+    ldp d10, d11, [sp, #144]
+    ldp d8, d9, [sp, #128]
+    ldp x29, x30, [sp, #160]
+    add sp, sp, #176
     ret
 
 // .Ldigest32_to_hex(x0=digest32_ptr, x1=alloc_fn) -> x0 = 64-char hex str (NEON tbl!)
@@ -730,21 +825,9 @@ HWCAP .Lse_hwcap, x26
     ldr q4, [x8]                    // "0123456789abcdef"
     movi v5.16b, #0x0f
     ldp q0, q1, [x19]               // 32 digest bytes
-    // First 16 bytes -> 32 hex chars
-    ushr v2.16b, v0.16b, #4
-    and v3.16b, v0.16b, v5.16b
-    tbl v2.16b, {v4.16b}, v2.16b
-    tbl v3.16b, {v4.16b}, v3.16b
-    zip1 v6.16b, v2.16b, v3.16b
-    zip2 v7.16b, v2.16b, v3.16b
+    HEX16_NEON v0, v2, v3, v6, v7
     stp q6, q7, [x20, #0]
-    // Next 16 bytes -> 32 hex chars
-    ushr v2.16b, v1.16b, #4
-    and v3.16b, v1.16b, v5.16b
-    tbl v2.16b, {v4.16b}, v2.16b
-    tbl v3.16b, {v4.16b}, v3.16b
-    zip1 v6.16b, v2.16b, v3.16b
-    zip2 v7.16b, v2.16b, v3.16b
+    HEX16_NEON v1, v2, v3, v6, v7
     stp q6, q7, [x20, #32]
     strb wzr, [x20, #64]
     mov x0, x20
@@ -752,21 +835,28 @@ HWCAP .Lse_hwcap, x26
     ldp x29, x30, [sp], #16
     ret
 
+// Fast direct entry for op 0: crypto.sha256(x1=s, x5=alloc, x6=bss, x7=os, x16=sync)
+.Lse_sha256_str_fast:
+    cmp x7, #1
+    b.ne .Lse_slow
+    mov x13, x30                    // preserve caller LR across .Lse_strlen + .Lsb_hw_kloaded!
+    mov x0, x1
+    bl .Lse_strlen
+    mov x2, x0
+    b .Lsbf_go
 // Fast direct entry for op 1: crypto.sha256Bytes(x1=ptr, x2=len, x5=alloc, x6=bss, x7=os, x16=sync)
+// Zero GPR callee-saved spills on fast path (keeps LR in x13, sync in x15, len in x4, ptr in x3)!
 .Lse_sha256_bytes_fast:
     cmp x7, #1
     b.ne .Lse_slow
-    stp x29, x30, [sp, #-16]!
-    stp d8, d9, [sp, #-16]!
-    stp d10, d11, [sp, #-16]!
-    stp x19, x20, [sp, #-16]!
-    stp x21, x22, [sp, #-16]!
-    sub sp, sp, #128
-    mov x19, x5                     // alloc_fn
-    mov x20, x6                     // bss_ptr
-    mov x21, x2                     // total_len
-    mov x22, x16                    // sync_flag
-    mov x3, x1                      // data_ptr
+    mov x13, x30
+.Lsbf_go:
+    sub sp, sp, #160                // [0..127]=128B pad buf, [128..159]=d8..d11 (strict AAPCS64)
+    stp d8, d9, [sp, #128]
+    stp d10, d11, [sp, #144]
+    mov x15, x16                    // sync_flag (preserved by .Lsb_hw_kloaded)
+    mov x3, x1                      // data_ptr  (preserved by .Lsb_hw_kloaded)
+    mov x4, x2                      // total_len (preserved by .Lsb_hw_kloaded)
     adr x8, .Lsha256_iv
     ldp q0, q1, [x8]
     adr x8, .Lsha256_k
@@ -774,7 +864,7 @@ HWCAP .Lse_hwcap, x26
     ld1 {v20.4s, v21.4s, v22.4s, v23.4s}, [x8], #64
     ld1 {v24.4s, v25.4s, v26.4s, v27.4s}, [x8], #64
     ld1 {v28.4s, v29.4s, v30.4s, v31.4s}, [x8]
-    lsr x2, x21, #6
+    lsr x2, x4, #6
     cbz x2, .Lsbf_pad
     mov x1, x3
     bl .Lsb_hw_kloaded
@@ -785,42 +875,11 @@ HWCAP .Lse_hwcap, x26
     stp q4, q4, [sp, #32]
     stp q4, q4, [sp, #64]
     stp q4, q4, [sp, #96]
-    and x8, x21, #63
-    cbz x8, .Lsbf_cpd
-    cmp x8, #16
-    b.lo .Lsbf_cp8
-    mov x9, #0
-    sub x10, x8, #16
-.Lsbf_cp16:
-    ldr q5, [x3, x9]
-    str q5, [sp, x9]
-    add x9, x9, #16
-    cmp x9, x10
-    b.lo .Lsbf_cp16
-    ldr q5, [x3, x10]
-    str q5, [sp, x10]
-    b .Lsbf_cpd
-.Lsbf_cp8:
-    cmp x8, #8
-    b.lo .Lsbf_cp1
-    sub x10, x8, #8
-    ldr x9, [x3]
-    str x9, [sp]
-    ldr x9, [x3, x10]
-    str x9, [sp, x10]
-    b .Lsbf_cpd
-.Lsbf_cp1:
-    mov x9, #0
-.Lsbf_cp1l:
-    ldrb w10, [x3, x9]
-    strb w10, [sp, x9]
-    add x9, x9, #1
-    cmp x9, x8
-    b.lo .Lsbf_cp1l
-.Lsbf_cpd:
+    and x8, x4, #63
+    HASH_COPY_TAIL sbf, x3, sp, x8, q5
     mov w10, #0x80
     strb w10, [sp, x8]
-    lsl x12, x21, #3
+    lsl x12, x4, #3
     rev x12, x12
     cmp x8, #56
     b.hs .Lsbf_two
@@ -835,25 +894,17 @@ HWCAP .Lse_hwcap, x26
     bl .Lsb_hw_kloaded
     rev32 v0.16b, v0.16b
     rev32 v1.16b, v1.16b
+    ldp d10, d11, [sp, #144]
+    ldp d8, d9, [sp, #128]
     // Inline NEON digest32 -> 64-char hex directly from q0/q1
     adr x8, .Lhex_lut
     ldr q4, [x8]
     movi v5.16b, #0x0f
-    ushr v2.16b, v0.16b, #4
-    and v3.16b, v0.16b, v5.16b
-    ushr v16.16b, v1.16b, #4
-    and v17.16b, v1.16b, v5.16b
-    tbl v2.16b, {v4.16b}, v2.16b
-    tbl v3.16b, {v4.16b}, v3.16b
-    tbl v16.16b, {v4.16b}, v16.16b
-    tbl v17.16b, {v4.16b}, v17.16b
-    zip1 v6.16b, v2.16b, v3.16b
-    zip2 v7.16b, v2.16b, v3.16b
-    zip1 v18.16b, v16.16b, v17.16b
-    zip2 v19.16b, v16.16b, v17.16b
+    HEX16_NEON v0, v2, v3, v6, v7
+    HEX16_NEON v1, v16, v17, v18, v19
     // Direct inline bump-alloc 72 bytes (65 aligned to 8)
-    cbnz x22, .Lsbf_alloc_slow
-    sub x14, x20, #0x50, lsl #12
+    cbnz x15, .Lsbf_alloc_slow
+    sub x14, x6, #0x50, lsl #12
     sub x14, x14, #0x100
     ldp x0, x9, [x14]
     cbz x0, .Lsbf_alloc_slow
@@ -862,21 +913,27 @@ HWCAP .Lse_hwcap, x26
     sub x9, x9, #72
     add x10, x0, #72
     stp x10, x9, [x14]
-    b .Lsbf_store
-.Lsbf_alloc_slow:
-    mov x0, #65
-    blr x19
-.Lsbf_store:
     stp q6, q7, [x0, #0]
     stp q18, q19, [x0, #32]
     strb wzr, [x0, #64]
     mov x1, #64
-    add sp, sp, #128
-    ldp x21, x22, [sp], #16
-    ldp x19, x20, [sp], #16
-    ldp d10, d11, [sp], #16
-    ldp d8, d9, [sp], #16
-    ldp x29, x30, [sp], #16
+    mov x30, x13
+    add sp, sp, #160
+    ret
+.Lsbf_alloc_slow:
+    stp q6, q7, [sp, #0]
+    stp q18, q19, [sp, #32]
+    str x13, [sp, #64]
+    mov x0, #65
+    blr x5
+    ldp q6, q7, [sp, #0]
+    ldp q18, q19, [sp, #32]
+    ldr x30, [sp, #64]
+    stp q6, q7, [x0, #0]
+    stp q18, q19, [x0, #32]
+    strb wzr, [x0, #64]
+    mov x1, #64
+    add sp, sp, #160
     ret
 
 .Lse_sha256_str:
@@ -901,7 +958,7 @@ HWCAP .Lse_hwcap, x26
 // CRYPTO: Fully-Unrolled 64-Round Register-Resident ARM64 MD5 (op 24 & op 25)
 // W[0..15] in w8..w15, w19..w26 (ZERO memory loads in rounds, ZERO x18 usage!)
 // ============================================================================
-// .Lmd5_blocks(x0=data_ptr, x1=num_blocks>=1, x2=&.Lmd5_k, w4..w7=a..d) -> x0=end_ptr, w4..w7=new state
+// .Lmd5_blocks(x0=data_ptr, x1=num_blocks>=1, w4..w7=a..d) -> x0=end_ptr, w4..w7=new state
 .p2align 6
 .Lmd5_blocks:
     ldp w8,  w9,  [x0, #0]
@@ -915,10 +972,9 @@ HWCAP .Lse_hwcap, x26
     add x0, x0, #64
 .p2align 6
 .Lmd5_blk_loop:
-    fmov s0, w4
-    ins v0.s[1], w5
-    ins v0.s[2], w6
-    ins v0.s[3], w7
+    // Pack saved state w4|w5<<32 in x2, w6|w7<<32 in x3 (ZERO GPR<->NEON crossings!)
+    orr x2, x4, x5, lsl #32
+    orr x3, x6, x7, lsl #32
     movz w27, #42104
     movk w27, #55146, lsl #16
     eor w16, w6, w7
@@ -1084,9 +1140,9 @@ HWCAP .Lse_hwcap, x26
     bic w16, w6, w7
     add w4, w4, w9
     add w4, w4, w27
-    and w17, w5, w7
-    orr w16, w16, w17
     add w4, w4, w16
+    and w17, w5, w7
+    add w4, w4, w17
     ror w4, w4, #27
     add w4, w4, w5
     movz w28, #45888
@@ -1094,9 +1150,9 @@ HWCAP .Lse_hwcap, x26
     bic w16, w5, w6
     add w7, w7, w14
     add w7, w7, w28
-    and w17, w4, w6
-    orr w16, w16, w17
     add w7, w7, w16
+    and w17, w4, w6
+    add w7, w7, w17
     ror w7, w7, #23
     add w7, w7, w4
     movz w27, #23121
@@ -1104,9 +1160,9 @@ HWCAP .Lse_hwcap, x26
     bic w16, w4, w5
     add w6, w6, w22
     add w6, w6, w27
-    and w17, w7, w5
-    orr w16, w16, w17
     add w6, w6, w16
+    and w17, w7, w5
+    add w6, w6, w17
     ror w6, w6, #18
     add w6, w6, w7
     movz w28, #51114
@@ -1114,9 +1170,9 @@ HWCAP .Lse_hwcap, x26
     bic w16, w7, w4
     add w5, w5, w8
     add w5, w5, w28
-    and w17, w6, w4
-    orr w16, w16, w17
     add w5, w5, w16
+    and w17, w6, w4
+    add w5, w5, w17
     ror w5, w5, #12
     add w5, w5, w6
     movz w27, #4189
@@ -1124,9 +1180,9 @@ HWCAP .Lse_hwcap, x26
     bic w16, w6, w7
     add w4, w4, w13
     add w4, w4, w27
-    and w17, w5, w7
-    orr w16, w16, w17
     add w4, w4, w16
+    and w17, w5, w7
+    add w4, w4, w17
     ror w4, w4, #27
     add w4, w4, w5
     movz w28, #5203
@@ -1134,9 +1190,9 @@ HWCAP .Lse_hwcap, x26
     bic w16, w5, w6
     add w7, w7, w21
     add w7, w7, w28
-    and w17, w4, w6
-    orr w16, w16, w17
     add w7, w7, w16
+    and w17, w4, w6
+    add w7, w7, w17
     ror w7, w7, #23
     add w7, w7, w4
     movz w27, #59009
@@ -1144,9 +1200,9 @@ HWCAP .Lse_hwcap, x26
     bic w16, w4, w5
     add w6, w6, w26
     add w6, w6, w27
-    and w17, w7, w5
-    orr w16, w16, w17
     add w6, w6, w16
+    and w17, w7, w5
+    add w6, w6, w17
     ror w6, w6, #18
     add w6, w6, w7
     movz w28, #64456
@@ -1154,9 +1210,9 @@ HWCAP .Lse_hwcap, x26
     bic w16, w7, w4
     add w5, w5, w12
     add w5, w5, w28
-    and w17, w6, w4
-    orr w16, w16, w17
     add w5, w5, w16
+    and w17, w6, w4
+    add w5, w5, w17
     ror w5, w5, #12
     add w5, w5, w6
     movz w27, #52710
@@ -1164,9 +1220,9 @@ HWCAP .Lse_hwcap, x26
     bic w16, w6, w7
     add w4, w4, w20
     add w4, w4, w27
-    and w17, w5, w7
-    orr w16, w16, w17
     add w4, w4, w16
+    and w17, w5, w7
+    add w4, w4, w17
     ror w4, w4, #27
     add w4, w4, w5
     movz w28, #2006
@@ -1174,9 +1230,9 @@ HWCAP .Lse_hwcap, x26
     bic w16, w5, w6
     add w7, w7, w25
     add w7, w7, w28
-    and w17, w4, w6
-    orr w16, w16, w17
     add w7, w7, w16
+    and w17, w4, w6
+    add w7, w7, w17
     ror w7, w7, #23
     add w7, w7, w4
     movz w27, #3463
@@ -1184,9 +1240,9 @@ HWCAP .Lse_hwcap, x26
     bic w16, w4, w5
     add w6, w6, w11
     add w6, w6, w27
-    and w17, w7, w5
-    orr w16, w16, w17
     add w6, w6, w16
+    and w17, w7, w5
+    add w6, w6, w17
     ror w6, w6, #18
     add w6, w6, w7
     movz w28, #5357
@@ -1194,9 +1250,9 @@ HWCAP .Lse_hwcap, x26
     bic w16, w7, w4
     add w5, w5, w19
     add w5, w5, w28
-    and w17, w6, w4
-    orr w16, w16, w17
     add w5, w5, w16
+    and w17, w6, w4
+    add w5, w5, w17
     ror w5, w5, #12
     add w5, w5, w6
     movz w27, #59653
@@ -1204,9 +1260,9 @@ HWCAP .Lse_hwcap, x26
     bic w16, w6, w7
     add w4, w4, w24
     add w4, w4, w27
-    and w17, w5, w7
-    orr w16, w16, w17
     add w4, w4, w16
+    and w17, w5, w7
+    add w4, w4, w17
     ror w4, w4, #27
     add w4, w4, w5
     movz w28, #41976
@@ -1214,9 +1270,9 @@ HWCAP .Lse_hwcap, x26
     bic w16, w5, w6
     add w7, w7, w10
     add w7, w7, w28
-    and w17, w4, w6
-    orr w16, w16, w17
     add w7, w7, w16
+    and w17, w4, w6
+    add w7, w7, w17
     ror w7, w7, #23
     add w7, w7, w4
     movz w27, #729
@@ -1224,9 +1280,9 @@ HWCAP .Lse_hwcap, x26
     bic w16, w4, w5
     add w6, w6, w15
     add w6, w6, w27
-    and w17, w7, w5
-    orr w16, w16, w17
     add w6, w6, w16
+    and w17, w7, w5
+    add w6, w6, w17
     ror w6, w6, #18
     add w6, w6, w7
     movz w28, #19594
@@ -1234,9 +1290,9 @@ HWCAP .Lse_hwcap, x26
     bic w16, w7, w4
     add w5, w5, w23
     add w5, w5, w28
-    and w17, w6, w4
-    orr w16, w16, w17
     add w5, w5, w16
+    and w17, w6, w4
+    add w5, w5, w17
     ror w5, w5, #12
     add w5, w5, w6
     movz w27, #14658
@@ -1527,14 +1583,12 @@ HWCAP .Lse_hwcap, x26
     add w5, w5, w16
     ror w5, w5, #11
     add w5, w5, w6
-    fmov w16, s0
-    umov w17, v0.s[1]
-    umov w27, v0.s[2]
-    umov w28, v0.s[3]
-    add w4, w4, w16
-    add w5, w5, w17
-    add w6, w6, w27
-    add w7, w7, w28
+    add w4, w4, w2
+    lsr x16, x2, #32
+    add w5, w5, w16
+    add w6, w6, w3
+    lsr x17, x3, #32
+    add w7, w7, w17
     subs x1, x1, #1
     b.eq .Lmd5_blk_done
     ldp w8,  w9,  [x0, #0]
@@ -1578,7 +1632,6 @@ HWCAP .Lse_hwcap, x26
     movk w6, #0x98ba, lsl #16
     movz w7, #0x5476
     movk w7, #0x1032, lsl #16
-    adr x2, .Lmd5_k
     ldr x1, [sp, #152]
     lsr x1, x1, #6
     cbz x1, .Lmd5_pad
@@ -1591,38 +1644,7 @@ HWCAP .Lse_hwcap, x26
     stp q0, q0, [sp, #96]
     ldr x12, [sp, #152]             // total_len
     and x8, x12, #63                // rem
-    cbz x8, .Lmd5_cpd
-    cmp x8, #16
-    b.lo .Lmd5_cp8
-    mov x9, #0
-    sub x10, x8, #16
-.Lmd5_cp16:
-    ldr q1, [x0, x9]
-    str q1, [sp, x9]
-    add x9, x9, #16
-    cmp x9, x10
-    b.lo .Lmd5_cp16
-    ldr q1, [x0, x10]
-    str q1, [sp, x10]
-    b .Lmd5_cpd
-.Lmd5_cp8:
-    cmp x8, #8
-    b.lo .Lmd5_cp1
-    sub x10, x8, #8
-    ldr x9, [x0]
-    str x9, [sp]
-    ldr x9, [x0, x10]
-    str x9, [sp, x10]
-    b .Lmd5_cpd
-.Lmd5_cp1:
-    mov x9, #0
-.Lmd5_cp1l:
-    ldrb w10, [x0, x9]
-    strb w10, [sp, x9]
-    add x9, x9, #1
-    cmp x9, x8
-    b.lo .Lmd5_cp1l
-.Lmd5_cpd:
+    HASH_COPY_TAIL md5, x0, sp, x8, q1
     mov w10, #0x80
     strb w10, [sp, x8]
     lsl x12, x12, #3                // little-endian bit length!
@@ -1645,12 +1667,7 @@ HWCAP .Lse_hwcap, x26
     adr x8, .Lhex_lut
     ldr q4, [x8]
     movi v5.16b, #0x0f
-    ushr v2.16b, v0.16b, #4
-    and v3.16b, v0.16b, v5.16b
-    tbl v2.16b, {v4.16b}, v2.16b
-    tbl v3.16b, {v4.16b}, v3.16b
-    zip1 v6.16b, v2.16b, v3.16b
-    zip2 v7.16b, v2.16b, v3.16b
+    HEX16_NEON v0, v2, v3, v6, v7
     // Direct inline bump-alloc 40 bytes (33 aligned to 8)
     ldp x5, x6, [sp, #128]
     ldr x16, [sp, #144]
@@ -1666,8 +1683,10 @@ HWCAP .Lse_hwcap, x26
     stp x10, x9, [x14]
     b .Lmd5_store
 .Lmd5_alloc_slow:
+    stp q6, q7, [sp, #0]
     mov x0, #33
     blr x5
+    ldp q6, q7, [sp, #0]
 .Lmd5_store:
     stp q6, q7, [x0, #0]
     strb wzr, [x0, #32]
@@ -1679,6 +1698,193 @@ HWCAP .Lse_hwcap, x26
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
+    ret
+
+// Fast direct entry for op 2: crypto.hmacSha256(x1=key, x2=data, x5=alloc, x6=bss, x7=os, x16=sync)
+// Zero GPR callee-saved spills on fast path, single K[0..63] load (even for key_len > 64), inline bump-alloc!
+.Lse_hmac_sha256_fast:
+    cmp x7, #1
+    b.ne .Lse_slow
+    mov x13, x30                    // save caller LR (preserved by strlen_cached_x6 & .Lsb_hw_kloaded)
+    mov x15, x16                    // sync_flag
+    mov x14, x1                     // key_ptr
+    mov x3, x2                      // data_ptr
+    mov x0, x14
+    bl .Lse_strlen_cached_x6
+    mov x7, x0                      // key_len
+    mov x0, x3
+    bl .Lse_strlen_cached_x6
+    mov x4, x0                      // data_len
+    sub sp, sp, #240                // [0..63]=k_pad, [64..191]=128B work_buf, [192..223]=d8..d11, [224..239]=scratch
+    stp d8, d9, [sp, #192]
+    stp d10, d11, [sp, #208]
+    // Zero k_pad [sp+0..63] and copy short key BEFORE loading K[0..63] (hides store-to-load forwarding latency!)
+    movi v4.16b, #0
+    stp q4, q4, [sp, #0]
+    stp q4, q4, [sp, #32]
+    cmp x7, #64
+    b.hi .Lhmacf_hash_key
+    HASH_COPY_TAIL hmacf_k, x14, sp, x7, q5
+    // Load SHA-256 K[0..63] ONCE for inner + outer (overlaps with k_pad L1 store drain!)
+    adr x8, .Lsha256_k
+    ld1 {v16.4s, v17.4s, v18.4s, v19.4s}, [x8], #64
+    ld1 {v20.4s, v21.4s, v22.4s, v23.4s}, [x8], #64
+    ld1 {v24.4s, v25.4s, v26.4s, v27.4s}, [x8], #64
+    ld1 {v28.4s, v29.4s, v30.4s, v31.4s}, [x8]
+    b .Lhmacf_key_ok
+.Lhmacf_hash_key:
+    adr x8, .Lsha256_k
+    ld1 {v16.4s, v17.4s, v18.4s, v19.4s}, [x8], #64
+    ld1 {v20.4s, v21.4s, v22.4s, v23.4s}, [x8], #64
+    ld1 {v24.4s, v25.4s, v26.4s, v27.4s}, [x8], #64
+    ld1 {v28.4s, v29.4s, v30.4s, v31.4s}, [x8]
+    adr x8, .Lsha256_iv
+    ldp q0, q1, [x8]
+    lsr x2, x7, #6
+    cbz x2, .Lhmacf_kh_pad
+    mov x1, x14
+    bl .Lsb_hw_kloaded
+    mov x14, x1
+.Lhmacf_kh_pad:
+    movi v4.16b, #0
+    stp q4, q4, [sp, #64]
+    stp q4, q4, [sp, #96]
+    stp q4, q4, [sp, #128]
+    stp q4, q4, [sp, #160]
+    and x8, x7, #63
+    add x11, sp, #64
+    HASH_COPY_TAIL hmacf_kh, x14, x11, x8, q5
+    mov w10, #0x80
+    strb w10, [x11, x8]
+    lsl x12, x7, #3
+    rev x12, x12
+    cmp x8, #56
+    b.hs .Lhmacf_kh_two
+    str x12, [x11, #56]
+    mov x2, #1
+    b .Lhmacf_kh_fin
+.Lhmacf_kh_two:
+    str x12, [x11, #120]
+    mov x2, #2
+.Lhmacf_kh_fin:
+    add x1, sp, #64
+    bl .Lsb_hw_kloaded
+    rev32 v0.16b, v0.16b
+    rev32 v1.16b, v1.16b
+    stp q0, q1, [sp, #0]
+.Lhmacf_key_ok:
+    // Build ipad block at [sp+64..127]
+    movi v4.16b, #0x36
+    ldp q0, q1, [sp, #0]
+    ldp q2, q3, [sp, #32]
+    eor v0.16b, v0.16b, v4.16b
+    eor v1.16b, v1.16b, v4.16b
+    eor v2.16b, v2.16b, v4.16b
+    eor v3.16b, v3.16b, v4.16b
+    stp q0, q1, [sp, #64]
+    stp q2, q3, [sp, #96]
+    adr x8, .Lsha256_iv
+    ldp q0, q1, [x8]
+    add x1, sp, #64
+    mov x2, #1
+    bl .Lsb_hw_kloaded
+    // Full 64B blocks of data
+    lsr x2, x4, #6
+    cbz x2, .Lhmacf_ipad
+    mov x1, x3
+    bl .Lsb_hw_kloaded
+    mov x3, x1
+.Lhmacf_ipad:
+    movi v4.16b, #0
+    stp q4, q4, [sp, #64]
+    stp q4, q4, [sp, #96]
+    stp q4, q4, [sp, #128]
+    stp q4, q4, [sp, #160]
+    and x8, x4, #63
+    add x11, sp, #64
+    HASH_COPY_TAIL hmacf_i, x3, x11, x8, q5
+    mov w10, #0x80
+    strb w10, [x11, x8]
+    add x12, x4, #64
+    lsl x12, x12, #3
+    rev x12, x12
+    cmp x8, #56
+    b.hs .Lhmacf_itwo
+    str x12, [x11, #56]
+    mov x2, #1
+    b .Lhmacf_ifin
+.Lhmacf_itwo:
+    str x12, [x11, #120]
+    mov x2, #2
+.Lhmacf_ifin:
+    add x1, sp, #64
+    bl .Lsb_hw_kloaded
+    rev32 v0.16b, v0.16b
+    rev32 v1.16b, v1.16b
+    stp q0, q1, [sp, #128]
+    // Build outer block 0 (opad) at [sp+64..127] + outer pad at [sp+160..191]
+    movi v4.16b, #0x5c
+    ldp q0, q1, [sp, #0]
+    ldp q2, q3, [sp, #32]
+    eor v0.16b, v0.16b, v4.16b
+    eor v1.16b, v1.16b, v4.16b
+    eor v2.16b, v2.16b, v4.16b
+    eor v3.16b, v3.16b, v4.16b
+    stp q0, q1, [sp, #64]
+    stp q2, q3, [sp, #96]
+    movi v4.16b, #0
+    stp q4, q4, [sp, #160]
+    mov w10, #0x80
+    strb w10, [sp, #160]
+    mov x12, #768
+    rev x12, x12
+    str x12, [sp, #184]
+    adr x8, .Lsha256_iv
+    ldp q0, q1, [x8]
+    add x1, sp, #64
+    mov x2, #2
+    bl .Lsb_hw_kloaded
+    rev32 v0.16b, v0.16b
+    rev32 v1.16b, v1.16b
+    ldp d10, d11, [sp, #208]
+    ldp d8, d9, [sp, #192]
+    adr x8, .Lhex_lut
+    ldr q4, [x8]
+    movi v5.16b, #0x0f
+    HEX16_NEON v0, v2, v3, v6, v7
+    HEX16_NEON v1, v16, v17, v18, v19
+    // Direct inline bump-alloc 72 bytes (65 aligned to 8)
+    cbnz x15, .Lhmacf_alloc_slow
+    sub x14, x6, #0x50, lsl #12
+    sub x14, x14, #0x100
+    ldp x0, x9, [x14]
+    cbz x0, .Lhmacf_alloc_slow
+    cmp x9, #72
+    b.lo .Lhmacf_alloc_slow
+    sub x9, x9, #72
+    add x10, x0, #72
+    stp x10, x9, [x14]
+    stp q6, q7, [x0, #0]
+    stp q18, q19, [x0, #32]
+    strb wzr, [x0, #64]
+    mov x1, #64
+    mov x30, x13
+    add sp, sp, #240
+    ret
+.Lhmacf_alloc_slow:
+    stp q6, q7, [sp, #0]
+    stp q18, q19, [sp, #32]
+    str x13, [sp, #64]
+    mov x0, #65
+    blr x5
+    ldp q6, q7, [sp, #0]
+    ldp q18, q19, [sp, #32]
+    ldr x30, [sp, #64]
+    stp q6, q7, [x0, #0]
+    stp q18, q19, [x0, #32]
+    strb wzr, [x0, #64]
+    mov x1, #64
+    add sp, sp, #240
     ret
 
 // op 2: crypto.hmacSha256(x20=key, x21=data) -> 64-char hex str
@@ -1752,13 +1958,11 @@ HWCAP .Lse_hwcap, x26
     add x0, sp, #256
     add x1, sp, #96
     mov x2, #1
-    mov x3, #0
     bl .Lsha256_blocks
     lsr x2, x28, #6
     cbz x2, .Lhmac_in_pad
     add x0, sp, #256
     mov x1, x21
-    mov x3, #0
     bl .Lsha256_blocks
     and x8, x28, #~63
     add x21, x21, x8
@@ -1795,7 +1999,6 @@ HWCAP .Lse_hwcap, x26
 .Lhmac_ifin:
     add x0, sp, #256
     add x1, sp, #96
-    mov x3, #0
     bl .Lsha256_blocks
     ldp q0, q1, [sp, #256]
     rev32 v0.16b, v0.16b
@@ -1864,39 +2067,8 @@ HWCAP .Lse_hwcap, x26
     stp q4, q4, [sp, #192]
     and x8, x28, #63
     add x11, sp, #96
-    cbz x8, .Lhmac_hw_icpd
-    // Fast 16B/8B/1B copy for rem (0..63 bytes, uses v5 so q0/q1 stay untouched!)
-    cmp x8, #16
-    b.lo .Lhmac_hw_icp8
-    mov x9, #0
-    sub x10, x8, #16
-.Lhmac_hw_icp16:
-    ldr q5, [x21, x9]
-    str q5, [x11, x9]
-    add x9, x9, #16
-    cmp x9, x10
-    b.lo .Lhmac_hw_icp16
-    ldr q5, [x21, x10]
-    str q5, [x11, x10]
-    b .Lhmac_hw_icpd
-.Lhmac_hw_icp8:
-    cmp x8, #8
-    b.lo .Lhmac_hw_icp1
-    sub x10, x8, #8
-    ldr x9, [x21]
-    str x9, [x11]
-    ldr x9, [x21, x10]
-    str x9, [x11, x10]
-    b .Lhmac_hw_icpd
-.Lhmac_hw_icp1:
-    mov x9, #0
-.Lhmac_hw_icp:
-    ldrb w10, [x21, x9]
-    strb w10, [x11, x9]
-    add x9, x9, #1
-    cmp x9, x8
-    b.lo .Lhmac_hw_icp
-.Lhmac_hw_icpd:
+    // Fast 16B/8B/1B copy for rem (0..63 bytes, uses q5 so q0/q1 stay untouched!)
+    HASH_COPY_TAIL hmac_hw_i, x21, x11, x8, q5
     mov w10, #0x80
     strb w10, [x11, x8]
     add x12, x28, #64
@@ -1948,18 +2120,8 @@ HWCAP .Lse_hwcap, x26
     adr x8, .Lhex_lut
     ldr q4, [x8]
     movi v5.16b, #0x0f
-    ushr v2.16b, v0.16b, #4
-    and v3.16b, v0.16b, v5.16b
-    ushr v16.16b, v1.16b, #4
-    and v17.16b, v1.16b, v5.16b
-    tbl v2.16b, {v4.16b}, v2.16b
-    tbl v3.16b, {v4.16b}, v3.16b
-    tbl v16.16b, {v4.16b}, v16.16b
-    tbl v17.16b, {v4.16b}, v17.16b
-    zip1 v6.16b, v2.16b, v3.16b
-    zip2 v7.16b, v2.16b, v3.16b
-    zip1 v18.16b, v16.16b, v17.16b
-    zip2 v19.16b, v16.16b, v17.16b
+    HEX16_NEON v0, v2, v3, v6, v7
+    HEX16_NEON v1, v16, v17, v18, v19
     mov x0, #65
     blr x24
     stp q6, q7, [x0, #0]
@@ -1973,6 +2135,8 @@ HWCAP .Lse_hwcap, x26
 // CRYPTO CSPRNG: op 3 (randomBytes) & op 16 (secureU64)
 // ============================================================================
 .Lse_rand_bytes:
+    cmp x26, #3
+    b.hs .Lse_rb_err
     cmp x21, #0
     b.le .Lse_rb_zero
     mov x27, x20                    // cur ptr
@@ -2036,6 +2200,9 @@ HWCAP .Lse_hwcap, x26
 
 .Lse_rand_secure_u64:
     sub sp, sp, #16
+    str xzr, [sp]
+    cmp x26, #3
+    b.hs .Lse_rsu_out
     cmp x26, #1
     b.ne .Lse_rsu_lin
     mov x0, sp
@@ -2051,6 +2218,13 @@ HWCAP .Lse_hwcap, x26
     cbz x26, 1f
     mov x8, #563                    // FreeBSD SYS_getrandom
 1:  svc #0
+    cbz x26, 2f
+    b.cc .Lse_rsu_out
+    cmp x0, #4
+    b.eq .Lse_rsu_lin
+    b .Lse_rsu_out
+2:  cmn x0, #4
+    b.eq .Lse_rsu_lin
 .Lse_rsu_out:
     ldr x0, [sp]
     add sp, sp, #16
@@ -2072,8 +2246,17 @@ HWCAP .Lse_hwcap, x26
     udiv x0, x0, x8
     lsl x0, x0, #2
     add x0, x0, #1
+    cmp x21, #96
+    b.lo .Lb64e_alloc_sm
+    add x0, x0, #128
+    blr x24
+    add x22, x0, #127
+    and x22, x22, #-128             // 128B cache-line aligned dst for st4!
+    b .Lb64e_alloc_done
+.Lb64e_alloc_sm:
     blr x24
     mov x22, x0                     // out_base
+.Lb64e_alloc_done:
     mov x27, x20                    // src
     mov x28, x22                    // dst
     mov x23, x21                    // rem
@@ -2081,8 +2264,10 @@ HWCAP .Lse_hwcap, x26
     adr x8, .Lb64_enc_lut
     ld1 {v28.16b, v29.16b, v30.16b, v31.16b}, [x8]
     movi v25.16b, #0x3f
+    movi v26.16b, #0x30
+    movi v27.16b, #0x3c
 
-    // 2x Unrolled ARM64 NEON 4-reg-TBL + ld3/st4 Base64 Encode (96B -> 128B per iter, 64B-aligned!)
+    // 2x Unrolled ARM64 NEON Base64 Encode (96B -> 128B/iter, parallel ushr||shl + bit with 0x30/0x3c!)
     cmp x23, #96
     b.lo .Lb64e_ld3
     sub x23, x23, #96
@@ -2090,29 +2275,29 @@ HWCAP .Lse_hwcap, x26
 .Lb64e_ld3_2x:
     ld3 {v0.16b, v1.16b, v2.16b}, [x27], #48
     ld3 {v16.16b, v17.16b, v18.16b}, [x27], #48
-    ushr v3.16b, v0.16b, #2
-    shl  v4.16b, v0.16b, #4
+    ushr v3.16b,  v0.16b,  #2
     ushr v19.16b, v16.16b, #2
-    shl  v20.16b, v16.16b, #4
-    usra v4.16b, v1.16b, #4
-    usra v20.16b, v17.16b, #4
-    and v4.16b, v4.16b, v25.16b
-    and v20.16b, v20.16b, v25.16b
-    shl  v5.16b, v1.16b, #2
-    shl  v21.16b, v17.16b, #2
-    usra v5.16b, v2.16b, #6
-    usra v21.16b, v18.16b, #6
-    and v5.16b, v5.16b, v25.16b
-    and v21.16b, v21.16b, v25.16b
-    and v6.16b, v2.16b, v25.16b
-    and v22.16b, v18.16b, v25.16b
-    tbl v3.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v3.16b
+    ushr v4.16b,  v1.16b,  #4
+    shl  v7.16b,  v0.16b,  #4
+    ushr v20.16b, v17.16b, #4
+    shl  v23.16b, v16.16b, #4
+    ushr v5.16b,  v2.16b,  #6
+    shl  v0.16b,  v1.16b,  #2
+    ushr v21.16b, v18.16b, #6
+    shl  v16.16b, v17.16b, #2
+    bit  v4.16b,  v7.16b,  v26.16b
+    bit  v20.16b, v23.16b, v26.16b
+    bit  v5.16b,  v0.16b,  v27.16b
+    bit  v21.16b, v16.16b, v27.16b
+    and  v6.16b,  v2.16b,  v25.16b
+    and  v22.16b, v18.16b, v25.16b
+    tbl v3.16b,  {v28.16b, v29.16b, v30.16b, v31.16b}, v3.16b
     tbl v19.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v19.16b
-    tbl v4.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v4.16b
+    tbl v4.16b,  {v28.16b, v29.16b, v30.16b, v31.16b}, v4.16b
     tbl v20.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v20.16b
-    tbl v5.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v5.16b
+    tbl v5.16b,  {v28.16b, v29.16b, v30.16b, v31.16b}, v5.16b
     tbl v21.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v21.16b
-    tbl v6.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v6.16b
+    tbl v6.16b,  {v28.16b, v29.16b, v30.16b, v31.16b}, v6.16b
     tbl v22.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v22.16b
     st4 {v3.16b, v4.16b, v5.16b, v6.16b}, [x28], #64
     st4 {v19.16b, v20.16b, v21.16b, v22.16b}, [x28], #64
@@ -2126,12 +2311,12 @@ HWCAP .Lse_hwcap, x26
     ld3 {v0.16b, v1.16b, v2.16b}, [x27], #48
     ushr v3.16b, v0.16b, #2
     ushr v4.16b, v1.16b, #4
-    sli v4.16b, v0.16b, #4
-    and v4.16b, v4.16b, v25.16b
+    shl  v7.16b, v0.16b, #4
     ushr v5.16b, v2.16b, #6
-    sli v5.16b, v1.16b, #2
-    and v5.16b, v5.16b, v25.16b
-    and v6.16b, v2.16b, v25.16b
+    shl  v0.16b, v1.16b, #2
+    bit  v4.16b, v7.16b, v26.16b
+    bit  v5.16b, v0.16b, v27.16b
+    and  v6.16b, v2.16b, v25.16b
     tbl v3.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v3.16b
     tbl v4.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v4.16b
     tbl v5.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v5.16b
@@ -2236,7 +2421,7 @@ HWCAP .Lse_hwcap, x26
 .Lb64e_fin:
     strb wzr, [x28]
     sub x8, x28, x22
-    stp x22, x8, [x25, #0x40]       // cache (out_ptr, out_len) in Slot 0!
+    stp x22, x8, [x25, #BSS_STR_OUT0] // cache (out_ptr, out_len) in Slot 0!
     mov x0, x22
     mov x1, x8
     b .Lse_ret
@@ -2244,7 +2429,7 @@ HWCAP .Lse_hwcap, x26
     mov x0, #1
     blr x24
     strb wzr, [x0]
-    stp x0, xzr, [x25, #0x40]
+    stp x0, xzr, [x25, #BSS_STR_OUT0]
     mov x1, #0
     b .Lse_ret
 
@@ -2273,68 +2458,134 @@ HWCAP .Lse_hwcap, x26
 .Lb64d_alloc:
     sub x27, x8, x9                 // exact out_len
     add x0, x27, #1
+    cmp x27, #96
+    b.lo .Lb64d_alloc_sm
+    add x0, x0, #128
+    blr x24
+    add x22, x0, #127
+    and x22, x22, #-128             // 128B cache-line aligned dst for st3!
+    b .Lb64d_alloc_done
+.Lb64d_alloc_sm:
     blr x24
     mov x22, x0                     // out_base
+.Lb64d_alloc_done:
     mov x28, x22                    // dst
     adr x15, .Lb64_dec_lut
     mov x8, x20                     // src
     sub x14, x21, #4                // full_chunks_bytes = len - 4 (handle last 4B separately for '=')
     mov x13, #0
-    // ARM64 NEON 4-reg-TBL + ld4/st3 Base64 Decode (64B -> 48B per iter, fastest on Apple Silicon!)
-    sub x12, x14, x13
-    cmp x12, #64
+    // Interleaved 2x Unrolled ARM64 NEON 0x80|val 4-reg-TBL+TBX + ld4/st3 Base64 Decode (128B -> 96B/iter!)
+    // Valid chars map to 0x80|val (bit 7 = 1), invalid map to 0x00 (bit 7 = 0).
+    // Separated 8x tbl / 8x tbx across {v4..v7} & {v28..v31} (ZERO WAR/RAW stalls, ZERO sub #1, ZERO umin)!
+    cmp x14, #64
     b.lo .Lb64d_loop
-    adr x9, .Lb64_dec_lut_lo
-    ld1 {v20.16b, v21.16b, v22.16b, v23.16b}, [x9]
-    adr x9, .Lb64_dec_lut_hi
+    adr x9, .Lb64_dec_lut80
+    ld1 {v20.16b, v21.16b, v22.16b, v23.16b}, [x9], #64
     ldr q24, [x9]
     movi v25.16b, #43
     movi v26.16b, #107
-    movi v27.16b, #1                // error accumulator (min across all decoded bytes; 0 => invalid!)
-    movi v28.16b, #1
-    sub x11, x14, #64               // loop while x13 <= x14 - 64 (exact 64B read -> 48B write!)
+    movi v27.16b, #0x80                     // all-valid bit-7 accumulator (0x80 in every lane iff valid!)
+    cmp x14, #128
+    b.lo .Lb64d_ld4_1x
+    sub x11, x14, #128
     .p2align 6
-.Lb64d_ld4:
+.Lb64d_ld4_2x:
+    ld4 {v0.16b, v1.16b, v2.16b, v3.16b}, [x8], #64
+    ld4 {v16.16b, v17.16b, v18.16b, v19.16b}, [x8], #64
+    sub v4.16b,  v0.16b,  v25.16b
+    sub v5.16b,  v1.16b,  v25.16b
+    sub v6.16b,  v2.16b,  v25.16b
+    sub v7.16b,  v3.16b,  v25.16b
+    sub v28.16b, v16.16b, v25.16b
+    sub v29.16b, v17.16b, v25.16b
+    sub v30.16b, v18.16b, v25.16b
+    sub v31.16b, v19.16b, v25.16b
+    sub v0.16b,  v0.16b,  v26.16b
+    sub v1.16b,  v1.16b,  v26.16b
+    sub v2.16b,  v2.16b,  v26.16b
+    sub v3.16b,  v3.16b,  v26.16b
+    sub v16.16b, v16.16b, v26.16b
+    sub v17.16b, v17.16b, v26.16b
+    sub v18.16b, v18.16b, v26.16b
+    sub v19.16b, v19.16b, v26.16b
+    tbl v4.16b,  {v20.16b, v21.16b, v22.16b, v23.16b}, v4.16b
+    tbl v5.16b,  {v20.16b, v21.16b, v22.16b, v23.16b}, v5.16b
+    tbl v6.16b,  {v20.16b, v21.16b, v22.16b, v23.16b}, v6.16b
+    tbl v7.16b,  {v20.16b, v21.16b, v22.16b, v23.16b}, v7.16b
+    tbl v28.16b, {v20.16b, v21.16b, v22.16b, v23.16b}, v28.16b
+    tbl v29.16b, {v20.16b, v21.16b, v22.16b, v23.16b}, v29.16b
+    tbl v30.16b, {v20.16b, v21.16b, v22.16b, v23.16b}, v30.16b
+    tbl v31.16b, {v20.16b, v21.16b, v22.16b, v23.16b}, v31.16b
+    tbx v4.16b,  {v24.16b}, v0.16b
+    tbx v5.16b,  {v24.16b}, v1.16b
+    tbx v6.16b,  {v24.16b}, v2.16b
+    tbx v7.16b,  {v24.16b}, v3.16b
+    tbx v28.16b, {v24.16b}, v16.16b
+    tbx v29.16b, {v24.16b}, v17.16b
+    tbx v30.16b, {v24.16b}, v18.16b
+    tbx v31.16b, {v24.16b}, v19.16b
+    and v0.16b,  v4.16b,  v5.16b
+    and v1.16b,  v6.16b,  v7.16b
+    and v16.16b, v28.16b, v29.16b
+    and v17.16b, v30.16b, v31.16b
+    sli  v7.16b,  v6.16b,  #6
+    sli  v31.16b, v30.16b, #6
+    ushr v6.16b,  v6.16b,  #2
+    ushr v30.16b, v30.16b, #2
+    sli  v6.16b,  v5.16b,  #4
+    sli  v30.16b, v29.16b, #4
+    ushr v5.16b,  v5.16b,  #4
+    ushr v29.16b, v29.16b, #4
+    sli  v5.16b,  v4.16b,  #2
+    sli  v29.16b, v28.16b, #2
+    and v0.16b,  v0.16b,  v1.16b
+    and v16.16b, v16.16b, v17.16b
+    and v0.16b,  v0.16b,  v16.16b
+    and v27.16b, v27.16b, v0.16b
+    st3 {v5.16b, v6.16b, v7.16b}, [x28], #48
+    st3 {v29.16b, v30.16b, v31.16b}, [x28], #48
+    add x13, x13, #128
+    cmp x13, x11
+    b.ls .Lb64d_ld4_2x
+.Lb64d_ld4_1x:
+    sub x11, x14, #64
     cmp x13, x11
     b.hi .Lb64d_ld4_chk
     ld4 {v0.16b, v1.16b, v2.16b, v3.16b}, [x8], #64
-    sub v4.16b, v0.16b, v25.16b
-    sub v5.16b, v1.16b, v25.16b
-    sub v6.16b, v2.16b, v25.16b
-    sub v7.16b, v3.16b, v25.16b
-    sub v16.16b, v0.16b, v26.16b
-    sub v17.16b, v1.16b, v26.16b
-    sub v18.16b, v2.16b, v26.16b
-    sub v19.16b, v3.16b, v26.16b
-    tbl v4.16b, {v20.16b, v21.16b, v22.16b, v23.16b}, v4.16b
-    tbx v4.16b, {v24.16b}, v16.16b
-    tbl v5.16b, {v20.16b, v21.16b, v22.16b, v23.16b}, v5.16b
-    tbx v5.16b, {v24.16b}, v17.16b
-    tbl v6.16b, {v20.16b, v21.16b, v22.16b, v23.16b}, v6.16b
-    tbx v6.16b, {v24.16b}, v18.16b
-    tbl v7.16b, {v20.16b, v21.16b, v22.16b, v23.16b}, v7.16b
-    tbx v7.16b, {v24.16b}, v19.16b
-    umin v29.16b, v4.16b, v5.16b
-    umin v30.16b, v6.16b, v7.16b
-    umin v29.16b, v29.16b, v30.16b
-    umin v27.16b, v27.16b, v29.16b
-    sub v0.16b, v4.16b, v28.16b
-    sub v1.16b, v5.16b, v28.16b
-    sub v2.16b, v6.16b, v28.16b
-    sub v3.16b, v7.16b, v28.16b
-    ushr v4.16b, v1.16b, #4
-    sli v4.16b, v0.16b, #2
-    ushr v5.16b, v2.16b, #2
-    sli v5.16b, v1.16b, #4
-    mov v6.16b, v3.16b
-    sli v6.16b, v2.16b, #6
-    st3 {v4.16b, v5.16b, v6.16b}, [x28], #48
+    sub v4.16b,  v0.16b, v25.16b
+    sub v5.16b,  v1.16b, v25.16b
+    sub v6.16b,  v2.16b, v25.16b
+    sub v7.16b,  v3.16b, v25.16b
+    sub v0.16b,  v0.16b, v26.16b
+    sub v1.16b,  v1.16b, v26.16b
+    sub v2.16b,  v2.16b, v26.16b
+    sub v3.16b,  v3.16b, v26.16b
+    tbl v4.16b,  {v20.16b, v21.16b, v22.16b, v23.16b}, v4.16b
+    tbx v4.16b,  {v24.16b}, v0.16b
+    tbl v5.16b,  {v20.16b, v21.16b, v22.16b, v23.16b}, v5.16b
+    tbx v5.16b,  {v24.16b}, v1.16b
+    tbl v6.16b,  {v20.16b, v21.16b, v22.16b, v23.16b}, v6.16b
+    tbx v6.16b,  {v24.16b}, v2.16b
+    tbl v7.16b,  {v20.16b, v21.16b, v22.16b, v23.16b}, v7.16b
+    tbx v7.16b,  {v24.16b}, v3.16b
+    and v28.16b, v4.16b, v5.16b
+    and v29.16b, v6.16b, v7.16b
+    sli  v7.16b, v6.16b, #6
+    ushr v6.16b, v6.16b, #2
+    sli  v6.16b, v5.16b, #4
+    ushr v5.16b, v5.16b, #4
+    sli  v5.16b, v4.16b, #2
+    and v28.16b, v28.16b, v29.16b
+    and v27.16b, v27.16b, v28.16b
+    st3 {v5.16b, v6.16b, v7.16b}, [x28], #48
     add x13, x13, #64
-    b .Lb64d_ld4
 .Lb64d_ld4_chk:
-    uminv b27, v27.16b
-    umov w9, v27.b[0]
-    cbz w9, .Lb64d_null
+    fmov x9, d27
+    mov  x10, v27.d[1]
+    and  x9, x9, x10
+    mov  x11, #0x8080808080808080
+    bic  x11, x11, x9
+    cbnz x11, .Lb64d_null
 .Lb64d_loop:
     cmp x13, x14
     b.hs .Lb64d_last
@@ -2397,7 +2648,7 @@ HWCAP .Lse_hwcap, x26
 .Lb64d_ok:
     strb wzr, [x28]
     sub x8, x28, x22
-    stp x22, x8, [x25, #0x40]       // cache (out_ptr, out_len) in Slot 0!
+    stp x22, x8, [x25, #BSS_STR_OUT0] // cache (out_ptr, out_len) in Slot 0!
     mov x8, #1
     stp x8, x22, [x23]
     mov x0, x23
@@ -2406,7 +2657,7 @@ HWCAP .Lse_hwcap, x26
     mov x0, #1
     blr x24
     strb wzr, [x0]
-    stp x0, xzr, [x25, #0x40]
+    stp x0, xzr, [x25, #BSS_STR_OUT0]
     mov x8, #1
     stp x8, x0, [x23]
     mov x0, x23
@@ -2416,48 +2667,78 @@ HWCAP .Lse_hwcap, x26
     mov x0, x23
     b .Lse_ret
 
-// op 6: encoding.hexEncode(x20=s) -> str (ARM64 NEON 16B -> 32B tbl + zip!)
+// op 6: encoding.hexEncode(x20=s) -> str (4x Unrolled 64B -> 128B NEON tbl + zip1/zip2 + 128B-aligned stp q,q!)
 .Lse_hex_enc:
     mov x0, x20
     bl .Lse_strlen_cached
     mov x21, x0
     lsl x0, x21, #1
     add x0, x0, #1
+    cmp x21, #64
+    b.lo .Lhexe_alloc_sm
+    add x0, x0, #128
+    blr x24
+    add x22, x0, #127
+    and x22, x22, #-128             // 128B cache-line aligned dst for 4x stp q,q!
+    b .Lhexe_alloc_done
+.Lhexe_alloc_sm:
     blr x24
     mov x22, x0                     // out_base
+.Lhexe_alloc_done:
     mov x27, x20                    // src
     mov x28, x22                    // dst
     mov x23, x21                    // rem
     adr x8, .Lhex_lut
-    ldr q4, [x8]
-    movi v5.16b, #0x0f
-    cmp x23, #32
+    ldr q24, [x8]
+    movi v25.16b, #0x0f
+    cmp x23, #64
     b.lo .Lhexe_vec
-    sub x23, x23, #32
+    sub x23, x23, #64
     .p2align 6
-.Lhexe_vec2:
-    ldp q0, q1, [x27], #32
-    ushr v2.16b, v0.16b, #4
-    and v3.16b, v0.16b, v5.16b
-    ushr v16.16b, v1.16b, #4
-    and v17.16b, v1.16b, v5.16b
-    tbl v2.16b, {v4.16b}, v2.16b
-    tbl v3.16b, {v4.16b}, v3.16b
-    tbl v16.16b, {v4.16b}, v16.16b
-    tbl v17.16b, {v4.16b}, v17.16b
-    st2 {v2.16b, v3.16b}, [x28], #32
-    st2 {v16.16b, v17.16b}, [x28], #32
-    subs x23, x23, #32
-    b.hs .Lhexe_vec2
-    add x23, x23, #32
+.Lhexe_vec4:
+    ldp q0, q1, [x27, #0]
+    ldp q2, q3, [x27, #32]
+    add x27, x27, #64
+    ushr v4.16b,  v0.16b, #4
+    and  v5.16b,  v0.16b, v25.16b
+    ushr v6.16b,  v1.16b, #4
+    and  v7.16b,  v1.16b, v25.16b
+    ushr v16.16b, v2.16b, #4
+    and  v17.16b, v2.16b, v25.16b
+    ushr v18.16b, v3.16b, #4
+    and  v19.16b, v3.16b, v25.16b
+    tbl  v4.16b,  {v24.16b}, v4.16b
+    tbl  v5.16b,  {v24.16b}, v5.16b
+    tbl  v6.16b,  {v24.16b}, v6.16b
+    tbl  v7.16b,  {v24.16b}, v7.16b
+    tbl  v16.16b, {v24.16b}, v16.16b
+    tbl  v17.16b, {v24.16b}, v17.16b
+    tbl  v18.16b, {v24.16b}, v18.16b
+    tbl  v19.16b, {v24.16b}, v19.16b
+    zip1 v0.16b,  v4.16b,  v5.16b
+    zip2 v1.16b,  v4.16b,  v5.16b
+    zip1 v2.16b,  v6.16b,  v7.16b
+    zip2 v3.16b,  v6.16b,  v7.16b
+    zip1 v20.16b, v16.16b, v17.16b
+    zip2 v21.16b, v16.16b, v17.16b
+    zip1 v22.16b, v18.16b, v19.16b
+    zip2 v23.16b, v18.16b, v19.16b
+    stp q0,  q1,  [x28, #0]
+    stp q2,  q3,  [x28, #32]
+    stp q20, q21, [x28, #64]
+    stp q22, q23, [x28, #96]
+    add x28, x28, #128
+    subs x23, x23, #64
+    b.hs .Lhexe_vec4
+    add x23, x23, #64
 .Lhexe_vec:
     cmp x23, #16
     b.lo .Lhexe_sc
     ldr q0, [x27], #16
     ushr v2.16b, v0.16b, #4
-    and v3.16b, v0.16b, v5.16b
-    tbl v2.16b, {v4.16b}, v2.16b
-    tbl v3.16b, {v4.16b}, v3.16b
+    and  v3.16b, v0.16b, v25.16b
+    tbl  v2.16b, {v24.16b}, v2.16b
+    tbl  v3.16b, {v24.16b}, v3.16b
     zip1 v6.16b, v2.16b, v3.16b
     zip2 v7.16b, v2.16b, v3.16b
     stp q6, q7, [x28], #32
@@ -2477,12 +2758,15 @@ HWCAP .Lse_hwcap, x26
 .Lhexe_fin:
     strb wzr, [x28]
     sub x8, x28, x22
-    stp x22, x8, [x25, #0x50]       // cache hexEncode output in Slot 1!
+    stp x22, x8, [x25, #BSS_STR_OUT1] // cache hexEncode output in Slot 1!
     mov x0, x22
     mov x1, x8
     b .Lse_ret
 
 // op 7: encoding.hexDecode(x20=s, x23=out_opt) -> out_opt (str?)
+// 4x Unrolled (128B -> 64B) 0x80|nibble 4-reg-TBL + ldp/uzp1/uzp2/sli NEON Hex Decode!
+// Valid nibbles map to 0x80|nib (bit 7 = 1), invalid map to 0x00 (bit 7 = 0).
+// sli #4 discards bit 7 for FREE -> ZERO sub #1, ZERO umin, full ldp load-pipe saturation!
 .Lse_hex_dec:
     mov x0, x20
     bl .Lse_strlen_cached
@@ -2491,69 +2775,102 @@ HWCAP .Lse_hwcap, x26
     b.ne .Lb64d_null
     lsr x27, x21, #1
     add x0, x27, #1
+    cmp x27, #64
+    b.lo .Lhexd_alloc_sm
+    add x0, x0, #128
+    blr x24
+    add x22, x0, #127
+    and x22, x22, #-128             // 128B cache-line aligned dst for stp q,q!
+    b .Lhexd_alloc_done
+.Lhexd_alloc_sm:
     blr x24
     mov x22, x0
+.Lhexd_alloc_done:
     mov x28, x22
     adr x15, .Lhex_dec_lut
     mov x8, x20
     mov x13, x27
-    // 2x Unrolled 4-reg-TBL NEON Hex Decode with 1-cycle tree-reduced umin + 64B alignment (64B -> 32B/iter!)
     cmp x13, #16
     b.lo .Lhexd_loop
     adr x9, .Lhex_dec_lut64
     ld1 {v28.16b, v29.16b, v30.16b, v31.16b}, [x9]
     movi v24.16b, #48
-    movi v25.16b, #1
-    movi v26.16b, #1                // error accumulator (min across all nibbles; 0 => invalid!)
-    cmp x13, #32
+    movi v26.16b, #0x80             // all-valid bit-7 accumulator!
+    cmp x13, #64
     b.lo .Lhexd_vec
-    sub x13, x13, #32
+    sub x13, x13, #64
     .p2align 6
-.Lhexd_vec2:
-    ld2 {v0.16b, v1.16b}, [x8], #32
-    ld2 {v6.16b, v7.16b}, [x8], #32
-    sub v2.16b, v0.16b, v24.16b
-    sub v3.16b, v1.16b, v24.16b
-    sub v16.16b, v6.16b, v24.16b
-    sub v17.16b, v7.16b, v24.16b
+.Lhexd_vec4:
+    ldp q0, q1, [x8, #0]
+    ldp q2, q3, [x8, #32]
+    ldp q4, q5, [x8, #64]
+    ldp q6, q7, [x8, #96]
+    add x8, x8, #128
+    sub v0.16b, v0.16b, v24.16b
+    sub v1.16b, v1.16b, v24.16b
+    sub v2.16b, v2.16b, v24.16b
+    sub v3.16b, v3.16b, v24.16b
+    sub v4.16b, v4.16b, v24.16b
+    sub v5.16b, v5.16b, v24.16b
+    sub v6.16b, v6.16b, v24.16b
+    sub v7.16b, v7.16b, v24.16b
+    tbl v0.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v0.16b
+    tbl v1.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v1.16b
     tbl v2.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v2.16b
     tbl v3.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v3.16b
-    tbl v16.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v16.16b
-    tbl v17.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v17.16b
-    umin v0.16b, v2.16b, v3.16b
-    umin v1.16b, v16.16b, v17.16b
-    umin v0.16b, v0.16b, v1.16b
-    umin v26.16b, v26.16b, v0.16b
-    sub v2.16b, v2.16b, v25.16b
-    sub v3.16b, v3.16b, v25.16b
-    sub v16.16b, v16.16b, v25.16b
-    sub v17.16b, v17.16b, v25.16b
-    sli v3.16b, v2.16b, #4
-    sli v17.16b, v16.16b, #4
-    stp q3, q17, [x28], #32
-    subs x13, x13, #32
-    b.hs .Lhexd_vec2
-    add x13, x13, #32
+    tbl v4.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v4.16b
+    tbl v5.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v5.16b
+    tbl v6.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v6.16b
+    tbl v7.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v7.16b
+    and v16.16b, v0.16b, v1.16b
+    and v17.16b, v2.16b, v3.16b
+    and v18.16b, v4.16b, v5.16b
+    and v19.16b, v6.16b, v7.16b
+    uzp1 v20.16b, v0.16b, v1.16b
+    uzp2 v21.16b, v0.16b, v1.16b
+    uzp1 v22.16b, v2.16b, v3.16b
+    uzp2 v23.16b, v2.16b, v3.16b
+    and v16.16b, v16.16b, v17.16b
+    and v18.16b, v18.16b, v19.16b
+    uzp1 v0.16b, v4.16b, v5.16b
+    uzp2 v1.16b, v4.16b, v5.16b
+    uzp1 v2.16b, v6.16b, v7.16b
+    uzp2 v3.16b, v6.16b, v7.16b
+    sli v21.16b, v20.16b, #4
+    sli v23.16b, v22.16b, #4
+    sli v1.16b,  v0.16b,  #4
+    sli v3.16b,  v2.16b,  #4
+    and v16.16b, v16.16b, v18.16b
+    and v26.16b, v26.16b, v16.16b
+    stp q21, q23, [x28, #0]
+    stp q1,  q3,  [x28, #32]
+    add x28, x28, #64
+    subs x13, x13, #64
+    b.hs .Lhexd_vec4
+    add x13, x13, #64
 .Lhexd_vec:
     cmp x13, #16
     b.lo .Lhexd_vec_chk
-    ld2 {v0.16b, v1.16b}, [x8], #32
-    sub v2.16b, v0.16b, v24.16b
-    sub v3.16b, v1.16b, v24.16b
-    tbl v2.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v2.16b
-    tbl v3.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v3.16b
-    umin v0.16b, v2.16b, v3.16b
-    umin v26.16b, v26.16b, v0.16b
-    sub v2.16b, v2.16b, v25.16b
-    sub v3.16b, v3.16b, v25.16b
-    sli v3.16b, v2.16b, #4
-    str q3, [x28], #16
+    ldp q0, q1, [x8], #32
+    sub v0.16b, v0.16b, v24.16b
+    sub v1.16b, v1.16b, v24.16b
+    tbl v0.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v0.16b
+    tbl v1.16b, {v28.16b, v29.16b, v30.16b, v31.16b}, v1.16b
+    and v2.16b, v0.16b, v1.16b
+    uzp1 v3.16b, v0.16b, v1.16b
+    uzp2 v4.16b, v0.16b, v1.16b
+    sli v4.16b, v3.16b, #4
+    and v26.16b, v26.16b, v2.16b
+    str q4, [x28], #16
     sub x13, x13, #16
     b .Lhexd_vec
 .Lhexd_vec_chk:
-    uminv b26, v26.16b
-    umov w9, v26.b[0]
-    cbz w9, .Lb64d_null
+    fmov x9, d26
+    mov  x10, v26.d[1]
+    and  x9, x9, x10
+    mov  x11, #0x8080808080808080
+    bic  x11, x11, x9
+    cbnz x11, .Lb64d_null
 .Lhexd_loop:
     cbz x13, .Lb64d_ok
     ldrb w9, [x8], #1
@@ -2571,6 +2888,8 @@ HWCAP .Lse_hwcap, x26
 // TIME: unixMs (op 9), unixSec (op 10), sleepUs (op 11)
 // ============================================================================
 .Lse_time_unix_ms:
+    cmp x26, #3
+    b.hs .Ltu_ms_unavail
     sub sp, sp, #32
     cmp x26, #1
     b.ne .Ltu_ms_lin
@@ -2602,8 +2921,13 @@ HWCAP .Lse_hwcap, x26
     udiv x9, x9, x11
     madd x0, x8, x10, x9
     b .Lse_ret
+.Ltu_ms_unavail:
+    mov x0, #0
+    b .Lse_ret
 
 .Lse_time_unix_sec:
+    cmp x26, #3
+    b.hs .Ltu_s_unavail
     sub sp, sp, #32
     cmp x26, #1
     b.ne .Ltu_s_lin
@@ -2625,17 +2949,38 @@ HWCAP .Lse_hwcap, x26
     ldr x0, [sp, #0]
     add sp, sp, #32
     b .Lse_ret
+.Ltu_s_unavail:
+    mov x0, #0
+    b .Lse_ret
 
 .Lse_time_sleep_us:
+    cmp x26, #3
+    b.hs .Lse_sleep_done
     cmp x20, #0
     b.le .Lse_sleep_done
     sub sp, sp, #32
+    cmp x26, #1
+    b.ne .Lse_slp_lin
+    // macOS select() rejects tv_sec > 100,000,000 with EINVAL and does not restart on EINTR (#621).
+    // Chunk waits to at most 100,000,000s and loop until monotonic deadline is reached.
+.Lse_slp_mac_loop:
+    mov x6, x25
+    mov x7, x26
+    bl .Lse_time_now_ns_leaf
+    mov x27, x0                     // t_before_ns
     movz x10, #0x4240
     movk x10, #0x000f, lsl #16      // 1,000,000
     udiv x8, x20, x10               // sec
     msub x9, x8, x10, x20           // rem us
-    cmp x26, #1
-    b.ne .Lse_slp_lin
+    movz x11, #0xe100
+    movk x11, #0x05f5, lsl #16      // 100,000,000s (Darwin select limit)
+    mov x28, #0                     // clamped = 0
+    cmp x8, x11
+    b.ls .Lse_slp_mac_go
+    mov x8, x11
+    mov x9, #0
+    mov x28, #1                     // clamped = 1
+.Lse_slp_mac_go:
     stp x8, x9, [sp]                // timeval: seconds, microseconds and zero padding
     mov x0, #0
     mov x1, #0
@@ -2644,8 +2989,32 @@ HWCAP .Lse_hwcap, x26
     mov x4, sp
     mov x16, #93                    // Darwin select
     svc #0x80
+    b.cs .Lse_slp_mac_err
+    cbz x28, .Lse_slp_release       // unclamped wait finished cleanly
+    // Subtract one 100,000,000s chunk (100,000,000,000,000 us = 0x5af3107a4000)
+    movz x10, #0x4000
+    movk x10, #0x107a, lsl #16
+    movk x10, #0x5af3, lsl #32
+    subs x20, x20, x10
+    b.gt .Lse_slp_mac_loop
+    b .Lse_slp_release
+.Lse_slp_mac_err:
+    cmp x0, #4                      // EINTR (C=1, positive errno)
+    b.ne .Lse_slp_release
+    mov x6, x25
+    mov x7, x26
+    bl .Lse_time_now_ns_leaf
+    sub x8, x0, x27                 // elapsed_ns
+    mov x10, #1000
+    udiv x8, x8, x10                // elapsed_us
+    subs x20, x20, x8
+    b.gt .Lse_slp_mac_loop
     b .Lse_slp_release
 .Lse_slp_lin:
+    movz x10, #0x4240
+    movk x10, #0x000f, lsl #16      // 1,000,000
+    udiv x8, x20, x10               // sec
+    msub x9, x8, x10, x20           // rem us
     mov x10, #1000
     mul x9, x9, x10                 // ns
     stp x8, x9, [sp, #0]
@@ -2676,9 +3045,9 @@ HWCAP .Lse_hwcap, x26
 // Entry: x1=a1, x2=a2, x5=alloc_fn
 // ============================================================================
 
-// op 18: path.basename(x1=p) -> str (O(1) [0xA0] hit + Slot 0 hit + SWAR + ZERO-COPY + Slot 1 cache!)
+// op 18: path.basename(x1=p) -> str (O(1) [BSS_PATH_SLASH] hit + Slot 0 hit + SWAR + ZERO-COPY + Slot 1 cache!)
 .Lse_path_basename_leaf:
-    ldp x8, x0, [x6, #0x40]
+    ldp x8, x0, [x6, #BSS_STR_OUT0]
     cmp x1, x8
     b.eq .Lpbl_have_len
     mov x15, x30
@@ -2689,13 +3058,13 @@ HWCAP .Lse_hwcap, x26
     cbz x0, .Lpbl_empty
     mov x12, x0                     // len
     // O(1) last-slash cache hit (populated by path.join when '/' is in tail 8B!)
-    ldp x8, x13, [x6, #0xA0]
+    ldp x8, x13, [x6, #BSS_PATH_SLASH]
     cmp x1, x8
     b.ne .Lpbl_scan_go
     add x13, x13, #1
     add x0, x1, x13
     sub x14, x12, x13
-    stp x0, x14, [x6, #0x50]
+    stp x0, x14, [x6, #BSS_STR_OUT1]
     mov x1, x14
     ret
 .Lpbl_scan_go:
@@ -2727,11 +3096,11 @@ HWCAP .Lse_hwcap, x26
     clz x9, x9
     add x13, x11, #7
     sub x13, x13, x9, lsr #3        // slash_pos!
-    stp x1, x13, [x6, #0xA0]        // cache (p, last_slash) for dirname/ext!
+    stp x1, x13, [x6, #BSS_PATH_SLASH] // cache (p, last_slash) for dirname/ext!
     add x13, x13, #1
     add x0, x1, x13
     sub x14, x12, x13
-    stp x0, x14, [x6, #0x50]        // cache basename in Slot 1!
+    stp x0, x14, [x6, #BSS_STR_OUT1] // cache basename in Slot 1!
     mov x1, x14
     ret
 .Lpbl_back:
@@ -2740,23 +3109,23 @@ HWCAP .Lse_hwcap, x26
     ldrb w10, [x1, x13]
     cmp w10, #'/'
     b.ne .Lpbl_back
-    stp x1, x13, [x6, #0xA0]
+    stp x1, x13, [x6, #BSS_PATH_SLASH]
     add x13, x13, #1
     add x0, x1, x13
     sub x14, x12, x13
-    stp x0, x14, [x6, #0x50]        // cache basename in Slot 1!
+    stp x0, x14, [x6, #BSS_STR_OUT1] // cache basename in Slot 1!
     mov x1, x14
     ret
 .Lpbl_ret_all:
     mov x13, #-1
-    stp x1, x13, [x6, #0xA0]
+    stp x1, x13, [x6, #BSS_PATH_SLASH]
     mov x0, x1
-    stp x0, x12, [x6, #0x50]
+    stp x0, x12, [x6, #BSS_STR_OUT1]
     mov x1, x12
     ret
 .Lpbl_empty:
     adr x0, .Lstr_empty
-    stp x0, xzr, [x6, #0x50]
+    stp x0, xzr, [x6, #BSS_STR_OUT1]
     mov x1, #0
     ret
 .Lpbl_tr_start:
@@ -2797,13 +3166,13 @@ HWCAP .Lse_hwcap, x26
     b .Lpbl_tc
 .Lpbl_tf:
     strb wzr, [x0, x9]
-    stp x0, x12, [x6, #0x50]
+    stp x0, x12, [x6, #BSS_STR_OUT1]
     mov x1, x12
     ret
 
-// op 20: path.ext(x1=p) -> str (O(1) [0xB0] hit + Slot 0 hit + ZERO-COPY + Slot 3 cache!)
+// op 20: path.ext(x1=p) -> str (O(1) [BSS_PATH_EXT] hit + Slot 0 hit + ZERO-COPY + Slot 3 cache!)
 .Lse_path_ext_leaf:
-    ldp x8, x0, [x6, #0x40]
+    ldp x8, x0, [x6, #BSS_STR_OUT0]
     cmp x1, x8
     b.eq .Lpel_have_len
     mov x15, x30
@@ -2814,13 +3183,13 @@ HWCAP .Lse_hwcap, x26
     cbz x0, .Lpel_empty
     mov x11, x0                     // total len
     // O(1) ext-len cache hit (populated by path.join when last '/' is in tail 8B!)
-    ldp x8, x14, [x6, #0xB0]
+    ldp x8, x14, [x6, #BSS_PATH_EXT]
     cmp x1, x8
     b.ne .Lpel_scan_go
     cbz x14, .Lpel_empty
     sub x12, x11, x14
     add x0, x1, x12
-    stp x0, x14, [x6, #0x70]
+    stp x0, x14, [x6, #BSS_STR_OUT3]
     mov x1, x14
     ret
 .Lpel_scan_go:
@@ -2839,20 +3208,32 @@ HWCAP .Lse_hwcap, x26
     ldrb w10, [x1, x13]
     cmp w10, #'/'
     b.eq .Lpel_empty
+    // Basename ".." has no extension (while "..." still returns ".") (#750).
+    add x14, x12, #1
+    cmp x14, x11
+    b.ne .Lpel_ok
+    cmp w10, #'.'
+    b.ne .Lpel_ok
+    cbz x13, .Lpel_empty
+    sub x13, x13, #1
+    ldrb w10, [x1, x13]
+    cmp w10, #'/'
+    b.eq .Lpel_empty
+.Lpel_ok:
     add x0, x1, x12
     sub x14, x11, x12
-    stp x0, x14, [x6, #0x70]        // cache ext in Slot 3!
+    stp x0, x14, [x6, #BSS_STR_OUT3] // cache ext in Slot 3!
     mov x1, x14
     ret
 .Lpel_empty:
     adr x0, .Lstr_empty
-    stp x0, xzr, [x6, #0x70]
+    stp x0, xzr, [x6, #BSS_STR_OUT3]
     mov x1, #0
     ret
 
 // op 26: escape-free path.dirname(x1=p).len() -> x1 = exact dirname length (0 alloc, 0 copy!)
 .Lse_path_dirname_len_leaf:
-    ldp x8, x12, [x6, #0xA0]
+    ldp x8, x12, [x6, #BSS_PATH_SLASH]
     cmp x1, x8
     b.ne .Lpdll_miss
     cmp x12, #1
@@ -2860,7 +3241,7 @@ HWCAP .Lse_hwcap, x26
     csel x1, x12, x8, ge
     ret
 .Lpdll_miss:
-    ldp x8, x0, [x6, #0x40]
+    ldp x8, x0, [x6, #BSS_STR_OUT0]
     cmp x1, x8
     b.eq .Lpdll_hlen
     mov x15, x30
@@ -2895,13 +3276,13 @@ HWCAP .Lse_hwcap, x26
 // op 19: path.dirname(x1=p, x5=alloc_fn) -> str (ZERO STACK FRAME + Slot 0 hit + Slot 2 cache!)
 .Lse_path_dirname_fast:
     // O(1) last-slash cache hit (populated by path.basename on same path — ZERO scan!)
-    ldp x8, x12, [x6, #0xA0]
+    ldp x8, x12, [x6, #BSS_PATH_SLASH]
     cmp x1, x8
     b.ne .Lpdl_miss
     tbnz x12, #63, .Lpdl_dot
     b .Lpdl_found
 .Lpdl_miss:
-    ldp x8, x0, [x6, #0x40]
+    ldp x8, x0, [x6, #BSS_STR_OUT0]
     cmp x1, x8
     b.eq .Lpdl_have_len
     mov x15, x30
@@ -3015,31 +3396,31 @@ HWCAP .Lse_hwcap, x26
     b .Lpdl_c1
 .Lpdl_f:
     strb wzr, [x8, x12]
-    stp x8, x12, [x6, #0x60]        // cache dirname in Slot 2!
+    stp x8, x12, [x6, #BSS_STR_OUT2] // cache dirname in Slot 2!
     mov x0, x8
     mov x1, x12
     ret
 .Lpdl_dot:
     adr x0, .Lstr_dot
     mov x1, #1
-    stp x0, x1, [x6, #0x60]
+    stp x0, x1, [x6, #BSS_STR_OUT2]
     ret
 .Lpdl_root:
     adr x0, .Lstr_slash
     mov x1, #1
-    stp x0, x1, [x6, #0x60]
+    stp x0, x1, [x6, #BSS_STR_OUT2]
     ret
 
 // Op 27 can reuse a join across rewinds because both inputs are literals.
-// The template stores up to 256 bytes at x6+0x200, without the terminator.
+// The template stores up to 256 bytes at x6+BSS_PJL_BUF, without the terminator.
 .Lse_path_join_literal:
     cbnz x16, .Lpjl_no_template     // use the locked allocator in a threaded runtime
-    ldr x15, [x6, #0x100]           // template total_len (0 = none)
+    ldr x15, [x6, #BSS_PJL_LEN]     // template total_len (0 = none)
     cbz x15, .Lpjl_normal
-    ldr x8, [x6, #0x120]
+    ldr x8, [x6, #BSS_PJL_KEY_B]
     cmp x2, x8
     b.ne .Lpjl_normal
-    ldr x8, [x6, #0x118]
+    ldr x8, [x6, #BSS_PJL_KEY_A]
     cmp x1, x8
     b.ne .Lpjl_normal
     sub x11, x6, #0x50, lsl #12
@@ -3054,7 +3435,7 @@ HWCAP .Lse_hwcap, x26
     add x10, x8, x0
     stp x10, x9, [x11]
 .Lpjl_tmpl_copy:
-    add x10, x6, #0x200
+    add x10, x6, #BSS_PJL_BUF
     cmp x15, #16
     b.lo .Lpjl_tc8
     mov x9, #0
@@ -3097,11 +3478,11 @@ HWCAP .Lse_hwcap, x26
     b .Lpjl_tc1l
 .Lpjl_tc_done:
     strb wzr, [x8, x15]
-    ldr x12, [x6, #0x108]           // last_slash
-    stp x8, x12, [x6, #0xA0]
-    ldr x9, [x6, #0x110]            // ext_len
-    stp x8, x9, [x6, #0xB0]
-    stp x8, x15, [x6, #0x40]        // cache joined path in Slot 0
+    ldr x12, [x6, #BSS_PJL_SLASH]   // last_slash
+    stp x8, x12, [x6, #BSS_PATH_SLASH]
+    ldr x9, [x6, #BSS_PJL_EXT]      // ext_len
+    stp x8, x9, [x6, #BSS_PATH_EXT]
+    stp x8, x15, [x6, #BSS_STR_OUT0] // cache joined path in Slot 0
     mov x0, x8
     mov x1, x15
     ret
@@ -3119,10 +3500,10 @@ HWCAP .Lse_hwcap, x26
 .Lpjl_normal:
     mov x4, x0                      // remember the op across strlen and allocation
     // Fast Slot 5/4 cached strlen for b (check Slot 5 first — typical hit on 1st cmp!)
-    ldp x8, x13, [x6, #0x90]
+    ldp x8, x13, [x6, #BSS_STR_IN1]
     cmp x2, x8
     b.eq .Lpjl_got_lb
-    ldp x8, x13, [x6, #0x80]
+    ldp x8, x13, [x6, #BSS_STR_IN0]
     cmp x2, x8
     b.eq .Lpjl_got_lb
     mov x17, x30
@@ -3130,17 +3511,17 @@ HWCAP .Lse_hwcap, x26
     bl .Lse_strlen
     mov x30, x17
     mov x13, x0                     // len(b)
-    stp x2, x13, [x6, #0x90]        // cache b in Slot 5
+    stp x2, x13, [x6, #BSS_STR_IN1] // cache b in Slot 5
 .Lpjl_got_lb:
     cbz x13, .Lpjl_ret_a
     ldrb w10, [x2]
     cmp w10, #'/'
     b.eq .Lpjl_ret_b
     // Fast Slot 4/5 cached strlen for a (check Slot 4 first — typical hit on 1st cmp!)
-    ldp x8, x12, [x6, #0x80]
+    ldp x8, x12, [x6, #BSS_STR_IN0]
     cmp x1, x8
     b.eq .Lpjl_got_la
-    ldp x8, x12, [x6, #0x90]
+    ldp x8, x12, [x6, #BSS_STR_IN1]
     cmp x1, x8
     b.eq .Lpjl_got_la
     mov x17, x30
@@ -3148,7 +3529,7 @@ HWCAP .Lse_hwcap, x26
     bl .Lse_strlen
     mov x30, x17
     mov x12, x0                     // len(a)
-    stp x1, x12, [x6, #0x80]        // cache a in Slot 4
+    stp x1, x12, [x6, #BSS_STR_IN0] // cache a in Slot 4
 .Lpjl_got_la:
     cbz x12, .Lpjl_ret_b
 .Lpjl_trim:
@@ -3268,11 +3649,11 @@ HWCAP .Lse_hwcap, x26
     stp x9, x10, [x0]
 .Lpjl_fin_tail8:
     strb wzr, [x16, x13]
-    stp x8, x15, [x6, #0x40]        // cache joined path in Slot 0!
+    stp x8, x15, [x6, #BSS_STR_OUT0] // cache joined path in Slot 0!
     cmp x4, #27
     b.eq .Lpjl_make_template
     // x10 ALREADY holds the last 8 bytes of p in a register (0 extra loads!)
-    // If p does not end with '/' and contains '/' in its last 8 bytes, populate [0xA0] (last_slash) & [0xB0] (ext_len)!
+    // If p does not end with '/' and contains '/' in its last 8 bytes, populate [BSS_PATH_SLASH] & [BSS_PATH_EXT]!
     lsr x9, x10, #56
     cmp x9, #'/'
     b.eq .Lpjl_ret_fast
@@ -3288,7 +3669,7 @@ HWCAP .Lse_hwcap, x26
     clz x0, x0
     sub x11, x15, #1
     sub x11, x11, x0, lsr #3        // x11 = last_slash (in [total_len-8 .. total_len-2])
-    stp x8, x11, [x6, #0xA0]        // cache (p, last_slash) for basename/dirname!
+    stp x8, x11, [x6, #BSS_PATH_SLASH] // cache (p, last_slash) for basename/dirname!
     // Since last_slash >= total_len - 8, the ENTIRE basename lives inside x10! Compute exact ext_len in 6 insns!
     ldr x9, .Lswar_dot
     eor x9, x10, x9
@@ -3303,11 +3684,22 @@ HWCAP .Lse_hwcap, x26
     add x11, x11, #1                // basename start
     cmp x9, x11
     b.le .Lpjl_ext_zero             // dotfile or dot before slash -> ext_len = 0
+    // Basename ".." has no extension (while "..." still returns ".") (#750).
+    add x0, x9, #1
+    cmp x0, x15
+    b.ne .Lpjl_ext_store
+    add x0, x11, #1
+    cmp x9, x0
+    b.ne .Lpjl_ext_store
+    ldrb w0, [x8, x11]
+    cmp w0, #'.'
+    b.eq .Lpjl_ext_zero
+.Lpjl_ext_store:
     sub x9, x15, x9                 // ext_len = total_len - dot_pos
-    stp x8, x9, [x6, #0xB0]
+    stp x8, x9, [x6, #BSS_PATH_EXT]
     b .Lpjl_ret_fast
 .Lpjl_ext_zero:
-    stp x8, xzr, [x6, #0xB0]
+    stp x8, xzr, [x6, #BSS_PATH_EXT]
     b .Lpjl_ret_fast
 .Lpjl_make_template:
     // Trailing separators use different basename and dirname rules.
@@ -3317,7 +3709,7 @@ HWCAP .Lse_hwcap, x26
     ldrb w11, [x8, x9]
     cmp w11, #'/'
     b.eq .Lpjl_ret_fast
-    add x10, x6, #0x200
+    add x10, x6, #BSS_PJL_BUF
     mov x9, #0
 .Lpjl_mt_cp:
     cmp x9, x15
@@ -3339,8 +3731,8 @@ HWCAP .Lse_hwcap, x26
 .Lpjl_mt_sl0:
     mov x12, #-1
 .Lpjl_mt_sld:
-    stp x8, x12, [x6, #0xA0]
-    str x12, [x6, #0x108]           // template last_slash
+    stp x8, x12, [x6, #BSS_PATH_SLASH]
+    str x12, [x6, #BSS_PJL_SLASH]   // template last_slash
     mov x9, x15
 .Lpjl_mt_ext:
     cmp x9, #0
@@ -3355,17 +3747,28 @@ HWCAP .Lse_hwcap, x26
     add x11, x12, #1
     cmp x9, x11
     b.eq .Lpjl_mt_ext0
+    // Basename ".." has no extension (while "..." still returns ".") (#750).
+    add x14, x9, #1
+    cmp x14, x15
+    b.ne .Lpjl_mt_ext_ok
+    add x14, x11, #1
+    cmp x9, x14
+    b.ne .Lpjl_mt_ext_ok
+    ldrb w14, [x8, x11]
+    cmp w14, #'.'
+    b.eq .Lpjl_mt_ext0
+.Lpjl_mt_ext_ok:
     sub x14, x15, x9
-    stp x8, x14, [x6, #0xB0]
-    str x14, [x6, #0x110]           // template ext_len
+    stp x8, x14, [x6, #BSS_PATH_EXT]
+    str x14, [x6, #BSS_PJL_EXT]     // template ext_len
     b .Lpjl_mt_save
 .Lpjl_mt_ext0:
-    stp x8, xzr, [x6, #0xB0]
-    str xzr, [x6, #0x110]
+    stp x8, xzr, [x6, #BSS_PATH_EXT]
+    str xzr, [x6, #BSS_PJL_EXT]
 .Lpjl_mt_save:
-    str x1, [x6, #0x118]            // template key: a pointer
-    str x2, [x6, #0x120]            // template key: b pointer
-    str x15, [x6, #0x100]           // template total_len (published last)
+    str x1, [x6, #BSS_PJL_KEY_A]    // template key: a pointer
+    str x2, [x6, #BSS_PJL_KEY_B]    // template key: b pointer
+    str x15, [x6, #BSS_PJL_LEN]     // template total_len (published last)
 .Lpjl_ret_fast:
     mov x0, x8
     mov x1, x15
@@ -3411,7 +3814,7 @@ HWCAP .Lse_hwcap, x26
     b .Lpjl_cb1
 .Lpjl_fin:
     strb wzr, [x16, x13]
-    stp x8, x15, [x6, #0x40]        // cache joined path in Slot 0!
+    stp x8, x15, [x6, #BSS_STR_OUT0] // cache joined path in Slot 0!
     cmp x4, #27
     b.eq .Lpjl_make_template
     b .Lpjl_ret_fast
@@ -3423,229 +3826,20 @@ HWCAP .Lse_hwcap, x26
     mov x30, x17
     mov x1, x0
     mov x0, x15
-    stp x0, x1, [x6, #0x40]
+    stp x0, x1, [x6, #BSS_STR_OUT0]
     ret
 .Lpjl_ret_b:
     mov x0, x2
     mov x1, x13
-    stp x2, x13, [x6, #0x40]
+    stp x2, x13, [x6, #BSS_STR_OUT0]
     ret
-
-// ============================================================================
-// PATH: join (17), basename (18), dirname (19), ext (20) (unused fallback)
-// ============================================================================
-.Lse_path_join:
-    mov x0, x20
-    bl .Lse_strlen
-    mov x27, x0 // len(a)
-    mov x0, x21
-    bl .Lse_strlen
-    mov x28, x0 // len(b)
-    // If b is empty -> return a; if a is empty or b[0] == '/' -> return b
-    cbz x28, .Lpj_ret_a
-    cbz x27, .Lpj_ret_b
-    ldrb w8, [x21]
-    cmp w8, #'/'
-    b.eq .Lpj_ret_b
-    // Strip trailing '/' from a (unless a is "/")
-.Lpj_trim:
-    cmp x27, #1
-    b.ls .Lpj_alloc
-    sub x9, x27, #1
-    ldrb w8, [x20, x9]
-    cmp w8, #'/'
-    b.ne .Lpj_alloc
-    mov x27, x9
-    b .Lpj_trim
-.Lpj_alloc:
-    // Need sep? Yes unless a == "/"
-    mov x15, #1
-    cmp x27, #1
-    b.ne .Lpj_do
-    ldrb w8, [x20]
-    cmp w8, #'/'
-    cset x15, ne
-.Lpj_do:
-    add x0, x27, x28
-    add x0, x0, x15
-    add x0, x0, #1
-    blr x24
-    mov x22, x0
-    mov x8, #0
-.Lpj_ca:
-    cmp x8, x27
-    b.hs .Lpj_sep
-    ldrb w9, [x20, x8]
-    strb w9, [x22, x8]
-    add x8, x8, #1
-    b .Lpj_ca
-.Lpj_sep:
-    cbz x15, .Lpj_cb_init
-    mov w9, #'/'
-    strb w9, [x22, x8]
-    add x8, x8, #1
-.Lpj_cb_init:
-    mov x10, #0
-.Lpj_cb:
-    cmp x10, x28
-    b.hs .Lpj_fin
-    ldrb w9, [x21, x10]
-    strb w9, [x22, x8]
-    add x8, x8, #1
-    add x10, x10, #1
-    b .Lpj_cb
-.Lpj_fin:
-    strb wzr, [x22, x8]
-    mov x0, x22
-    b .Lse_ret
-.Lpj_ret_a:
-    mov x0, x20
-    b .Lse_ret
-.Lpj_ret_b:
-    mov x0, x21
-    b .Lse_ret
-
-.Lse_path_basename:
-    mov x0, x20
-    bl .Lse_strlen
-    mov x21, x0
-    cbz x21, .Lb64e_empty
-.Lpb_strip:
-    cmp x21, #1
-    b.ls .Lpb_scan
-    sub x8, x21, #1
-    ldrb w9, [x20, x8]
-    cmp w9, #'/'
-    b.ne .Lpb_scan
-    mov x21, x8
-    b .Lpb_strip
-.Lpb_scan:
-    mov x8, x21
-.Lpb_loop:
-    cbz x8, .Lpb_copy
-    sub x9, x8, #1
-    ldrb w10, [x20, x9]
-    cmp w10, #'/'
-    b.eq .Lpb_copy
-    mov x8, x9
-    b .Lpb_loop
-.Lpb_copy:
-    // Slice [x8..x21)
-    sub x27, x21, x8
-    add x28, x20, x8
-    add x0, x27, #1
-    blr x24
-    mov x22, x0
-    mov x9, #0
-.Lpb_c:
-    cmp x9, x27
-    b.hs .Lpb_f
-    ldrb w10, [x28, x9]
-    strb w10, [x22, x9]
-    add x9, x9, #1
-    b .Lpb_c
-.Lpb_f:
-    strb wzr, [x22, x9]
-    mov x0, x22
-    b .Lse_ret
-
-.Lse_path_dirname:
-    mov x0, x20
-    bl .Lse_strlen
-    mov x21, x0
-    cbz x21, .Lpd_dot
-.Lpd_strip:
-    cmp x21, #1
-    b.ls .Lpd_scan
-    sub x8, x21, #1
-    ldrb w9, [x20, x8]
-    cmp w9, #'/'
-    b.ne .Lpd_scan
-    mov x21, x8
-    b .Lpd_strip
-.Lpd_scan:
-    mov x8, x21
-.Lpd_loop:
-    cbz x8, .Lpd_dot
-    sub x8, x8, #1
-    ldrb w9, [x20, x8]
-    cmp w9, #'/'
-    b.ne .Lpd_loop
-    // Found '/' at x8: if x8 == 0 return "/"
-    cbz x8, .Lpd_root
-    mov x27, x8
-    add x0, x27, #1
-    blr x24
-    mov x22, x0
-    mov x9, #0
-.Lpd_c:
-    cmp x9, x27
-    b.hs .Lpd_f
-    ldrb w10, [x20, x9]
-    strb w10, [x22, x9]
-    add x9, x9, #1
-    b .Lpd_c
-.Lpd_f:
-    strb wzr, [x22, x9]
-    mov x0, x22
-    b .Lse_ret
-.Lpd_dot:
-    mov x0, #2
-    blr x24
-    mov w8, #'.'
-    strb w8, [x0, #0]
-    strb wzr, [x0, #1]
-    b .Lse_ret
-.Lpd_root:
-    mov x0, #2
-    blr x24
-    mov w8, #'/'
-    strb w8, [x0, #0]
-    strb wzr, [x0, #1]
-    b .Lse_ret
-
-.Lse_path_ext:
-    mov x0, x20
-    bl .Lse_strlen
-    mov x21, x0
-    cbz x21, .Lb64e_empty
-    mov x8, x21
-.Lpe_loop:
-    cbz x8, .Lb64e_empty
-    sub x8, x8, #1
-    ldrb w9, [x20, x8]
-    cmp w9, #'/'
-    b.eq .Lb64e_empty
-    cmp w9, #'.'
-    b.ne .Lpe_loop
-    // Dotfile check: if x8 == 0 or p[x8-1] == '/' -> no extension
-    cbz x8, .Lb64e_empty
-    sub x10, x8, #1
-    ldrb w11, [x20, x10]
-    cmp w11, #'/'
-    b.eq .Lb64e_empty
-    sub x27, x21, x8
-    add x28, x20, x8
-    add x0, x27, #1
-    blr x24
-    mov x22, x0
-    mov x9, #0
-.Lpe_c:
-    cmp x9, x27
-    b.hs .Lpe_f
-    ldrb w10, [x28, x9]
-    strb w10, [x22, x9]
-    add x9, x9, #1
-    b .Lpe_c
-.Lpe_f:
-    strb wzr, [x22, x9]
-    mov x0, x22
-    b .Lse_ret
 
 // ============================================================================
 // OS: op 21 os.cpuCount() -> i64
 // ============================================================================
 .Lse_os_cpucount:
+    cmp x26, #3
+    b.hs .Lcpu_unavail
     sub sp, sp, #144
     cbz x26, .Lcpu_lin
     // macOS sysctl([CTL_HW=6, HW_NCPU=3], 2, &val, &sz, NULL, 0) -> syscall 202
@@ -3707,6 +3901,7 @@ HWCAP .Lse_hwcap, x26
     b .Lse_ret
 .Lcpu_fallback:
     add sp, sp, #144
+.Lcpu_unavail:
     mov x0, #1
     b .Lse_ret
 
@@ -3717,13 +3912,12 @@ HWCAP .Lse_hwcap, x26
 // Entry: x1=count (>=0), x2=init_acc, x6=bss_ptr ([x6]=state) -> x0=new_acc
 // 100% bit-identical to scalar WyRand! Clobbers only x0..x17, v0..v7, v16..v25!
 // ============================================================================
-.p2align 6
-.Lse_rand_reduce_xor_leaf:
+.macro WYRAND_REDUCE_BODY pfx, op, vop, vsuf
     ldr x13, [x6]
-    cbnz x13, .Lrrx_go
+    cbnz x13, .L\pfx\()_go
     mrs x13, cntvct_el0
     orr x13, x13, #1
-.Lrrx_go:
+.L\pfx\()_go:
     mov x16, x1                     // rem
     mov x12, x2                     // acc
     movz x14, #0x642f
@@ -3735,7 +3929,7 @@ HWCAP .Lse_hwcap, x26
     movk x15, #0x7ed1, lsl #32
     movk x15, #0xe703, lsl #48      // C2
     cmp x16, #10
-    b.lo .Lrrx_tail
+    b.lo .L\pfx\()_tail
     add x11, x14, x14               // 2C
     add x17, x11, x14               // 3C
     lsl x4, x11, #2                 // 8C
@@ -3752,7 +3946,7 @@ HWCAP .Lse_hwcap, x26
     movi v21.16b, #0                // NEON acc
     subs x16, x16, #10
 .p2align 6
-.Lrrx_loop:
+.L\pfx\()_loop:
     // Launch 2 NEON draws (s+9C, s+10C) on SIMD cluster in parallel with scalar batch A!
     eor v0.16b, v20.16b, v18.16b
     uzp1 v1.4s, v20.4s, v0.4s
@@ -3785,10 +3979,10 @@ HWCAP .Lse_hwcap, x26
     eor x8, x8, x9
     eor x0, x0, x1
     eor x2, x2, x3
-    eor x4, x4, x8
-    eor x0, x0, x2
-    eor x4, x4, x0
-    eor x12, x12, x4
+    \op x4, x4, x8
+    \op x0, x0, x2
+    \op x4, x4, x0
+    \op x12, x12, x4
 
     // Complete 2 NEON draws on SIMD cluster in parallel with scalar batch B!
     and v24.16b, v6.16b, v19.16b
@@ -3800,7 +3994,7 @@ HWCAP .Lse_hwcap, x26
     usra v22.2d, v24.2d, #32
     sli v5.2d, v24.2d, #32
     eor v5.16b, v5.16b, v22.16b
-    eor v21.16b, v21.16b, v5.16b
+    \vop v21.\vsuf, v21.\vsuf, v5.\vsuf
     add v20.2d, v20.2d, v17.2d
 
     // Scalar batch B (5C..8C), then advance scalar state by +2C (total +10C!)
@@ -3825,164 +4019,42 @@ HWCAP .Lse_hwcap, x26
     eor x8, x8, x9
     eor x0, x0, x1
     eor x2, x2, x3
-    eor x4, x4, x8
-    eor x0, x0, x2
-    eor x4, x4, x0
-    eor x12, x12, x4
+    \op x4, x4, x8
+    \op x0, x0, x2
+    \op x4, x4, x0
+    \op x12, x12, x4
 
     subs x16, x16, #10
-    b.ge .Lrrx_loop
+    b.ge .L\pfx\()_loop
     add x16, x16, #10
     fmov x0, d21
     mov x1, v21.d[1]
-    eor x12, x12, x0
-    eor x12, x12, x1
-.Lrrx_tail:
-    cbz x16, .Lrrx_done
-.Lrrx_tl:
+    \op x12, x12, x0
+    \op x12, x12, x1
+.L\pfx\()_tail:
+    cbz x16, .L\pfx\()_done
+.L\pfx\()_tl:
     add x13, x13, x14
     eor x0, x13, x15
     mul x1, x13, x0
     umulh x2, x13, x0
     eor x1, x1, x2
-    eor x12, x12, x1
+    \op x12, x12, x1
     subs x16, x16, #1
-    b.ne .Lrrx_tl
-.Lrrx_done:
+    b.ne .L\pfx\()_tl
+.L\pfx\()_done:
     str x13, [x6]
     mov x0, x12
+.endm
+
+.p2align 6
+.Lse_rand_reduce_xor_leaf:
+    WYRAND_REDUCE_BODY rrx, eor, eor, 16b
     ret
 
 .p2align 6
 .Lse_rand_reduce_add_leaf:
-    ldr x13, [x6]
-    cbnz x13, .Lrra_go
-    mrs x13, cntvct_el0
-    orr x13, x13, #1
-.Lrra_go:
-    mov x16, x1
-    mov x12, x2
-    movz x14, #0x642f
-    movk x14, #0x78bd, lsl #16
-    movk x14, #0x1d64, lsl #32
-    movk x14, #0xa076, lsl #48
-    movz x15, #0x28db
-    movk x15, #0xa0b4, lsl #16
-    movk x15, #0x7ed1, lsl #32
-    movk x15, #0xe703, lsl #48
-    cmp x16, #10
-    b.lo .Lrra_tail
-    add x11, x14, x14
-    add x17, x11, x14
-    lsl x4, x11, #2
-    add x5, x4, x14
-    add x7, x4, x11
-    add x8, x13, x5
-    add x9, x13, x7
-    fmov d20, x8
-    ins v20.d[1], x9
-    dup v17.2d, x7
-    dup v18.2d, x15
-    mov w8, #0xffffffff
-    dup v19.2d, x8
-    movi v21.16b, #0
-    subs x16, x16, #10
-.p2align 6
-.Lrra_loop:
-    eor v0.16b, v20.16b, v18.16b
-    uzp1 v1.4s, v20.4s, v0.4s
-    uzp2 v2.4s, v20.4s, v0.4s
-    ext v3.16b, v1.16b, v1.16b, #8
-    ext v4.16b, v2.16b, v2.16b, #8
-    umull v5.2d, v1.2s, v3.2s
-    umull v6.2d, v1.2s, v4.2s
-    umull v7.2d, v2.2s, v3.2s
-    umull v22.2d, v2.2s, v4.2s
-
-    add x8, x13, x14
-    add x9, x13, x11
-    add x10, x13, x17
-    add x13, x13, x11, lsl #1
-    eor x0, x8, x15
-    eor x1, x9, x15
-    eor x2, x10, x15
-    eor x3, x13, x15
-    mul x4, x8, x0
-    umulh x5, x8, x0
-    mul x8, x9, x1
-    umulh x9, x9, x1
-    mul x0, x10, x2
-    umulh x1, x10, x2
-    mul x2, x13, x3
-    umulh x3, x13, x3
-    eor x4, x4, x5
-    eor x8, x8, x9
-    eor x0, x0, x1
-    eor x2, x2, x3
-    add x4, x4, x8
-    add x0, x0, x2
-    add x4, x4, x0
-    add x12, x12, x4
-
-    and v24.16b, v6.16b, v19.16b
-    and v25.16b, v7.16b, v19.16b
-    add v24.2d, v24.2d, v25.2d
-    usra v24.2d, v5.2d, #32
-    usra v22.2d, v6.2d, #32
-    usra v22.2d, v7.2d, #32
-    usra v22.2d, v24.2d, #32
-    sli v5.2d, v24.2d, #32
-    eor v5.16b, v5.16b, v22.16b
-    add v21.2d, v21.2d, v5.2d
-    add v20.2d, v20.2d, v17.2d
-
-    add x8, x13, x14
-    add x9, x13, x11
-    add x10, x13, x17
-    add x7, x13, x11, lsl #1
-    add x13, x7, x11
-    eor x0, x8, x15
-    eor x1, x9, x15
-    eor x2, x10, x15
-    eor x3, x7, x15
-    mul x4, x8, x0
-    umulh x5, x8, x0
-    mul x8, x9, x1
-    umulh x9, x9, x1
-    mul x0, x10, x2
-    umulh x1, x10, x2
-    mul x2, x7, x3
-    umulh x3, x7, x3
-    eor x4, x4, x5
-    eor x8, x8, x9
-    eor x0, x0, x1
-    eor x2, x2, x3
-    add x4, x4, x8
-    add x0, x0, x2
-    add x4, x4, x0
-    add x12, x12, x4
-
-    subs x16, x16, #10
-    b.ge .Lrra_loop
-    add x16, x16, #10
-    fmov x0, d21
-    mov x1, v21.d[1]
-    add x12, x12, x0
-    add x12, x12, x1
-.Lrra_tail:
-    cbz x16, .Lrra_done
-.Lrra_tl:
-    add x13, x13, x14
-    eor x0, x13, x15
-    mul x1, x13, x0
-    umulh x2, x13, x0
-    eor x1, x1, x2
-    add x12, x12, x1
-    subs x16, x16, #1
-    b.ne .Lrra_tl
-.Lrra_done:
-    str x13, [x6]
-    mov x0, x12
+    WYRAND_REDUCE_BODY rra, add, add, 2d
     ret
 
 // ============================================================================
@@ -4010,24 +4082,6 @@ HWCAP .Lse_hwcap, x26
     .word 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3
     .word 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208
     .word 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
-.p2align 6
-.Lmd5_k:
-    .word 0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee
-    .word 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501
-    .word 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be
-    .word 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821
-    .word 0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa
-    .word 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8
-    .word 0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed
-    .word 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a
-    .word 0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c
-    .word 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70
-    .word 0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05
-    .word 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665
-    .word 0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039
-    .word 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1
-    .word 0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1
-    .word 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391
 .Lhex_lut:
     .ascii "0123456789abcdef"
 .p2align 3
@@ -4044,33 +4098,22 @@ HWCAP .Lse_hwcap, x26
     .p2align 4
 .Lb64_enc_lut:
     .ascii "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-.Lb64_enc_1reg_lut:
-    .byte 71, 252,252,252,252,252,252,252,252,252,252, 237, 240, 65, 0, 0
-.Lb64_dec_1reg_hi:
-    .byte 0, 0, 0x03, 0x04, 0x08, 0x10, 0x08, 0x10, 0, 0, 0, 0, 0, 0, 0, 0
-    .byte 0x14, 0x1c,0x1c,0x1c,0x1c,0x1c,0x1c,0x1c,0x1c,0x1c, 0x18, 0x09, 0x08,0x08,0x08, 0x0a
-    .byte 0, 0, 19, 4, 191, 191, 185, 185, 0, 0, 16, 0, 0, 0, 0, 0
 .Lb64_shuf_mask:
     .byte 2, 1, 0, 255, 5, 4, 3, 255, 8, 7, 6, 255, 11, 10, 9, 255
-.Lb64_dec_b0_mask:
-    .byte 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0
-.Lb64_dec_pack_mask:
-    .byte 2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, 255, 255, 255, 255
-.Lb64_dec_lut_lo:
-    // index = ascii - 43, covers '+'(43)..'j'(106), stores val+1 (1..64) or 0 if invalid
-    .byte 63,  0,  0,  0, 64, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62,  0
-    .byte  0,  0,  0,  0,  0,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10
-    .byte 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26
-    .byte  0,  0,  0,  0,  0,  0, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36
-.Lb64_dec_lut_hi:
-    // index = ascii - 107, covers 'k'(107)..'z'(122), stores val+1 (37..52)
-    .byte 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52
+.Lb64_dec_lut80:
+    // 80 contiguous bytes: [0..63] = ascii-43 ('+'..'j'), [64..79] = ascii-107 ('k'..'z')
+    // Valid chars store 0x80|val (128..191, bit 7 = 1); invalid chars store 0x00 (bit 7 = 0).
+    .byte 190,  0,  0,  0,191,180,181,182,183,184,185,186,187,188,189,  0
+    .byte   0,  0,  0,  0,  0,  0,128,129,130,131,132,133,134,135,136,137
+    .byte 138,139,140,141,142,143,144,145,146,147,148,149,150,151,152,153
+    .byte   0,  0,  0,  0,  0,  0,154,155,156,157,158,159,160,161,162,163
+    .byte 164,165,166,167,168,169,170,171,172,173,174,175,176,177,178,179
 .Lhex_dec_lut64:
-    // index = ascii - 48, covers '0'(48)..'o'(111), stores nibble+1 (1..16) or 0 if invalid
-    .byte  1,  2,  3,  4,  5,  6,  7,  8,  9, 10,  0,  0,  0,  0,  0,  0
-    .byte  0, 11, 12, 13, 14, 15, 16,  0,  0,  0,  0,  0,  0,  0,  0,  0
-    .byte  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0
-    .byte  0, 11, 12, 13, 14, 15, 16,  0,  0,  0,  0,  0,  0,  0,  0,  0
+    // index = ascii - 48, covers '0'(48)..'o'(111), stores 0x80|nibble (128..143) or 0 if invalid
+    .byte 128,129,130,131,132,133,134,135,136,137,  0,  0,  0,  0,  0,  0
+    .byte   0,138,139,140,141,142,143,  0,  0,  0,  0,  0,  0,  0,  0,  0
+    .byte   0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0
+    .byte   0,138,139,140,141,142,143,  0,  0,  0,  0,  0,  0,  0,  0,  0
 .Lb64_dec_lut:
     .byte 255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255
     .byte 255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255

@@ -1,3 +1,4 @@
+// Protects constant-multiplier range propagation (3*n+1, n*7-1) across signed inputs.
 function step(n: i64): i64 {
     return 3 * n + 1;
 }

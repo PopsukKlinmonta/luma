@@ -327,17 +327,6 @@ parse_match_expr:
 
     call advance                            # consume 'match'
     mov qword ptr [rsp + 0], rax
-    call peek_kind
-    cmp eax, TOK_LPAREN
-    jne .Lpm_no_paren
-    call advance                            # consume '('
-    call parse_expr
-    mov qword ptr [rsp + 8], rax
-    mov edi, TOK_RPAREN
-    lea rsi, [rip + .Lerr_exp_rparen]
-    call expect
-    jmp .Lpm_lbrace
-.Lpm_no_paren:
     call parse_expr
     mov qword ptr [rsp + 8], rax
 .Lpm_lbrace:
@@ -565,6 +554,7 @@ SEC_RODATA
 .Lstr_result:   .asciz "Result"
 .Lstr_vec:      .asciz "Vec"
 .Lstr_parse:    .asciz "parse"
+.Lstr_from_bits:.asciz "fromBits"
 .Lty_sb:        .asciz "StringBuilder"
 .Lerr_exp_dot:  .asciz "expected '.' after Vec<T>"
 .Lty_isize:     .asciz "isize"
@@ -705,10 +695,18 @@ SEC_RODATA
 .Lerr_exp_range:        .asciz "expected '..' or '..=' in range for-loop"
 .Lerr_range_help:       .asciz "write 'for (const i of 0..10)' (exclusive) or 'for (const i of 0..=10)' (inclusive)"
 .Lerr_dup_type:         .asciz "duplicate type name"
+.Lerr_dup_type_cause:   .asciz "a struct or enum with this name is already declared in this file"
+.Lerr_dup_type_help:    .asciz "choose a different name for this type or remove the duplicate declaration"
 .Lerr_dup_var:          .asciz "duplicate enum variant name"
+.Lerr_dup_var_cause:    .asciz "this enum already declares a variant with the same name"
+.Lerr_dup_var_help:     .asciz "rename or remove the duplicate variant"
 .Lerr_enum_empty:       .asciz "enum must declare at least one variant"
+.Lerr_enum_empty_cause: .asciz "an enum declaration cannot have an empty body"
+.Lerr_enum_empty_help:  .asciz "add at least one variant, e.g. enum Color { Red, Green }"
 .Lerr_enum_field:       .asciz "enum payload field must be a scalar type (integer, float, bool, str, or unit enum)"
 .Lerr_enum_maxf:        .asciz "enum variant can have at most 4 payload fields"
+.Lerr_enum_maxf_cause:  .asciz "each enum variant payload holds at most 4 fields"
+.Lerr_enum_maxf_help:   .asciz "reduce the number of payload fields or group related values into a struct"
 .Lerr_enum_field_help:  .asciz "use scalar types such as i64, f64, bool, or str (up to 4 fields per variant)"
 .Lerr_enum_var:         .asciz "unknown variant on enum"
 .Lerr_enum_var_help:    .asciz "check the spelling against the variants declared in the enum definition"
@@ -718,18 +716,37 @@ SEC_RODATA
 .Lerr_case_help:        .asciz "write 'case 1: ...' or 'case Shape.Circle(r): ...' or 'default: ...'"
 .Lerr_exp_struct:       .asciz "expected 'struct' keyword"
 .Lerr_dup_field:        .asciz "duplicate field name in struct"
+.Lerr_dup_field_cause:  .asciz "this struct already declares a field with the same name"
+.Lerr_dup_field_help:   .asciz "rename or remove the duplicate field"
 .Lerr_struct_empty:     .asciz "struct must declare at least one field"
+.Lerr_struct_empty_cause:.asciz "a struct declaration cannot have zero fields"
+.Lerr_struct_empty_help:.asciz "add at least one field, e.g. struct Point { x: i64 }"
 .Lerr_struct_field:     .asciz "struct field must be a scalar, enum, or previously declared struct type"
 .Lerr_struct_field_help:.asciz "use a numeric, bool, str, enum, or struct type for struct fields"
+.Lerr_dir_arg:          .asciz "invalid directive argument"
+.Lerr_dir_arg_cause:    .asciz "a directive argument must be a string literal, identifier, or integer"
+.Lerr_dir_arg_help:     .asciz "write e.g. @target(\"linux-kernel\") or @luma(\"0.12.0\")"
+.Lerr_trait_sig:        .asciz "impl method signature does not match trait definition"
+.Lerr_trait_sig_cause:  .asciz "parameter count, mutability, parameter types, and return type must match the trait"
+.Lerr_trait_sig_help:   .asciz "update the method signature in the impl block to match the trait declaration"
 .Lerr_exp_lt:           .asciz "expected '<' after 'Result'"
 .Lerr_exp_gt:           .asciz "expected '>' to close Result<T, E>"
 .Lerr_exp_comma:        .asciz "expected ',' between Result ok and error types"
 .Lerr_exp_catch:        .asciz "expected 'catch' after 'try { ... }' block"
 .Lstr_map:              .asciz "Map"
 .Lstr_set:              .asciz "Set"
+.Lstr_new:              .asciz "new"
 .Lstr_zeroed:           .asciz "zeroed"
+.Lerr_ctor_code:        .asciz "E0302"
+.Lerr_ctor_title:       .asciz "unknown constructor method on collection"
+.Lerr_ctor_cause:       .asciz "only 'new()' is supported on Map, Set, and StringBuilder; Vec supports 'new()' and 'zeroed(n)'"
+.Lerr_ctor_help:        .asciz "use '.new()' (or 'Vec<T>.zeroed(n)' for a zero-initialized Vec)"
 .Lerr_exp_arrow:        .asciz "expected '=>' after match arm pattern"
 .Lerr_trait_code:       .asciz "E0405"
 .Lerr_trait_undef:      .asciz "unknown trait name"
 .Lerr_trait_miss:       .asciz "missing required trait method in impl block"
 .Lerr_trait_help:       .asciz "declare the trait first with 'trait Name { ... }' and implement every required method"
+.Lerr_priv_type_code:   .asciz "E0103"
+.Lerr_priv_type_title:  .asciz "imported type is not exported"
+.Lerr_priv_type_cause:  .asciz "structs and enums are private to their module unless declared with 'export'"
+.Lerr_priv_type_help:   .asciz "add 'export' before the struct or enum declaration in the imported file"

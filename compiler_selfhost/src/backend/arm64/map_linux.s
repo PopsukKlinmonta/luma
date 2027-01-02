@@ -136,10 +136,33 @@
     mov x0, x21
     b .Lreturn
 .Lremove:
-    mov x9, #1
-    str x9, [x12]
     sub x25, x25, #1
     str x25, [x19, #8]
+    add x11, x10, #1
+    and x11, x11, x9
+.Lrem_bs:
+    add x13, x11, x11, lsl #1
+    add x13, x24, x13, lsl #3
+    ldr x14, [x13]
+    cbz x14, .Lrem_done
+    and x15, x14, x9
+    sub x16, x10, x15
+    and x16, x16, x9
+    sub x17, x11, x15
+    and x17, x17, x9
+    cmp x16, x17
+    b.hs .Lrem_nx
+    ldp x15, x16, [x13, #8]
+    str x14, [x12]
+    stp x15, x16, [x12, #8]
+    mov x10, x11
+    mov x12, x13
+.Lrem_nx:
+    add x11, x11, #1
+    and x11, x11, x9
+    b .Lrem_bs
+.Lrem_done:
+    str xzr, [x12]
 .Ltrue:
     mov x0, #1
     b .Lreturn
@@ -180,11 +203,21 @@
     cbnz x2, .Lerror
     mul x1, x27, x1
     mov x2, #3
+.ifdef LUMA_DARWIN
+    mov x3, #0x1002
+.else
     mov x3, #34
+.endif
     mov x4, #-1
     mov x5, #0
+.ifdef LUMA_DARWIN
+    mov x16, #197
+    svc #0x80
+    b.cs .Lerror
+.else
     mov x8, #222
     svc #0
+.endif
     cmp x0, #0
     b.lt .Lerror
     ret
@@ -192,11 +225,34 @@
     mov x0, x24
     mov x1, #24
     mul x1, x26, x1
+.ifdef LUMA_DARWIN
+    mov x16, #73
+    svc #0x80
+.else
     mov x8, #215
     svc #0
+.endif
     ret
 .Lerror:
-    mov x0, #101
-    mov x8, #93
+    mov x0, #2
+    adr x1, .Loom_msg
+    mov x2, #21
+.ifdef LUMA_DARWIN
+    mov x16, #4
+    svc #0x80
+.else
+    mov x8, #64
     svc #0
+.endif
+    mov x0, #101
+.ifdef LUMA_DARWIN
+    mov x16, #1
+    svc #0x80
+.else
+    mov x8, #94
+    svc #0
+.endif
     brk #0
+.Loom_msg:
+    .ascii "error: out of memory\n"
+    .balign 4

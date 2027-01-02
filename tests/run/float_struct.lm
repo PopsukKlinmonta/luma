@@ -1,3 +1,4 @@
+// Protects nested structs containing f64 and f32 fields across assignments, calls, and returns.
 struct Pair {
     x: f64,
     y: f64,

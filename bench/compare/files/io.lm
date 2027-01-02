@@ -3,7 +3,9 @@ import * as os from "os";
 
 function number(s: str): i64 {
     try {
-        return i64.parse(s)?;
+        const n = i64.parse(s)?;
+        if (n <= 0) { panic("expected positive integer: " + s); }
+        return n;
     } catch (e) {
         panic(e);
     }
@@ -26,6 +28,8 @@ function main() {
     const size = number(os.argStr(2));
     const count = number(os.argStr(3));
     let total = 0;
+    let action = "read";
+    let file = "text";
     try {
         if (op == "read-text") {
             start();
@@ -54,7 +58,10 @@ function main() {
             }
         } else if (op == "write-text") {
             const a = fs.readFile("text")?;
+            file = "other";
             const b = fs.readFile("other")?;
+            action = "write";
+            file = "out";
             start();
             for (const i of 0..count) {
                 if ((i & 1) == 0) {
@@ -63,7 +70,8 @@ function main() {
                     total += fs.writeFile("out", b)?;
                 }
             }
-        } else {
+        } else if (op == "read-bytes" || op == "write-bytes" || op == "create-bytes") {
+            file = "bytes";
             let buf = Vec<u8>.new();
             for (const i of 0..size) { buf.push(0); }
             assert(fs.readBytes("bytes", buf) == size);
@@ -90,9 +98,11 @@ function main() {
                     }
                 }
             }
+        } else {
+            panic("unknown operation: " + op);
         }
         println(total);
     } catch (e) {
-        panic("file I/O failed");
+        panic("cannot " + action + " " + file + ", error " + e.toString());
     }
 }

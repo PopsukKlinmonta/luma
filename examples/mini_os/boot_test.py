@@ -139,9 +139,13 @@ if __name__ == "__main__":
         root = Path(tmp)
         check(qemu, image, root)
         if tests:
-            empty, reserved, ud, gp, pf = tests
+            empty, reserved, reserved_first, attr_bit3, disabled, partial, ud, gp, pf = tests
             check_rejected(qemu, empty, root, False)
             check_rejected(qemu, reserved, root, True)
+            check_rejected(qemu, reserved_first, root, True)
+            check_rejected(qemu, attr_bit3, root, True)
+            check_rejected(qemu, disabled, root, True)
+            check_rejected(qemu, partial, root, True)
             check_fault(qemu, ud, root, 6, 0, "0f 0b")
             check_fault(qemu, gp, root, 13, 0x18, "8e c0")
             check_fault(qemu, pf, root, 14, 0, "48 8b 04 25 00 00 20 00", 0x200000)

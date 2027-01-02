@@ -2,16 +2,20 @@
 // closes them. Keep one scratch buffer per Reader/Writer for its lifetime.
 import * as fs from "fs";
 
-export function writeAll(fd: i64, data: readonly u8[], count: i64): Result<i64, i64> {
-    if (count < 0 || count > data.len()) { return err(22); }
+export function writeAllFrom(fd: i64, data: readonly u8[], offset: i64, count: i64): Result<i64, i64> {
+    if (offset < 0 || count < 0 || offset > data.len() || count > data.len() - offset) { return err(22); }
     let done = 0;
     while (done < count) {
-        const n = fs.write(fd, data, done, count - done);
+        const n = fs.write(fd, data, offset + done, count - done);
         if (n < 0) { return err(-n); }
         if (n == 0) { return err(5); }
         done += n;
     }
     return ok(done);
+}
+
+export function writeAll(fd: i64, data: readonly u8[], count: i64): Result<i64, i64> {
+    return writeAllFrom(fd, data, 0, count);
 }
 
 // ENODATA (61) means EOF arrived before count bytes. An error can leave
@@ -74,6 +78,7 @@ export function reader(fd: i64): Reader {
 export struct Writer {
     fd: i64,
     used: i64,
+    accepted: i64,
 
     // Drains the buffer, retaining only the unwritten suffix on failure.
     // Call flush again after resolving a recoverable error such as EAGAIN.
@@ -96,25 +101,34 @@ export struct Writer {
     }
 
     // Success means accepted into the buffer, not durable on disk. On
-    // failure a prefix may already be accepted: do not retry the whole input.
-    function write(mut self, buffer: u8[], data: readonly u8[]): Result<i64, i64> {
-        if (buffer.len() == 0 || self.used < 0 || self.used > buffer.len()) {
+    // failure, self.accepted holds the number of bytes accepted from the
+    // slice before the error; flush and continue from offset + self.accepted.
+    function writeRange(mut self, buffer: u8[], data: readonly u8[], offset: i64, count: i64): Result<i64, i64> {
+        self.accepted = 0;
+        if (buffer.len() == 0 || self.used < 0 || self.used > buffer.len()
+                || offset < 0 || count < 0 || offset > data.len() || count > data.len() - offset) {
             return err(22);
         }
-        const count = data.len();
         let done = 0;
         while (done < count) {
             if (self.used == buffer.len()) { self.flush(buffer)?; }
             let n = buffer.len() - self.used;
             if (n > count - done) { n = count - done; }
-            for (const i of 0..n) { buffer[self.used + i] = data[done + i]; }
+            for (const i of 0..n) { buffer[self.used + i] = data[offset + done + i]; }
             self.used += n;
             done += n;
+            self.accepted = done;
         }
         return ok(done);
+    }
+
+    // Success means accepted into the buffer, not durable on disk. On
+    // failure, self.accepted holds the prefix length already accepted.
+    function write(mut self, buffer: u8[], data: readonly u8[]): Result<i64, i64> {
+        return self.writeRange(buffer, data, 0, data.len());
     }
 }
 
 export function writer(fd: i64): Writer {
-    return Writer { fd: fd, used: 0 };
+    return Writer { fd: fd, used: 0, accepted: 0 };
 }

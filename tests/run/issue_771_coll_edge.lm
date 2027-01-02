@@ -1,0 +1,51 @@
+// Protects Vec collection methods (indexOf, lastIndexOf, findIndex, includes,
+// some, every, sum, join, slice, toReversed, concat, flatMap) on missing values,
+// empty vectors, negative/out-of-range/reversed slice bounds, and Vec<str> (issue #771).
+
+function gt1000(x: i64): bool { return x > 1000; }
+
+function pairSign(x: i64): Vec<i64> {
+    let out: Vec<i64> = Vec.new();
+    out.push(x);
+    out.push(-x);
+    return out;
+}
+
+function main() {
+    let a: Vec<i64> = Vec.new();
+    let empty: Vec<i64> = Vec.new();
+    a.push(4);
+    a.push(5);
+    a.push(6);
+
+    // Missing values return -1
+    println(toString(a.indexOf(9)) + " " + toString(a.lastIndexOf(9)) + " " + toString(a.findIndex(gt1000)));
+
+    // Empty vector behavior
+    println(toString(empty.some(gt1000)) + " " + toString(empty.every(gt1000)) + " " + toString(empty.indexOf(1)) + " " + toString(empty.lastIndexOf(1)) + " " + toString(empty.findIndex(gt1000)) + " " + toString(empty.includes(1)) + " " + toString(empty.sum()));
+    const emptySlice = empty.slice(0, 3);
+    const emptyRev = empty.toReversed();
+    const emptyFlat = empty.flatMap(pairSign);
+    println("[" + empty.join(",") + "] " + toString(emptySlice.len()) + " " + toString(emptyRev.len()) + " " + toString(emptyFlat.len()));
+
+    // Out-of-range, negative, and reversed slice bounds
+    const slClamp = a.slice(-9, 99);
+    const slRev = a.slice(2, 1);
+    const slNegEnd = a.slice(0, -1);
+    const slPast = a.slice(7, 9);
+    println(slClamp.join(",") + " " + toString(slRev.len()) + " " + slNegEnd.join(",") + " " + toString(slPast.len()));
+
+    // Concat with empty vectors and flatMap
+    const catL = empty.concat(a);
+    const catR = a.concat(empty);
+    const flatA = a.flatMap(pairSign);
+    println(catL.join(",") + " " + catR.join(",") + " " + flatA.join(","));
+
+    // Vec<str>
+    let s: Vec<str> = Vec.new();
+    s.push("b");
+    s.push("a");
+    s.push("b");
+    const sRev = s.toReversed();
+    println(toString(s.indexOf("b")) + " " + toString(s.lastIndexOf("b")) + " " + toString(s.indexOf("z")) + " " + toString(s.lastIndexOf("z")) + " " + toString(s.includes("c")) + " " + sRev.join("+"));
+}

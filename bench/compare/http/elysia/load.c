@@ -16,6 +16,7 @@
 
 #define LIMIT 256
 #define MAX_DEPTH 64
+#define NUM_BATCHES 8
 #define CHECK(x) do { \
     if (!(x)) { \
         fprintf(stderr, "load.c:%d: %s failed (errno %d)\n", __LINE__, #x, errno); \
@@ -41,7 +42,7 @@ enum pattern { SAME, VARY_HOST, ROUTES, FIELDS };
 
 static const char status[] = "HTTP/1.1 200 OK\r\n";
 static const char type[] = "\r\nContent-Type: application/json\r\n";
-static char requests[2][MAX_DEPTH * (sizeof(get) - 1)];
+static char requests[NUM_BATCHES][MAX_DEPTH * (sizeof(get) - 1)];
 static int clients, threads, depth, servers, ports[LIMIT];
 static int warm_ms, run_ms;
 static uint64_t start, deadline;
@@ -78,7 +79,7 @@ static void issue(int fd, struct stream *s) {
     size_t sent = 0, size = (sizeof(get) - 1) * depth;
     CHECK(s->used == 0 && s->remaining == 0);
     const char *batch = requests[s->batch];
-    s->batch ^= 1;
+    s->batch = (s->batch + 1) % NUM_BATCHES;
     while (sent < size) {
         ssize_t n = send(fd, batch + sent, size - sent, MSG_NOSIGNAL);
         if (n < 0 && errno == EINTR) continue;
@@ -177,10 +178,11 @@ int main(int argc, char **argv) {
         ports[i] = atoi(argv[7 + i]);
         CHECK(ports[i] > 0 && ports[i] <= 65535);
     }
-    // Prebuild two batches. With an odd depth, flip the first route
-    // between batches to keep alternating even across writes.
+    // Prebuild NUM_BATCHES (8) batches so `fields` cycles through all 8 Host
+    // widths at depth 1 (avoiding 2-entry connection caches) while even
+    // NUM_BATCHES preserves route alternation at odd depths like 1 and 3.
     const size_t host = strstr(get, "localhost") - get;
-    for (int batch = 0; batch < 2; ++batch) {
+    for (int batch = 0; batch < NUM_BATCHES; ++batch) {
         for (int i = 0; i < depth; ++i) {
             char *p = requests[batch] + i * (sizeof(get) - 1);
             const char *request = get;

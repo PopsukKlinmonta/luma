@@ -15,18 +15,32 @@ g_cur_mod:      .quad 0         # module whose names are visible to sema_find_fn
 g_src_text:     .quad 0         # text of the module being lexed or reported on
 .global g_imp_count
 g_imp_count:    .quad 0
-# Module m owns the half-open interval [start[m], start[m + 1]).
+# Module m owns the half-open interval [g_mod_imp_start[m], g_mod_imp_end[m]).
 .global g_mod_imp_start
 g_mod_imp_start: .space (MOD_MAX + 2) * 4     # one more than needed: keeps 8-byte alignment
+.global g_mod_imp_end
+g_mod_imp_end:  .space (MOD_MAX + 2) * 4
 md_src_used:    .quad 0
 md_tok_mod:     .quad 0         # the last answer of mod_of_tok
 md_path_len:    .quad 0
+md_dep_count:   .quad 0
+md_deps:        .quad 0
+md_lex_tok_end: .quad 0
+md_parsing_mod: .quad 0
+md_parsed:      .space MOD_MAX
+md_dep_start:   .space MOD_MAX * 4
+md_dep_end:     .space MOD_MAX * 4
+md_lex_tok1:    .space MOD_MAX * 4
+md_synth_tok0:  .space MOD_MAX * 4
+md_synth_tok1:  .space MOD_MAX * 4
 .global g_mod_tab
 g_mod_tab:      .space MOD_MAX << MOD_SHIFT
 .global g_imp_tab
 g_imp_tab:      .quad 0
 .global g_mod_last_path
 g_mod_last_path:.quad 0         # resolved path of the last import, for "not found" messages
+.global g_mod_error
+g_mod_error:    .quad 0         # specific module loader error (e.g. file too large), 0 = default
 md_stat:        .space 144
 md_raw:         .space MD_RAW_CAP
 md_paths:       .quad 0
@@ -39,11 +53,16 @@ mod_ensure_bufs:
     cmp qword ptr [rip + g_imp_tab], 0
     jne 1f
     push rdi; push rsi; push rdx; push rcx
-    mov rdi, (IMP_MAX << IMP_SHIFT) + MD_PATH_CAP
+    mov rdi, (IMP_MAX << IMP_SHIFT) + MD_PATH_CAP + (IMP_MAX * 4)
     call sys_mmap_anon
-    mov qword ptr [rip + g_imp_tab], rax
+    test rax, rax
+    jns 2f
+    jmp fatal_arena_oom
+2:  mov qword ptr [rip + g_imp_tab], rax
     add rax, IMP_MAX << IMP_SHIFT
     mov qword ptr [rip + md_paths], rax
+    add rax, MD_PATH_CAP
+    mov qword ptr [rip + md_deps], rax
     pop rcx; pop rdx; pop rsi; pop rdi
 1:  ret
 
@@ -75,14 +94,32 @@ modules_load:
     test rax, rax
     js .Lml_open_err
 .Lml_run_parser:
+    xor eax, eax
+    mov qword ptr [rip + md_dep_count], rax
+    mov qword ptr [rip + md_lex_tok_end], rax
+    mov qword ptr [rip + md_parsing_mod], rax
+    mov qword ptr [rip + md_tok_mod], rax
     mov dword ptr [rip + g_mod_imp_start], 0
+    mov dword ptr [rip + g_mod_imp_end], 0
     call parser_begin
+    # Phase 1: BFS lexing and import path discovery.
+    # Keeps [MOD_OFF_TOK0, MOD_OFF_TOK1) ascending across modules for mod_of_tok.
     xor ebx, ebx
-.Lml_loop:
+.Lml_lex_loop:
     cmp rbx, qword ptr [rip + g_mod_count]
-    jae .Lml_parsed
+    jae .Lml_lex_done
     mov edi, ebx
     call mod_set
+    lea rcx, [rip + md_parsed]
+    mov byte ptr [rcx + rbx], 0
+    lea rcx, [rip + g_mod_imp_start]
+    mov dword ptr [rcx + rbx * 4], 0
+    lea rcx, [rip + g_mod_imp_end]
+    mov dword ptr [rcx + rbx * 4], 0
+    lea rcx, [rip + md_synth_tok0]
+    mov dword ptr [rcx + rbx * 4], 0
+    lea rcx, [rip + md_synth_tok1]
+    mov dword ptr [rcx + rbx * 4], 0
     mov rcx, rbx
     shl rcx, MOD_SHIFT
     lea rdx, [rip + g_mod_tab]
@@ -98,18 +135,33 @@ modules_load:
     add rcx, rdx
     mov rax, qword ptr [rip + g_tok_count]
     mov dword ptr [rcx + MOD_OFF_TOK1], eax
-    mov edi, dword ptr [rcx + MOD_OFF_TOK0]
-    mov esi, ebx
-    call parser_module
-    # Parsing appends imports in module order. Store an end even when
-    # the current file imports nothing or an earlier request had more.
-    mov eax, dword ptr [rip + g_imp_count]
-    lea rcx, [rip + g_mod_imp_start]
-    mov dword ptr [rcx + rbx * 4 + 4], eax
-    cmp qword ptr [rip + g_err_count], 0
-    jne .Lml_err
+    lea rdx, [rip + md_lex_tok1]
+    mov dword ptr [rdx + rbx * 4], eax
+    mov qword ptr [rip + md_lex_tok_end], rax
+    mov edi, ebx
+    call mod_scan_imports
     inc rbx
-    jmp .Lml_loop
+    jmp .Lml_lex_loop
+.Lml_lex_done:
+    # Phase 2: DFS post-order parsing so imported packages register exported
+    # structs and enums before importing modules parse their type annotations.
+    xor edi, edi
+    call mod_parse_dfs
+    test eax, eax
+    jnz .Lml_err
+    xor ebx, ebx
+.Lml_dfs_rest:
+    cmp rbx, qword ptr [rip + g_mod_count]
+    jae .Lml_parsed
+    lea rcx, [rip + md_parsed]
+    cmp byte ptr [rcx + rbx], 0
+    jne 1f
+    mov edi, ebx
+    call mod_parse_dfs
+    test eax, eax
+    jnz .Lml_err
+1:  inc rbx
+    jmp .Lml_dfs_rest
 .Lml_parsed:
     xor edi, edi
     call mod_set
@@ -218,6 +270,7 @@ mod_add:
     push rbx
     push r12
     push r13
+    mov qword ptr [rip + g_mod_error], 0
     mov r12, rdi
     mov r13, rsi
     lea rsi, [rip + md_stat]
@@ -260,7 +313,7 @@ mod_add:
     # Keep the size limit per file. Existing tokens point into the shared
     # arena, so an import that won't fit needs its own stable allocation.
     cmp rdi, SRC_BUF_CAP
-    jae .Lma_fail
+    jae .Lma_too_large
     mov edx, SRC_BUF_CAP
     sub rdx, qword ptr [rip + md_src_used]
     cmp rdi, rdx
@@ -309,6 +362,9 @@ mod_add:
 .Lma_found:
     mov rax, rbx
     jmp .Lma_ret
+.Lma_too_large:
+    lea rax, [rip + .Lmd_err_too_large]
+    mov qword ptr [rip + g_mod_error], rax
 .Lma_fail:
     mov rax, -1
 .Lma_ret:
@@ -329,37 +385,37 @@ mod_import:
     push rdx
     mov rdi, rsi
     mov rsi, rdx
-    lea rdx, [rip + .Lmd_net1]; call slice_eq_cstr; test eax, eax; jnz .Lmi_is_net
+    lea rdx, [rip + .Lmd_net1]; call slice_eq_cstr; test eax, eax; jnz .Lmi_chk_net
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_net2]; call slice_eq_cstr; test eax, eax; jnz .Lmi_is_net
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_net3]; call slice_eq_cstr; test eax, eax; jnz .Lmi_is_net
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
-    lea rdx, [rip + .Lmd_fs1];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_fs
+    lea rdx, [rip + .Lmd_fs1];  call slice_eq_cstr; test eax, eax; jnz .Lmi_chk_fs
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_fs2];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_fs
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_fs3];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_fs
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
-    lea rdx, [rip + .Lmd_os1];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_os
+    lea rdx, [rip + .Lmd_os1];  call slice_eq_cstr; test eax, eax; jnz .Lmi_chk_os
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_os2];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_os
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_os3];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_os
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
-    lea rdx, [rip + .Lmd_math1]; call slice_eq_cstr; test eax, eax; jnz .Lmi_is_math
+    lea rdx, [rip + .Lmd_math1]; call slice_eq_cstr; test eax, eax; jnz .Lmi_chk_math
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_math2]; call slice_eq_cstr; test eax, eax; jnz .Lmi_is_math
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_math3]; call slice_eq_cstr; test eax, eax; jnz .Lmi_is_math
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
-    lea rdx, [rip + .Lmd_uefi1];call slice_eq_cstr; test eax, eax; jnz .Lmi_is_uefi
+    lea rdx, [rip + .Lmd_uefi1];call slice_eq_cstr; test eax, eax; jnz .Lmi_chk_uefi
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_uefi2];call slice_eq_cstr; test eax, eax; jnz .Lmi_is_uefi
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_uefi3];call slice_eq_cstr; test eax, eax; jnz .Lmi_is_uefi
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
-    lea rdx, [rip + .Lmd_sync1];call slice_eq_cstr; test eax, eax; jnz .Lmi_is_sync
+    lea rdx, [rip + .Lmd_sync1];call slice_eq_cstr; test eax, eax; jnz .Lmi_chk_sync
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_sync2];call slice_eq_cstr; test eax, eax; jnz .Lmi_is_sync
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
@@ -373,43 +429,43 @@ mod_import:
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_regex3];call slice_eq_cstr; test eax, eax; jnz .Lmi_is_regex
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
-    lea rdx, [rip + .Lmd_crypto1];call slice_eq_cstr; test eax, eax; jnz .Lmi_is_crypto
+    lea rdx, [rip + .Lmd_crypto1];call slice_eq_cstr; test eax, eax; jnz .Lmi_chk_crypto
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_crypto2];call slice_eq_cstr; test eax, eax; jnz .Lmi_is_crypto
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_crypto3];call slice_eq_cstr; test eax, eax; jnz .Lmi_is_crypto
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
-    lea rdx, [rip + .Lmd_enc1];   call slice_eq_cstr; test eax, eax; jnz .Lmi_is_enc
+    lea rdx, [rip + .Lmd_enc1];   call slice_eq_cstr; test eax, eax; jnz .Lmi_chk_enc
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_enc2];   call slice_eq_cstr; test eax, eax; jnz .Lmi_is_enc
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_enc3];   call slice_eq_cstr; test eax, eax; jnz .Lmi_is_enc
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
-    lea rdx, [rip + .Lmd_time1];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_time
+    lea rdx, [rip + .Lmd_time1];  call slice_eq_cstr; test eax, eax; jnz .Lmi_chk_time
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_time2];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_time
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_time3];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_time
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
-    lea rdx, [rip + .Lmd_rand1];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_rand
+    lea rdx, [rip + .Lmd_rand1];  call slice_eq_cstr; test eax, eax; jnz .Lmi_chk_rand
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_rand2];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_rand
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_rand3];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_rand
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
-    lea rdx, [rip + .Lmd_path1];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_path
+    lea rdx, [rip + .Lmd_path1];  call slice_eq_cstr; test eax, eax; jnz .Lmi_chk_path
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_path2];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_path
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_path3];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_path
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
-    lea rdx, [rip + .Lmd_gzip1];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_gzip
+    lea rdx, [rip + .Lmd_gzip1];  call slice_eq_cstr; test eax, eax; jnz .Lmi_chk_gzip
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_gzip2];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_gzip
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_gzip3];  call slice_eq_cstr; test eax, eax; jnz .Lmi_is_gzip
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
-    lea rdx, [rip + .Lmd_tls1];   call slice_eq_cstr; test eax, eax; jnz .Lmi_is_tls
+    lea rdx, [rip + .Lmd_tls1];   call slice_eq_cstr; test eax, eax; jnz .Lmi_chk_tls
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     lea rdx, [rip + .Lmd_tls2];   call slice_eq_cstr; test eax, eax; jnz .Lmi_is_tls
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
@@ -476,26 +532,44 @@ mod_import:
 .Lmi_seen:
     mov qword ptr [rip + md_path_len], rbx  # already loaded: drop the new copy of its path
     jmp .Lmi_ret
+.Lmi_chk_net:
+    mov rdi, qword ptr [rsp + 16]; mov rsi, qword ptr [rsp + 8]; mov rdx, qword ptr [rsp]
+    call pkg_has_dep; test eax, eax; jnz .Lmi_pkg_path
 .Lmi_is_net:
     add rsp, 24
     mov eax, MOD_BUILTIN_NET
     jmp .Lmi_ret
+.Lmi_chk_fs:
+    mov rdi, qword ptr [rsp + 16]; mov rsi, qword ptr [rsp + 8]; mov rdx, qword ptr [rsp]
+    call pkg_has_dep; test eax, eax; jnz .Lmi_pkg_path
 .Lmi_is_fs:
     add rsp, 24
     mov eax, MOD_BUILTIN_FS
     jmp .Lmi_ret
+.Lmi_chk_os:
+    mov rdi, qword ptr [rsp + 16]; mov rsi, qword ptr [rsp + 8]; mov rdx, qword ptr [rsp]
+    call pkg_has_dep; test eax, eax; jnz .Lmi_pkg_path
 .Lmi_is_os:
     add rsp, 24
     mov eax, MOD_BUILTIN_OS
     jmp .Lmi_ret
+.Lmi_chk_math:
+    mov rdi, qword ptr [rsp + 16]; mov rsi, qword ptr [rsp + 8]; mov rdx, qword ptr [rsp]
+    call pkg_has_dep; test eax, eax; jnz .Lmi_pkg_path
 .Lmi_is_math:
     add rsp, 24
     mov eax, MOD_BUILTIN_MATH
     jmp .Lmi_ret
+.Lmi_chk_uefi:
+    mov rdi, qword ptr [rsp + 16]; mov rsi, qword ptr [rsp + 8]; mov rdx, qword ptr [rsp]
+    call pkg_has_dep; test eax, eax; jnz .Lmi_pkg_path
 .Lmi_is_uefi:
     add rsp, 24
     mov eax, MOD_BUILTIN_UEFI
     jmp .Lmi_ret
+.Lmi_chk_sync:
+    mov rdi, qword ptr [rsp + 16]; mov rsi, qword ptr [rsp + 8]; mov rdx, qword ptr [rsp]
+    call pkg_has_dep; test eax, eax; jnz .Lmi_pkg_path
 .Lmi_is_sync:
     add rsp, 24
     mov eax, MOD_BUILTIN_SYNC
@@ -522,30 +596,51 @@ mod_import:
     add rsp, 24
     mov eax, MOD_BUILTIN_REGEX
     jmp .Lmi_ret
+.Lmi_chk_crypto:
+    mov rdi, qword ptr [rsp + 16]; mov rsi, qword ptr [rsp + 8]; mov rdx, qword ptr [rsp]
+    call pkg_has_dep; test eax, eax; jnz .Lmi_pkg_path
 .Lmi_is_crypto:
     add rsp, 24
     mov eax, MOD_BUILTIN_CRYPTO
     jmp .Lmi_ret
+.Lmi_chk_enc:
+    mov rdi, qword ptr [rsp + 16]; mov rsi, qword ptr [rsp + 8]; mov rdx, qword ptr [rsp]
+    call pkg_has_dep; test eax, eax; jnz .Lmi_pkg_path
 .Lmi_is_enc:
     add rsp, 24
     mov eax, MOD_BUILTIN_ENCODING
     jmp .Lmi_ret
+.Lmi_chk_time:
+    mov rdi, qword ptr [rsp + 16]; mov rsi, qword ptr [rsp + 8]; mov rdx, qword ptr [rsp]
+    call pkg_has_dep; test eax, eax; jnz .Lmi_pkg_path
 .Lmi_is_time:
     add rsp, 24
     mov eax, MOD_BUILTIN_TIME
     jmp .Lmi_ret
+.Lmi_chk_rand:
+    mov rdi, qword ptr [rsp + 16]; mov rsi, qword ptr [rsp + 8]; mov rdx, qword ptr [rsp]
+    call pkg_has_dep; test eax, eax; jnz .Lmi_pkg_path
 .Lmi_is_rand:
     add rsp, 24
     mov eax, MOD_BUILTIN_RAND
     jmp .Lmi_ret
+.Lmi_chk_path:
+    mov rdi, qword ptr [rsp + 16]; mov rsi, qword ptr [rsp + 8]; mov rdx, qword ptr [rsp]
+    call pkg_has_dep; test eax, eax; jnz .Lmi_pkg_path
 .Lmi_is_path:
     add rsp, 24
     mov eax, MOD_BUILTIN_PATH
     jmp .Lmi_ret
+.Lmi_chk_gzip:
+    mov rdi, qword ptr [rsp + 16]; mov rsi, qword ptr [rsp + 8]; mov rdx, qword ptr [rsp]
+    call pkg_has_dep; test eax, eax; jnz .Lmi_pkg_path
 .Lmi_is_gzip:
     add rsp, 24
     mov eax, MOD_BUILTIN_GZIP
     jmp .Lmi_ret
+.Lmi_chk_tls:
+    mov rdi, qword ptr [rsp + 16]; mov rsi, qword ptr [rsp + 8]; mov rdx, qword ptr [rsp]
+    call pkg_has_dep; test eax, eax; jnz .Lmi_pkg_path
 .Lmi_is_tls:
     add rsp, 24
     mov eax, MOD_BUILTIN_TLS
@@ -592,12 +687,194 @@ mod_view:
     mov qword ptr [rip + g_src_len], rcx
     ret
 
+# mod_scan_imports(edi=mod_id): discover top-level `import ... from "<path>"` targets
+# during Phase 1 BFS lexing, calling mod_import and recording user-module dependency edges.
+mod_scan_imports:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12d, edi                           # r12 = mod_id
+    mov eax, dword ptr [rip + md_dep_count]
+    lea rcx, [rip + md_dep_start]
+    mov dword ptr [rcx + r12 * 4], eax
+    mov rax, r12
+    shl rax, MOD_SHIFT
+    lea rcx, [rip + g_mod_tab]
+    mov ebx, dword ptr [rcx + rax + MOD_OFF_TOK0]
+    mov r13d, dword ptr [rcx + rax + MOD_OFF_TOK1]
+    xor r14d, r14d                          # brace depth
+.Lmsi_loop:
+    cmp rbx, r13
+    jae .Lmsi_done
+    mov rax, rbx
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov edx, dword ptr [rax + TOK_OFF_KIND]
+    cmp edx, TOK_LBRACE
+    jne 1f
+    inc r14d
+    jmp .Lmsi_next
+1:  cmp edx, TOK_RBRACE
+    jne 2f
+    test r14d, r14d
+    jz .Lmsi_next
+    dec r14d
+    jmp .Lmsi_next
+2:  cmp edx, TOK_IMPORT
+    jne .Lmsi_next
+    test r14d, r14d
+    jnz .Lmsi_next
+    lea r15, [rbx + 1]
+.Lmsi_imp_scan:
+    cmp r15, r13
+    jae .Lmsi_next
+    mov rax, r15
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov edx, dword ptr [rax + TOK_OFF_KIND]
+    cmp edx, TOK_SEMI;   je .Lmsi_next
+    cmp edx, TOK_EOF;    je .Lmsi_next
+    cmp edx, TOK_IMPORT; je .Lmsi_next
+    cmp edx, TOK_FN;     je .Lmsi_next
+    cmp edx, TOK_STRUCT; je .Lmsi_next
+    cmp edx, TOK_ENUM;   je .Lmsi_next
+    cmp edx, TOK_IDENT
+    jne .Lmsi_imp_inc
+    cmp dword ptr [rax + TOK_OFF_LEN], 4
+    jne .Lmsi_imp_inc
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, 4
+    lea rdx, [rip + .Lmd_from]
+    call slice_eq_cstr
+    test eax, eax
+    jz .Lmsi_imp_inc
+    lea rcx, [r15 + 1]
+    cmp rcx, r13
+    jae .Lmsi_next
+    shl rcx, TOK_SHIFT
+    add rcx, qword ptr [rip + g_toks]
+    cmp dword ptr [rcx + TOK_OFF_KIND], TOK_STRING
+    jne .Lmsi_imp_inc
+    mov edx, dword ptr [rcx + TOK_OFF_LEN]
+    cmp edx, 2
+    jb .Lmsi_next
+    mov rsi, qword ptr [rcx + TOK_OFF_PTR]
+    inc rsi
+    sub edx, 2
+    mov edi, r12d
+    call mod_import
+    test rax, rax
+    js .Lmsi_next
+    cmp rax, MOD_MAX
+    jae .Lmsi_next
+    mov rcx, qword ptr [rip + md_dep_count]
+    cmp rcx, IMP_MAX
+    jae .Lmsi_next
+    mov rdx, qword ptr [rip + md_deps]
+    mov dword ptr [rdx + rcx * 4], eax
+    inc rcx
+    mov qword ptr [rip + md_dep_count], rcx
+    jmp .Lmsi_next
+.Lmsi_imp_inc:
+    inc r15
+    jmp .Lmsi_imp_scan
+.Lmsi_next:
+    inc rbx
+    jmp .Lmsi_loop
+.Lmsi_done:
+    mov eax, dword ptr [rip + md_dep_count]
+    lea rcx, [rip + md_dep_end]
+    mov dword ptr [rcx + r12 * 4], eax
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# mod_parse_dfs(edi=mod_id) -> eax (0 ok, -1 err)
+# Post-order DFS parsing: dependencies are parsed before the importing module.
+mod_parse_dfs:
+    push rbx
+    push r12
+    push r13
+    mov r12d, edi                           # r12 = mod_id
+    lea rax, [rip + md_parsed]
+    cmp byte ptr [rax + r12], 0
+    jne .Lmpd_ok
+    mov byte ptr [rax + r12], 1             # mark visited before recursing to break cycles
+    lea rcx, [rip + md_dep_start]
+    mov ebx, dword ptr [rcx + r12 * 4]
+    lea rcx, [rip + md_dep_end]
+    mov r13d, dword ptr [rcx + r12 * 4]
+.Lmpd_deps:
+    cmp rbx, r13
+    jae .Lmpd_self
+    mov rax, qword ptr [rip + md_deps]
+    mov edi, dword ptr [rax + rbx * 4]
+    lea rcx, [rip + md_parsed]
+    cmp byte ptr [rcx + rdi], 0
+    jne .Lmpd_dep_next
+    call mod_parse_dfs
+    test eax, eax
+    jnz .Lmpd_err
+.Lmpd_dep_next:
+    inc rbx
+    jmp .Lmpd_deps
+.Lmpd_self:
+    mov edi, r12d
+    call mod_set
+    mov eax, dword ptr [rip + g_imp_count]
+    lea rcx, [rip + g_mod_imp_start]
+    mov dword ptr [rcx + r12 * 4], eax
+    mov eax, dword ptr [rip + g_tok_count]
+    lea rcx, [rip + md_synth_tok0]
+    mov dword ptr [rcx + r12 * 4], eax
+    mov qword ptr [rip + md_parsing_mod], r12
+    mov rcx, r12
+    shl rcx, MOD_SHIFT
+    lea rdx, [rip + g_mod_tab]
+    mov edi, dword ptr [rdx + rcx + MOD_OFF_TOK0]
+    mov esi, r12d
+    call parser_module
+    mov qword ptr [rip + md_parsing_mod], 0
+    mov eax, dword ptr [rip + g_tok_count]
+    lea rcx, [rip + md_synth_tok1]
+    mov dword ptr [rcx + r12 * 4], eax
+    # Restore lexed TOK1 so [MOD_OFF_TOK0, MOD_OFF_TOK1) stays monotone and disjoint
+    lea rcx, [rip + md_lex_tok1]
+    mov eax, dword ptr [rcx + r12 * 4]
+    mov rcx, r12
+    shl rcx, MOD_SHIFT
+    lea rdx, [rip + g_mod_tab]
+    mov dword ptr [rdx + rcx + MOD_OFF_TOK1], eax
+    mov eax, dword ptr [rip + g_imp_count]
+    lea rcx, [rip + g_mod_imp_end]
+    mov dword ptr [rcx + r12 * 4], eax
+    cmp qword ptr [rip + g_err_count], 0
+    jne .Lmpd_err
+.Lmpd_ok:
+    xor eax, eax
+    jmp .Lmpd_ret
+.Lmpd_err:
+    mov eax, -1
+.Lmpd_ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 # mod_of_tok(edi=token idx) -> eax = module the token belongs to (0 for synthesized tokens).
 # Modules own ascending token ranges, and most questions come in order: start at the last answer.
 .global mod_of_tok
 mod_of_tok:
     mov rcx, qword ptr [rip + g_mod_count]
+    cmp edi, dword ptr [rip + md_lex_tok_end]
+    jae .Lmot_synth
     lea rdx, [rip + g_mod_tab]
+    lea r8, [rip + md_lex_tok1]
     mov eax, dword ptr [rip + md_tok_mod]
     cmp rax, rcx
     jae 3f
@@ -612,7 +889,7 @@ mod_of_tok:
     jae 8f
     cmp edi, dword ptr [rdx + MOD_OFF_TOK0]
     jb 2f
-    cmp edi, dword ptr [rdx + MOD_OFF_TOK1]
+    cmp edi, dword ptr [r8 + rax * 4]
     jb 9f
 2:  inc eax
     add rdx, 1 << MOD_SHIFT
@@ -621,6 +898,20 @@ mod_of_tok:
     ret
 9:  mov dword ptr [rip + md_tok_mod], eax
     ret
+.Lmot_synth:
+    lea rdx, [rip + md_synth_tok0]
+    lea r8, [rip + md_synth_tok1]
+    xor eax, eax
+1:  cmp rax, rcx
+    jae 2f
+    cmp edi, dword ptr [rdx + rax * 4]
+    jb 3f
+    cmp edi, dword ptr [r8 + rax * 4]
+    jb 4f
+3:  inc eax
+    jmp 1b
+2:  mov eax, dword ptr [rip + md_parsing_mod]
+4:  ret
 
 # mod_resolve(rdi=importing file's path, rsi=import path ptr, rdx=len) -> rax = normalized path
 # (stored in md_paths) of the import relative to the importing file's directory, with `.lm` added
@@ -748,10 +1039,80 @@ mod_resolve:
     lea r9, [rip + md_dotdot]
     cmp byte ptr [r9 + r8 - 1], 0
     jne .Lmr_push
+    # Only collapse P/.. -> Q when P/.. and Q resolve to the same directory
+    # (or P/.. does not exist on disk yet, e.g. unsaved LSP paths) (#692).
+    mov r12, rcx                            # save output len (len of P)
+    mov r13, r8                             # save component count
+    push rsi                                # save input component start
+    push rdi                                # save input component end
+    sub rsp, 48                             # [rsp+0..15]=stat(P/..), [rsp+16..31]=stat(Q), [rsp+32..35]=drv, [rsp+40]=saved byte
+    lea rax, [rbx + r12]
+    mov byte ptr [rax], '/'
+    mov byte ptr [rax + 1], '.'
+    mov byte ptr [rax + 2], '.'
+    mov byte ptr [rax + 3], 0
+    mov rdi, rbx
+    mov rsi, rsp
+    call sys_stat_dev_ino
+    test rax, rax
+    js .Lmr_up_collapse                     # P/.. not on disk: fall back to textual collapse
+
     lea r9, [rip + md_starts]
-    mov ecx, dword ptr [r9 + r8 * 4 - 4]
-    dec r8
+    mov r15d, dword ptr [r9 + r13 * 4 - 4]  # prev_len = len(Q)
+    test r15d, r15d
+    jnz .Lmr_up_nonempty
+    lea rdi, [rip + .Lmd_dot]               # Q is empty -> "."
+    lea rsi, [rsp + 16]
+    call sys_stat_dev_ino
+    jmp .Lmr_up_cmp
+.Lmr_up_nonempty:
+    cmp r15d, 2
+    jne .Lmr_up_trunc
+    cmp byte ptr [rbx + 1], ':'
+    jne .Lmr_up_trunc
+    mov al, byte ptr [rbx]                  # Windows drive root "X:/"
+    mov byte ptr [rsp + 32], al
+    mov byte ptr [rsp + 33], ':'
+    mov byte ptr [rsp + 34], '/'
+    mov byte ptr [rsp + 35], 0
+    lea rdi, [rsp + 32]
+    lea rsi, [rsp + 16]
+    call sys_stat_dev_ino
+    jmp .Lmr_up_cmp
+.Lmr_up_trunc:
+    movzx eax, byte ptr [rbx + r15]
+    mov byte ptr [rsp + 40], al
+    mov byte ptr [rbx + r15], 0
+    mov rdi, rbx
+    lea rsi, [rsp + 16]
+    call sys_stat_dev_ino
+    movzx ecx, byte ptr [rsp + 40]
+    mov byte ptr [rbx + r15], cl
+.Lmr_up_cmp:
+    test rax, rax
+    js .Lmr_up_keep                         # P/.. exists but Q does not -> keep ".."
+    mov rax, qword ptr [rsp]
+    cmp rax, qword ptr [rsp + 16]           # st_dev match?
+    jne .Lmr_up_keep
+    mov rax, qword ptr [rsp + 8]
+    cmp rax, qword ptr [rsp + 24]           # st_ino match?
+    jne .Lmr_up_keep
+.Lmr_up_collapse:
+    add rsp, 48
+    pop rdi
+    pop rsi
+    lea r9, [rip + md_starts]
+    mov ecx, dword ptr [r9 + r13 * 4 - 4]
+    lea r8, [r13 - 1]
     jmp .Lmr_next
+.Lmr_up_keep:
+    add rsp, 48
+    pop rdi
+    pop rsi
+    mov rcx, r12
+    mov r8, r13
+    mov r10d, 1
+    jmp .Lmr_push
 .Lmr_up_top:
     cmp byte ptr [r14], '/'
     je .Lmr_next
@@ -800,6 +1161,8 @@ mod_resolve:
 
 SEC_RODATA
 .Lmd_empty:     .asciz ""
+.Lmd_dot:       .asciz "."
+.Lmd_from:      .asciz "from"
 .Lmd_net1:      .asciz "net"
 .Lmd_net2:      .asciz "std/net"
 .Lmd_net3:      .asciz "luma/net"
@@ -854,3 +1217,4 @@ SEC_RODATA
 .Lmd_bytes1:   .asciz "bytes"
 .Lmd_bytes2:   .asciz "std/bytes"
 .Lmd_bytes3:   .asciz "luma/bytes"
+.Lmd_err_too_large: .asciz "source file exceeds the 256 MiB size limit"

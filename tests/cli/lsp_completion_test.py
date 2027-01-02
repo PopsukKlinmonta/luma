@@ -40,9 +40,11 @@ def main():
             assert recv_msg(proc)["params"]["diagnostics"] == []
 
         sockets = 'import * as sockets from "net";\nfunction main() { '
-        network = ("tcpListen tcpListenReuse tcpAccept tcpConnect send sendBytes copyBytes findHeaderEnd readU32BE writeU32BE readU64BE writeU64BE eqBytes recv recvBytes close udpBind udpSendTo udpRecv udpRecvFrom udpSendToBytes udpRecvBatch udpSendBatch "
-                   "waitReadable setNonBlocking epollCreate epollAdd epollMod epollDel epollWait peerIpv4 shutdown "
-                   "resolve resolve6 tcpListen6 tcpConnect6 udpBind6 udpSendTo6 udpRecvFrom6")
+        network = ("tcpListen tcpListenReuse tcpAccept tcpConnect send sendBytes copyBytes copyRange findHeaderEnd "
+                   "readU32BE writeU32BE readU64BE writeU64BE readU32LE writeU32LE readU64LE writeU64LE readU16LE writeU16LE readU16BE writeU16BE "
+                   "eqBytes recv recvBytes close udpBind udpSendTo udpRecv udpRecvFrom udpSendToBytes udpRecvBatch udpSendBatch "
+                   "waitReadable setNonBlocking epollCreate epollAdd epollMod epollDel epollWait peerIpv4 localPort shutdown "
+                   "resolve resolve6 tcpListen6 tcpConnect6 udpBind6 udpSendTo6 udpRecvFrom6 udpSendToBytes6")
         complete(sockets + "sockets.| }", network, 3, incomplete=True)
         complete(sockets + "println(sockets.wa|itReadable(0, 1)); }", network, 3)
         complete(sockets + "const sockets = 1; sockets.| }", "toString", incomplete=True)
@@ -69,16 +71,16 @@ def main():
                  "function check(c: Car) { println(c.|count()); }",
                  "wheels", 5, methods="count drive")
         collection = "len map filter reduce fold forEach any all find"
-        vector = "push pop cap isEmpty clear " + collection
+        vec_ro = ("cap isEmpty sum includes indexOf lastIndexOf join some every "
+                  "toReversed concat slice flatMap findIndex " + collection)
+        vector = "push pop clear sort reverse fill " + vec_ro
         complete("function main() { let v = Vec<i64>.new(); v.|push(1); }", vector)
         complete("function main() { let v = Vec<i64>.new(); v.| }", vector, incomplete=True)
-        complete("function main() { const v = Vec<i64>.new(); println(v.|len()); }",
-                 "cap isEmpty " + collection)
-        complete("function main() { const v = Vec<i64>.new(); v.| }",
-                 "cap isEmpty " + collection, incomplete=True)
+        complete("function main() { const v = Vec<i64>.new(); println(v.|len()); }", vec_ro)
+        complete("function main() { const v = Vec<i64>.new(); v.| }", vec_ro, incomplete=True)
         shadow = "function main() { const v = Vec<i64>.new(); if (true) { let v = 1; } "
-        complete(shadow + "println(v.|len()); }", "cap isEmpty " + collection)
-        complete(shadow + "v.| }", "cap isEmpty " + collection, incomplete=True)
+        complete(shadow + "println(v.|len()); }", vec_ro)
+        complete(shadow + "v.| }", vec_ro, incomplete=True)
         complete("function main() { let v = Vec<i64>.new(); if (true) { const v = 1; } v.| }",
                  vector, incomplete=True)
         complete("function main() { const n = 1; println(n.|toString()); }", "toString")
@@ -88,7 +90,9 @@ def main():
         complete("function f(a: readonly i64[]) { println(a.|len()); }", collection)
         complete("function f(x: i64?) { println(x.|unwrapOr(0)); }", "map unwrapOr")
         complete('function main() { const s = "apple"; println(s.|trim()); }',
-                 "len slice startsWith endsWith contains indexOf split trim replace toUpper toLower toString")
+                 "len slice indexOf lastIndexOf trim trimStart trimEnd split replace replaceAll "
+                 "toUpper toLower toUpperCase toLowerCase repeat padStart padEnd charAt charCodeAt "
+                 "contains includes startsWith endsWith toString")
         complete("function main() { let m = Map<str, i64>.new(); println(m.|len()); }",
                  "set get has remove len isEmpty clear")
         complete("function main() { let s = Set<i64>.new(); println(s.|len()); }",

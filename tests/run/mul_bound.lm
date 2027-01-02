@@ -1,3 +1,4 @@
+// Protects checked multiplication bounds analysis (3*n+1, negative paths) against bogus overflow elimination.
 function up(n: i64): i64 {
     if (n > 0) {
         return 3 * n + 1;

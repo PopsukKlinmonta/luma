@@ -1,0 +1,9 @@
+// Issue #536: 0.0 - x must produce +0.0 (not -0.0) when x is +0.0.
+function flip(x: f64): f64 { return 0.0 - x; }
+function minus(x: f64): f64 { return -x; }
+
+function main() {
+    let z = 0.0;
+    println(1.0 / flip(z));
+    println(1.0 / minus(z));
+}

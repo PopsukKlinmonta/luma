@@ -1,0 +1,42 @@
+// Issue #277: ARM64 fcsel must not clobber chosen values when evaluating condition operands.
+struct P { a: f64, b: f64, c: f64 }
+
+function sumLeft(p: P, t: f64): f64 {
+    let v = 0.0;
+    if (p.a * p.b + p.c > t) { v = 10.0; } else { v = 20.0; }
+    return v;
+}
+
+function guardLeft(p: P, t: f64): f64 {
+    if (p.a * p.b + p.c > t) { return 10.0; }
+    return 20.0;
+}
+
+function rightIf(p: P): f64 {
+    let v = 0.0;
+    if (p.c < p.a * p.b) { v = 10.0; } else { v = 20.0; }
+    return v;
+}
+
+function guardRight(p: P): f64 {
+    if (p.c < p.a * p.b) { return 10.0; }
+    return 20.0;
+}
+
+function single(p: P, t: f64): f64 {
+    let v = 0.0;
+    if (p.a > t) { v = 10.0; } else { v = 20.0; }
+    return v;
+}
+
+function main() {
+    const p = P { a: 2.0, b: 4.0, c: 1.5 };
+    const q = P { a: 1.0, b: 1.0, c: 5.0 };
+    println(sumLeft(p, 5.0));
+    println(guardLeft(p, 5.0));
+    println(rightIf(p));
+    println(guardRight(p));
+    println(single(p, 1.0));
+    println(sumLeft(p, 20.0));
+    println(guardRight(q));
+}

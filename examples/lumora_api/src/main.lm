@@ -3,11 +3,16 @@
 //
 // Usage:
 //   PORT=3000 ./lumora_api
-//   PORT=3000 ./lumora_api --cores 4      # or -j 4 / WORKERS=4
+//
+// Note: The /api/users collection is stored in memory inside each worker process.
+// Run with a single worker (the default) when exercising /api/users CRUD routes.
+// Multi-worker mode (e.g. `PORT=3000 ./lumora_api --cores 4` / `-j 4` / `WORKERS=4`)
+// forks independent workers, so each worker keeps its own separate user list.
 import * as os from "os";
+import * as sync from "sync";
 import {
     lumora, router, json, urlencoded, helmet, rateLimit,
-    cookieOptions, jsonObj, jsonMsg, envInt, envStr
+    cookieOptions, jsonObj, jsonMsg, envStr
 } from "lumora";
 
 struct User {
@@ -24,22 +29,56 @@ struct User {
     }
 }
 
+function parseEnvInt(name: str, fallback: i64, minVal: i64, maxVal: i64): i64 {
+    const raw = os.env(name);
+    if (raw == null) { return fallback; }
+    const parsed = i64.parse(raw);
+    switch (parsed) {
+        case ok(v): {
+            if (v >= minVal && v <= maxVal) { return v; }
+            println(`error: ${name} must be between ${minVal} and ${maxVal}, got '${raw}'`);
+            os.exit(2);
+        }
+        case err(_): {
+            println(`error: invalid ${name} value '${raw}'`);
+            os.exit(2);
+        }
+    }
+    return fallback;
+}
+
 function parseWorkers(fallback: i64): i64 {
     let w = fallback;
     const argc = os.argc();
     let i = 1;
     while (i < argc) {
         const a = os.argStr(i);
-        if ((a == "--cores" || a == "-j") && i + 1 < argc) {
-            const parsed = i64.parse(os.argStr(i + 1));
+        if (a == "--cores" || a == "-j") {
+            if (i + 1 >= argc) {
+                println(`error: ${a} requires a value between 1 and 256`);
+                os.exit(2);
+            }
+            const valStr = os.argStr(i + 1);
+            const parsed = i64.parse(valStr);
             switch (parsed) {
-                case ok(v): { if (v >= 1 && v <= 256) { w = v; } }
-                case err(_): {}
+                case ok(v): {
+                    if (v >= 1 && v <= 256) {
+                        w = v;
+                    } else {
+                        println(`error: ${a} must be between 1 and 256, got '${valStr}'`);
+                        os.exit(2);
+                    }
+                }
+                case err(_): {
+                    println(`error: invalid ${a} value '${valStr}'`);
+                    os.exit(2);
+                }
             }
             i += 2;
             continue;
         }
-        i += 1;
+        println(`error: unknown argument '${a}'`);
+        os.exit(2);
     }
     return w;
 }
@@ -47,8 +86,8 @@ function parseWorkers(fallback: i64): i64 {
 function main() {
     // Initialize Lumora app
     let app = lumora();
-    const PORT = envInt("PORT", 3000);
-    const WORKERS = parseWorkers(envInt("WORKERS", 1));
+    const PORT = parseEnvInt("PORT", 3000, 1, 65535);
+    const WORKERS = parseWorkers(parseEnvInt("WORKERS", 1, 1, 256));
     app.workers(WORKERS);
 
     // Express-style app settings
@@ -68,10 +107,11 @@ function main() {
     });
     app.usePath("/api/limited", rateLimit(5, 60000));
 
-    // In-memory indexed database
+    // In-memory indexed database (per worker process; use 1 worker for consistent /api/users state)
     const users = app.collection("users");
     app.seed("users", User { id: 1, username: "user1", email: "user1@example.com" }.toJson());
     app.seed("users", User { id: 2, username: "user2", email: "user2@example.com" }.toJson());
+    const nextUserId = sync.atomicNew(3);
 
     // Static routes registered before dynamic routes -> compiled into O(1) static hash table
     app.get("/health", (req, res) => {
@@ -160,14 +200,19 @@ function main() {
             return;
         }
 
+        const id = sync.atomicLoad(nextUserId);
         const newUser = User {
-            id: users.length() + 1,
+            id: id,
             username: username,
             email: email,
         };
 
         const encoded = newUser.toJson();
-        users.push(encoded);
+        if (!users.push(encoded)) {
+            res.status(500).json(jsonMsg("Failed to save user"));
+            return;
+        }
+        sync.atomicStore(nextUserId, id + 1);
         res.status(201).json(encoded);
     });
 

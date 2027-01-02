@@ -329,6 +329,45 @@ a32_is_unsigned:
     xor eax, eax; ret
 1:  mov eax, 1; ret
 
+# a32_store_sp_off(edi=src_reg, esi=off): [sp + off] = src_reg (clobbers r12 if off>=4096)
+a32_store_sp_off:
+    push rbx; push r12
+    mov ebx, edi; mov r12d, esi
+    cmp r12d, 4096; jae 1f
+    mov edi, 0xE58D0000; shl ebx, 12; or edi, ebx; or edi, r12d
+    call a32_emit32
+    pop r12; pop rbx; ret
+1:  mov edi, 12; mov esi, r12d; call a32_mov_imm32
+    mov edi, 0xE78D000C; shl ebx, 12; or edi, ebx
+    call a32_emit32
+    pop r12; pop rbx; ret
+
+# a32_fix_shift_cnt(edi=op, esi=lhs_ty, rdx=rhs_node_idx): align shift count width
+# with LHS width right after emitting RHS into r0 (or r1:r0).
+a32_fix_shift_cnt:
+    cmp edi, TOK_SHL; je 1f
+    cmp edi, TOK_SHR; jne 9f
+1:  push rbx; push r12; push r13
+    mov ebx, esi
+    mov rax, rdx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov r12d, dword ptr [rax + NODE_OFF_TYPE]
+    mov edi, ebx; call a32_is_64; mov r13d, eax
+    mov edi, r12d; call a32_is_64
+    cmp r13d, eax; je 8f
+    test r13d, r13d; jz 2f
+    # 64-bit value with narrower count: zero- or sign-extend count into r1
+    mov edi, r12d; call a32_is_unsigned
+    test eax, eax; jnz 3f
+    mov edi, 0xE1A01FC0; call a32_emit32            # mov r1, r0, asr #31
+    jmp 8f
+3:  mov edi, 0xE3A01000; call a32_emit32            # mov r1, #0
+    jmp 8f
+2:  # Narrow value with 64-bit count: trap if high word != 0
+    mov edi, 0xE3510000; call a32_emit32            # cmp r1, #0
+    mov edi, CC_NE; mov esi, TRAP_SHIFT; call a32_emit_b_trap
+8:  pop r13; pop r12; pop rbx
+9:  ret
+
 # a32_emit_wrap(edi=ty): normalize narrow integer in r0
 a32_emit_wrap:
     cmp edi, TY_I8;   je 1f
@@ -438,15 +477,21 @@ a32_emit_init_agg:
 10: # Copy from expression returning pointer in r0
     mov rdi, r12; call a32_emit_expr
     mov edi, 0xE1A01000; call a32_emit32            # mov r1, r0
-    mov edi, ebx; mov esi, 2; call a32_lea_var      # r2 = dst
-    movzx eax, r13b
+    mov edi, ebx; mov esi, 2
+    test r13d, VMETA_BYREF; jnz 11f
+    call a32_lea_var; jmp 12f                       # r2 = dst
+11: call a32_load_var                               # r2 = *dst (byref ptr)
+12: movzx eax, r13b
     cmp eax, TY_ARRAY_BASE; jb 1f
     cmp eax, TY_ARRAY_BASE + 16; jae 1f
     and eax, 15
     lea rcx, [rip + .La32_ty_size]
     movzx eax, byte ptr [rcx + rax]
     mov ecx, r13d; shr ecx, 16; imul eax, ecx; jmp 2f
-1:  mov edi, r13d; call ty_agg_size
+1:  mov edi, r13d; and edi, ~VMETA_BYREF
+    cmp r13b, TY_STRUCT_BASE; jb 13f
+    call ty_exact_size; jmp 2f
+13: call ty_agg_size
 2:  mov edi, eax; call a32_emit_memcpy
     jmp .La32ia_ret
 

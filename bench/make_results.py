@@ -7,8 +7,10 @@ this script from the repository root:
     python3 bench/make_results.py
 """
 
-import json
+import argparse
 import hashlib
+import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -26,38 +28,10 @@ COMPUTE_METRICS = [
     ("read", "File Read"),
     ("write", "File Write"),
     ("tcp", "TCP Echo"),
-    ("http", "HTTP"),
+    ("http", "Fixed HTTP reply"),
 ]
 # The average rank covers every measurement except the release build.
 AVERAGED = ["compute", "check", "fix", "read", "write", "tcp", "http"]
-
-# Recorded inputs describe the benchmark machine and the compiler that
-# produced each row. A checkout used only to render the report can differ.
-META = json.loads((ROOT / "macos-run.json").read_text())
-SELFHOST_LABEL = f"Self-hosted Luma (`{META['selfhost']}`)"
-LANG_DISPLAY = {
-    "Luma": f"Luma (`{META['full']}`)",
-    "Blood": "Blood 0.0.28",
-    "C": "C (`clang -O3 -flto`)",
-    "C++": "C++ (`-O3 -flto`)",
-    "Rust": "Rust (`lto=fat`)",
-    "Zig": "Zig 0.17",
-    "Nim": "Nim 2.4",
-    "OCaml": "OCaml 5.5",
-    "Go": "Go 1.27",
-    "Swift": "Swift 6.3",
-    "Java": "Java 25",
-    "Bun": "Bun 1.3",
-    "Node.js": "Node.js 22",
-    "Deno": "Deno 2",
-    "LuaJIT": "LuaJIT 2.1",
-    "PHP": "PHP 8.5",
-    "Lua": "Lua 5.4",
-    "Ruby": "Ruby 4.0",
-    "Python3": "Python 3.15",
-    "Perl": "Perl 5.34",
-    "Luma-Selfhost": SELFHOST_LABEL,
-}
 
 STDLIB_KEY_ORDER = ["sha256", "md5", "hmac", "b64_enc", "b64_dec", "hex_ed", "rand", "time", "path"]
 STDLIB_HEADERS = {
@@ -71,50 +45,47 @@ STDLIB_HEADERS = {
     "time": "Time (2M ns)",
     "path": "Path (800K ops)",
 }
-STDLIB_DISPLAY = {
-    "Luma": "Luma (`--release`)",
-    "C (clang -O3)": "C (`clang -O3 -flto` + NEON)",
-    "C++ (clang++ -O3)": "C++ (`clang++ -O3 -flto` + NEON)",
-    "Rust (opt=3 lto=fat)": "Rust (`opt=3 lto=fat` + NEON)",
-    "Swift 6.3 (-Ounchecked)": "Swift 6.3 (`-Ounchecked`)",
-    "Zig 0.17 (-OReleaseFast)": "Zig 0.17 (`-OReleaseFast`)",
-    "Nim 2.4 (-d:danger -flto)": "Nim 2.4 (`-d:danger -flto`)",
-    "Java 25 (JVM)": "Java 25 (JVM C2)",
+
+# Plain display names with build flags only — no hardcoded tool version numbers.
+LANG_DISPLAY_BASE = {
+    "Blood": "Blood",
+    "C": "C (`clang -O3 -flto`)",
+    "C++": "C++ (`-O3 -flto`)",
+    "Rust": "Rust (`lto=fat`)",
+    "Zig": "Zig",
+    "Nim": "Nim",
+    "OCaml": "OCaml",
+    "Go": "Go",
+    "Swift": "Swift",
+    "Java": "Java",
+    "Bun": "Bun",
+    "Node.js": "Node.js",
     "Deno": "Deno",
-    "Bun 1.3": "Bun 1.3",
-    "LuaJIT 2.1": "LuaJIT 2.1 (FFI)",
-    "Go 1.27": "Go 1.27",
-    "Blood 0.0.28 (-O3)": "Blood 0.0.28 (`-O3 --lto full`)",
-    "PHP 8 (JIT)": "PHP 8 (OPcache JIT)",
-    "Node.js 22": "Node.js 22",
-    "Python 3": "Python 3",
-    "Perl 5": "Perl 5",
-    "OCaml 5.5 (-O3)": "OCaml 5.5 (`-O3`)",
-    "Ruby 4.0 (YJIT)": "Ruby 4.0 (YJIT)",
-    "Lua 5.4": "Lua 5.4",
+    "LuaJIT": "LuaJIT",
+    "PHP": "PHP",
+    "Lua": "Lua",
+    "Ruby": "Ruby",
+    "Python": "Python",
+    "Python3": "Python",
+    "Perl": "Perl",
 }
-STDLIB_PLAIN = {
-    "Luma": "Luma",
-    "C (clang -O3)": "C",
-    "C++ (clang++ -O3)": "C++",
-    "Rust (opt=3 lto=fat)": "Rust",
-    "Swift 6.3 (-Ounchecked)": "Swift",
-    "Zig 0.17 (-OReleaseFast)": "Zig",
-    "Nim 2.4 (-d:danger -flto)": "Nim",
-    "Java 25 (JVM)": "Java",
-    "Deno": "Deno",
-    "Bun 1.3": "Bun",
-    "LuaJIT 2.1": "LuaJIT",
-    "Go 1.27": "Go",
-    "Blood 0.0.28 (-O3)": "Blood",
-    "PHP 8 (JIT)": "PHP",
-    "Node.js 22": "Node.js",
-    "Python 3": "Python",
-    "Perl 5": "Perl",
-    "OCaml 5.5 (-O3)": "OCaml",
-    "Ruby 4.0 (YJIT)": "Ruby",
-    "Lua 5.4": "Lua",
+
+STDLIB_FLAGS = {
+    "Luma": "`--release`",
+    "C": "`clang -O3 -flto` + NEON",
+    "C++": "`clang++ -O3 -flto` + NEON",
+    "Rust": "`opt=3 lto=fat` + NEON",
+    "Swift": "`-Ounchecked`",
+    "Zig": "`-OReleaseFast`",
+    "Nim": "`-d:danger -flto`",
+    "Java": "JVM C2",
+    "LuaJIT": "FFI",
+    "Blood": "`-O3 --lto full`",
+    "PHP": "OPcache JIT",
+    "OCaml": "`-O3`",
+    "Ruby": "YJIT",
 }
+
 METRIC_NAMES = {
     "sha256": "SHA-256",
     "md5": "MD5",
@@ -128,75 +99,97 @@ METRIC_NAMES = {
 }
 
 CRYPTO_METRICS = ["gz_enc", "gz_dec", "crc32", "aes_gcm", "chacha", "x25519", "sha384"]
+CRYPTO_TEXT_METRICS = ["gz_text_enc", "gz_text_dec"]
 CRYPTO_HEADERS = {
     "gz_enc": "GZIP Enc",
     "gz_dec": "GZIP Dec",
+    "gz_text_enc": "Text GZIP Enc",
+    "gz_text_dec": "Text GZIP Dec",
     "crc32": "CRC32",
     "aes_gcm": "AES-GCM",
     "chacha": "ChaCha20",
     "x25519": "X25519",
     "sha384": "SHA-384",
 }
-CRYPTO_PLAIN = {
-    "Luma (--release, 0 deps)": "Luma",
-    "C (clang -O3 + OpenSSL/zlib)": "C",
-    "C++ (clang++ -O3 + OpenSSL/zlib)": "C++",
-    "Rust (opt=3 lto=fat + OpenSSL/zlib)": "Rust",
-    "Zig 0.17 (-OReleaseFast, std)": "Zig",
-    "Go 1.27 (stdlib)": "Go",
-    "Swift 6.3 (-Ounchecked, CryptoKit+zlib)": "Swift",
-    "Java 25 (JVM C2)": "Java",
-    "Bun 1.3": "Bun",
-    "Node.js 22": "Node.js",
-    "Deno": "Deno",
-    "PHP 8 (JIT)": "PHP",
-    "Ruby 4.0 (YJIT)": "Ruby",
-    "Python 3": "Python",
+
+# Compression levels per canonical language name (for gzip notes and tables).
+GZIP_LEVEL_BY_LANG = {
+    "Luma": "fixed Huffman",
+    "C": "zlib level 6 (default)",
+    "C (zlib -1)": "zlib level 1",
+    "C++": "zlib level 6 (default)",
+    "Go": "compress/gzip default (level 6)",
+    "Swift": "zlib level 6 (default)",
+    "Java": "java.util.zip default (level 6)",
+    "Bun": "zlib default",
+    "Node.js": "zlib level 6 (default)",
+    "Deno": "zlib level 6 (default)",
+    "PHP": "zlib level 6 (default)",
+    "Ruby": "zlib level 6 (default)",
+    "Python": "gzip.compress (level 9)",
 }
 
-MEMORY_DISPLAY = {
-    "Luma": "Luma",
-    "Luma-Selfhost": SELFHOST_LABEL,
-    "C": "C",
-    "C++": "C++",
-    "Rust": "Rust",
-    "Zig": "Zig",
-    "Go": "Go",
-    "Swift": "Swift",
-    "Nim": "Nim",
-    "OCaml": "OCaml",
-    "Blood": "Blood",
-    "Java": "Java",
-    "LuaJIT": "LuaJIT",
-    "Lua": "Lua",
-    "Perl": "Perl",
-    "Tcl": "Tcl",
-    "Python": "Python",
-    "Ruby": "Ruby",
-    "PHP": "PHP",
-    "Bun": "Bun",
-    "Node.js": "Node.js",
-    "Deno": "Deno",
+# Measured phrase compressed sizes for the historical recorded run (which predated gzip_bytes in JSON).
+LEGACY_PHRASE_GZIP_BYTES = {
+    "Luma": 841,
+    "C": 292,
+    "C (zlib -1)": 521,
+    "C++": 292,
+    "Go": 299,
+    "Swift": 292,
+    "Java": 292,
+    "Bun": 520,
+    "Node.js": 292,
+    "Deno": 292,
+    "PHP": 292,
+    "Ruby": 292,
+    "Python": 292,
 }
 
-SELFHOST_ROWS = [
+SELFHOST_KEYS = [
     ("Luma", "Luma (`build/luma`)"),
-    ("Luma-Selfhost", SELFHOST_LABEL),
+    ("Luma-Selfhost", None),
     ("C", "C (`clang -O3 -flto`)"),
-    ("Zig", "Zig 0.17 (`-OReleaseFast`)"),
+    ("Zig", "Zig (`-OReleaseFast`)"),
     ("Rust", "Rust (`opt=3 lto=fat`)"),
-    ("Swift", "Swift 6.3"),
+    ("Swift", "Swift"),
     ("C++", "C++ (`clang++ -O3 -flto`)"),
-    ("Go", "Go 1.27"),
-    ("Blood", "Blood 0.0.28 (`--opt 3 --lto full`)"),
-    ("OCaml", "OCaml 5.5 (`ocamlopt -O3`)"),
-    ("Java", "Java 25"),
-    ("Nim", "Nim 2.4"),
+    ("Go", "Go"),
+    ("Blood", "Blood (`--opt 3 --lto full`)"),
+    ("OCaml", "OCaml (`ocamlopt -O3`)"),
+    ("Java", "Java"),
+    ("Nim", "Nim"),
 ]
 
 
 def load(name):
     return json.loads((ROOT / name).read_text())
+
+
+def canonical_lang(raw_name):
+    """Strip legacy parenthetical flags and embedded version numbers to a plain language name."""
+    if raw_name == "C (zlib -1)":
+        return "C (zlib -1)"
+    base = raw_name.split("(", 1)[0].strip()
+    base = re.sub(r"\s+\d+(?:\.\d+)*$", "", base).strip()
+    aliases = {"Python3": "Python", "Node": "Node.js"}
+    return aliases.get(base, base)
+
+
+def short_version(ver_str):
+    """Extract a concise major.minor version from a raw tool --version line, if available."""
+    if not ver_str or ver_str == "unknown":
+        return None
+    m = re.search(r"\bv?(\d+\.\d+(?:\.\d+)?)\b", ver_str)
+    return m.group(1) if m else None
+
+
+def format_lang_with_version(raw_name, versions=None, flags_map=None):
+    canon = canonical_lang(raw_name)
+    ver = short_version((versions or {}).get(canon) or (versions or {}).get(raw_name))
+    label = f"{canon} {ver}" if ver else canon
+    flag = (flags_map or {}).get(canon)
+    return f"{label} ({flag})" if flag else label
 
 
 def fmt_ms(v):
@@ -240,7 +233,14 @@ def fmt_bytes(size):
 
 
 def fmt_rps(v):
+    if v is None:
+        return None
     return f"{int(round(v)):,}"
+
+
+def ms_cell(v):
+    text = fmt_ms(v)
+    return cell(None if text is None else f"{text} ms")
 
 
 def ranks(values, higher_is_better=False):
@@ -261,7 +261,19 @@ def cell(value, rank=None):
     return f"`{value}`" + (f" (#{rank})" if rank else "")
 
 
-def build_compute_table(comp, ionet):
+def lang_display(name, meta, versions=None):
+    if name == "Luma":
+        return f"Luma (`{meta['full']}`)"
+    if name == "Luma-Selfhost":
+        return f"Self-hosted Luma (`{meta['selfhost']}`)"
+    ver = short_version((versions or {}).get(canonical_lang(name)) or (versions or {}).get(name))
+    base = LANG_DISPLAY_BASE.get(name, canonical_lang(name))
+    if ver and "(" not in base:
+        return f"{base} {ver}"
+    return base
+
+
+def build_compute_table(comp, ionet, meta, versions=None):
     langs = [name for name in comp if name != "Luma-Selfhost"]
     raw = {metric: {} for metric, _ in COMPUTE_METRICS}
     for name in langs:
@@ -316,14 +328,14 @@ def build_compute_table(comp, ionet):
             rank = ranked[metric].get(name)
             cells.append(f"`{text}`" + (f" (#{rank})" if rank else ""))
         lines.append(
-            f"| {avg_ranks[name]} | {LANG_DISPLAY.get(name, name)} | `{averages[name]:.2f}` | "
+            f"| {avg_ranks[name]} | {lang_display(name, meta, versions)} | `{averages[name]:.2f}` | "
             + " | ".join(cells)
             + " |"
         )
     return "\n".join(lines), values, ranked, averages, ordered
 
 
-def build_stdlib_table(results):
+def build_stdlib_table(results, versions=None):
     langs = list(results)
     shown = {m: {name: shown_metric(results[name].get(m)) for name in langs} for m in STDLIB_KEY_ORDER}
     ranked = {m: ranks(shown[m]) for m in STDLIB_KEY_ORDER}
@@ -346,28 +358,31 @@ def build_stdlib_table(results):
     for name in ordered:
         total = sum(v for v in results[name].values() if v is not None)
         cells = [cell(fmt_metric(results[name].get(m)), ranked[m].get(name)) for m in STDLIB_KEY_ORDER]
+        disp = format_lang_with_version(name, versions=versions, flags_map=STDLIB_FLAGS)
         lines.append(
-            f"| {avg_ranks[name]} | {STDLIB_DISPLAY.get(name, name)} | `{averages[name]:.2f}` | "
+            f"| {avg_ranks[name]} | {disp} | `{averages[name]:.2f}` | "
             f"`{total:,.2f}` | " + " | ".join(cells) + " |"
         )
     return "\n".join(lines), ranked, averages, ordered
 
 
 def stdlib_sentence(results, ranked, averages):
-    luma = "Luma"
+    luma = next((n for n in results if canonical_lang(n) == "Luma"), "Luma")
+    c_key = next((n for n in results if canonical_lang(n) == "C"), None)
+    rs_key = next((n for n in results if canonical_lang(n) == "Rust"), None)
     firsts = [m for m in STDLIB_KEY_ORDER if ranked[m].get(luma) == 1]
     seconds = [m for m in STDLIB_KEY_ORDER if ranked[m].get(luma) == 2]
     total = sum(v for v in results[luma].values() if v is not None)
-    c_total = sum(v for v in results["C (clang -O3)"].values() if v is not None)
-    rust_total = sum(v for v in results["Rust (opt=3 lto=fat)"].values() if v is not None)
+    c_total = sum(v for v in results[c_key].values() if v is not None) if c_key else 0.0
+    rust_total = sum(v for v in results[rs_key].values() if v is not None) if rs_key else 0.0
     losses = []
     for metric in STDLIB_KEY_ORDER:
         if ranked[metric].get(luma) == 1:
             continue
-        winner = min(
-            (n for n in results if results[n].get(metric) is not None),
-            key=lambda n: shown_metric(results[n][metric]),
-        )
+        present = [n for n in results if results[n].get(metric) is not None]
+        if not present or results[luma].get(metric) is None:
+            continue
+        winner = min(present, key=lambda n: shown_metric(results[n][metric]))
         margin = results[luma][metric] - results[winner][metric]
         losses.append((winner, metric, margin))
     by_winner = {}
@@ -376,7 +391,7 @@ def stdlib_sentence(results, ranked, averages):
     loss_parts = []
     for winner, items in by_winner.items():
         pieces = ", ".join(f"{METRIC_NAMES[m]} ({margin:.2f} ms)" for m, margin in items)
-        loss_parts.append(f"{STDLIB_PLAIN.get(winner, winner)} led {pieces}")
+        loss_parts.append(f"{canonical_lang(winner)} led {pieces}")
     losses_text = "; ".join(loss_parts) + "." if loss_parts else ""
     avg = averages[luma]
     sentence = (
@@ -389,13 +404,35 @@ def stdlib_sentence(results, ranked, averages):
     return sentence
 
 
-def build_crypto_table(results):
+def unpack_crypto_json(raw):
+    """Support both legacy flat dict `{lang: metrics}` and structured dict with versions/gzip_bytes."""
+    if isinstance(raw, dict) and "results_ms" in raw:
+        return (
+            raw["results_ms"],
+            raw.get("versions") or {},
+            raw.get("gzip_bytes") or {},
+            raw.get("gzip_text_bytes") or {},
+            raw.get("gzip_levels") or {},
+        )
+    return raw, {}, {}, {}, {}
+
+
+def build_crypto_table(results, versions=None, gzip_bytes=None, gzip_text_bytes=None, gzip_levels=None):
     langs = list(results)
-    shown = {m: {name: shown_metric(results[name].get(m)) for name in langs} for m in CRYPTO_METRICS}
-    ranked = {m: ranks(shown[m]) for m in CRYPTO_METRICS}
+    has_text = any(
+        results[n].get("gz_text_enc") is not None or results[n].get("gz_text_dec") is not None
+        for n in langs
+    )
+    active_metrics = (
+        ["gz_enc", "gz_dec", "gz_text_enc", "gz_text_dec", "crc32", "aes_gcm", "chacha", "x25519", "sha384"]
+        if has_text
+        else CRYPTO_METRICS
+    )
+    shown = {m: {name: shown_metric(results[name].get(m)) for name in langs} for m in active_metrics}
+    ranked = {m: ranks(shown[m]) for m in active_metrics}
     averages = {}
     for name in langs:
-        got = [ranked[m][name] for m in CRYPTO_METRICS if name in ranked[m]]
+        got = [ranked[m][name] for m in active_metrics if name in ranked[m]]
         averages[name] = round(sum(got) / len(got), 2) if got else None
     ordered = sorted(
         (n for n in langs if averages[n] is not None),
@@ -403,77 +440,96 @@ def build_crypto_table(results):
     )
     avg_ranks = ranks({n: averages[n] for n in ordered})
 
+    size_cols = ["GZIP Size (phrase)", "GZIP Size (text)"] if has_text else ["GZIP Size (phrase)"]
+    header_cols = (
+        ["Rank", "Language", "Avg Rank ↓", "Total (ms)"]
+        + size_cols
+        + [CRYPTO_HEADERS[m] for m in active_metrics]
+    )
+    align_cols = ["---:", "---", "---:", "---:"] + ["---:" for _ in size_cols] + ["---:" for _ in active_metrics]
     lines = [
-        "| Rank | Language | Avg Rank ↓ | Total (ms) | "
-        + " | ".join(CRYPTO_HEADERS[m] for m in CRYPTO_METRICS)
-        + " |",
-        "| ---: | --- | ---: | ---: | " + " | ".join("---:" for _ in CRYPTO_METRICS) + " |",
+        "| " + " | ".join(header_cols) + " |",
+        "| " + " | ".join(align_cols) + " |",
     ]
     for name in ordered:
-        total = sum(v for v in results[name].values() if v is not None)
-        cells = [cell(fmt_metric(results[name].get(m)), ranked[m].get(name)) for m in CRYPTO_METRICS]
+        canon = canonical_lang(name)
+        total = sum(v for k, v in results[name].items() if k in active_metrics and v is not None)
+        gz_sz = (gzip_bytes or {}).get(name) or (gzip_bytes or {}).get(canon)
+        if gz_sz is None and results[name].get("gz_enc") is not None:
+            gz_sz = LEGACY_PHRASE_GZIP_BYTES.get(canon)
+        sz_cells = [f"`{gz_sz:,} B`" if gz_sz is not None else "—"]
+        if has_text:
+            tsz = (gzip_text_bytes or {}).get(name) or (gzip_text_bytes or {}).get(canon)
+            sz_cells.append(f"`{tsz:,} B`" if tsz is not None else "—")
+        metric_cells = [cell(fmt_metric(results[name].get(m)), ranked[m].get(name)) for m in active_metrics]
+        disp = format_lang_with_version(name, versions=versions)
         lines.append(
-            f"| {avg_ranks[name]} | {name} | `{averages[name]:.2f}` | `{fmt_ms(total)}` | "
-            + " | ".join(cells)
+            f"| {avg_ranks[name]} | {disp} | `{averages[name]:.2f}` | `{fmt_ms(total)}` | "
+            + " | ".join(sz_cells + metric_cells)
             + " |"
         )
-    return "\n".join(lines), ranked, averages, ordered
+    return "\n".join(lines), ranked, averages, ordered, active_metrics
 
 
-def crypto_sentence(results, ranked, ordered):
+def crypto_sentence(results, ranked, ordered, active_metrics):
     winners = {}
-    for metric in CRYPTO_METRICS:
-        winner = min(
-            (n for n in results if results[n].get(metric) is not None),
-            key=lambda n: shown_metric(results[n][metric]),
-        )
+    for metric in active_metrics:
+        present = [n for n in results if results[n].get(metric) is not None]
+        if not present:
+            continue
+        winner = min(present, key=lambda n: shown_metric(results[n][metric]))
         winners[metric] = winner
     grouped = {}
     for metric, winner in winners.items():
         grouped.setdefault(winner, []).append(CRYPTO_HEADERS[metric])
     parts = []
     for winner, metrics in grouped.items():
-        parts.append(f"{CRYPTO_PLAIN.get(winner, winner)} led {', '.join(metrics)}")
+        parts.append(f"{canonical_lang(winner)} led {', '.join(metrics)}")
     return "; ".join(parts) + "."
 
 
-def build_memory_table(results):
+def build_memory_table(results, meta):
     ok = [name for name, v in results.items() if v.get("ok")]
     ordered = sorted(
         ok,
         key=lambda n: (results[n]["churn_fp_kb"], results[n]["min_fp_kb"], results[n]["churn_ms"], n),
     )
+
     def key(name):
         return (
             round(results[name]["churn_fp_kb"], 1),
             round(results[name]["min_fp_kb"], 1),
             round(results[name]["churn_ms"], 2),
         )
+
     keys = {name: key(name) for name in ordered}
     rank = {name: 1 + sum(1 for other in keys.values() if other < keys[name]) for name in ordered}
 
     lines = [
-        "| Rank | Language | Churn FP | Min FP | Churn RSS | Churn Time | Compiler Build FP | Build Time |",
+        "| Rank | Language | Churn FP | Min FP | Churn RSS | Churn Time | Compiler Build RSS | Build Time |",
         "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for name in ordered:
         v = results[name]
-        build_fp = fmt_bytes(v["build_fp_kb"] * 1024) if v.get("build_fp_kb") is not None else "—"
+        # Publish build_rss_kb (maximum resident set size) so multi-process drivers
+        # like clang, clang++, swiftc, and go include waited child compiler/linker processes.
+        build_rss = fmt_bytes(v["build_rss_kb"] * 1024) if v.get("build_rss_kb") is not None else "—"
         build_time = f"`{fmt_ms(v['build_ms'])} ms`" if v.get("build_ms") is not None else "—"
+        disp = f"Self-hosted Luma (`{meta['selfhost']}`)" if name == "Luma-Selfhost" else canonical_lang(name)
         lines.append(
-            f"| {rank[name]} | {MEMORY_DISPLAY.get(name, name)} | `{v['churn_fp_kb']:,.1f} KB` | "
+            f"| {rank[name]} | {disp} | `{v['churn_fp_kb']:,.1f} KB` | "
             f"`{v['min_fp_kb']:,.1f} KB` | `{v['churn_rss_kb']:,.1f} KB` | "
-            f"`{fmt_ms(v['churn_ms'])} ms` | `{build_fp}` | {build_time} |"
+            f"`{fmt_ms(v['churn_ms'])} ms` | `{build_rss}` | {build_time} |"
         )
     return "\n".join(lines), ordered
 
 
-def build_selfhost_table(comp, ionet):
-    rows = [key for key, _ in SELFHOST_ROWS]
-    present = [key for key in rows if key in comp and key in ionet]
+def build_selfhost_table(comp, ionet, meta, versions=None):
+    present = [key for key, _ in SELFHOST_KEYS if key in comp and key in ionet]
+    labels = dict(SELFHOST_KEYS)
     lines = [
         "| Compiler / Language | Compute (11 kernels) | Build | Check | Fix Cycle | "
-        "File Read | TCP Echo | HTTP | Binary Size |",
+        "File Read | TCP Echo | Fixed HTTP reply | Binary Size |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for key in present:
@@ -485,30 +541,75 @@ def build_selfhost_table(comp, ionet):
         size_cell = f"`{fmt_bytes(size)}`" if size is not None else "—"
         if key == "Java" and size is not None:
             size_cell += " (`.class`)"
+        label = f"Self-hosted Luma (`{meta['selfhost']}`)" if key == "Luma-Selfhost" else labels[key]
+        ver = short_version((versions or {}).get(canonical_lang(key)))
+        if ver and key not in ("Luma", "Luma-Selfhost") and "(" not in label:
+            label = f"{label} {ver}"
         lines.append(
-            f"| {dict(SELFHOST_ROWS)[key]} | `{fmt_ms(compute)} ms` | "
-            f"`{fmt_ms(c.get('build_ms'))} ms` | `{fmt_ms(c.get('check_ms'))} ms` | "
-            f"`{fmt_ms(c.get('fix_cycle_ms'))} ms` | `{fmt_ms(io.get('read_ms'))} ms` | "
-            f"`{fmt_rps(io['tcp_rps'])}` | `{fmt_rps(io['http_rps'])}` | {size_cell} |"
+            f"| {label} | {ms_cell(compute)} | "
+            f"{ms_cell(c.get('build_ms'))} | {ms_cell(c.get('check_ms'))} | "
+            f"{ms_cell(c.get('fix_cycle_ms'))} | {ms_cell(io.get('read_ms'))} | "
+            f"{cell(fmt_rps(io.get('tcp_rps')))} | {cell(fmt_rps(io.get('http_rps')))} | {size_cell} |"
         )
     return "\n".join(lines), present
 
 
+def unpack_frameworks_json(raw):
+    """Support both legacy list `[...]` and structured dict with versions/rounds/workers."""
+    if isinstance(raw, dict) and "frameworks" in raw:
+        return raw["frameworks"], raw.get("settings") or {}, raw.get("versions") or {}
+    return raw, {}, {}
+
+
 def build_framework_table(results):
+    has_valid_cold_start = bool(results) and all(
+        len(r.get("startup_samples_ms") or []) >= 5 for r in results
+    )
+    has_workers = any("workers" in r for r in results)
+
+    cols = ["Framework", "RSS Memory"]
+    aligns = ["---", "---:"]
+    if has_workers:
+        cols.append("Workers")
+        aligns.append("---:")
+    if has_valid_cold_start:
+        cols.append("Cold Start")
+        aligns.append("---:")
+    cols += ["`GET /` (Text)", "`GET /json`", "`GET /api/users/:id`", "`POST /api/users`", "Pipelined (d=16)"]
+    aligns += ["---:", "---:", "---:", "---:", "---:"]
+
     lines = [
-        "| Framework | RSS Memory | Cold Start | `GET /` (Text) | `GET /json` | "
-        "`GET /api/users/:id` | `POST /api/users` | Pipelined (d=16) |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| " + " | ".join(cols) + " |",
+        "| " + " | ".join(aligns) + " |",
     ]
     for row in results:
         e = row["endpoints"]
-        lines.append(
-            f"| {row['name']} | `{row['rss_mb']:.2f} MB` | `{row['startup_ms']:.2f} ms` | "
-            f"`{fmt_rps(e['plaintext']['rps'])}` | `{fmt_rps(e['json']['rps'])}` | "
-            f"`{fmt_rps(e['param']['rps'])}` | `{fmt_rps(e['post_json']['rps'])}` | "
-            f"`{fmt_rps(e['json_p16']['rps'])}` |"
-        )
-    return "\n".join(lines)
+        row_cells = [row["name"], f"`{row['rss_mb']:.2f} MB`"]
+        if has_workers:
+            row_cells.append(f"`{row.get('workers', '—')}`")
+        if has_valid_cold_start:
+            row_cells.append(f"`{row['startup_ms']:.2f} ms`")
+        row_cells += [
+            f"`{fmt_rps(e['plaintext']['rps'])}`",
+            f"`{fmt_rps(e['json']['rps'])}`",
+            f"`{fmt_rps(e['param']['rps'])}`",
+            f"`{fmt_rps(e['post_json']['rps'])}`",
+            f"`{fmt_rps(e['json_p16']['rps'])}`",
+        ]
+        lines.append("| " + " | ".join(row_cells) + " |")
+    return "\n".join(lines), has_valid_cold_start
+
+
+def framework_error_sentence(results):
+    """Compute framework error summary strictly from recorded `err` counts."""
+    failing = []
+    for row in results:
+        errs = sum(int(ep.get("err", 0)) for ep in (row.get("endpoints") or {}).values())
+        if errs > 0:
+            failing.append(f"{row['name']} ({errs} errors)")
+    if not failing:
+        return "Every framework reported zero errors."
+    return "Errors were reported by: " + ", ".join(failing) + "."
 
 
 def framework_sentence(results):
@@ -548,8 +649,9 @@ def framework_sentence(results):
     )
 
 
-def quick_check_section(comp):
-    text = QUICK_CHECK.read_text().strip() if QUICK_CHECK.exists() else "not recorded"
+def quick_check_section(comp, meta, versions=None, root=ROOT):
+    quick_check = root / "bench20" / "results_compiler_quick.txt"
+    text = quick_check.read_text().strip() if quick_check.exists() else "not recorded"
     compiled = [name for name, v in comp.items() if v.get("build_ms") is not None]
     compiled.sort(key=lambda n: comp[n]["build_ms"])
     lines = [
@@ -563,33 +665,63 @@ def quick_check_section(comp):
         if name == "Java" and size is not None:
             size_cell += " (`.class`)"
         lines.append(
-            f"| {LANG_DISPLAY.get(name, name)} | `{fmt_ms(v['build_ms'])}` | {size_cell} |"
+            f"| {lang_display(name, meta, versions)} | `{fmt_ms(v['build_ms'])}` | {size_cell} |"
         )
     return text, "\n".join(lines)
 
 
-def main():
-    for path, expected in META["inputs"].items():
-        if hashlib.sha256((ROOT / path).read_bytes()).hexdigest() != expected:
+def render(root=ROOT):
+    def load_from(name):
+        return json.loads((root / name).read_text())
+
+    meta = load_from("macos-run.json")
+    for path, expected in meta["inputs"].items():
+        if hashlib.sha256((root / path).read_bytes()).hexdigest() != expected:
             raise SystemExit(f"{path} changed. Record the new run in bench/macos-run.json first.")
-    comp = load("bench20/results_compute_dev.json")
-    ionet = load("bench20/results_io_net.json")
-    memory = load("bench20/results_memory_22langs.json")
-    stdlib = load("bench_stdlib/results_stdlib_20langs.json")["results_ms"]
-    crypto = load("bench_stdlib/results_prod_crypto_gzip.json")
-    frameworks = load("bench_frameworks/results_frameworks.json")
 
-    compute_table, compute_values, compute_ranks, compute_avg, compute_order = build_compute_table(comp, ionet)
-    stdlib_table, stdlib_ranks, stdlib_avg, _ = build_stdlib_table(stdlib)
-    crypto_table, crypto_ranks, crypto_avg, crypto_order = build_crypto_table(crypto)
-    memory_table, memory_order = build_memory_table(memory)
-    selfhost_table, _ = build_selfhost_table(comp, ionet)
-    framework_table = build_framework_table(frameworks)
-    quick_text, quick_table = quick_check_section(comp)
+    comp = load_from("bench20/results_compute_dev.json")
+    ionet = load_from("bench20/results_io_net.json")
+    memory = load_from("bench20/results_memory_22langs.json")
+    stdlib_raw = load_from("bench_stdlib/results_stdlib_20langs.json")
+    stdlib = stdlib_raw["results_ms"]
+    stdlib_versions = stdlib_raw.get("versions") or {}
+    crypto_raw = load_from("bench_stdlib/results_prod_crypto_gzip.json")
+    crypto, crypto_versions, gz_bytes, gz_text_bytes, gz_levels = unpack_crypto_json(crypto_raw)
+    frameworks_raw = load_from("bench_frameworks/results_frameworks.json")
+    frameworks, fw_settings, fw_versions = unpack_frameworks_json(frameworks_raw)
 
-    luma_http = ionet["Luma"]["http_rps"]
-    c_http = ionet["C"]["http_rps"]
-    diff = abs(luma_http - c_http) / max(luma_http, c_http) * 100
+    unverified = [name for name, row in comp.items() if not row.get("verified")]
+    if unverified:
+        raise SystemExit(
+            "Recorded compute runs failed verification: " + ", ".join(unverified)
+        )
+
+    all_versions = {**stdlib_versions, **crypto_versions, **fw_versions}
+
+    compute_table, compute_values, compute_ranks, compute_avg, compute_order = build_compute_table(
+        comp, ionet, meta, all_versions
+    )
+    stdlib_table, stdlib_ranks, stdlib_avg, _ = build_stdlib_table(stdlib, stdlib_versions)
+    crypto_table, crypto_ranks, crypto_avg, crypto_order, crypto_active_metrics = build_crypto_table(
+        crypto, crypto_versions, gz_bytes, gz_text_bytes, gz_levels
+    )
+    memory_table, memory_order = build_memory_table(memory, meta)
+    selfhost_table, _ = build_selfhost_table(comp, ionet, meta, all_versions)
+    framework_table, has_cold_start = build_framework_table(frameworks)
+    quick_text, quick_table = quick_check_section(comp, meta, all_versions, root=root)
+
+    luma_http = ionet.get("Luma", {}).get("http_rps")
+    c_http = ionet.get("C", {}).get("http_rps")
+    missing_http = [
+        lang for lang, val in (("Luma", luma_http), ("C", c_http)) if val is None
+    ]
+    if missing_http:
+        raise SystemExit(
+            f"Missing HTTP rate (http_rps) for {', '.join(missing_http)}"
+        )
+    if min(luma_http, c_http) <= 0:
+        raise SystemExit("HTTP rate (http_rps) for Luma and C must be positive")
+    diff = abs(luma_http - c_http) / min(luma_http, c_http) * 100
     if diff < 0.1:
         http_compare = (
             f"Luma recorded {fmt_rps(luma_http)} responses per second and C recorded "
@@ -602,12 +734,28 @@ def main():
             f"{fmt_rps(c_http)}, so {faster} was {diff:.1f}% faster than {slower}."
         )
 
-    host, version, commit = META["host"], META["full"], META["base"]
-    if not all(comp[key].get("verified") for key in ("Luma", "Luma-Selfhost")):
-        raise SystemExit("Both recorded Luma runs must pass the compute checks")
+    host, version, commit = meta["host"], meta["full"], meta["base"]
+
+    changes_val = (meta.get("changes") or "").strip()
+    if changes_val and changes_val.lower() != "none":
+        full_compiler_line = f"The full compiler used Luma {version} based on `{commit}` ({changes_val})."
+    else:
+        full_compiler_line = f"The full compiler used Luma {version} based on `{commit}`."
+
+    notes = meta.get("notes") or {}
+    if isinstance(notes, list):
+        intro_notes = "\n".join(notes)
+        selfhost_note = ""
+    else:
+        intro_notes = notes.get("intro", "").strip()
+        selfhost_note = notes.get("selfhost", "").strip()
+
+    intro_extra = f"\n{intro_notes}" if intro_notes else ""
+
     stdlib_text = stdlib_sentence(stdlib, stdlib_ranks, stdlib_avg)
-    crypto_text = crypto_sentence(crypto, crypto_ranks, crypto_order)
+    crypto_text = crypto_sentence(crypto, crypto_ranks, crypto_order, crypto_active_metrics)
     framework_text = framework_sentence(frameworks)
+    fw_err_text = framework_error_sentence(frameworks)
 
     luma_mem = memory["Luma"]
     selfhost_mem = memory.get("Luma-Selfhost", {})
@@ -616,17 +764,31 @@ def main():
         "maximum resident set size for a 200,000-iteration string-churn workload and a minimal "
         "runtime; lower is better. Ranking uses the churn footprint first, then the minimum "
         "footprint and the churn time. "
+        "Compiler build memory reports `/usr/bin/time -l`'s `maximum resident set size`, which "
+        "covers the largest single process across the build including waited child processes "
+        "(such as `clang`'s compiler backend, `ld`, `swift-frontend`, and Go's `link`) rather "
+        "than the sum of processes running concurrently. "
         f"Luma recorded `{luma_mem['churn_fp_kb']:,.1f} KB` on the churn workload "
         f"(`{fmt_ms(luma_mem['churn_ms'])} ms`) and `{luma_mem['min_fp_kb']:,.1f} KB` at minimum. "
-        f"Its compiler build peaked at `{fmt_bytes(luma_mem['build_fp_kb'] * 1024)}` "
+        f"Its compiler build peaked at `{fmt_bytes(luma_mem['build_rss_kb'] * 1024)}` RSS "
         f"(`{fmt_ms(luma_mem['build_ms'])} ms`)."
     )
     if selfhost_mem:
         memory_text += (
             f" The self-hosted compiler's build peaked at "
-            f"`{fmt_bytes(selfhost_mem['build_fp_kb'] * 1024)}` "
+            f"`{fmt_bytes(selfhost_mem['build_rss_kb'] * 1024)}` RSS "
             f"(`{fmt_ms(selfhost_mem['build_ms'])} ms`)."
         )
+    memory_text += (
+        "\n\n**Program and sampling notes:** In the recorded macOS run, `Luma-Selfhost` "
+        "built a byte-by-byte `StringBuilder` churn program (saving the last string only on "
+        "the final iteration) with the default profile, whereas `Luma` used string "
+        "concatenation with `--release` (the updated runner now passes `--release` to both "
+        "Luma compilers). Blood also pushed bytes into a `Vec<u8>`; the remaining languages "
+        "formatted or joined strings and updated `last` on every iteration. Compiler build "
+        "memory and build time were measured once (1 build sample) for **Zig**, **Rust**, "
+        "and **Blood**, and as the median of 3 build samples for all other compiled languages."
+    )
 
     luma_c = comp["Luma"]
     sh_c = comp["Luma-Selfhost"]
@@ -639,20 +801,50 @@ def main():
             f"Binary sizes were `{fmt_bytes(sh_c['bin_bytes'])}` and "
             f"`{fmt_bytes(luma_c['bin_bytes'])}`."
         )
+    selfhost_prefix = f"{selfhost_note} " if selfhost_note else ""
     selfhost_text = (
-        "This run used an older [self-hosted compiler](../compiler_selfhost/) before removal of its incorrect ARM64 optimizations. Its times cannot establish current performance. "
+        f"{selfhost_prefix}"
         "This comparison uses the same eleven compute kernels as the table above. "
         f"The self-hosted compiler recorded `{fmt_ms(sh_k)} ms` against `{fmt_ms(luma_k)} ms` "
         f"for the full compiler, and checked the source in `{fmt_ms(sh_c['check_ms'])} ms` against "
         f"`{fmt_ms(luma_c['check_ms'])} ms`. " + size_text
     )
 
+    # Compression level summary for every language with a gzip timing.
+    gz_entries = [n for n in crypto_order if crypto[n].get("gz_enc") is not None]
+    level_items = []
+    for n in gz_entries:
+        canon = canonical_lang(n)
+        lvl = (gz_levels or {}).get(n) or (gz_levels or {}).get(canon) or GZIP_LEVEL_BY_LANG.get(canon, "default")
+        level_items.append(f"{canon} ({lvl})")
+    gzip_levels_text = ", ".join(level_items)
+
+    # Framework run-count & core-limit note (#289, #342)
+    fw_rounds = fw_settings.get("rounds", 1)
+    if fw_rounds == 1:
+        fw_methodology = (
+            "Each number in this recorded run comes from a single 2-second run per endpoint in fixed order "
+            "(not repeated or shuffled). `WORKERS` was set only for Lumora (1 worker for `Lumora (Luma 1c)` "
+            "and 4 workers for `Lumora (Luma 4c)`); JavaScript runtimes ran single-process; Go servers "
+            "(Fiber, Gin, net/http) and Rust Axum ran with their default multi-core concurrency (all available "
+            "host cores, no `GOMAXPROCS` cap)."
+        )
+    else:
+        fw_methodology = (
+            f"Each number is the median of {fw_rounds} shuffled rounds (2 seconds per endpoint). "
+            f"Per-server worker/core limits are shown in the `Workers` column."
+        )
+    if not has_cold_start:
+        fw_methodology += (
+            " The Cold Start column is omitted for this historical run because newly rebuilt binaries "
+            "(Lumora 1c and Go) were timed on their first macOS launch without a warmup run."
+        )
+
     doc = f"""# Benchmark results on macOS
 
 These [recorded measurements](macos-run.json) come from {host}.
-The full compiler used Luma {version} based on `{commit}` with local ARM64 changes.
-The self-hosted rows used **{META['selfhost']}**, including the memory, I/O and build tables.
-The standard library timings predate the subsequent cache corrections.
+{full_compiler_line}
+The self-hosted rows used **{meta['selfhost']}**, including the memory, I/O and build tables.{intro_extra}
 Use these as historical data. See also the [matched Linux workloads](compare/).
 
 ## Checked rebuild on Apple Silicon
@@ -674,25 +866,65 @@ The score averages seven ranks across compute, checking, the fix cycle, file rea
 and writes, TCP and HTTP. The table lists release build time separately. Missing
 measurements are excluded, so Lua, for example, has five scores.
 
-The [HTTP test](bench20/results_io_net.json) used one persistent connection and
-the median of three rounds. {http_compare}
+The [fixed HTTP reply test](bench20/results_io_net.json) used one persistent
+connection and the median of three rounds. Each server counts 35 received bytes
+and writes a fixed 100-byte reply without parsing HTTP (no method, path, header,
+or blank-line parsing). {http_compare}
 
 ### Compute, development tools, files and networking
+
+**Safety settings and sort-array element widths:** Compiler safety checks and
+array element widths in `quick` and `radix` vary by language.
+- **Safety / optimization flags:** Luma (`--release`), C (`clang -O3 -flto`,
+  unchecked), C++ (`clang++ -O3 -flto`, unchecked), Rust (`opt-level=3 lto=fat`,
+  bounds checks kept), Zig (`-OReleaseFast`, safety checks disabled), Nim
+  (`-d:release`, bounds and overflow checks kept; the standard library table
+  below uses `-d:danger`), OCaml (`ocamlopt -O3`, uses `Array.unsafe_get` /
+  `Array.unsafe_set`; `-O3` applies only with flambda), Go (bounds checks kept),
+  Swift (`-O`, bounds and overflow checks kept; the standard library table below
+  uses `-Ounchecked`), Blood (`--release --opt 3 --lto full`), Java (JVM bounds
+  checks), and dynamic/JIT runtimes (Bun, Node.js, Deno, LuaJIT, PHP, Lua, Ruby,
+  Python, Perl).
+- **Sort-array element widths (`quick`, `radix`):** 32-bit integers (`int` /
+  `Int32Array` / `int32_t`) in Java, Bun, Node.js, Deno, and LuaJIT; 64-bit
+  integers in Luma, C, C++, Rust, Zig, Nim, OCaml, Go, Swift, and Blood; dynamic
+  runtime numbers in PHP, Lua, Ruby, Python, and Perl.
 
 {compute_table}
 
 The Luma language server completed the same in-memory check and fix in
-`{fmt_ms(comp['Luma'].get('lsp_fix_cycle_ms'))} ms`. The self-hosted compiler is
+{ms_cell(comp['Luma'].get('lsp_fix_cycle_ms'))}. The self-hosted compiler is
 listed in its own section below.
 
 ## Standard library
 
 {stdlib_text}
 
-The [runner](bench_stdlib/bench_stdlib_20langs.py) checks eight outputs against
-reference values. The random number test measures five million draws using
-different generators and records the elapsed time without checking the output.
-Missing measurements are excluded from the ranks and totals.
+The [runner](bench_stdlib/bench_stdlib_20langs.py) verifies SHA-256, MD5, HMAC,
+Base64/hex output lengths and byte checksums, WyRand checksums, monotonic clock
+counts, and path totals. Missing measurements are excluded from ranks and totals.
+
+**Methodology and workload differences:**
+- **Benchmark-authored code vs. standard libraries:** In **Path**, C, C++, Swift,
+  Java, Nim, and Blood use a hand-written byte scanner over a reused buffer (Lua and
+  LuaJIT use string patterns), whereas Luma, Zig, Go, JavaScript (Bun/Node.js/Deno),
+  PHP, Ruby, Python, and OCaml call library path functions (Rust and Perl use library
+  component helpers). In **Base64**, C, C++, Rust, Swift, Nim, OCaml, Blood, LuaJIT,
+  and Lua use benchmark-authored encoders/decoders. In **Hex**, those same languages
+  plus Zig and Java use benchmark-authored loops. In **SHA-256** and **HMAC**, Rust
+  (with hardware SHA instructions), OCaml, Blood, and Lua use benchmark-authored
+  implementations.
+- **Clock sources (`time`):** C, C++, Rust, Zig, and Nim read the CPU counter register
+  directly via inline assembly. The recorded OCaml run read the wall clock via
+  `Unix.gettimeofday` (the source now uses a monotonic `clock_gettime` stub). Lua
+  reads process CPU time via `os.clock`.
+- **Recorded historical caveats:** In the recorded run below, Lua ran scaled iteration
+  counts (`5/320` SHA-256 and MD5, `500/20,000` HMAC, `32/320` Base64, `12/240` hex)
+  and extrapolated both time and totals; LuaJIT, Lua, and Perl started from an
+  already-joined path string instead of joining two parts inside the loop; and the
+  random number column mixed WyRand with other PRNGs without checking their output.
+  The runner sources have been updated to run full counts in Lua, join paths inside
+  the loop in all 20 languages, and exclude non-WyRand generators from the `rand` rank.
 
 {stdlib_table}
 
@@ -724,12 +956,27 @@ differ from the sum of the rounded rows by 0.01 ms.
 
 ## Production crypto, GZIP and CRC32
 
-Best of three runs per language, all values in milliseconds. Languages use their
-production crypto and compression stacks: OpenSSL and zlib for C and C++, the
-Rust standard library and OpenSSL, CryptoKit and zlib for Swift, and the
-language's own standard library elsewhere. Luma uses its zero-dependency
-built-ins. Missing measurements are excluded, so a language that skipped a test
-can rank above one that ran every test.
+Languages use their production crypto and compression stacks: OpenSSL and zlib
+for C and C++, the Rust standard library and OpenSSL, CryptoKit and zlib for
+Swift, and the language's own standard library elsewhere. Luma uses its
+zero-dependency built-ins. Missing measurements are excluded, so a language that
+skipped a test can rank above one that ran every test.
+
+**GZIP compression levels and sizes:** Different implementations trade compression
+ratio for speed, and each language decodes its own compressed stream. Compression
+levels for the entries below: {gzip_levels_text}. The historical recorded timings
+used only a 63-byte repeated phrase padded to 64 KiB (where Luma wrote `841 B` vs
+`292 B` for zlib level 6 and `521 B` for zlib level 1). The updated runner also
+benchmarks a non-repeated 64 KiB synthetic log/text fixture (zlib level 6 output
+`23,935 B`, ~2.7:1 ratio) alongside a `C (zlib -1)` row and verifies every output
+digest and decoded stream.
+
+**X25519 key derivation:** In the recorded historical run below, **Java**, **Bun**,
+**Node.js**, and **Deno** generated random X25519 key pairs on each iteration,
+whereas **Luma**, **C**, **C++**, **Rust**, **Zig**, **Go**, and **Swift** derived
+the public key from one fixed private key. The updated runner derives and verifies
+the RFC 7748 test-vector public key from the same fixed private key across all
+languages.
 
 {crypto_text}
 
@@ -747,7 +994,7 @@ The [HTTP/1.1 benchmark](bench_frameworks/results_frameworks.json) used 64
 connections, 4 load-generator threads and 2 seconds per endpoint. Each request
 rate is in responses per second. The last column measures JSON responses with a
 pipeline depth of 16. The other columns use keep-alive with one request at a
-time per connection. Every framework reported zero errors.
+time per connection. {fw_err_text} {fw_methodology}
 
 {framework_text}
 
@@ -769,28 +1016,52 @@ The self-hosted build used the default profile.
 
 ## Reproducing the suite
 
-From the repository root:
+From the repository root (see [bench/bench_frameworks/README.md](bench_frameworks/README.md)
+for pinned HTTP framework dependency setup):
 
 ```sh
 make
 make dist-compilers
 build/luma -V
 build/dist/luma-macos-arm64 -V
-python3 bench/bench20/bench_compute_dev.py
-python3 bench/bench20/bench_io_net.py
-python3 bench/bench20/bench_memory_all.py
-python3 bench/bench_stdlib/bench_stdlib_20langs.py
-python3 bench/bench_stdlib/bench_prod_crypto_gzip_tls.py
-python3 bench/bench_frameworks/run_bench_frameworks.py
+python3 bench/bench20/bench_compute_dev.py --output /tmp/compute_dev.json
+python3 bench/bench20/bench_io_net.py --output /tmp/io_net.json
+python3 bench/bench20/bench_memory_all.py --output /tmp/memory_22langs.json
+python3 bench/bench_stdlib/bench_stdlib_20langs.py --output /tmp/stdlib.json
+python3 bench/bench_stdlib/bench_prod_crypto_gzip.py --output /tmp/crypto.json
+python3 bench/bench_frameworks/run_bench_frameworks.py --work /tmp/fw_bench --output /tmp/frameworks.json
 python3 bench/desktop.py --luma build/luma > bench/bench20/results_compiler_quick.txt
 ```
 
 Run each suite on an otherwise idle machine. Record the actual CPU, full compiler
-base, local changes, both compiler versions and input digests in
+base, local changes, both compiler versions, run notes, and input digests in
 `bench/macos-run.json` before running `python3 bench/make_results.py`.
 Rendering the checked-in results requires only Python and the recorded inputs.
 """
 
+    return doc
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Regenerate or check bench/results.md from recorded benchmark results."
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify bench/results.md matches the recorded inputs without writing.",
+    )
+    args = parser.parse_args(argv)
+    doc = render()
+    if args.check:
+        if not OUT.exists():
+            raise SystemExit(f"{OUT} is missing. Run python3 bench/make_results.py.")
+        if OUT.read_text() != doc:
+            raise SystemExit(
+                f"{OUT} does not match recorded inputs. Run python3 bench/make_results.py."
+            )
+        print(f"OK: {OUT} matches recorded inputs ({len(doc.splitlines())} lines)")
+        return
     OUT.write_text(doc)
     print(f"Wrote {OUT} ({len(doc.splitlines())} lines)")
 

@@ -1,0 +1,50 @@
+// Regression test for issue #225: guarded tail-hoist for `v[0] = expr; acc += v.sum();`
+// covering lengths 1, 2, 64, 65, 200, wide tail value (> i32), large v[0] (>= 2^62),
+// and empty range, checking both total and final v[0].
+
+function runCase(n: i64, passes: i64, wideTail: bool, bigHead: bool): i64 {
+    let v = Vec<i64>.new();
+    for (const i of 0..n) {
+        v.push(((i * 37) & 255) - 100);
+    }
+    if (wideTail && n > 1) {
+        v[n - 1] = 5000000000;
+    }
+    let acc: i64 = 0;
+    let base: i64 = 0;
+    if (bigHead) { base = 4611686018427387904; }
+    for (const i of 0..passes) {
+        v[0] = base + (i & 7);
+        acc += v.sum();
+    }
+    // Reference loop (extra branch defeats the 2-statement matcher)
+    let r = Vec<i64>.new();
+    for (const i of 0..n) {
+        r.push(((i * 37) & 255) - 100);
+    }
+    if (wideTail && n > 1) {
+        r[n - 1] = 5000000000;
+    }
+    let refAcc: i64 = 0;
+    for (const i of 0..passes) {
+        r[0] = base + (i & 7);
+        refAcc += r.sum();
+        if (refAcc == -9223372036854775807) { break; }
+    }
+    assert(acc == refAcc);
+    assert(v[0] == r[0]);
+    println(acc);
+    println(v[0]);
+    return acc;
+}
+
+function main() {
+    runCase(1, 10, false, false);
+    runCase(2, 10, false, false);
+    runCase(64, 10, false, false);
+    runCase(65, 10, false, false);
+    runCase(200, 10, false, false);
+    runCase(65, 5, true, false);
+    runCase(2, 1, false, true);
+    runCase(65, 0, false, false);
+}

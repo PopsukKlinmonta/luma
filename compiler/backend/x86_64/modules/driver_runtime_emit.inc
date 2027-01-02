@@ -50,17 +50,23 @@ x86_64_codegen:
     mov qword ptr [rip + g_bss_size], 0
     mov qword ptr [rip + cg_avx2_bss_off], -1
     mov qword ptr [rip + cg_se_bss_off], -1
+    mov qword ptr [rip + cg_obj_need_os_init], 0
+    mov qword ptr [rip + cg_os_proc_init_off], -1
     mov qword ptr [rip + g_patch_count], 0
     mov qword ptr [rip + g_used_helpers], 0
     mov qword ptr [rip + g_used_helpers2], 0
     mov qword ptr [rip + g_stdlib_ops], 0
     mov qword ptr [rip + g_prod_ops], 0
     mov qword ptr [rip + cg_loop_depth], 0
+    mov qword ptr [rip + cg_sw_depth], 0
     mov qword ptr [rip + cg_brk_cnt], 0
     mov qword ptr [rip + cg_cnt_cnt], 0
     mov qword ptr [rip + cg_trap_cnt], 0
     lea rdi, [rip + cg_mod_trap]
     mov esi, MOD_MAX * 4
+    call mem_zero
+    lea rdi, [rip + g_helper_offs]
+    mov esi, 1024
     call mem_zero
     call cg_detect_prog_mt
 
@@ -70,6 +76,17 @@ x86_64_codegen:
     cmp qword ptr [rip + g_os_used], 0
     je .Lcg_emit_fns
     mov qword ptr [rip + g_bss_size], 64
+    # In --lib or --obj without a defined Luma main(), lazily populate argc/argv/envp from /proc/self (#222)
+    lea rdi, [rip + .Lcg_main]
+    mov esi, 4
+    call sema_find_fn
+    cmp rax, -1
+    je 2f
+    shl rax, FN_SHIFT
+    add rax, qword ptr [rip + g_fns]
+    test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXTERN
+    jz .Lcg_emit_fns
+2:  mov qword ptr [rip + cg_obj_need_os_init], 1
     jmp .Lcg_emit_fns
 1:
     cmp qword ptr [rip + g_target], TARGET_KERNEL
@@ -211,8 +228,15 @@ x86_64_codegen:
     jmp .Lcg_emit_fns
 
 .Lcg_win64_entry:
-    # Windows x64 entry: sub rsp, 40 (16B align + 32B shadow) -> call main -> ExitProcess(rc)
+    # Windows x64 entry: sub rsp, 40 (16B align + 32B shadow) -> SetConsoleOutputCP(65001) -> call main -> ExitProcess(rc)
     mov edi, 0x28EC8348; call emit_u32
+    # Enable UTF-8 console output on hosted Windows startup (#214; harmless no-op on redirected handles)
+    mov edi, 0xB9; call emit_u8             # mov ecx, 65001
+    mov edi, 65001; call emit_u32
+    mov edi, 0x15FF; call emit_u16          # call qword ptr [rip + IAT_SET_CONSOLE_CP]
+    mov rbx, qword ptr [rip + g_code_len]
+    call emit_zero32
+    mov edi, ebx; mov esi, PATCH_IAT; mov edx, WIN_IAT_SET_CONSOLE_CP; call patch_add_plain
     test qword ptr [rip + g_os_used], 2
     jz .Lcg_win_call
     mov qword ptr [rip + g_bss_size], WIN_ARGS_TEXT + WIN_ARGS_BYTES
@@ -255,7 +279,11 @@ x86_64_codegen:
 
 .Lcg_emit_helpers:
     mov rbx, qword ptr [rip + g_used_helpers]
-    lea r12, [rip + g_helper_offs]
+    test qword ptr [rip + g_used_helpers2], HBIT2_STR_SCOPE
+    jz 1f
+    or rbx, HBIT_TRAP
+    mov qword ptr [rip + g_used_helpers], rbx
+1:  lea r12, [rip + g_helper_offs]
 
     bt qword ptr [rip + g_used_helpers2], SUM_PREFIX_BIT
     jnc .Lcg_sum_done
@@ -280,16 +308,69 @@ x86_64_codegen:
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
     je .Lcg_emit_helpers_win64
 
+    # Emit shared POSIX stdout write-all helper into unused HELPER_WIN_WRITE slot (#171, #172)
+    test rbx, HBIT_PRINT_STR | HBIT_PRINT_NL | HBIT_PRINT_I64 | HBIT_PRINT_BOOL | HBIT_PRINT_U64 | HBIT_PRINT_F64
+    jz .Lcg_h0
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_WIN_WRITE * 8], r13
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je .Lcg_pw_bsd
+    cmp qword ptr [rip + g_target], TARGET_FREEBSD_X64
+    je .Lcg_pw_bsd
+    lea rdi, [rip + .Lrt_posix_wr_lin_start]
+    mov esi, .Lrt_posix_wr_lin_end - .Lrt_posix_wr_lin_start
+    call emit_bytes
+    jmp .Lcg_h0
+.Lcg_pw_bsd:
+    lea rdi, [rip + .Lrt_posix_wr_bsd_start]
+    mov esi, .Lrt_posix_wr_bsd_end - .Lrt_posix_wr_bsd_start
+    call emit_bytes
+    lea rdi, [r13 + (.Lpw_bsd_sys_w - .Lrt_posix_wr_bsd_start)]
+    mov esi, 0x02000004
+    call cg_patch_darwin_sys
+    lea rdi, [r13 + (.Lpw_bsd_sys_e - .Lrt_posix_wr_bsd_start)]
+    mov esi, 0x02000001
+    call cg_patch_darwin_sys
+    cmp qword ptr [rip + g_target], TARGET_FREEBSD_X64
+    jne .Lcg_h0
+    mov rax, qword ptr [rip + g_code_buf]
+    mov dword ptr [rax + r13 + (.Lpw_bsd_sys_p - .Lrt_posix_wr_bsd_start) + 1], 209
+
+.Lcg_h0:
     test rbx, HBIT_PRINT_STR
     jz .Lcg_h1
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_PRINT_STR * 8], r13
-    lea rdi, [rip + .Lrt_print_cstr_start]
-    mov esi, .Lrt_print_cstr_end - .Lrt_print_cstr_start
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je .Lcg_h0_bsd
+    cmp qword ptr [rip + g_target], TARGET_FREEBSD_X64
+    je .Lcg_h0_bsd
+    lea rdi, [rip + .Lrt_print_cstr_lin_start]
+    mov esi, .Lrt_print_cstr_lin_end - .Lrt_print_cstr_lin_start
     call emit_bytes
-    lea rdi, [r13 + (.Lrt_print_cstr_sys - .Lrt_print_cstr_start)]
-    mov esi, 0x02000004
+    lea edi, [r13 + (.Lpcl_p_wr1 - .Lrt_print_cstr_lin_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; call patch_add_plain
+    lea edi, [r13 + (.Lpcl_p_wr2 - .Lrt_print_cstr_lin_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; call patch_add_plain
+    jmp .Lcg_h1
+.Lcg_h0_bsd:
+    lea rdi, [rip + .Lrt_print_cstr_bsd_start]
+    mov esi, .Lrt_print_cstr_bsd_end - .Lrt_print_cstr_bsd_start
+    call emit_bytes
+    lea edi, [r13 + (.Lpcb_p_wr1 - .Lrt_print_cstr_bsd_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; call patch_add_plain
+    lea edi, [r13 + (.Lpcb_p_wr2 - .Lrt_print_cstr_bsd_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; call patch_add_plain
+    lea rdi, [r13 + (.Lpcb_sys_wv - .Lrt_print_cstr_bsd_start)]
+    mov esi, 0x02000079
     call cg_patch_darwin_sys
+    lea rdi, [r13 + (.Lpcb_sys_e - .Lrt_print_cstr_bsd_start)]
+    mov esi, 0x02000001
+    call cg_patch_darwin_sys
+    cmp qword ptr [rip + g_target], TARGET_FREEBSD_X64
+    jne .Lcg_h1
+    mov rax, qword ptr [rip + g_code_buf]
+    mov dword ptr [rax + r13 + (.Lpcb_sys_p - .Lrt_print_cstr_bsd_start) + 1], 209
 .Lcg_h1:
     test rbx, HBIT_PRINT_NL
     jz .Lcg_h2
@@ -298,9 +379,8 @@ x86_64_codegen:
     lea rdi, [rip + .Lrt_print_nl_start]
     mov esi, .Lrt_print_nl_end - .Lrt_print_nl_start
     call emit_bytes
-    lea rdi, [r13 + (.Lrt_print_nl_sys - .Lrt_print_nl_start)]
-    mov esi, 0x02000004
-    call cg_patch_darwin_sys
+    lea edi, [r13 + (.Lrt_print_nl_wr - .Lrt_print_nl_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; call patch_add_plain
 .Lcg_h2:
     test rbx, HBIT_PRINT_I64
     jz .Lcg_h5
@@ -309,9 +389,8 @@ x86_64_codegen:
     lea rdi, [rip + .Lrt_print_i64_start]
     mov esi, .Lrt_print_i64_end - .Lrt_print_i64_start
     call emit_bytes
-    lea rdi, [r13 + (.Lrt_print_i64_sys - .Lrt_print_i64_start)]
-    mov esi, 0x02000004
-    call cg_patch_darwin_sys
+    lea edi, [r13 + (.Lrt_print_i64_wr - .Lrt_print_i64_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; call patch_add_plain
 .Lcg_h5:
     test rbx, HBIT_PAR_FOR
     jz .Lcg_h6
@@ -375,9 +454,8 @@ x86_64_codegen:
     lea rdi, [rip + .Lrt_print_bool_start]
     mov esi, .Lrt_print_bool_end - .Lrt_print_bool_start
     call emit_bytes
-    lea rdi, [r13 + (.Lrt_print_bool_sys - .Lrt_print_bool_start)]
-    mov esi, 0x02000004
-    call cg_patch_darwin_sys
+    lea edi, [r13 + (.Lrt_print_bool_wr - .Lrt_print_bool_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; call patch_add_plain
 .Lcg_h8:
     test rbx, HBIT_PRINT_U64
     jz .Lcg_h9
@@ -386,9 +464,8 @@ x86_64_codegen:
     lea rdi, [rip + .Lrt_print_u64_start]
     mov esi, .Lrt_print_u64_end - .Lrt_print_u64_start
     call emit_bytes
-    lea rdi, [r13 + (.Lrt_print_u64_sys - .Lrt_print_u64_start)]
-    mov esi, 0x02000004
-    call cg_patch_darwin_sys
+    lea edi, [r13 + (.Lrt_print_u64_wr - .Lrt_print_u64_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; call patch_add_plain
 .Lcg_h9:
     test rbx, HBIT_PRINT_F64
     jz .Lcg_h9p
@@ -397,9 +474,8 @@ x86_64_codegen:
     lea rdi, [rip + .Lrt_print_f64_start]
     mov esi, .Lrt_print_f64_end - .Lrt_print_f64_start
     call emit_bytes
-    lea rdi, [r13 + (.Lrt_print_f64_sys - .Lrt_print_f64_start)]
-    mov esi, 0x02000004
-    call cg_patch_darwin_sys
+    lea edi, [r13 + (.Lrt_print_f64_wr - .Lrt_print_f64_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; call patch_add_plain
 .Lcg_h9p:
     test rbx, HBIT_PANIC
     jz .Lcg_h9b
@@ -421,79 +497,22 @@ x86_64_codegen:
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_TRAP * 8], rax
     mov r13, rax
-    lea rdi, [rip + .Lrt_trap_start]
-    mov esi, .Lrt_trap_end - .Lrt_trap_start
+    lea rdi, [rip + .Lrt_trap721_start]
+    mov esi, .Lrt_trap721_end - .Lrt_trap721_start
     call emit_bytes
-    lea rdi, [r13 + (.Lrt_trap_sys_w - .Lrt_trap_start)]
+    lea rdi, [r13 + (.Lrt_trap721_sys_w - .Lrt_trap721_start)]
     mov esi, 0x02000004
     call cg_patch_darwin_sys
-    lea rdi, [r13 + (.Lrt_trap_sys_e - .Lrt_trap_start)]
+    lea rdi, [r13 + (.Lrt_trap721_sys_e - .Lrt_trap721_start)]
     mov esi, 0x02000001
     call cg_patch_darwin_sys
-    cmp qword ptr [rip + g_mod_count], 1
-    jbe .Lcg_trap_one
-    # More than one file: the path comes in r9 from the file's trap entry
-    mov rax, qword ptr [rip + g_code_buf]
-    lea rax, [rax + r13 + (.Ltr_path - .Lrt_trap_start)]
-    mov dword ptr [rax], 0x00CE894C         # mov rsi, r9
-    mov dword ptr [rax + 3], 0x00401F0F     # nop dword ptr [rax]
-    xor ebx, ebx
-.Lcg_trap_mods:
-    cmp rbx, qword ptr [rip + g_mod_count]
-    jae .Lcg_emit_common_helpers
-    lea rax, [rip + cg_mod_trap]
-    cmp dword ptr [rax + rbx * 4], 0
-    je .Lcg_trap_mnext
-    mov rcx, qword ptr [rip + g_code_len]
-    lea ecx, [ecx + 1]
-    mov dword ptr [rax + rbx * 4], ecx
-    mov edi, 0xD8D4C; call emit_u24  # lea r9, [rip + path]
-    push qword ptr [rip + g_code_len]
-    call emit_zero32
-    mov rax, rbx
-    shl rax, MOD_SHIFT
-    lea rcx, [rip + g_mod_tab]
-    mov rdi, qword ptr [rcx + rax + MOD_OFF_DISP]
-    push rdi
-    call cstr_len
-    mov rsi, rax
-    pop rdi
-    call add_rodata_cstr
-    pop rdi
-    mov esi, PATCH_RODATA
-    mov edx, eax
-    call patch_add_plain
-    mov rax, r13                            # jmp __rt_trap
-    sub rax, qword ptr [rip + g_code_len]
-    sub rax, 2
-    cmp rax, -128
-    jl 1f
-    push rax
-    mov edi, 0xEB; call emit_u8
-    pop rdi; call emit_u8
-    jmp .Lcg_trap_mnext
-1:  sub rax, 3
-    push rax
-    call emit_jmp_op
-    pop rdi; call emit_u32
-.Lcg_trap_mnext:
-    inc rbx
-    jmp .Lcg_trap_mods
-.Lcg_trap_one:
-    # The trap helper prints the source path: store it in rodata and patch its `lea`
-    mov rdi, qword ptr [rip + g_src_path]
-    call cstr_len
-    mov rsi, rax
-    mov rdi, qword ptr [rip + g_src_path]
-    call add_rodata_cstr
-    lea rdi, [r13 + (.Ltr_path - .Lrt_trap_start + 3)]
-    mov esi, PATCH_RODATA
-    mov edx, eax
-    call patch_add_plain
+    mov rdi, r13
+    mov esi, .Ltr721_path - .Lrt_trap721_start
+    call cg_emit_trap_mods
     jmp .Lcg_emit_common_helpers
 
 .Lcg_emit_helpers_kernel:
-    test rbx, HBIT_PRINT_STR | HBIT_PRINT_NL | HBIT_PRINT_I64 | HBIT_PRINT_BOOL | HBIT_PRINT_U64
+    test rbx, HBIT_PRINT_STR | HBIT_PRINT_NL | HBIT_PRINT_I64 | HBIT_PRINT_BOOL | HBIT_PRINT_U64 | HBIT_PRINT_F64
     jz .Lcg_kh3
     mov edi, TEXT_ERR_KERNEL_PRINT
     call text_err
@@ -538,6 +557,12 @@ x86_64_codegen:
     mov esi, .Lrt_uefi_print_cstr_end - .Lrt_uefi_print_cstr_start
     call emit_bytes
     lea edi, [r13 + (.Lupc_p_write - .Lrt_uefi_print_cstr_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; call patch_add_plain
+    lea edi, [r13 + (.Lupc_p_write2 - .Lrt_uefi_print_cstr_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; call patch_add_plain
+    lea edi, [r13 + (.Lupc_p_write3 - .Lrt_uefi_print_cstr_start - 4)]
+    mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; call patch_add_plain
+    lea edi, [r13 + (.Lupc_p_write4 - .Lrt_uefi_print_cstr_start - 4)]
     mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; call patch_add_plain
 .Lcg_uh1:
     test rbx, HBIT_PRINT_NL
@@ -587,89 +612,23 @@ x86_64_codegen:
     lea rdi, [rip + .Lrt_print_f64_start]
     mov esi, .Lrt_print_f64_end - .Lrt_print_f64_start
     call emit_bytes
-    # Replace the 12-byte Linux write syscall with `call HELPER_UEFI_WRITE` + 7x nop (stack-allocated, 0 heap growth).
-    mov rax, qword ptr [rip + g_code_buf]
-    lea rcx, [r13 + (.Lrt_print_f64_sys - .Lrt_print_f64_start)]
-    mov byte ptr [rax + rcx], 0xE8
-    mov dword ptr [rax + rcx + 1], 0
-    mov dword ptr [rax + rcx + 5], 0x90909090
-    mov word ptr [rax + rcx + 9], 0x9090
-    mov byte ptr [rax + rcx + 11], 0x90
-    lea edi, [ecx + 1]
+    lea edi, [r13 + (.Lrt_print_f64_wr - .Lrt_print_f64_start - 4)]
     mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; call patch_add_plain
 .Lcg_uh7:
     test rbx, HBIT_TRAP
     jz .Lcg_uh8
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_TRAP * 8], r13
-    lea rdi, [rip + .Lrt_uefi_trap_start]
-    mov esi, .Lrt_uefi_trap_end - .Lrt_uefi_trap_start
+    lea rdi, [rip + .Lrt_uefi_trap721_start]
+    mov esi, .Lrt_uefi_trap721_end - .Lrt_uefi_trap721_start
     call emit_bytes
-    lea edi, [r13 + (.Lutr_p_write - .Lrt_uefi_trap_start - 4)]
+    lea edi, [r13 + (.Lutr721_p_write - .Lrt_uefi_trap721_start - 4)]
     mov esi, PATCH_HELPER; mov edx, HELPER_UEFI_WRITE; call patch_add_plain
-    lea edi, [r13 + (.Lutr_p_data - .Lrt_uefi_trap_start - 4)]
+    lea edi, [r13 + (.Lutr721_p_data - .Lrt_uefi_trap721_start - 4)]
     mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
-    cmp qword ptr [rip + g_mod_count], 1
-    jbe .Lcg_utrap_one
-    # Multi-file build: path arrives in r9 from the file's trap entry
-    mov rax, qword ptr [rip + g_code_buf]
-    lea rax, [rax + r13 + (.Lutr_path_end - .Lrt_uefi_trap_start - 7)]
-    mov dword ptr [rax], 0x00CE894C         # mov rsi, r9
-    mov dword ptr [rax + 3], 0x00401F0F     # nop dword ptr [rax]
-    push rbx
-    xor ebx, ebx
-.Lcg_utrap_mods:
-    cmp rbx, qword ptr [rip + g_mod_count]
-    jae .Lcg_utrap_mods_done
-    lea rax, [rip + cg_mod_trap]
-    cmp dword ptr [rax + rbx * 4], 0
-    je .Lcg_utrap_mnext
-    mov rcx, qword ptr [rip + g_code_len]
-    lea ecx, [ecx + 1]
-    mov dword ptr [rax + rbx * 4], ecx
-    mov edi, 0xD8D4C; call emit_u24  # lea r9, [rip + path]
-    push qword ptr [rip + g_code_len]
-    call emit_zero32
-    mov rax, rbx
-    shl rax, MOD_SHIFT
-    lea rcx, [rip + g_mod_tab]
-    mov rdi, qword ptr [rcx + rax + MOD_OFF_DISP]
-    push rdi
-    call cstr_len
-    mov rsi, rax
-    pop rdi
-    call add_rodata_cstr
-    pop rdi
-    mov esi, PATCH_RODATA
-    mov edx, eax
-    call patch_add_plain
-    mov rax, r13                            # jmp __rt_uefi_trap
-    sub rax, qword ptr [rip + g_code_len]
-    sub rax, 2
-    cmp rax, -128
-    jl 1f
-    push rax
-    mov edi, 0xEB; call emit_u8
-    pop rdi; call emit_u8
-    jmp .Lcg_utrap_mnext
-1:  sub rax, 3
-    push rax
-    call emit_jmp_op
-    pop rdi; call emit_u32
-.Lcg_utrap_mnext:
-    inc rbx
-    jmp .Lcg_utrap_mods
-.Lcg_utrap_mods_done:
-    pop rbx
-    jmp .Lcg_uh8
-.Lcg_utrap_one:
-    mov rdi, qword ptr [rip + g_src_path]
-    call cstr_len
-    mov rsi, rax
-    mov rdi, qword ptr [rip + g_src_path]
-    call add_rodata_cstr
-    lea edi, [r13 + (.Lutr_path_end - .Lrt_uefi_trap_start - 4)]
-    mov esi, PATCH_RODATA; mov edx, eax; call patch_add_plain
+    mov rdi, r13
+    mov esi, .Lutr721_path_end - .Lrt_uefi_trap721_start - 7
+    call cg_emit_trap_mods
 .Lcg_uh8:
     test rbx, HBIT_PANIC
     jz .Lcg_uh9
@@ -872,6 +831,12 @@ x86_64_codegen:
     call emit_bytes
     lea edi, [r13 + .Lupc_p_write - .Lrt_uefi_print_cstr_start - 4]
     mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; call patch_add_plain
+    lea edi, [r13 + .Lupc_p_write2 - .Lrt_uefi_print_cstr_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; call patch_add_plain
+    lea edi, [r13 + .Lupc_p_write3 - .Lrt_uefi_print_cstr_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; call patch_add_plain
+    lea edi, [r13 + .Lupc_p_write4 - .Lrt_uefi_print_cstr_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; call patch_add_plain
 .Lcg_wh1:
     test rbx, HBIT_PRINT_NL
     jz .Lcg_wh2
@@ -920,67 +885,25 @@ x86_64_codegen:
     lea rdi, [rip + .Lrt_print_f64_start]
     mov esi, .Lrt_print_f64_end - .Lrt_print_f64_start
     call emit_bytes
-    mov rax, qword ptr [rip + g_code_buf]
-    lea rcx, [r13 + (.Lrt_print_f64_sys - .Lrt_print_f64_start)]
-    mov byte ptr [rax + rcx], 0xE8
-    mov dword ptr [rax + rcx + 1], 0
-    mov dword ptr [rax + rcx + 5], 0x90909090
-    mov word ptr [rax + rcx + 9], 0x9090
-    mov byte ptr [rax + rcx + 11], 0x90
-    lea edi, [ecx + 1]
+    lea edi, [r13 + (.Lrt_print_f64_wr - .Lrt_print_f64_start - 4)]
     mov esi, PATCH_HELPER; mov edx, HELPER_WIN_WRITE; call patch_add_plain
 .Lcg_wh7:
     test rbx, HBIT_TRAP
     jz .Lcg_wh8
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_TRAP * 8], r13
-    lea rdi, [rip + .Lrt_win_trap_start]
-    mov esi, .Lrt_win_trap_end - .Lrt_win_trap_start
+    lea rdi, [rip + .Lrt_win_trap721_start]
+    mov esi, .Lrt_win_trap721_end - .Lrt_win_trap721_start
     call emit_bytes
-    lea edi, [r13 + .Lwtr_p_gsh - .Lrt_win_trap_start - 4]
+    lea edi, [r13 + .Lwtr721_p_gsh - .Lrt_win_trap721_start - 4]
     mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_STD_HANDLE; call patch_add_plain
-    lea edi, [r13 + .Lwtr_p_wf - .Lrt_win_trap_start - 4]
+    lea edi, [r13 + .Lwtr721_p_wf - .Lrt_win_trap721_start - 4]
     mov esi, PATCH_IAT; mov edx, WIN_IAT_WRITE_FILE; call patch_add_plain
-    lea edi, [r13 + .Lwtr_p_exit - .Lrt_win_trap_start - 4]
+    lea edi, [r13 + .Lwtr721_p_exit - .Lrt_win_trap721_start - 4]
     mov esi, PATCH_IAT; mov edx, WIN_IAT_EXIT_PROCESS; call patch_add_plain
-    cmp qword ptr [rip + g_mod_count], 1
-    jbe .Lcg_wtrap_one
-    mov rax, qword ptr [rip + g_code_buf]
-    lea rax, [rax + r13 + .Lwtr_path_end - .Lrt_win_trap_start - 7]
-    mov dword ptr [rax], 0x00CE894C         # mov rsi, r9
-    mov dword ptr [rax + 3], 0x00401F0F     # nop dword ptr [rax]
-    push rbx
-    xor ebx, ebx
-.Lcg_wtrap_mods:
-    cmp rbx, qword ptr [rip + g_mod_count]
-    jae .Lcg_wtrap_mods_done
-    lea rax, [rip + cg_mod_trap]
-    cmp dword ptr [rax + rbx * 4], 0
-    je .Lcg_wtrap_mnext
-    mov rcx, qword ptr [rip + g_code_len]
-    lea ecx, [ecx + 1]
-    mov dword ptr [rax + rbx * 4], ecx
-    mov edi, 0xD8D4C; call emit_u24
-    push qword ptr [rip + g_code_len]
-    call emit_zero32
-    mov rax, rbx; shl rax, MOD_SHIFT; lea rcx, [rip + g_mod_tab]
-    mov rdi, qword ptr [rcx + rax + MOD_OFF_DISP]
-    push rdi; call cstr_len; mov rsi, rax; pop rdi; call add_rodata_cstr
-    pop rdi; mov esi, PATCH_RODATA; mov edx, eax; call patch_add_plain
-    mov rdi, r13; call cg_emit_jmp_back     # jmp __rt_win_trap
-.Lcg_wtrap_mnext:
-    inc rbx
-    jmp .Lcg_wtrap_mods
-.Lcg_wtrap_mods_done:
-    pop rbx
-    jmp .Lcg_wh8
-.Lcg_wtrap_one:
-    mov rdi, qword ptr [rip + g_src_path]
-    call cstr_len; mov rsi, rax
-    mov rdi, qword ptr [rip + g_src_path]
-    call add_rodata_cstr
-    lea edi, [r13 + .Lwtr_path_end - .Lrt_win_trap_start - 4]
-    mov esi, PATCH_RODATA; mov edx, eax; call patch_add_plain
+    mov rdi, r13
+    mov esi, .Lwtr721_path_end - .Lrt_win_trap721_start - 7
+    call cg_emit_trap_mods
 .Lcg_wh8:
     test rbx, HBIT_PANIC
     jz .Lcg_wh9
@@ -1441,34 +1364,44 @@ x86_64_codegen:
 .Lcg_fo_ac:
     bt rbx, HELPER_OS_ARGC
     jnc .Lcg_fo_ag
+    call cg_emit_obj_os_init_pre
+    mov qword ptr [r12 + HELPER_OS_ARGC * 8], rax
+    call cg_emit_obj_os_init_chk
     mov r13, qword ptr [rip + g_code_len]
-    mov qword ptr [r12 + HELPER_OS_ARGC * 8], r13
     lea rdi, [rip + .Lpos_os_ac_start]; mov esi, .Lpos_os_ac_end - .Lpos_os_ac_start; call emit_bytes
     lea edi, [r13 + .Lpoac_bss - .Lpos_os_ac_start + 3]; mov esi, PATCH_BSS; xor edx, edx; call patch_add_plain
 
 .Lcg_fo_ag:
     bt rbx, HELPER_OS_ARG
     jnc .Lcg_fo_ev
+    call cg_emit_obj_os_init_pre
+    mov qword ptr [r12 + HELPER_OS_ARG * 8], rax
+    call cg_emit_obj_os_init_chk
     mov r13, qword ptr [rip + g_code_len]
-    mov qword ptr [r12 + HELPER_OS_ARG * 8], r13
     lea rdi, [rip + .Lpos_os_ag_start]; mov esi, .Lpos_os_ag_end - .Lpos_os_ag_start; call emit_bytes
     lea edi, [r13 + .Lpoag_bss - .Lpos_os_ag_start + 3]; mov esi, PATCH_BSS; xor edx, edx; call patch_add_plain
 
 .Lcg_fo_ev:
     bt rbx, HELPER_OS_ENV
     jnc .Lcg_fo_nm
-    mov r13, qword ptr [rip + g_code_len]
-    mov qword ptr [r12 + HELPER_OS_ENV * 8], r13
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
     je .Lcg_fo_ev_win
+    call cg_emit_obj_os_init_pre
+    mov qword ptr [r12 + HELPER_OS_ENV * 8], rax
+    call cg_emit_obj_os_init_chk
+    mov r13, qword ptr [rip + g_code_len]
     lea rdi, [rip + .Lpos_os_ev_start]; mov esi, .Lpos_os_ev_end - .Lpos_os_ev_start; call emit_bytes
     lea edi, [r13 + .Lpoev_bss - .Lpos_os_ev_start + 3]; mov esi, PATCH_BSS; xor edx, edx; call patch_add_plain
     jmp .Lcg_fo_nm
 .Lcg_fo_ev_win:
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_OS_ENV * 8], r13
     lea rdi, [rip + .Lwin_os_ev_start]; mov esi, .Lwin_os_ev_end - .Lwin_os_ev_start; call emit_bytes
-    lea edi, [r13 + .Lwoev_p_ge1 - .Lwin_os_ev_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_ENV_VAR_A; call patch_add_plain
+    lea edi, [r13 + .Lwoev_p_wide - .Lwin_os_ev_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_UTF8_TO_WIDE; call patch_add_plain
+    lea edi, [r13 + .Lwoev_p_ge1 - .Lwin_os_ev_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_ENV_VAR_W; call patch_add_plain
     lea edi, [r13 + .Lwoev_p_al - .Lwin_os_ev_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_STR_ALLOC; call patch_add_plain
-    lea edi, [r13 + .Lwoev_p_ge2 - .Lwin_os_ev_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_ENV_VAR_A; call patch_add_plain
+    lea edi, [r13 + .Lwoev_p_ge2 - .Lwin_os_ev_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_ENV_VAR_W; call patch_add_plain
+    lea edi, [r13 + .Lwoev_p_utf8 - .Lwin_os_ev_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_WIDE_TO_UTF8; call patch_add_plain
 
 .Lcg_fo_nm:
     bt rbx, HELPER_OS_NOW_MS
@@ -1518,12 +1451,6 @@ x86_64_codegen:
 
 .Lcg_ch_vec:
     mov qword ptr [rip + cg_vcache_bss_off], -1
-    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
-    je .Lcg_cv_grow_chk
-    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
-    je .Lcg_cv_grow_chk
-    cmp qword ptr [rip + g_target], TARGET_FREEBSD_X64
-    je .Lcg_cv_grow_chk
     cmp qword ptr [rip + g_target], TARGET_UEFI
     je .Lcg_cv_grow_chk
     bt rbx, HELPER_VEC_GROW; jc 1f
@@ -1553,9 +1480,13 @@ x86_64_codegen:
     jmp .Lcg_cv_free
 .Lcg_cv_grow_fbsd:
     lea rdi, [rip + .Lfbsd_vec_grow_start]; mov esi, .Lfbsd_vec_grow_end - .Lfbsd_vec_grow_start; call emit_bytes
+    lea edi, [r13 + .Lfvg_vcache - .Lfbsd_vec_grow_start + 3]
+    mov esi, PATCH_BSS; mov rdx, qword ptr [rip + cg_vcache_bss_off]; call patch_add_plain
     jmp .Lcg_cv_free
 .Lcg_cv_grow_mac:
     lea rdi, [rip + .Lmac_vec_grow_start]; mov esi, .Lmac_vec_grow_end - .Lmac_vec_grow_start; call emit_bytes
+    lea edi, [r13 + .Lmvg_vcache - .Lmac_vec_grow_start + 3]
+    mov esi, PATCH_BSS; mov rdx, qword ptr [rip + cg_vcache_bss_off]; call patch_add_plain
     jmp .Lcg_cv_free
 .Lcg_cv_grow_uefi:
     lea rdi, [rip + .Luefi_vec_grow_start]; mov esi, .Luefi_vec_grow_end - .Luefi_vec_grow_start; call emit_bytes
@@ -1563,6 +1494,8 @@ x86_64_codegen:
     jmp .Lcg_cv_free
 .Lcg_cv_grow_win:
     lea rdi, [rip + .Lwin_vec_grow_start]; mov esi, .Lwin_vec_grow_end - .Lwin_vec_grow_start; call emit_bytes
+    lea edi, [r13 + .Lwvg_vcache - .Lwin_vec_grow_start + 3]
+    mov esi, PATCH_BSS; mov rdx, qword ptr [rip + cg_vcache_bss_off]; call patch_add_plain
     lea edi, [r13 + .Lwvg_p_va - .Lwin_vec_grow_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_VIRTUAL_ALLOC; call patch_add_plain
     lea edi, [r13 + .Lwvg_p_vf - .Lwin_vec_grow_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_VIRTUAL_FREE; call patch_add_plain
 
@@ -1585,9 +1518,13 @@ x86_64_codegen:
     jmp .Lcg_cv_push
 .Lcg_cv_free_fbsd:
     lea rdi, [rip + .Lfbsd_vec_free_start]; mov esi, .Lfbsd_vec_free_end - .Lfbsd_vec_free_start; call emit_bytes
+    lea edi, [r13 + .Lfvf_vcache - .Lfbsd_vec_free_start + 3]
+    mov esi, PATCH_BSS; mov rdx, qword ptr [rip + cg_vcache_bss_off]; call patch_add_plain
     jmp .Lcg_cv_push
 .Lcg_cv_free_mac:
     lea rdi, [rip + .Lmac_vec_free_start]; mov esi, .Lmac_vec_free_end - .Lmac_vec_free_start; call emit_bytes
+    lea edi, [r13 + .Lmvf_vcache - .Lmac_vec_free_start + 3]
+    mov esi, PATCH_BSS; mov rdx, qword ptr [rip + cg_vcache_bss_off]; call patch_add_plain
     jmp .Lcg_cv_push
 .Lcg_cv_free_uefi:
     lea rdi, [rip + .Luefi_vec_free_start]; mov esi, .Luefi_vec_free_end - .Luefi_vec_free_start; call emit_bytes
@@ -1595,6 +1532,8 @@ x86_64_codegen:
     jmp .Lcg_cv_push
 .Lcg_cv_free_win:
     lea rdi, [rip + .Lwin_vec_free_start]; mov esi, .Lwin_vec_free_end - .Lwin_vec_free_start; call emit_bytes
+    lea edi, [r13 + .Lwvf_vcache - .Lwin_vec_free_start + 3]
+    mov esi, PATCH_BSS; mov rdx, qword ptr [rip + cg_vcache_bss_off]; call patch_add_plain
     lea edi, [r13 + .Lwvf_p_vf - .Lwin_vec_free_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_VIRTUAL_FREE; call patch_add_plain
 
 .Lcg_cv_push:
@@ -1671,11 +1610,7 @@ x86_64_codegen:
     mov qword ptr [r12 + HELPER_FS_READ_LINE * 8], r13
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
     je .Lcg_cv_rl_win
-    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
-    je .Lcg_cv_rl_mac
-    cmp qword ptr [rip + g_target], TARGET_FREEBSD_X64
-    je .Lcg_cv_rl_fbsd
-    # Reserve 4112-byte BSS stdin read buffer (pos, end, 4096B buf) only when fs.readLine is used
+    # Linux, macOS, and FreeBSD x86_64: 4 KiB BSS stdin read buffer (pos, end, 4096B buf)
     mov rax, qword ptr [rip + g_bss_size]
     add rax, 7
     and rax, -8
@@ -1683,27 +1618,31 @@ x86_64_codegen:
     add rax, 4112
     mov qword ptr [rip + g_bss_size], rax
     lea rdi, [rip + .Llin_fs_rl_start]; mov esi, .Llin_fs_rl_end - .Llin_fs_rl_start; call emit_bytes
-    lea edi, [r13 + .Llrl_bss - .Llin_fs_rl_start + 3]; mov esi, PATCH_BSS; pop rdx; call patch_add_plain
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    jne 10f
+    mov rax, qword ptr [rip + g_code_buf]
+    mov dword ptr [rax + r13 + (.Llrl_sys - .Llin_fs_rl_start) + 1], 0x02000003
+    jmp 11f
+10: cmp qword ptr [rip + g_target], TARGET_FREEBSD_X64
+    jne 11f
+    mov rax, qword ptr [rip + g_code_buf]
+    mov dword ptr [rax + r13 + (.Llrl_sys - .Llin_fs_rl_start) + 1], 3
+11: lea edi, [r13 + .Llrl_bss - .Llin_fs_rl_start + 3]; mov esi, PATCH_BSS; pop rdx; call patch_add_plain
     lea edi, [r13 + .Llrl_p_sbb0 - .Llin_fs_rl_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_SB_APPEND_BYTE; call patch_add_plain
     lea edi, [r13 + .Llrl_p_sbb - .Llin_fs_rl_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_SB_APPEND_BYTE; call patch_add_plain
     lea edi, [r13 + .Llrl_p_sa - .Llin_fs_rl_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_STR_ALLOC; call patch_add_plain
     lea edi, [r13 + .Llrl_p_sbt - .Llin_fs_rl_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_SB_TO_STR; call patch_add_plain
     lea edi, [r13 + .Llrl_p_free - .Llin_fs_rl_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_VEC_FREE; call patch_add_plain
     jmp .Lcg_cv_cln
-.Lcg_cv_rl_mac:
-    lea rdi, [rip + .Lmac_fs_rl_start]; mov esi, .Lmac_fs_rl_end - .Lmac_fs_rl_start; call emit_bytes
-    lea edi, [r13 + .Lmrl_p_sbb - .Lmac_fs_rl_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_SB_APPEND_BYTE; call patch_add_plain
-    lea edi, [r13 + .Lmrl_p_sbt - .Lmac_fs_rl_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_SB_TO_STR; call patch_add_plain
-    lea edi, [r13 + .Lmrl_p_free - .Lmac_fs_rl_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_VEC_FREE; call patch_add_plain
-    jmp .Lcg_cv_cln
-.Lcg_cv_rl_fbsd:
-    lea rdi, [rip + .Lfbsd_fs_rl_start]; mov esi, .Lfbsd_fs_rl_end - .Lfbsd_fs_rl_start; call emit_bytes
-    lea edi, [r13 + .Lfrl_p_sbb - .Lfbsd_fs_rl_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_SB_APPEND_BYTE; call patch_add_plain
-    lea edi, [r13 + .Lfrl_p_sbt - .Lfbsd_fs_rl_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_SB_TO_STR; call patch_add_plain
-    lea edi, [r13 + .Lfrl_p_free - .Lfbsd_fs_rl_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_VEC_FREE; call patch_add_plain
-    jmp .Lcg_cv_cln
 .Lcg_cv_rl_win:
+    mov rax, qword ptr [rip + g_bss_size]
+    add rax, 7
+    and rax, -8
+    push rax
+    add rax, 4112
+    mov qword ptr [rip + g_bss_size], rax
     lea rdi, [rip + .Lwin_fs_rl_start]; mov esi, .Lwin_fs_rl_end - .Lwin_fs_rl_start; call emit_bytes
+    lea edi, [r13 + .Lwrl_bss - .Lwin_fs_rl_start + 3]; mov esi, PATCH_BSS; pop rdx; call patch_add_plain
     lea edi, [r13 + .Lwrl_p_gsh - .Lwin_fs_rl_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_STD_HANDLE; call patch_add_plain
     lea edi, [r13 + .Lwrl_p_rf - .Lwin_fs_rl_start - 4]; mov esi, PATCH_IAT; mov edx, WIN_IAT_READ_FILE; call patch_add_plain
     lea edi, [r13 + .Lwrl_p_sbb - .Lwin_fs_rl_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_SB_APPEND_BYTE; call patch_add_plain
@@ -1965,14 +1904,16 @@ x86_64_codegen:
 .Lcg_os_exec:
     test qword ptr [rip + g_used_helpers2], HBIT2_OS_EXEC
     jz .Lcg_ch_net
-    mov r13, qword ptr [rip + g_code_len]
-    mov qword ptr [r12 + HELPER_OS_EXEC * 8], r13
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
     je .Lcg_oe_win
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
     je .Lcg_oe_mac
     cmp qword ptr [rip + g_target], TARGET_FREEBSD_X64
     je .Lcg_oe_fbsd
+    call cg_emit_obj_os_init_pre
+    mov qword ptr [r12 + HELPER_OS_EXEC * 8], rax
+    call cg_emit_obj_os_init_chk
+    mov r13, qword ptr [rip + g_code_len]
     lea rdi, [rip + .Llin_os_exec_start]; mov esi, .Llin_os_exec_end - .Llin_os_exec_start; call emit_bytes
     lea edi, [r13 + .Lloe_bss   - .Llin_os_exec_start + 3]; mov esi, PATCH_BSS;    xor edx, edx; call patch_add_plain
     lea edi, [r13 + .Lloe_p_sba - .Llin_os_exec_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_SB_APPEND; call patch_add_plain
@@ -1981,6 +1922,8 @@ x86_64_codegen:
     lea edi, [r13 + .Lloe_p_vf2 - .Llin_os_exec_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_VEC_FREE;  call patch_add_plain
     jmp .Lcg_ch_net
 .Lcg_oe_fbsd:
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_OS_EXEC * 8], r13
     lea rdi, [rip + .Lfbsd_os_exec_start]; mov esi, .Lfbsd_os_exec_end - .Lfbsd_os_exec_start; call emit_bytes
     lea edi, [r13 + .Lfoe_bss   - .Lfbsd_os_exec_start + 3]; mov esi, PATCH_BSS;    xor edx, edx; call patch_add_plain
     lea edi, [r13 + .Lfoe_p_sba - .Lfbsd_os_exec_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_SB_APPEND; call patch_add_plain
@@ -1989,6 +1932,8 @@ x86_64_codegen:
     lea edi, [r13 + .Lfoe_p_vf2 - .Lfbsd_os_exec_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_VEC_FREE;  call patch_add_plain
     jmp .Lcg_ch_net
 .Lcg_oe_mac:
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_OS_EXEC * 8], r13
     lea rdi, [rip + .Lmac_os_exec_start]; mov esi, .Lmac_os_exec_end - .Lmac_os_exec_start; call emit_bytes
     lea edi, [r13 + .Lmoe_bss   - .Lmac_os_exec_start + 3]; mov esi, PATCH_BSS;    xor edx, edx; call patch_add_plain
     lea edi, [r13 + .Lmoe_p_sba - .Lmac_os_exec_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_SB_APPEND; call patch_add_plain
@@ -1997,13 +1942,15 @@ x86_64_codegen:
     lea edi, [r13 + .Lmoe_p_vf2 - .Lmac_os_exec_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_VEC_FREE;  call patch_add_plain
     jmp .Lcg_ch_net
 .Lcg_oe_win:
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [r12 + HELPER_OS_EXEC * 8], r13
     lea rdi, [rip + .Lwin_os_exec_start]; mov esi, .Lwin_os_exec_end - .Lwin_os_exec_start; call emit_bytes
-    lea edi, [r13 + .Lwoe_p_sa  - .Lwin_os_exec_start - 4]; mov esi, PATCH_HELPER; mov edx, HELPER_STR_ALLOC;      call patch_add_plain
+    lea edi, [r13 + .Lwoe_p_wide - .Lwin_os_exec_start - 4]; mov esi, PATCH_IAT;    mov edx, WIN_IAT_UTF8_TO_WIDE;  call patch_add_plain
     lea edi, [r13 + .Lwoe_p_cp  - .Lwin_os_exec_start - 4]; mov esi, PATCH_IAT;    mov edx, WIN_IAT_CREATE_PIPE;   call patch_add_plain
     lea edi, [r13 + .Lwoe_p_shi - .Lwin_os_exec_start - 4]; mov esi, PATCH_IAT;    mov edx, WIN_IAT_SET_HANDLE_INF;call patch_add_plain
     lea edi, [r13 + .Lwoe_p_gsh1- .Lwin_os_exec_start - 4]; mov esi, PATCH_IAT;    mov edx, WIN_IAT_GET_STD_HANDLE;call patch_add_plain
     lea edi, [r13 + .Lwoe_p_gsh2- .Lwin_os_exec_start - 4]; mov esi, PATCH_IAT;    mov edx, WIN_IAT_GET_STD_HANDLE;call patch_add_plain
-    lea edi, [r13 + .Lwoe_p_cpr - .Lwin_os_exec_start - 4]; mov esi, PATCH_IAT;    mov edx, WIN_IAT_CREATE_PROC_A; call patch_add_plain
+    lea edi, [r13 + .Lwoe_p_cpr - .Lwin_os_exec_start - 4]; mov esi, PATCH_IAT;    mov edx, WIN_IAT_CREATE_PROC_W; call patch_add_plain
     lea edi, [r13 + .Lwoe_p_ch1 - .Lwin_os_exec_start - 4]; mov esi, PATCH_IAT;    mov edx, WIN_IAT_CLOSE_HANDLE;  call patch_add_plain
     lea edi, [r13 + .Lwoe_p_ch2 - .Lwin_os_exec_start - 4]; mov esi, PATCH_IAT;    mov edx, WIN_IAT_CLOSE_HANDLE;  call patch_add_plain
     lea edi, [r13 + .Lwoe_p_ch3 - .Lwin_os_exec_start - 4]; mov esi, PATCH_IAT;    mov edx, WIN_IAT_CLOSE_HANDLE;  call patch_add_plain
@@ -2294,18 +2241,24 @@ x86_64_codegen:
 2:
     test qword ptr [rip + g_used_helpers2], HBIT2_STR_SCOPE
     jz 21f
-    cmp qword ptr [rip + cg_str_arena_bss_off], 0
-    jge 20f
-    mov rax, qword ptr [rip + g_bss_size]
-    add rax, 63
-    and rax, -64
-    mov qword ptr [rip + cg_str_arena_bss_off], rax
-    add rax, 64
-    mov qword ptr [rip + g_bss_size], rax
-20: mov r13, qword ptr [rip + g_code_len]
+    mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [rip + g_helper_offs + HELPER_STR_SCOPE * 8], r13
+    lea rdi, [rip + .Lx64_sscope_chk_start]
+    mov esi, .Lx64_sscope_chk_end - .Lx64_sscope_chk_start
+    call emit_bytes
+    mov rdi, qword ptr [rip + g_src_path]
+    call cstr_len
+    mov rsi, rax
+    mov rdi, qword ptr [rip + g_src_path]
+    call add_rodata_cstr
+    mov rdx, rax
+    lea edi, [r13 + .Lxss_path - .Lx64_sscope_chk_start + 3]
+    mov esi, PATCH_RODATA; call patch_add_plain
+    lea edi, [r13 + .Lxss_trap - .Lx64_sscope_chk_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_TRAP; call patch_add_plain
     bt qword ptr [rip + g_used_helpers2], STDLIB_EXT_BIT
     jnc 201f
+    mov r13, qword ptr [rip + g_code_len]
     lea rdi, [rip + .Lx64_sscope_clr_start]
     mov esi, .Lx64_sscope_clr_end - .Lx64_sscope_clr_start
     call emit_bytes
@@ -2315,8 +2268,8 @@ x86_64_codegen:
     mov esi, PATCH_BSS; call patch_add_plain
     lea edi, [r13 + .Lxssr_ar - .Lx64_sscope_clr_start + 3]
     mov esi, PATCH_BSS; mov rdx, qword ptr [rip + cg_str_arena_bss_off]; call patch_add_plain
-    mov r13, qword ptr [rip + g_code_len]
 201:
+    mov r13, qword ptr [rip + g_code_len]
     lea rdi, [rip + .Lrt_str_scope_start]
     mov esi, .Lrt_str_scope_end - .Lrt_str_scope_start
     call emit_bytes
@@ -2512,10 +2465,16 @@ x86_64_codegen:
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
     je 22043f
     cmp qword ptr [rip + g_target], TARGET_FREEBSD_X64
+    je 22044f
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je 22045f
+    cmp qword ptr [rip + g_target], TARGET_UEFI
     jne 22041f
-    mov edi, 2
+22045: mov edi, 3                           # Windows / UEFI: no POSIX syscalls
     jmp 22041f
-22043: mov edi, 1
+22044: mov edi, 2                           # FreeBSD
+    jmp 22041f
+22043: mov edi, 1                           # macOS
 22041: call emit_u32
     cmp qword ptr [rip + cg_str_reset_shared], 0
     je 1f
@@ -2556,10 +2515,16 @@ x86_64_codegen:
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
     je 22050f
     cmp qword ptr [rip + g_target], TARGET_FREEBSD_X64
+    je 22052f
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je 22053f
+    cmp qword ptr [rip + g_target], TARGET_UEFI
     jne 22051f
-    mov edi, 2
+22053: mov edi, 3                           # Windows / UEFI: no POSIX syscalls
     jmp 22051f
-22050: mov edi, 1
+22052: mov edi, 2                           # FreeBSD
+    jmp 22051f
+22050: mov edi, 1                           # macOS
 22051: call emit_u32
     lea rdi, [rip + .Lx64_prod_ext_blob]
     mov esi, .Lx64_prod_ext_blob_end - .Lx64_prod_ext_blob
@@ -2667,7 +2632,10 @@ x86_64_codegen:
     lea rax, [r15 + r8]; jmp .Lcg_p_apply
 .Lcg_p_helper:
     lea r9, [rip + g_helper_offs]
-    mov rax, qword ptr [r9 + r8 * 8]; jmp .Lcg_p_apply
+    mov rax, qword ptr [r9 + r8 * 8]
+    test rax, rax
+    jz .Lcg_missing_helper
+    jmp .Lcg_p_apply
 .Lcg_p_extern:
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
     jne 1f
@@ -2680,9 +2648,46 @@ x86_64_codegen:
     je .Lcg_p_next
     cmp qword ptr [rip + g_target], TARGET_KERNEL
     je .Lcg_p_next
-    mov edi, TEXT_ERR_EXTERN_C
-    call text_err
-    inc qword ptr [rip + g_err_count]
+    # Report extern "C" call at its source call site with target-appropriate help (#532)
+    mov rax, r8
+    shl rax, FN_SHIFT
+    add rax, qword ptr [rip + g_fns]
+    mov r9d, dword ptr [rax + FN_OFF_DEF_TOK]
+    mov edi, r9d                                # fallback: extern declaration token
+    inc r9d                                     # def_tok_plus1
+    xor ecx, ecx
+    mov r10, qword ptr [rip + g_nodes]
+    mov r11, qword ptr [rip + g_node_count]
+2:  cmp rcx, r11
+    jae 3f
+    cmp dword ptr [r10 + NODE_OFF_KIND], NODE_CALL
+    jne 4f
+    cmp dword ptr [r10 + NODE_OFF_SYM], r8d
+    jne 4f
+    mov edi, dword ptr [r10 + NODE_OFF_TOK]
+    jmp 3f
+4:  add r10, NODE_SIZE
+    inc rcx
+    jmp 2b
+3:  lea rsi, [rip + .Lcg_e_ext_code]
+    cmp qword ptr [rip + g_target], TARGET_X86_64
+    je 5f
+    lea rdx, [rip + .Lcg_e_ext_t_mac]
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je 6f
+    lea rdx, [rip + .Lcg_e_ext_t_fbsd]
+    cmp qword ptr [rip + g_target], TARGET_FREEBSD_X64
+    je 6f
+    lea rdx, [rip + .Lcg_e_ext_t_uefi]
+6:  lea rcx, [rip + .Lcg_e_ext_c_other]
+    lea r8,  [rip + .Lcg_e_ext_h_other]
+    jmp 7f
+5:  lea rdx, [rip + .Lcg_e_ext_t_lin]
+    lea rcx, [rip + .Lcg_e_ext_c_lin]
+    lea r8,  [rip + .Lcg_e_ext_h_lin]
+7:  push 0                                      # used_fn_tok_plus1 = 0
+    call diag_report_tok
+    add rsp, 8
     mov rax, -1
     jmp .Lcg_ret
 .Lcg_p_data:
@@ -2756,4 +2761,551 @@ x86_64_codegen:
     pop rbx
     leave
     ret
+
+.Lcg_missing_helper:
+    lea rsi, [rip + .Lcg_err_missing_helper]
+    call fatal_error
+
+# cg_emit_obj_os_init_pre() -> rax = helper entry offset.
+# When building --lib or --obj without a defined Luma main(), emits __rt_os_proc_init once
+# before the first os.argc/arg/env/exec helper so it can lazily load /proc/self/cmdline & environ (#222).
+cg_emit_obj_os_init_pre:
+    cmp qword ptr [rip + cg_obj_need_os_init], 0
+    je 1f
+    cmp qword ptr [rip + cg_os_proc_init_off], -1
+    jne 1f
+    push r13
+    mov r13, qword ptr [rip + g_code_len]
+    mov qword ptr [rip + cg_os_proc_init_off], r13
+    lea rdi, [rip + .Lrt_os_proc_init_start]
+    mov esi, .Lrt_os_proc_init_end - .Lrt_os_proc_init_start
+    call emit_bytes
+    lea edi, [r13 + .Lopi_bss - .Lrt_os_proc_init_start + 3]
+    mov esi, PATCH_BSS
+    xor edx, edx
+    call patch_add_plain
+    pop r13
+1:  mov rax, qword ptr [rip + g_code_len]
+    ret
+
+# cg_emit_obj_os_init_chk(): emits one-time lazy init check calling __rt_os_proc_init (#222)
+cg_emit_obj_os_init_chk:
+    cmp qword ptr [rip + cg_obj_need_os_init], 0
+    je 9f
+    push r13
+    mov r13, qword ptr [rip + g_code_len]
+    lea rdi, [rip + .Lrt_os_init_chk_start]
+    mov esi, .Lrt_os_init_chk_end - .Lrt_os_init_chk_start
+    call emit_bytes
+    lea edi, [r13 + .Loic_bss - .Lrt_os_init_chk_start + 3]
+    mov esi, PATCH_BSS
+    xor edx, edx
+    call patch_add_plain
+    mov rax, qword ptr [rip + cg_os_proc_init_off]
+    mov rcx, qword ptr [rip + g_code_len]
+    sub rax, rcx
+    mov rdx, qword ptr [rip + g_code_buf]
+    mov dword ptr [rdx + rcx - 4], eax
+    pop r13
+9:  ret
+
+# Lazy Linux /proc/self/cmdline + /proc/self/environ loader for --lib / --obj without Luma main() (#222)
+.Lrt_os_init_chk_start:
+.Loic_bss:
+    lea rax, [rip + 0]
+    cmp qword ptr [rax + 24], 0
+    jne .Lrt_os_init_chk_end
+    .byte 0xE8; .long 0
+.Lrt_os_init_chk_end:
+
+.Lrt_os_proc_init_start:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push r8
+    push r9
+    push r10
+    push r11
+.Lopi_bss:
+    lea rbx, [rip + 0]
+1:  lock bts dword ptr [rbx + 32], 0
+    jnc 2f
+    pause
+    jmp 1b
+2:  cmp qword ptr [rbx + 24], 0
+    jne .Lopi_unlock
+    # Allocate 1 MiB anonymous RW region (256K cmdline, 256K environ, 256K argv[], 256K envp[])
+    xor edi, edi
+    mov esi, 0x100000
+    mov edx, 3                              # PROT_READ | PROT_WRITE
+    mov r10d, 0x22                          # MAP_PRIVATE | MAP_ANONYMOUS
+    mov r8, -1
+    xor r9d, r9d
+    mov eax, 9                              # SYS_mmap
+    syscall
+    cmp rax, -4096
+    jae .Lopi_mark
+    mov r12, rax
+    # Read /proc/self/cmdline -> argv[]
+    mov edi, -100                           # AT_FDCWD
+    lea rsi, [rip + .Lopi_p_cmd]
+    xor edx, edx                            # O_RDONLY
+    xor r10d, r10d
+    mov eax, 257                            # SYS_openat
+    syscall
+    test rax, rax
+    js .Lopi_env
+    mov r13, rax
+    mov r14, r12
+    mov r15d, 0x3FFFF
+3:  mov rdi, r13
+    mov rsi, r14
+    mov rdx, r15
+    xor eax, eax                            # SYS_read
+    syscall
+    test rax, rax
+    jle 4f
+    add r14, rax
+    sub r15, rax
+    jnz 3b
+4:  mov rdi, r13
+    mov eax, 3                              # SYS_close
+    syscall
+    mov rsi, r12
+    lea r15, [r12 + 0x80000]
+    xor ecx, ecx
+5:  cmp rsi, r14
+    jae 6f
+    cmp ecx, 32767
+    jae 6f
+    mov qword ptr [r15 + rcx * 8], rsi
+    inc rcx
+7:  cmp rsi, r14
+    jae 6f
+    cmp byte ptr [rsi], 0
+    lea rsi, [rsi + 1]
+    jne 7b
+    jmp 5b
+6:  mov qword ptr [rbx + 0], rcx
+    mov qword ptr [rbx + 8], r15
+.Lopi_env:
+    # Read /proc/self/environ -> envp[]
+    mov edi, -100                           # AT_FDCWD
+    lea rsi, [rip + .Lopi_p_env]
+    xor edx, edx
+    xor r10d, r10d
+    mov eax, 257                            # SYS_openat
+    syscall
+    test rax, rax
+    js .Lopi_mark
+    mov r13, rax
+    lea r14, [r12 + 0x40000]
+    mov r15d, 0x3FFFF
+8:  mov rdi, r13
+    mov rsi, r14
+    mov rdx, r15
+    xor eax, eax                            # SYS_read
+    syscall
+    test rax, rax
+    jle 9f
+    add r14, rax
+    sub r15, rax
+    jnz 8b
+9:  mov rdi, r13
+    mov eax, 3                              # SYS_close
+    syscall
+    lea rsi, [r12 + 0x40000]
+    lea r15, [r12 + 0xC0000]
+    xor ecx, ecx
+10: cmp rsi, r14
+    jae 12f
+    cmp byte ptr [rsi], 0
+    jne 13f
+    inc rsi
+    jmp 10b
+13: cmp ecx, 32767
+    jae 12f
+    mov qword ptr [r15 + rcx * 8], rsi
+    inc rcx
+11: cmp rsi, r14
+    jae 12f
+    cmp byte ptr [rsi], 0
+    lea rsi, [rsi + 1]
+    jne 11b
+    jmp 10b
+12: mov qword ptr [rbx + 16], r15
+.Lopi_mark:
+    mov qword ptr [rbx + 24], 1
+.Lopi_unlock:
+    mov dword ptr [rbx + 32], 0
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+.Lopi_p_cmd: .asciz "/proc/self/cmdline"
+.Lopi_p_env: .asciz "/proc/self/environ"
+.Lrt_os_proc_init_end:
+
+# Shared runtime trap formatting body with saturation notice (" or later") when
+# line == TRAP_LINE_MAX (131071) or debug col == 4095 (#721).
+.macro X64_TRAP_FMT pfx, path_lbl_style
+    mov r12d, edi
+    mov r14, rdx
+    mov r15, rcx
+    mov rbx, r8
+    mov rdi, rsp
+    lea rsi, [rip + .\pfx\()_s_err]
+    call .\pfx\()_cat
+    mov ecx, r12d
+    shr ecx, TRAP_KIND_SHIFT
+    jz 2f
+1:  lodsb
+    test al, al
+    jnz 1b
+    loop 1b
+2:  call .\pfx\()_cat
+    mov eax, r12d
+    shr eax, TRAP_KIND_SHIFT
+    cmp eax, TRAP_INDEX - 1
+    jne 3f
+    lea rsi, [rip + .\pfx\()_s_ix1]
+    call .\pfx\()_cat
+    mov rax, r14
+    call .\pfx\()_num
+    call .\pfx\()_cat
+    mov rax, r15
+    call .\pfx\()_num
+    call .\pfx\()_cat
+3:  lea rsi, [rip + .\pfx\()_s_at]
+    test r12d, TRAP_REL_FLAG
+    jz 4f
+    lea rsi, [rip + .\pfx\()_s_fn]
+    call .\pfx\()_cat
+    mov rsi, rbx
+    call .\pfx\()_cat
+    lea rsi, [rip + .\pfx\()_s_def]
+4:  call .\pfx\()_cat
+    .if \path_lbl_style == 0
+.\pfx\()_path:
+    lea rsi, [rip + .\pfx\()_path]
+    .else
+    lea rsi, [rip + .\pfx\()_path_end]
+.\pfx\()_path_end:
+    .endif
+    call .\pfx\()_cat
+    mov al, ':'
+    stosb
+    mov eax, r12d
+    shr eax, 12
+    and eax, TRAP_LINE_MAX
+    xor ebx, ebx
+    cmp eax, TRAP_LINE_MAX
+    sete bl
+    call .\pfx\()_num
+    test r12d, TRAP_REL_FLAG
+    jnz 5f
+    mov al, ':'
+    stosb
+    mov eax, r12d
+    and eax, 4095
+    cmp eax, 4095
+    jne 50f
+    mov bl, 1
+50: call .\pfx\()_num
+    test bl, bl
+    jz 6f
+    lea rsi, [rip + .\pfx\()_s_later]
+    call .\pfx\()_cat
+    jmp 6f
+5:  test bl, bl
+    jz 51f
+    lea rsi, [rip + .\pfx\()_s_later]
+    call .\pfx\()_cat
+51: mov al, ')'
+    stosb
+6:  mov al, 10
+    stosb
+.endm
+
+.macro X64_TRAP_HELPERS pfx
+.\pfx\()_cat:
+    lodsb
+    test al, al
+    jz 9f
+    stosb
+    jmp .\pfx\()_cat
+.\pfx\()_num:
+    test rax, rax
+    jns 7f
+    mov byte ptr [rdi], '-'
+    inc rdi
+    neg rax
+7:  xor ecx, ecx
+    mov r8d, 10
+8:  xor edx, edx
+    div r8
+    push rdx
+    inc ecx
+    test rax, rax
+    jnz 8b
+1:  pop rax
+    add al, '0'
+    stosb
+    loop 1b
+9:  ret
+.\pfx\()_s_err:   .asciz "error: "
+                  .asciz "integer overflow"
+                  .asciz "index out of bounds"
+                  .asciz "division by zero"
+                  .asciz "shift amount out of range"
+.\pfx\()_s_ix1:   .asciz " (index "
+                  .asciz ", length "
+                  .asciz ")"
+.\pfx\()_s_at:    .asciz " at "
+.\pfx\()_s_fn:    .asciz " in function '"
+.\pfx\()_s_def:   .asciz "' (defined at "
+.\pfx\()_s_later: .asciz " or later"
+.endm
+
+.Lrt_trap721_start:
+    and rsp, -16
+    sub rsp, 0x1100
+    X64_TRAP_FMT Ltr721, 0
+    mov rdx, rdi
+    mov rsi, rsp
+    sub rdx, rsi
+    mov edi, 2
+.Lrt_trap721_sys_w:
+    mov eax, 1
+    syscall
+    mov edi, 101
+.Lrt_trap721_sys_e:
+    mov eax, 231
+    syscall
+    X64_TRAP_HELPERS Ltr721
+.Lrt_trap721_end:
+
+.Lrt_uefi_trap721_start:
+    cld
+    and rsp, -16
+    sub rsp, 0x1100
+    X64_TRAP_FMT Lutr721, 1
+    mov rdx, rdi
+    mov rsi, rsp
+    sub rdx, rsi
+    .byte 0xE8; .long 0
+.Lutr721_p_write:
+    lea r9, [rip + .Lutr721_p_data]
+.Lutr721_p_data:
+    cmp qword ptr [r9 + UEFI_DATA_EXITED], 0
+    jne .Lutr721_post_ebs
+    mov rsp, qword ptr [r9 + UEFI_DATA_RSP]
+    mov r13, qword ptr [r9 + UEFI_DATA_ARENA_HEAD]
+    test r13, r13
+    jz .Lutr721_no_free
+    mov rax, qword ptr [r9 + UEFI_DATA_SYSTAB]
+    test rax, rax
+    jz .Lutr721_no_free
+    mov rbx, qword ptr [rax + 0x60]         # SystemTable->BootServices
+    test rbx, rbx
+    jz .Lutr721_no_free
+    mov r14, qword ptr [r13 + 32]           # overflow slab linked list head
+    mov qword ptr [r13 + 32], 0
+    mov qword ptr [r13 + 24], 0
+    mov r15, rsp
+    and rsp, -16
+    sub rsp, 32
+.Lutr721_free_lp:
+    test r14, r14
+    jz .Lutr721_free_done
+    mov r12, qword ptr [r14]                # next slab
+    lea rcx, [r14 - 16]                     # raw AllocatePool pointer
+    call qword ptr [rbx + 0x48]             # BootServices->FreePool
+    mov r14, r12
+    jmp .Lutr721_free_lp
+.Lutr721_free_done:
+    mov rsp, r15
+.Lutr721_no_free:
+    mov rax, 0x8000000000000015             # EFI_ABORTED
+    movups xmm6, xmmword ptr [rsp + 0]
+    movups xmm7, xmmword ptr [rsp + 16]
+    movups xmm8, xmmword ptr [rsp + 32]
+    movups xmm9, xmmword ptr [rsp + 48]
+    movups xmm10, xmmword ptr [rsp + 64]
+    movups xmm11, xmmword ptr [rsp + 80]
+    movups xmm12, xmmword ptr [rsp + 96]
+    movups xmm13, xmmword ptr [rsp + 112]
+    movups xmm14, xmmword ptr [rsp + 128]
+    movups xmm15, xmmword ptr [rsp + 144]
+    add rsp, 168
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rsi
+    pop rdi
+    pop rbp
+    pop rbx
+    ret
+.Lutr721_post_ebs:
+    and rsp, -16
+    sub rsp, 32
+    mov rax, qword ptr [r9 + UEFI_DATA_SYSTAB]
+    test rax, rax
+    jz .Lutr721_halt
+    mov rax, qword ptr [rax + 0x58]         # RuntimeServices
+    test rax, rax
+    jz .Lutr721_halt
+    mov ecx, 2                              # EfiResetShutdown
+    mov rdx, 0x8000000000000015             # EFI_ABORTED
+    xor r8d, r8d
+    xor r9d, r9d
+    call qword ptr [rax + 0x68]             # ResetSystem
+.Lutr721_halt:
+    cli
+    hlt
+    jmp .Lutr721_halt
+    X64_TRAP_HELPERS Lutr721
+.Lrt_uefi_trap721_end:
+
+.Lrt_win_trap721_start:
+    cld
+    and rsp, -16
+    sub rsp, 0xF00
+    X64_TRAP_FMT Lwtr721, 1
+    mov r13, rdi
+    sub r13, rsp
+    mov r14, rsp
+    sub rsp, 48
+    mov ecx, -12
+    .byte 0xFF, 0x15; .long 0
+.Lwtr721_p_gsh:
+    mov rcx, rax
+    mov rdx, r14
+    mov r8, r13
+    lea r9, [rsp + 40]
+    mov qword ptr [rsp + 32], 0
+    .byte 0xFF, 0x15; .long 0
+.Lwtr721_p_wf:
+    mov ecx, 101
+    .byte 0xFF, 0x15; .long 0
+.Lwtr721_p_exit:
+    X64_TRAP_HELPERS Lwtr721
+.Lrt_win_trap721_end:
+
+# cg_emit_trap_mods(rdi=trap_off, rsi=path_insn_off): patch single-file trap source path
+# or emit one per-module trap entry jumping back to trap_off (POSIX, UEFI, Windows).
+cg_emit_trap_mods:
+    push rbx
+    push r12
+    push r13
+    mov r13, rdi
+    mov r12, rsi
+    cmp qword ptr [rip + g_mod_count], 1
+    jbe .Lctm_one
+    # Multi-file build: path arrives in r9 from the file's trap entry
+    mov rax, qword ptr [rip + g_code_buf]
+    add rax, r13
+    add rax, r12
+    mov dword ptr [rax], 0x00CE894C         # mov rsi, r9
+    mov dword ptr [rax + 3], 0x00401F0F     # nop dword ptr [rax]
+    xor ebx, ebx
+.Lctm_loop:
+    cmp rbx, qword ptr [rip + g_mod_count]
+    jae .Lctm_done
+    lea rax, [rip + cg_mod_trap]
+    cmp dword ptr [rax + rbx * 4], 0
+    je .Lctm_next
+    mov rcx, qword ptr [rip + g_code_len]
+    lea ecx, [ecx + 1]
+    mov dword ptr [rax + rbx * 4], ecx
+    mov edi, 0xD8D4C; call emit_u24         # lea r9, [rip + path]
+    push qword ptr [rip + g_code_len]
+    call emit_zero32
+    mov rax, rbx
+    shl rax, MOD_SHIFT
+    lea rcx, [rip + g_mod_tab]
+    mov rdi, qword ptr [rcx + rax + MOD_OFF_DISP]
+    push rdi
+    call cstr_len
+    mov rsi, rax
+    pop rdi
+    call add_rodata_cstr
+    pop rdi
+    mov esi, PATCH_RODATA
+    mov edx, eax
+    call patch_add_plain
+    mov rdi, r13
+    call cg_emit_jmp_back
+.Lctm_next:
+    inc rbx
+    jmp .Lctm_loop
+.Lctm_one:
+    mov rdi, qword ptr [rip + g_src_path]
+    call cstr_len
+    mov rsi, rax
+    mov rdi, qword ptr [rip + g_src_path]
+    call add_rodata_cstr
+    mov rdi, r13
+    add rdi, r12
+    add rdi, 3
+    mov esi, PATCH_RODATA
+    mov edx, eax
+    call patch_add_plain
+.Lctm_done:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+SEC_BSS
+.p2align 3
+cg_obj_need_os_init:    .quad 0
+cg_os_proc_init_off:    .quad 0
+
+SEC_RODATA
+.Lcg_keep_legacy_trap_blobs:
+    .quad .Lrt_trap_end - .Lrt_trap_start
+    .quad .Lrt_uefi_trap_end - .Lrt_uefi_trap_start
+    .quad .Lrt_win_trap_end - .Lrt_win_trap_start
+.Lcg_err_missing_helper:
+    .asciz "internal compiler error: missing x86_64 runtime helper\n"
+.Lcg_e_ext_code:
+    .asciz "E0501"
+.Lcg_e_ext_t_lin:
+    .asciz "extern \"C\" call requires object output or native linking on x86_64"
+.Lcg_e_ext_c_lin:
+    .asciz "standalone ELF64 executables do not link external C symbols directly"
+.Lcg_e_ext_h_lin:
+    .asciz "build with '--obj', '--lib', '--link <file>' or '-l<lib>', or use '--target linux-kernel'"
+.Lcg_e_ext_t_mac:
+    .asciz "extern \"C\" calls are not supported on macos-x86_64"
+.Lcg_e_ext_t_fbsd:
+    .asciz "extern \"C\" calls are not supported on freebsd-x86_64"
+.Lcg_e_ext_t_uefi:
+    .asciz "extern \"C\" calls are not supported on uefi"
+.Lcg_e_ext_c_other:
+    .asciz "this target emits a standalone binary without external C symbol linking"
+.Lcg_e_ext_h_other:
+    .asciz "extern \"C\" calls are supported on Linux x86_64 (object or native link), linux-kernel, and windows-x86_64 (named DLL imports)"
+SEC_TEXT
 

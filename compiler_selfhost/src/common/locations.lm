@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { hostBytesToStr } from "../host_target.lm";
 import {
-    TGT_LINUX_X64, TGT_LINUX_A64, ST_TARGET, ST_LARGE, ST_IR_CNT, ST_TOK_CNT,
+    TGT_LINUX_X64, TGT_MACOS_X64, TGT_WIN_X64, TGT_LINUX_A64, TGT_MACOS_A64, TGT_WIN_A64,
+    ST_TARGET, ST_LARGE, ST_IR_CNT, ST_TOK_CNT,
     ST_MAIN_FN, ST_RO_LEN, ST_ERR_CNT, TOK_BASE, PAT_BASE, IR_BASE, FN_BASE,
-    SRC_MAX, MEM_RO, RO_MAX, compilerLimit, readCode32, patchCode32, addRodataStr,
-    OP_FUNC, OP_ADD, OP_MOD, OP_SHL, OP_SHR, OP_NEG, OP_IDX_LOAD, OP_IDX_STORE,
+    ST_MEM_RO, ST_RO_MAX, SRC_MAX, MEM_RO, RO_MAX, compilerLimit, readCode32, patchCode32, addRodataStr,
+    OP_FUNC, OP_PANIC, OP_ADD, OP_MOD, OP_SHL, OP_SHR, OP_NEG, OP_IDX_LOAD, OP_IDX_STORE,
     OP_INDEX_TYPED, OP_IDX_ADDR, OP_IDX_DEST, OP_STR_IDX, OP_VEC_SUM
 } from "./defs.lm";
 
@@ -42,6 +43,10 @@ export function printSite(mem: u8[], limit: i64, pos: i64) {
             start = next;
         }
     }
+    if (start + 3 <= pos && (mem[start] as i64) == 0xEF &&
+        (mem[start + 1] as i64) == 0xBB && (mem[start + 2] as i64) == 0xBF) {
+        start += 3;
+    }
     let line = 1;
     let col = 1;
     for (let i = start; i < pos; i += 1) {
@@ -58,22 +63,27 @@ export function reserveFiles(ir: i64[], mem: u8[]) {
     const extra = base + 4 + readCode32(mem, base) - MEM_RO(ir);
     if (extra > 0) {
         // Move the start of rodata before the parser adds any string literals.
-        ir[61] += extra;
-        ir[64] -= extra;
+        ir[ST_MEM_RO()] += extra;
+        ir[ST_RO_MAX()] -= extra;
     }
 }
 
 function checkedOp(op: i64): bool {
     return (op >= OP_ADD() && op <= OP_MOD()) || op == OP_NEG() || op == OP_SHL() || op == OP_SHR() ||
         op == OP_IDX_LOAD() || op == OP_IDX_STORE() || op == OP_INDEX_TYPED() || op == OP_IDX_ADDR() ||
-        op == OP_IDX_DEST() || op == OP_STR_IDX() || op == OP_VEC_SUM();
+        op == OP_PANIC() || op == OP_IDX_DEST() || op == OP_STR_IDX() || op == OP_VEC_SUM();
+}
+
+function locationTarget(tgt: i64): bool {
+    return tgt == TGT_LINUX_X64() || tgt == TGT_MACOS_X64() || tgt == TGT_WIN_X64() ||
+        tgt == TGT_LINUX_A64() || tgt == TGT_MACOS_A64() || tgt == TGT_WIN_A64();
 }
 
 // Checked operations use a signed byte for their second operand. Keep the
 // operator token in its high bits until lowering, including when the parser
 // copies a loop condition or lifts a lambda out of the surrounding function.
 export function locate(ir: i64[], token: i64) {
-    if (ir[ST_LARGE()] == 0 || (ir[ST_TARGET()] != TGT_LINUX_X64() && ir[ST_TARGET()] != TGT_LINUX_A64())) { return; }
+    if (ir[ST_LARGE()] == 0 || !locationTarget(ir[ST_TARGET()])) { return; }
     if (ir[ST_ERR_CNT()] != 0 || ir[ST_IR_CNT()] == 0) { return; }
     const p = IR_BASE(ir) + ir[ST_IR_CNT()] * 3 - 1;
     if (checkedOp(ir[p - 2])) { ir[p] = ((token + 1) << 8) | (ir[p] & 255); }
@@ -121,11 +131,12 @@ function location(ir: i64[], mem: u8[], files: i64[], token: i64, fid: i64): i64
     let pos = ir[t + 1];
     let line = ir[t + 3];
     let off = 0;
+    let synthMain = false;
     if (fid >= 0) {
         const entry = FN_BASE(ir) + fid * 6;
         off = addRodataStr(ir, mem, " in function '");
         if (ir[entry + 1] != 0) { appendBytes(ir, mem, ir[entry], ir[entry + 1]); }
-        else if (fid == ir[ST_MAIN_FN()]) { appendString(ir, mem, "main"); line = 1; pos = 0; }
+        else if (fid == ir[ST_MAIN_FN()]) { appendString(ir, mem, "main"); synthMain = true; }
         else { appendString(ir, mem, "<lambda>"); }
         appendString(ir, mem, "' (defined at ");
     } else { off = addRodataStr(ir, mem, " at "); }
@@ -134,13 +145,20 @@ function location(ir: i64[], mem: u8[], files: i64[], token: i64, fid: i64): i64
     const record = files[file];
     appendBytes(ir, mem, record + 8, readCode32(mem, record + 4));
     appendString(ir, mem, ":");
-    line -= files[file + 1];
+    if (synthMain) { line = 1; }
+    else { line -= files[file + 1]; }
     if (line > 131071) { line = 131071; }
     appendNumber(ir, mem, line);
     if (fid >= 0) { appendString(ir, mem, ")\n"); }
     else {
+        let fileStart = 0;
+        if (file > 0) { fileStart = readCode32(mem, files[file - 2]); }
+        if (fileStart + 3 <= pos && (mem[fileStart] as i64) == 0xEF &&
+            (mem[fileStart + 1] as i64) == 0xBB && (mem[fileStart + 2] as i64) == 0xBF) {
+            fileStart += 3;
+        }
         let col = 1;
-        while (col <= pos && col < 4095 && mem[pos - col] != 10) { col += 1; }
+        while (pos - col >= fileStart && col < 4095 && mem[pos - col] != 10) { col += 1; }
         appendString(ir, mem, ":");
         appendNumber(ir, mem, col);
         appendString(ir, mem, "\n");
@@ -152,7 +170,7 @@ function location(ir: i64[], mem: u8[], files: i64[], token: i64, fid: i64): i64
 // Resolve both here. The patch arena is unused between parsing and codegen
 // and all tiers have at least one patch word per IR instruction.
 export function prepareLocations(ir: i64[], mem: u8[], release: bool) {
-    if (ir[ST_LARGE()] == 0 || (ir[ST_TARGET()] != TGT_LINUX_X64() && ir[ST_TARGET()] != TGT_LINUX_A64())) { return; }
+    if (ir[ST_LARGE()] == 0 || !locationTarget(ir[ST_TARGET()])) { return; }
     let files: i64[260] = [0; 260];
     const base = SRC_MAX(ir) + 513;
     const end = base + 4 + readCode32(mem, base);
@@ -184,8 +202,13 @@ export function prepareLocations(ir: i64[], mem: u8[], release: bool) {
             if (token >= 0) { ir[p + 2] = ((ir[p + 2] + 128) & 255) - 128; }
             if (release && fid >= 0) {
                 if (suffix < 0) {
-                    const name = ir[FN_BASE(ir) + fid * 6];
-                    suffix = location(ir, mem, files, definitionToken(ir, name), fid);
+                    const entry = FN_BASE(ir) + fid * 6;
+                    const name = ir[entry];
+                    let defTok = definitionToken(ir, name);
+                    if (fid == ir[ST_MAIN_FN()] && ir[entry + 1] == 0 && name == 0 && token >= 0) {
+                        defTok = token;
+                    }
+                    suffix = location(ir, mem, files, defTok, fid);
                     // Release patterns start at the first operand and can
                     // consume multiple checks from this function.
                     for (let q = first; q < i; q += 1) { ir[PAT_BASE(ir) + q] = suffix; }

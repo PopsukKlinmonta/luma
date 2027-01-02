@@ -31,12 +31,34 @@ m_link_count:   .quad 0
 g_native_link:  .quad 0         # build/run needs an intermediate ELF object for cc
 m_link_args:    .space LINK_ARG_CAP * 8
 m_cc_argv:      .space (LINK_ARG_CAP + 7) * 8    # cc, object, -o, output, args, -lssl, -lcrypto, NULL
+m_tmp_obj_dir:  .space 96
 m_tmp_obj_path: .space 128
+m_tmp_exe_dir:  .space 96
 m_tmp_exe_path: .space 128
+m_tmp_ld_seq:   .quad 0
+m_tmp_argv:     .space 8 * 8
+m_test_list_buf:.space 65536
+m_test_list_dir:.space 64
+m_test_list_path:.space 80
+m_test_list_seq:.quad 0
+m_proj_path_buf:.space 320
+m_test_base_tgt:.quad 0
+m_test_base_sc: .quad 0
+m_test_has_ext: .quad 0
+m_test_pass_tot:.quad 0
+m_test_fail_tot:.quad 0
+m_warned_nobc:  .quad 0
+m_err_parent:   .space 512
+m_norm_path:    .space 4096
+m_probe_path:   .space 4112
+m_norm_dd:      .space 512
+m_rm_orig:      .space 4096     # original luma.toml snapshot for `luma remove` rollback
+m_test_fns:     .space 256 * 8  # discovered test fn indices for `luma test`
 m_test_count:   .quad 0
 m_build_lib:    .quad 0
 m_build_obj:    .quad 0
 m_is_build:     .quad 0
+m_is_check:     .quad 0
 m_all_targets:  .quad 0
 m_package:      .quad 0
 m_archive_path: .space 512
@@ -83,7 +105,7 @@ luma_entry:
     call sys_mmap_anon
     test rax, rax
     js 1f
-    add rax, STACK_CAP
+    add rax, STACK_CAP - 4096               # keep a mapped top guard page above initial rsp for libSystem/Rosetta unwinders
     mov rsp, rax
     sub rax, PARSE_STACK
     lea rcx, [rax + PARSE_STACK - BLOCK_STACK]
@@ -118,14 +140,52 @@ luma_entry:
     mov rdi, r15; lea rsi, [rip + .Lf_h];    call cstr_eq; test eax, eax; jnz 2f
 1:  jmp qword ptr [r14 + 16]
 2:  mov edi, dword ptr [r14 + 8]
-    call text_get
-    mov rsi, rax
-    mov edi, STDOUT_FD
-    call write_cstr
-    xor edi, edi
-    call sys_exit
+    jmp .Lprint_cmd_help_exit0
 
 .Lrun_file:
+    # Detect unknown subcommands like `luma biuld` (#305):
+    # if argv[1] does not start with '-', does not exist, has no slash, and does not end in .lm -> unknown command (exit 2)
+    cmp byte ptr [rbx], '-'
+    je .Lrf_parse
+    sub rsp, 16
+    mov rdi, rbx
+    mov rsi, rsp
+    call sys_stat_dev_ino
+    add rsp, 16
+    test rax, rax
+    jns .Lrf_parse
+    # Scan for path separator
+    mov rdi, rbx
+.Lrf_scan_sep:
+    movzx eax, byte ptr [rdi]
+    test al, al
+    jz .Lrf_chk_ext
+    cmp al, '/'
+    je .Lrf_parse
+.if HOST_WIN64
+    cmp al, 92
+    je .Lrf_parse
+.endif
+    inc rdi
+    jmp .Lrf_scan_sep
+.Lrf_chk_ext:
+    mov rax, rdi
+    sub rax, rbx
+    cmp rax, 3
+    jb .Lrf_unknown_cmd
+    cmp byte ptr [rdi - 3], '.'
+    jne .Lrf_unknown_cmd
+    cmp byte ptr [rdi - 2], 'l'
+    jne .Lrf_unknown_cmd
+    cmp byte ptr [rdi - 1], 'm'
+    je .Lrf_parse
+.Lrf_unknown_cmd:
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_unk_cmd1]; call write_cstr
+    mov edi, STDERR_FD; mov rsi, rbx;                    call write_cstr
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_unk_cmd2]; call write_cstr
+    mov edi, 2
+    call sys_exit
+.Lrf_parse:
     mov qword ptr [rip + m_is_run], 1
     # Direct Python/Node-style execution: `luma <file.lm> [flags]`
     mov edi, 1
@@ -172,8 +232,31 @@ luma_entry:
     jmp .Lch_find
 .Lch_found:
     mov edi, dword ptr [r14 + 8]
+.Lprint_cmd_help_exit0:
+    mov r15d, edi
+    cmp r15d, -1
+    je .Lpche_comp
+    cmp r15d, -2
+    je .Lpche_remove
+    cmp r15d, -3
+    je .Lpche_init
     call text_get
     mov rsi, rax
+    mov edi, STDOUT_FD
+    call write_cstr
+    mov edi, r15d
+    call print_extra_help
+    xor edi, edi
+    call sys_exit
+.Lpche_comp:
+    lea rsi, [rip + .Lhelp_completions]
+    jmp .Lpche_raw
+.Lpche_remove:
+    lea rsi, [rip + .Lhelp_remove]
+    jmp .Lpche_raw
+.Lpche_init:
+    lea rsi, [rip + .Lhelp_init]
+.Lpche_raw:
     mov edi, STDOUT_FD
     call write_cstr
     xor edi, edi
@@ -218,6 +301,34 @@ luma_entry:
     mov edi, STDERR_FD
     call write_cstr
     mov edi, 2
+    call sys_exit
+
+# --- `luma completions <bash|zsh|fish>` (#792) ---
+.Lcmd_completions:
+    cmp r12, 3
+    jne .Lcomp_usage
+    mov rbx, qword ptr [r13 + 16]
+    mov rdi, rbx; lea rsi, [rip + .Lc_bash]; call cstr_eq; test eax, eax; jnz .Lcomp_print_bash
+    mov rdi, rbx; lea rsi, [rip + .Lc_zsh];  call cstr_eq; test eax, eax; jnz .Lcomp_print_zsh
+    mov rdi, rbx; lea rsi, [rip + .Lc_fish]; call cstr_eq; test eax, eax; jnz .Lcomp_print_fish
+.Lcomp_usage:
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lhelp_completions]
+    call write_cstr
+    mov edi, 2
+    call sys_exit
+.Lcomp_print_bash:
+    lea rsi, [rip + .Lcomp_bash]
+    jmp .Lcomp_emit
+.Lcomp_print_zsh:
+    lea rsi, [rip + .Lcomp_zsh]
+    jmp .Lcomp_emit
+.Lcomp_print_fish:
+    lea rsi, [rip + .Lcomp_fish]
+.Lcomp_emit:
+    mov edi, STDOUT_FD
+    call write_cstr
+    xor edi, edi
     call sys_exit
 
 .Lcmd_version:
@@ -282,6 +393,227 @@ luma_entry:
     mov edi, 2
     call sys_exit
 
+# --- `luma remove <name>` (#577) ---
+# Removes <name> from [dependencies] in luma.toml and regenerates luma.lock via pkg_install(0).
+.Lcmd_remove:
+    cmp r12, 3
+    jne .Lrm_usage
+    mov rbx, qword ptr [r13 + 16]           # package name
+    cmp byte ptr [rbx], 0
+    je .Lrm_usage
+    cmp byte ptr [rbx], '-'
+    je .Lrm_usage
+    mov rdi, rbx
+    call cstr_len
+    mov r14, rax                            # name_len
+
+    lea rdi, [rip + g_manifest_path]
+    lea rsi, [rip + m_rm_orig]
+    mov edx, 4095
+    call read_entire_file
+    test rax, rax
+    js .Lrm_read_err
+    mov r15, rax                            # orig_len
+
+    xor r12d, r12d                          # pos = 0
+    xor r13d, r13d                          # in_deps = 0
+    lea r8, [rip + m_rm_orig]
+.Lrm_line:
+    cmp r12, r15
+    jae .Lrm_not_found
+    mov r9, r12                             # line_start
+    mov r10, r12
+.Lrm_find_eol:
+    cmp r10, r15
+    jae .Lrm_got_eol
+    cmp byte ptr [r8 + r10], 10
+    je .Lrm_inc_eol
+    inc r10
+    jmp .Lrm_find_eol
+.Lrm_inc_eol:
+    inc r10                                 # include trailing '\n'
+.Lrm_got_eol:
+    mov rcx, r9
+.Lrm_skip_ws:
+    cmp rcx, r10
+    jae .Lrm_next_line
+    movzx eax, byte ptr [r8 + rcx]
+    cmp al, ' '; je 1f
+    cmp al, 9;   jne 2f
+1:  inc rcx
+    jmp .Lrm_skip_ws
+2:  cmp al, 10;  je .Lrm_next_line
+    cmp al, 13;  je .Lrm_next_line
+    cmp al, '#'; je .Lrm_next_line
+    cmp al, '['; je .Lrm_section
+    test r13d, r13d
+    jz .Lrm_next_line
+
+    # Inside [dependencies]: match bare or quoted key followed by optional space and '='
+    xor edx, edx                            # quote char (0 = bare)
+    cmp al, '"'
+    je .Lrm_quoted
+    cmp al, 39                              # '\''
+    jne .Lrm_cmp_key
+.Lrm_quoted:
+    mov edx, eax
+    inc rcx
+.Lrm_cmp_key:
+    lea rax, [rcx + r14]
+    cmp rax, r10
+    ja .Lrm_next_line
+    xor r11d, r11d
+.Lrm_cmp_loop:
+    cmp r11, r14
+    jae .Lrm_cmp_end
+    movzx eax, byte ptr [r8 + rcx]
+    movzx edi, byte ptr [rbx + r11]
+    cmp eax, edi
+    jne .Lrm_next_line
+    inc rcx
+    inc r11
+    jmp .Lrm_cmp_loop
+.Lrm_cmp_end:
+    test edx, edx
+    jz .Lrm_eq_ws
+    cmp rcx, r10
+    jae .Lrm_next_line
+    movzx eax, byte ptr [r8 + rcx]
+    cmp eax, edx
+    jne .Lrm_next_line
+    inc rcx
+.Lrm_eq_ws:
+    cmp rcx, r10
+    jae .Lrm_next_line
+    movzx eax, byte ptr [r8 + rcx]
+    cmp al, ' '; je 3f
+    cmp al, 9;   jne 4f
+3:  inc rcx
+    jmp .Lrm_eq_ws
+4:  cmp al, '='
+    je .Lrm_found
+    jmp .Lrm_next_line
+
+.Lrm_section:
+    xor r13d, r13d
+    inc rcx                                 # past '['
+.Lrm_sec_ws1:
+    cmp rcx, r10
+    jae .Lrm_next_line
+    movzx eax, byte ptr [r8 + rcx]
+    cmp al, ' '; je 5f
+    cmp al, 9;   jne 6f
+5:  inc rcx
+    jmp .Lrm_sec_ws1
+6:  lea rax, [rcx + 12]
+    cmp rax, r10
+    ja .Lrm_next_line
+    lea rsi, [rip + .Lrm_deps_key]
+    xor r11d, r11d
+.Lrm_sec_cmp:
+    cmp r11, 12
+    jae .Lrm_sec_ws2
+    movzx eax, byte ptr [r8 + rcx]
+    movzx edi, byte ptr [rsi + r11]
+    cmp eax, edi
+    jne .Lrm_next_line
+    inc rcx
+    inc r11
+    jmp .Lrm_sec_cmp
+.Lrm_sec_ws2:
+    cmp rcx, r10
+    jae .Lrm_next_line
+    movzx eax, byte ptr [r8 + rcx]
+    cmp al, ' '; je 7f
+    cmp al, 9;   jne 8f
+7:  inc rcx
+    jmp .Lrm_sec_ws2
+8:  cmp al, ']'
+    jne .Lrm_next_line
+    inc rcx
+.Lrm_sec_tail:
+    cmp rcx, r10
+    jae .Lrm_sec_ok
+    movzx eax, byte ptr [r8 + rcx]
+    cmp al, ' '; je 9f
+    cmp al, 9;   je 9f
+    cmp al, 13;  je 9f
+    cmp al, 10;  je .Lrm_sec_ok
+    cmp al, '#'; je .Lrm_sec_ok
+    jmp .Lrm_next_line
+9:  inc rcx
+    jmp .Lrm_sec_tail
+.Lrm_sec_ok:
+    mov r13d, 1
+.Lrm_next_line:
+    mov r12, r10
+    jmp .Lrm_line
+
+.Lrm_found:
+    # Splice [0..r9) + [r10..r15) into g_out_buf and atomically write luma.toml
+    mov r12, r9                             # prefix_len
+    mov r13, r15
+    sub r13, r10                            # suffix_len
+    mov r14, r10                            # suffix_off
+    test r12, r12
+    jz 1f
+    mov rdi, qword ptr [rip + g_out_buf]
+    lea rsi, [rip + m_rm_orig]
+    mov rdx, r12
+    call mem_copy
+1:  test r13, r13
+    jz 2f
+    mov rdi, qword ptr [rip + g_out_buf]
+    add rdi, r12
+    lea rsi, [rip + m_rm_orig]
+    add rsi, r14
+    mov rdx, r13
+    call mem_copy
+2:  lea rdi, [rip + g_manifest_path]
+    mov rsi, qword ptr [rip + g_out_buf]
+    lea rdx, [r12 + r13]
+    mov ecx, 0644
+    call write_entire_file
+    test rax, rax
+    js .Lrm_write_err
+
+    # Regenerate luma.lock for the remaining dependencies; rollback luma.toml on failure.
+    xor edi, edi
+    call pkg_install
+    test eax, eax
+    jnz .Lrm_rollback
+    mov edi, STDOUT_FD; lea rsi, [rip + .Lrm_ok]; call write_cstr
+    mov edi, STDOUT_FD; mov rsi, rbx;             call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ls_nl];  call write_cstr
+    xor edi, edi
+    call sys_exit
+.Lrm_rollback:
+    mov r12d, eax
+    lea rdi, [rip + g_manifest_path]
+    lea rsi, [rip + m_rm_orig]
+    mov rdx, r15
+    mov ecx, 0644
+    call write_entire_file
+    mov edi, r12d
+    call sys_exit
+.Lrm_not_found:
+    mov edi, STDERR_FD; lea rsi, [rip + .Lrm_err_nf1]; call write_cstr
+    mov edi, STDERR_FD; mov rsi, rbx;                  call write_cstr
+    mov edi, STDERR_FD; lea rsi, [rip + .Lrm_err_nf2]; call write_cstr
+    jmp .Lexit_fail
+.Lrm_read_err:
+    mov edi, STDERR_FD; lea rsi, [rip + .Lrm_err_rd];  call write_cstr
+    jmp .Lexit_fail
+.Lrm_write_err:
+    mov edi, STDERR_FD; lea rsi, [rip + .Lrm_err_wr];  call write_cstr
+    jmp .Lexit_fail
+.Lrm_usage:
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lhelp_remove]
+    call write_cstr
+    mov edi, 2
+    call sys_exit
+
 # --- `luma new <name> [--template T]` ---
 .Lcmd_new:
     cmp r12, 3
@@ -308,6 +640,28 @@ luma_entry:
 
 .Lnew_missing:
     lea rsi, [rip + .Lerr_new_usage]
+    jmp .Lusage_error
+
+# --- `luma init [--template T]` ---
+.Lcmd_init:
+    xor edi, edi
+    cmp r12, 2
+    je .Linit_exec
+    cmp r12, 4
+    jne .Linit_usage
+    mov rdi, qword ptr [r13 + 16]
+    lea rsi, [rip + .Lf_template]
+    call cstr_eq
+    test eax, eax
+    jz .Linit_usage
+    mov rdi, qword ptr [r13 + 24]
+.Linit_exec:
+    call project_init
+    mov edi, eax
+    call sys_exit
+
+.Linit_usage:
+    lea rsi, [rip + .Lerr_init_usage]
     jmp .Lusage_error
 
 # Package only the executable produced by this invocation. Never scan
@@ -403,10 +757,14 @@ luma_entry:
     call check_build_output
     cmp qword ptr [rip + g_native_link], 0
     je .Lcb_direct
+.if .Lcan_package
     call link_with_cc
     test eax, eax
     jnz .Lexit_fail
     jmp .Lcb_done
+.else
+    jmp .Lexit_fail
+.endif
 
 .Lcb_direct:
 .if (HOST_DARWIN == 0) && (HOST_WIN64 == 0)
@@ -448,24 +806,22 @@ luma_entry:
     je .Lcb_write
     mov ecx, 0644
 .Lcb_write:
+    # write_entire_file in compiler/common/str.s atomically writes a temp file in the
+    # same directory and renames it over regular writable targets (#594, #297, #299),
+    # assigning a fresh inode on macOS while keeping /dev/null and old files on failure safe.
     mov rdi, qword ptr [rip + m_out_file]
     mov rsi, qword ptr [rip + g_out_buf]
     mov rdx, qword ptr [rip + g_out_len]
     call write_entire_file
 .if (HOST_DARWIN == 0) && (HOST_WIN64 == 0)
-    # Linux can keep the old executable busy briefly after a multicore run.
+    # Linux/FreeBSD can keep the old executable busy briefly after a multicore run.
     # Recheck the destination after each wait. Never unlink a running binary.
     cmp rax, -BUILD_ETXTBSY
     jne .Lcb_result
     dec ebx
     js .Lerr_write_out
-    push BUILD_RETRY_NS
-    push 0
-    mov rdi, rsp
-    xor esi, esi
-    mov eax, SYS_NANOSLEEP
-    syscall
-    add rsp, 16
+    mov edi, BUILD_RETRY_NS
+    call sys_sleep_ns
     call check_build_output
     jmp .Lcb_attempt
 .Lcb_result:
@@ -662,6 +1018,7 @@ luma_entry:
 
 # --- `luma check [flags] [file.lm]` ---
 .Lcmd_check:
+    mov qword ptr [rip + m_is_check], 1
     mov edi, 2
     call parse_common_flags
     call resolve_input_only
@@ -685,66 +1042,182 @@ luma_entry:
     xor edi, edi
     call sys_exit
 
-# --- `luma test [flags] [file.lm]` ---
+# --- `luma test [flags] [file.lm | dir]` ---
 .Lcmd_test:
     mov edi, 2
     call parse_common_flags
     cmp qword ptr [rip + m_build_lib], 0
     jne .Llib_not_runnable
+    mov qword ptr [rip + m_test_pass_tot], 0
+    mov qword ptr [rip + m_test_fail_tot], 0
+    mov rax, qword ptr [rip + g_single_core]
+    mov qword ptr [rip + m_test_base_sc], rax
     cmp qword ptr [rip + m_in_file], 0
-    jne .Lct_run_file
-    # Prefer the project's test file, falling back to src/main.lm.
+    jne .Lct_explicit_arg
+
+    # Project mode: load luma.toml, discover all .lm files in tests/, else fallback to [lib] entry / src/main.lm (#294, #304)
     call project_load_manifest
     cmp rax, -2
     je .Lexit_fail
     test eax, eax
     js .Lct_no_proj
     call merge_proj_link_args
-    lea rdi, [rip + .Ldef_test_lm]
-    mov esi, O_RDONLY
-    xor edx, edx
-    call sys_open
-    test rax, rax
-    js 1f
-    mov rdi, rax
-    call sys_close
-    lea rax, [rip + .Ldef_test_lm]
-    mov qword ptr [rip + m_in_file], rax
-    # If no --target was given and the project target is not runnable on this host,
-    # run tests/basic.lm using the host target instead of failing with E0501.
-    cmp qword ptr [rip + m_cli_target], -1
-    jne .Lct_run_file
-    mov rdi, qword ptr [rip + g_target]
-    call sys_is_runnable_target
-    test eax, eax
-    jnz .Lct_run_file
-    call sys_default_target
+    mov rax, qword ptr [rip + m_cli_target]
+    cmp rax, -1
+    je 1f
     mov qword ptr [rip + g_target], rax
-    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_host1]; call write_cstr
-    call project_host_target_str
-    mov rsi, rax; mov edi, STDOUT_FD; call write_cstr
-    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_host2]; call write_cstr
-    jmp .Lct_run_file
-1:  lea rax, [rip + .Ldef_main_lm]
+    jmp 2f
+1:  call test_fallback_host_target
+2:  mov rax, qword ptr [rip + g_target]
+    mov qword ptr [rip + m_test_base_tgt], rax
+
+    lea rbx, [rip + .Ldef_tests_dir]
+    cmp byte ptr [rip + g_proj_root_prefix], 0
+    je .Lct_have_tests_dir
+    lea rdi, [rip + m_proj_path_buf]
+    lea rsi, [rip + g_proj_root_prefix]
+    lea rdx, [rip + .Ldef_tests_dir]
+    call cstr_concat
+    lea rbx, [rip + m_proj_path_buf]
+.Lct_have_tests_dir:
+    mov rdi, rbx
+    call is_dir_path
+    test eax, eax
+    jz .Lct_fallback_entry
+    mov rdi, rbx
+    call list_dir_lm_files
+    test rax, rax
+    jg .Lct_run_list
+.Lct_fallback_entry:
+    call project_default_entry
     mov qword ptr [rip + m_in_file], rax
-    jmp .Lct_run_file
-.Lct_ssl:
-    # Tests run as static executables in memory, without a linker.
-    mov edi, TEXT_ERR_TEST_SSL
-    call text_err
-    jmp .Lexit_fail
+    call run_one_test_file
+    test eax, eax
+    jnz .Lexit_fail
+    jmp .Lct_summary
+
+.Lct_explicit_arg:
+    # Load luma.toml only if CWD is an actual ancestor of the explicit path (#303, #550)
+    mov rdi, qword ptr [rip + m_in_file]
+    call input_in_cwd_tree
+    test eax, eax
+    jz 1f
+    call project_load_manifest
+    cmp rax, -2
+    je .Lexit_fail
+    test eax, eax
+    js 1f
+    call merge_proj_link_args
+1:  mov rax, qword ptr [rip + m_cli_target]
+    cmp rax, -1
+    je 2f
+    mov qword ptr [rip + g_target], rax
+    jmp 3f
+2:  call test_fallback_host_target
+3:  mov rax, qword ptr [rip + g_target]
+    mov qword ptr [rip + m_test_base_tgt], rax
+
+    # Accept a directory argument like `luma test tests` (#294)
+    mov rdi, qword ptr [rip + m_in_file]
+    call is_dir_path
+    test eax, eax
+    jz .Lct_run_single
+    mov rdi, qword ptr [rip + m_in_file]
+    call list_dir_lm_files
+    test rax, rax
+    jg .Lct_run_list
+    jmp .Lct_summary
+
+.Lct_run_single:
+    call run_one_test_file
+    test eax, eax
+    jnz .Lexit_fail
+    jmp .Lct_summary
+
+.Lct_run_list:
+    # Iterate newline-separated paths in m_test_list_buf[0..rax)
+    lea r15, [rip + m_test_list_buf]
+    lea rbx, [r15 + rax]
+.Lct_list_loop:
+    cmp r15, rbx
+    jae .Lct_summary
+    cmp byte ptr [r15], 0
+    je .Lct_summary
+    mov rdi, r15
+1:  cmp r15, rbx
+    jae 2f
+    cmp byte ptr [r15], 10
+    je 2f
+    inc r15
+    jmp 1b
+2:  mov byte ptr [r15], 0
+    inc r15
+    cmp byte ptr [rdi], 0
+    je .Lct_list_loop
+    mov qword ptr [rip + m_in_file], rdi
+    mov rax, qword ptr [rip + m_test_base_tgt]
+    mov qword ptr [rip + g_target], rax
+    mov rax, qword ptr [rip + m_test_base_sc]
+    mov qword ptr [rip + g_single_core], rax
+    push rbx
+    push r15
+    call run_one_test_file
+    pop r15
+    pop rbx
+    test eax, eax
+    jnz .Lexit_fail
+    jmp .Lct_list_loop
 .Lct_no_proj:
     mov edi, TEXT_ERR_NO_INPUT
     call text_err
     jmp .Lexit_fail
 
-.Lct_run_file:
+# run_one_test_file() -> eax (0 ok, 1 fatal compile/target error); updates m_test_pass_tot / m_test_fail_tot
+run_one_test_file:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+
     mov qword ptr [rip + g_native_link], 0
     call prepare_codegen
     test eax, eax
-    jnz .Lexit_fail
+    jnz .Lrotf_err
+
+    # Check if any function in g_fns is extern "C" or if g_libc_ssl != 0 (#201)
+    mov qword ptr [rip + m_test_has_ext], 0
     cmp qword ptr [rip + g_libc_ssl], 0
-    jne .Lct_ssl
+    jne .Lrotf_ext_found
+    xor ecx, ecx
+.Lrotf_ext_scan:
+    cmp rcx, qword ptr [rip + g_fn_count]
+    jae .Lrotf_ext_done
+    mov rax, rcx
+    shl rax, FN_SHIFT
+    add rax, qword ptr [rip + g_fns]
+    test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXTERN
+    jz .Lrotf_ext_next
+    # Skip named Windows DLL externs (NODE_OFF_D != 0); those do not use cc (#201)
+    mov edx, dword ptr [rax + FN_OFF_NODE]
+    shl rdx, NODE_SHIFT
+    add rdx, qword ptr [rip + g_nodes]
+    cmp qword ptr [rdx + NODE_OFF_D], 0
+    je .Lrotf_ext_found
+.Lrotf_ext_next:
+    inc rcx
+    jmp .Lrotf_ext_scan
+.Lrotf_ext_found:
+    mov qword ptr [rip + m_test_has_ext], 1
+    # Restore g_target from TARGET_OBJ only if g_libc_ssl flipped it inside run_frontend_and_sema
+    cmp qword ptr [rip + g_native_link], 0
+    je .Lrotf_ext_done
+    cmp qword ptr [rip + g_target], TARGET_OBJ
+    jne .Lrotf_ext_done
+    mov qword ptr [rip + g_target], TARGET_X86_64
+.Lrotf_ext_done:
     call require_runnable_target
 
     # Pass 1: count module-0 functions marked @test or named test_* (0 params)
@@ -767,15 +1240,31 @@ luma_entry:
 .Lct_scan_done:
     mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_run1]; call write_cstr
     mov edi, STDOUT_FD; mov rsi, qword ptr [rip + m_test_count]; call write_u64
-    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_run2]; call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_run2a]; call write_cstr
+    mov edi, STDOUT_FD; mov rsi, qword ptr [rip + m_in_file]; call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_run2b]; call write_cstr
 
-    # Pass 2: walk g_fns directly so there is no fixed cap on test count
+    cmp qword ptr [rip + m_test_count], 0
+    je .Lrotf_ok
+
+    # If file uses extern "C" / native SSL, require Linux x86_64 for linked tests (#201)
+    cmp qword ptr [rip + m_test_has_ext], 0
+    je .Lrotf_exec_init
+    cmp qword ptr [rip + g_target], TARGET_X86_64
+    je .Lrotf_exec_init
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lerr_test_native]
+    call write_cstr
+    jmp .Lrotf_err
+
+.Lrotf_exec_init:
+    # Pass 2: walk g_fns directly so >256 tests all run
     xor r12d, r12d                          # fn_idx
     xor r13d, r13d                          # pass count
     xor r14d, r14d                          # fail count
 .Lct_exec_loop:
     cmp r12, qword ptr [rip + g_fn_count]
-    jae .Lct_summary
+    jae .Lrotf_finish
     mov rdi, r12
     shl rdi, FN_SHIFT
     add rdi, qword ptr [rip + g_fns]
@@ -791,6 +1280,9 @@ luma_entry:
     call sys_write
     mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_dots]; call write_cstr
 
+    cmp qword ptr [rip + m_test_has_ext], 0
+    jne .Lct_exec_native
+
     mov qword ptr [rip + g_test_fn_idx], r12
     call backend_emit_for_target
     mov qword ptr [rip + g_test_fn_idx], -1
@@ -799,14 +1291,114 @@ luma_entry:
     mov rdi, qword ptr [rip + g_out_buf]
     mov rsi, qword ptr [rip + g_out_len]
     call run_elf_in_memory
+    cmp rax, -1
+    je .Lct_start_err
     test eax, eax
     jnz .Lct_one_fail_code
     mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_ok]; call write_cstr
     inc r13
     jmp .Lct_exec_next
+
+.Lct_exec_native:
+.if .Lcan_package
+    # Linked test runner for extern "C" / native libraries on Linux x86_64 (#201):
+    # Temporarily rename existing main -> __luma_orig_main and this test fn -> main,
+    # emit ELF64 .o with g_native_link=1, link via cc, run and unlink.
+    xor r15d, r15d                          # saved existing main fn_ptr (0 if none)
+    xor ecx, ecx
+.Lctn_find_main:
+    cmp rcx, qword ptr [rip + g_fn_count]
+    jae .Lctn_swap
+    mov rdi, rcx
+    shl rdi, FN_SHIFT
+    add rdi, qword ptr [rip + g_fns]
+    cmp rdi, rbx
+    je .Lctn_fm_next
+    cmp dword ptr [rdi + FN_OFF_NAME_LEN], 4
+    jne .Lctn_fm_next
+    mov rax, qword ptr [rdi + FN_OFF_NAME_PTR]
+    cmp dword ptr [rax], 0x6E69616D         # "main"
+    jne .Lctn_fm_next
+    mov r15, rdi
+    jmp .Lctn_swap
+.Lctn_fm_next:
+    inc rcx
+    jmp .Lctn_find_main
+.Lctn_swap:
+    test r15, r15
+    jz 1f
+    push qword ptr [r15 + FN_OFF_NAME_PTR]
+    mov eax, dword ptr [r15 + FN_OFF_NAME_LEN]
+    push rax
+    lea rax, [rip + .Ls_orig_main]
+    mov qword ptr [r15 + FN_OFF_NAME_PTR], rax
+    mov dword ptr [r15 + FN_OFF_NAME_LEN], 16
+1:  push qword ptr [rbx + FN_OFF_NAME_PTR]
+    mov eax, dword ptr [rbx + FN_OFF_NAME_LEN]
+    push rax
+    lea rax, [rip + .Ls_main_name]
+    mov qword ptr [rbx + FN_OFF_NAME_PTR], rax
+    mov dword ptr [rbx + FN_OFF_NAME_LEN], 4
+
+    mov qword ptr [rip + g_native_link], 1
+    mov qword ptr [rip + g_target], TARGET_OBJ
+    call backend_emit_for_target
+    mov rdx, rax                            # save emit status
+    mov qword ptr [rip + g_target], TARGET_X86_64
+    mov qword ptr [rip + g_native_link], 0
+
+    pop rax
+    mov dword ptr [rbx + FN_OFF_NAME_LEN], eax
+    pop qword ptr [rbx + FN_OFF_NAME_PTR]
+    test r15, r15
+    jz 2f
+    pop rax
+    mov dword ptr [r15 + FN_OFF_NAME_LEN], eax
+    pop qword ptr [r15 + FN_OFF_NAME_PTR]
+2:  test rdx, rdx
+    jnz .Lct_one_fail
+
+    # Build private /tmp/luma_ld_<pid>_<seq>/run, link quietly, spawn, cleanup
+    call build_tmp_exe_path
+    test eax, eax
+    jnz .Lct_one_fail
+    lea rax, [rip + m_tmp_exe_path]
+    mov qword ptr [rip + m_out_file], rax
+    call link_with_cc_quiet
+    test eax, eax
+    jz 3f
+    call cleanup_tmp_exe_dir
+    jmp .Lct_one_fail
+3:  lea rdi, [rip + m_tmp_argv]
+    lea rax, [rip + m_tmp_exe_path]
+    mov qword ptr [rdi], rax
+    mov qword ptr [rdi + 8], 0
+    mov qword ptr [rip + g_run_argv], rdi
+    lea rdi, [rip + m_tmp_exe_path]
+    call sys_spawn_path
+    sub rsp, 16
+    mov qword ptr [rsp], rax
+    call cleanup_tmp_exe_dir
+    mov rax, qword ptr [rsp]
+    add rsp, 16
+    cmp eax, -1
+    je .Lct_start_err
+    test eax, eax
+    jnz .Lct_one_fail_code
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_ok]; call write_cstr
+    inc r13
+    jmp .Lct_exec_next
+.else
+    jmp .Lct_one_fail
+.endif
+.Lct_start_err:
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_start_err]; call write_cstr
+    jmp .Lrotf_err
 .Lct_one_fail:
     mov eax, 1
 .Lct_one_fail_code:
+    cmp rax, -1
+    je .Lct_start_err
     push rax
     mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_fail1]; call write_cstr
     pop rsi
@@ -817,7 +1409,26 @@ luma_entry:
     inc r12
     jmp .Lct_exec_loop
 
+.Lrotf_finish:
+    add qword ptr [rip + m_test_pass_tot], r13
+    add qword ptr [rip + m_test_fail_tot], r14
+.Lrotf_ok:
+    xor eax, eax
+    jmp .Lrotf_ret
+.Lrotf_err:
+    mov eax, 1
+.Lrotf_ret:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
 .Lct_summary:
+    mov r13, qword ptr [rip + m_test_pass_tot]
+    mov r14, qword ptr [rip + m_test_fail_tot]
     mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_res]; call write_cstr
     test r14, r14
     jnz 1f
@@ -844,6 +1455,17 @@ luma_entry:
 .equ FMT_STDOUT, 2
 .equ FMT_STDIN,  3
 .Lcmd_fmt:
+    # Accept --help / -h at any position without modifying files (#866).
+    mov r12d, 2
+.Lcf_help_scan:
+    cmp r12, qword ptr [rip + m_argc]
+    jae .Lcf_help_done
+    mov rbx, qword ptr [r13 + r12 * 8]
+    inc r12
+    mov rdi, rbx; lea rsi, [rip + .Lf_help]; call cstr_eq; test eax, eax; jnz .Lcf_help
+    mov rdi, rbx; lea rsi, [rip + .Lf_h];    call cstr_eq; test eax, eax; jnz .Lcf_help
+    jmp .Lcf_help_scan
+.Lcf_help_done:
     # A mode flag can follow a filename. Validate all arguments before writing.
     xor r14d, r14d                          # default: format in place
     xor r15d, r15d                          # saw a file argument
@@ -858,6 +1480,8 @@ luma_entry:
     mov r15d, 1
     jmp .Lcf_arg_loop
 .Lcf_flag:
+    mov rdi, rbx; lea rsi, [rip + .Lf_help];   call cstr_eq; test eax, eax; jnz .Lcf_help
+    mov rdi, rbx; lea rsi, [rip + .Lf_h];      call cstr_eq; test eax, eax; jnz .Lcf_help
     mov rdi, rbx; lea rsi, [rip + .Lf_check];  call cstr_eq; test eax, eax; jnz .Lcf_set_chk
     mov rdi, rbx; lea rsi, [rip + .Lf_stdout]; call cstr_eq; test eax, eax; jnz .Lcf_set_out
     mov rdi, rbx; lea rsi, [rip + .Lf_stdin];  call cstr_eq; test eax, eax; jnz .Lcf_set_in
@@ -865,6 +1489,9 @@ luma_entry:
     mov edi, STDERR_FD; mov rsi, rbx; call write_cstr
     lea rsi, [rip + .Lfmt_bad_flag]
     jmp .Lcf_usage_err
+.Lcf_help:
+    mov edi, TEXT_HELP_FMT
+    jmp .Lprint_cmd_help_exit0
 .Lcf_set_chk:
     mov eax, FMT_CHECK
     jmp .Lcf_set_mode
@@ -898,7 +1525,8 @@ luma_entry:
     je .Lexit_fail
     test eax, eax
     js .Lct_no_proj
-    lea rbx, [rip + .Ldef_main_lm]
+    call project_default_entry
+    mov rbx, rax
     jmp .Lcf_file
 .Lcf_files:
     xor r15d, r15d                          # accumulated failures
@@ -941,6 +1569,8 @@ luma_entry:
     push rdx
     call sys_write
     pop rdx
+    cmp rax, -4                             # EINTR
+    je .Lcf_stdout
     test rax, rax
     jle .Lcf_stdout_err
     add rbx, rax
@@ -982,7 +1612,23 @@ luma_entry:
     lea rsi, [rip + .Lfmt_output_large]
     jmp .Lcf_file_err
 .Lcf_open_err:
+    # Distinguish files >= 256 MiB from unreadable/missing files (#866).
+    cmp rax, -2
+    je .Lcf_file_too_large
+    sub rsp, 16
+    mov rdi, rbx
+    mov rsi, rsp
+    call sys_stat_dev_ino
+    add rsp, 16
+    test rax, rax
+    js .Lcf_read_failed
+    cmp rax, SRC_BUF_CAP
+    jae .Lcf_file_too_large
+.Lcf_read_failed:
     lea rsi, [rip + .Lfmt_read_err]
+    jmp .Lcf_file_err
+.Lcf_file_too_large:
+    lea rsi, [rip + .Lfmt_file_large]
 .Lcf_file_err:
     inc r15
     mov edi, STDERR_FD; call write_cstr
@@ -1010,6 +1656,8 @@ luma_entry:
     mov rsi, qword ptr [rip + g_src_buf]
     add rsi, r12
     call sys_read
+    cmp rax, -4                             # EINTR
+    je .Lcf_sin_loop
     test rax, rax
     js .Lcf_stdin_err
     jz .Lcf_sin_done
@@ -1033,9 +1681,74 @@ luma_entry:
     jmp .Lexit_fail
 
 .Lerr_write_out:
-    mov edi, STDERR_FD
-    lea rsi, [rip + .Lerr_wout]
-    call write_cstr
+    # Name the output file and diagnose why write_entire_file failed (#301)
+    mov r12, rax                            # return code (-errno on Linux, -1 on macOS/FreeBSD/Windows)
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_wout1]; call write_cstr
+    mov edi, STDERR_FD; mov rsi, qword ptr [rip + m_out_file]; call write_cstr
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_wout2]; call write_cstr
+    # Check Linux -errno first
+    cmp r12, -2;  je .Lewo_enoent
+    cmp r12, -13; je .Lewo_eacces
+    cmp r12, -20; je .Lewo_enotdir
+    cmp r12, -21; je .Lewo_eisdir
+    cmp r12, -26; je .Lewo_etxtbsy
+    cmp r12, -28; je .Lewo_enospc
+    cmp r12, -30; je .Lewo_erofs
+    # Portable fallback diagnosis when write_entire_file returns -1
+    mov rdi, qword ptr [rip + m_out_file]
+    call is_dir_path
+    test eax, eax
+    jnz .Lewo_eisdir
+    # Extract parent directory (before last '/') and test if it exists
+    mov rsi, qword ptr [rip + m_out_file]
+    mov rdi, rsi
+    call cstr_len
+    mov rcx, rax
+.Lewo_find_slash:
+    test rcx, rcx
+    jz .Lewo_eacces
+    dec rcx
+    cmp byte ptr [rsi + rcx], '/'
+    jne .Lewo_find_slash
+    test rcx, rcx
+    jz .Lewo_eacces
+    cmp rcx, 511
+    jae .Lewo_eacces
+    lea rdi, [rip + m_err_parent]
+    push rcx
+    mov rdx, rcx
+    call mem_copy
+    pop rcx
+    lea rdi, [rip + m_err_parent]
+    mov byte ptr [rdi + rcx], 0
+    sub rsp, 16
+    mov rsi, rsp
+    call sys_stat_dev_ino
+    add rsp, 16
+    test rax, rax
+    js .Lewo_enoent
+    lea rdi, [rip + m_err_parent]
+    call is_dir_path
+    test eax, eax
+    jz .Lewo_enotdir
+    jmp .Lewo_eacces
+.Lewo_enoent:
+    lea rsi, [rip + .Lewo_r_enoent]; jmp .Lewo_print_reason
+.Lewo_eacces:
+    lea rsi, [rip + .Lewo_r_eacces]; jmp .Lewo_print_reason
+.Lewo_enotdir:
+    lea rsi, [rip + .Lewo_r_enotdir]; jmp .Lewo_print_reason
+.Lewo_eisdir:
+    lea rsi, [rip + .Lewo_r_eisdir]; jmp .Lewo_print_reason
+.Lewo_etxtbsy:
+    lea rsi, [rip + .Lewo_r_etxtbsy]; jmp .Lewo_print_reason
+.Lewo_enospc:
+    lea rsi, [rip + .Lewo_r_enospc]; jmp .Lewo_print_reason
+.Lewo_erofs:
+    lea rsi, [rip + .Lewo_r_erofs]
+.Lewo_print_reason:
+    mov edi, STDERR_FD; call write_cstr
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_wout3]; call write_cstr
 .Lexit_fail:
     mov edi, 1
     call sys_exit
@@ -1114,6 +1827,7 @@ parse_common_flags:
     mov qword ptr [rip + g_single_core], 0
     mov qword ptr [rip + g_no_ovf_checks], 0
     mov qword ptr [rip + g_no_bounds_checks], 0
+    mov qword ptr [rip + g_no_kernels], 0
     mov qword ptr [rip + g_tcp_spin], 0
     mov qword ptr [rip + m_link_count], 0
     mov qword ptr [rip + m_build_lib], 0
@@ -1137,9 +1851,13 @@ parse_common_flags:
     mov rdi, rbx; lea rsi, [rip + .Lf_tcp_spin]; call cstr_eq; test eax, eax; jnz .Lpcf_tcp_spin
     mov rdi, rbx; lea rsi, [rip + .Lf_no_ovf];  call cstr_eq; test eax, eax; jnz .Lpcf_no_ovf
     mov rdi, rbx; lea rsi, [rip + .Lf_no_bnd];  call cstr_eq; test eax, eax; jnz .Lpcf_no_bnd
+    mov rdi, rbx; lea rsi, [rip + .Lf_no_kernels]; call cstr_eq; test eax, eax; jnz .Lpcf_no_kernels
     mov rdi, rbx; lea rsi, [rip + .Lf_fast];    call cstr_eq; test eax, eax; jnz .Lpcf_fast
     cmp qword ptr [rip + m_is_build], 0
     je 2f
+    mov rdi, rbx; lea rsi, [rip + .Lf_obj];     call cstr_eq; test eax, eax; jnz .Lpcf_obj
+    mov rdi, rbx; lea rsi, [rip + .Lf_c];       call cstr_eq; test eax, eax; jnz .Lpcf_obj
+    mov rdi, rbx; lea rsi, [rip + .Lf_out];     call cstr_eq; test eax, eax; jnz .Lpcf_out
     mov rdi, rbx; lea rsi, [rip + .Lf_libc];    call cstr_eq; test eax, eax; jnz .Lpcf_libc
     mov rdi, rbx; lea rsi, [rip + .Lf_static];  call cstr_eq; test eax, eax; jnz .Lpcf_static
     mov rdi, rbx; lea rsi, [rip + .Lf_root]
@@ -1148,11 +1866,11 @@ parse_common_flags:
     je .Lpcf_root
     mov rdi, rbx; lea rsi, [rip + .Lf_all_targets]; call cstr_eq; test eax, eax; jnz .Lpcf_all
 2:  mov rdi, rbx; lea rsi, [rip + .Lf_target];  call cstr_eq; test eax, eax; jnz .Lpcf_target
-    mov rdi, rbx; lea rsi, [rip + .Lf_out];     call cstr_eq; test eax, eax; jnz .Lpcf_out
-    mov rdi, rbx; lea rsi, [rip + .Lf_obj];     call cstr_eq; test eax, eax; jnz .Lpcf_obj
-    mov rdi, rbx; lea rsi, [rip + .Lf_c];       call cstr_eq; test eax, eax; jnz .Lpcf_obj
-    mov rdi, rbx; lea rsi, [rip + .Lf_lib];     call cstr_eq; test eax, eax; jnz .Lpcf_lib
     mov rdi, rbx; lea rsi, [rip + .Lf_j];       call cstr_eq; test eax, eax; jnz .Lpcf_j
+    # `luma check` does not produce an output or invoke the native linker (#573).
+    cmp qword ptr [rip + m_is_check], 0
+    jne 3f
+    mov rdi, rbx; lea rsi, [rip + .Lf_lib];     call cstr_eq; test eax, eax; jnz .Lpcf_lib
     mov rdi, rbx; lea rsi, [rip + .Lf_link];    call cstr_eq; test eax, eax; jnz .Lpcf_link_file
 
     # Pass-through native linker flags: -l<lib>, -L<dir>, -Wl,<arg>, -l <lib>, -L <dir>
@@ -1167,6 +1885,9 @@ parse_common_flags:
     jne 2f
     cmp byte ptr [rbx + 3], ','
     je .Lpcf_link_options
+    jmp 2f
+3:  cmp byte ptr [rbx], '-'
+    jne 1f
 2:  cmp byte ptr [rbx + 1], 0
     je 1f
     cmp qword ptr [rip + m_in_file], 0; je .Lpcf_bad_flag
@@ -1181,24 +1902,38 @@ parse_common_flags:
     jmp .Lpcf_next
 
 # A second output option would let the linker replace a different file from
-# the one checked by check_build_output. Inspect each comma-separated option.
+# the one checked by check_build_output. Inspect each comma-separated option (#574).
 .Lpcf_link_options:
     lea rdi, [rbx + 4]
 .Lpcf_link_item:
     cmp byte ptr [rdi], '@'; je .Lpcf_link_redirect
     cmp byte ptr [rdi], '-'; jne .Lpcf_link_scan
     cmp byte ptr [rdi + 1], 'o'; je .Lpcf_link_redirect
-    lea rsi, [rip + .Lld_output]
+    # Normalize optional second '-' into rsi to inspect --ou*, -Map/--Map, -depend*/--depend*
+    lea rsi, [rdi + 1]
+    cmp byte ptr [rsi], '-'
+    jne 1f
+    inc rsi
+    # Reject --ou* (covers --ou, --out, --outp, --outpu, --output, --out-implib; keeps --oformat)
+    cmp byte ptr [rsi], 'o'
+    jne 1f
+    cmp byte ptr [rsi + 1], 'u'
+    je .Lpcf_link_redirect
+1:  # Reject -Map / --Map (and short form -Ma / --Ma)
+    cmp byte ptr [rsi], 'M'
+    jne 2f
+    cmp byte ptr [rsi + 1], 'a'
+    je .Lpcf_link_redirect
+2:  # Reject -dependency-file / --dependency-file (and unique prefix depend)
+    lea rdx, [rip + .Lld_depend]
     xor ecx, ecx
-1:  mov al, byte ptr [rsi + rcx]
-    test al, al; jz 2f
-    cmp al, byte ptr [rdi + rcx]; jne .Lpcf_link_scan
+3:  mov al, byte ptr [rdx + rcx]
+    test al, al
+    jz .Lpcf_link_redirect
+    cmp al, byte ptr [rsi + rcx]
+    jne .Lpcf_link_scan
     inc rcx
-    jmp 1b
-2:  mov al, byte ptr [rdi + rcx]
-    test al, al; jz .Lpcf_link_redirect
-    cmp al, ','; je .Lpcf_link_redirect
-    cmp al, '='; je .Lpcf_link_redirect
+    jmp 3b
 .Lpcf_link_scan:
     mov al, byte ptr [rdi]
     test al, al; jz .Lpcf_link_push
@@ -1246,6 +1981,9 @@ parse_common_flags:
     jmp .Lpcf_next
 .Lpcf_no_bnd:
     mov qword ptr [rip + g_no_bounds_checks], 1
+    jmp .Lpcf_next
+.Lpcf_no_kernels:
+    mov qword ptr [rip + g_no_kernels], 1
     jmp .Lpcf_next
 .Lpcf_fast:
     mov qword ptr [rip + g_release], 1
@@ -1300,12 +2038,13 @@ parse_common_flags:
     inc rdi
     cmp byte ptr [rdi], 0; jne 1b
     test eax, eax; jz .Lpcf_bad_cores
-    mov qword ptr [rip + g_cpu_count], rax
-    cmp eax, 1; jne 2f
+    cmp eax, 1; jne .Lpcf_cores_gt1         # #102: reject --cores / -j N > 1
+    mov qword ptr [rip + g_cpu_count], 1
     mov qword ptr [rip + g_single_core], 1
     jmp .Lpcf_next
-2:  mov qword ptr [rip + g_single_core], 0
-    jmp .Lpcf_next
+.Lpcf_cores_gt1:
+    lea rsi, [rip + .Lerr_cores_gt1]
+    jmp .Lusage_error
 .Lpcf_bad_cores:
     lea rsi, [rip + .Lerr_cores]
     jmp .Lusage_error
@@ -1455,18 +2194,304 @@ merge_proj_link_args:
     jmp 1b
 2:  ret
 
+# project_default_entry() -> rax: g_proj_lib_entry if set in [lib], else "src/main.lm" (#304)
+project_default_entry:
+    lea rax, [rip + g_proj_lib_entry]
+    cmp byte ptr [rax], 0
+    jne 1f
+    lea rax, [rip + .Ldef_main_lm]
+1:  ret
+
+# input_in_cwd_tree(rdi=input_path) -> eax (1 if CWD is an ancestor of input_path with no closer luma.toml, else 0) (#550)
+input_in_cwd_tree:
+    test rdi, rdi
+    jz .Liict_zero
+    cmp byte ptr [rdi], 0
+    je .Liict_zero
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 40                             # [rsp+0..15]: stat("."), [rsp+16..31]: scratch stat
+
+    mov r12, rdi
+    lea rdi, [rip + .Ldot_cwd]
+    mov rsi, rsp
+    call sys_stat_dev_ino
+    test rax, rax
+    js .Liict_no
+
+    lea rbx, [rip + m_norm_path]
+    xor r13d, r13d                          # output length
+    xor r14d, r14d                          # component count
+    xor r15d, r15d                          # root_len (0=rel, 1="/", 3="X:/")
+
+    mov al, byte ptr [r12]
+    cmp al, '/'
+    je .Liict_abs_slash
+    cmp al, 92
+    je .Liict_abs_slash
+    cmp byte ptr [r12 + 1], ':'
+    jne .Liict_seg_loop
+    mov dl, byte ptr [r12 + 2]
+    cmp dl, '/'
+    je .Liict_abs_drive
+    cmp dl, 92
+    jne .Liict_seg_loop
+.Liict_abs_drive:
+    mov byte ptr [rbx], al
+    mov byte ptr [rbx + 1], ':'
+    mov byte ptr [rbx + 2], '/'
+    mov r13d, 3
+    mov r15d, 3
+    add r12, 3
+    jmp .Liict_seg_loop
+.Liict_abs_slash:
+    mov byte ptr [rbx], '/'
+    mov r13d, 1
+    mov r15d, 1
+    inc r12
+
+.Liict_seg_loop:
+    mov al, byte ptr [r12]
+    test al, al
+    jz .Liict_norm_done
+    cmp al, '/'
+    je 1f
+    cmp al, 92
+    jne 2f
+1:  inc r12
+    jmp .Liict_seg_loop
+2:  mov rsi, r12
+.Liict_scan:
+    mov al, byte ptr [rsi]
+    test al, al
+    jz .Liict_have_seg
+    cmp al, '/'
+    je .Liict_have_seg
+    cmp al, 92
+    je .Liict_have_seg
+    inc rsi
+    jmp .Liict_scan
+.Liict_have_seg:
+    mov rdx, rsi
+    sub rdx, r12
+    cmp rdx, 1
+    jne .Liict_chk_dd
+    cmp byte ptr [r12], '.'
+    je .Liict_next_seg
+.Liict_chk_dd:
+    xor ecx, ecx
+    cmp rdx, 2
+    jne .Liict_push_seg
+    cmp byte ptr [r12], '.'
+    jne .Liict_push_seg
+    cmp byte ptr [r12 + 1], '.'
+    jne .Liict_push_seg
+    mov ecx, 1
+    test r14, r14
+    jz .Liict_dd_empty
+    lea rax, [rip + m_norm_dd]
+    cmp byte ptr [rax + r14 - 1], 0
+    jne .Liict_push_seg
+    dec r14
+.Liict_pop:
+    cmp r13, r15
+    jbe .Liict_next_seg
+    dec r13
+    cmp byte ptr [rbx + r13], '/'
+    jne .Liict_pop
+    jmp .Liict_next_seg
+.Liict_dd_empty:
+    test r15, r15
+    jnz .Liict_next_seg
+.Liict_push_seg:
+    cmp r14, 512
+    jae .Liict_no
+    lea rax, [r13 + rdx + 2]
+    cmp rax, 4096
+    jae .Liict_no
+    cmp r13, r15
+    jbe 3f
+    mov byte ptr [rbx + r13], '/'
+    inc r13
+3:  push rcx
+    push rsi
+    lea rdi, [rbx + r13]
+    mov rsi, r12
+    mov rcx, rdx
+    add r13, rdx
+    rep movsb
+    pop rsi
+    pop rcx
+    lea rax, [rip + m_norm_dd]
+    mov byte ptr [rax + r14], cl
+    inc r14
+.Liict_next_seg:
+    mov r12, rsi
+    jmp .Liict_seg_loop
+
+.Liict_norm_done:
+    mov byte ptr [rbx + r13], 0
+    test r13, r13
+    jz .Liict_yes
+    test r14, r14
+    jz .Liict_walk_start
+    lea rax, [rip + m_norm_dd]
+    cmp byte ptr [rax + r14 - 1], 0
+    jne .Liict_no
+
+.Liict_walk_start:
+    # For directory inputs (e.g. `luma test subproj` or `luma test "$PWD"`), probe the
+    # directory itself for CWD identity and nested `luma.toml` before walking parents.
+    mov rdi, rbx
+    call is_dir_path
+    test eax, eax
+    jz .Liict_walk_parents
+    mov rdi, rbx
+    lea rsi, [rsp + 16]
+    call sys_stat_dev_ino
+    test rax, rax
+    js .Liict_self_manifest
+    mov rax, qword ptr [rsp + 16]
+    cmp rax, qword ptr [rsp]
+    jne .Liict_self_manifest
+    mov rax, qword ptr [rsp + 24]
+    cmp rax, qword ptr [rsp + 8]
+    je .Liict_yes
+.Liict_self_manifest:
+    lea rdi, [rip + m_probe_path]
+    mov rsi, rbx
+    mov rcx, r13
+    rep movsb
+    cmp byte ptr [rbx + r13 - 1], '/'
+    je 8f
+    mov byte ptr [rdi], '/'
+    inc rdi
+8:  lea rsi, [rip + g_manifest_path]
+    mov ecx, 10
+    rep movsb
+    lea rdi, [rip + m_probe_path]
+    lea rsi, [rsp + 16]
+    call sys_stat_dev_ino
+    test rax, rax
+    jns .Liict_no
+.Liict_walk_parents:
+    mov r12, r13
+.Liict_parent:
+    test r12, r12
+    jz .Liict_yes
+    cmp byte ptr [rbx + r12 - 1], '/'
+    je .Liict_chk_dir
+    dec r12
+    jmp .Liict_parent
+
+.Liict_chk_dir:
+    mov rcx, r12
+    cmp rcx, 1
+    jbe 4f
+    cmp rcx, 3
+    jne 5f
+    cmp byte ptr [rbx + 1], ':'
+    je 4f
+5:  dec rcx
+4:  lea rdi, [rip + m_probe_path]
+    mov rsi, rbx
+    rep movsb
+    mov byte ptr [rdi], 0
+    lea rdi, [rip + m_probe_path]
+    lea rsi, [rsp + 16]
+    call sys_stat_dev_ino
+    test rax, rax
+    js .Liict_chk_manifest
+    mov rax, qword ptr [rsp + 16]
+    cmp rax, qword ptr [rsp]
+    jne .Liict_chk_manifest
+    mov rax, qword ptr [rsp + 24]
+    cmp rax, qword ptr [rsp + 8]
+    je .Liict_yes
+
+.Liict_chk_manifest:
+    lea rdi, [rip + m_probe_path]
+    mov rsi, rbx
+    mov rcx, r12
+    rep movsb
+    lea rsi, [rip + g_manifest_path]
+    mov ecx, 10
+    rep movsb
+    lea rdi, [rip + m_probe_path]
+    lea rsi, [rsp + 16]
+    call sys_stat_dev_ino
+    test rax, rax
+    jns .Liict_no
+
+    cmp r12, 1
+    jbe .Liict_no
+    cmp r12, 3
+    jne 6f
+    cmp byte ptr [rbx + 1], ':'
+    je .Liict_no
+6:  cmp r12, 3
+    jb 7f
+    lea rcx, [rbx + r12]
+    cmp byte ptr [rcx - 1], '/'
+    jne 7f
+    cmp byte ptr [rcx - 2], '.'
+    jne 7f
+    cmp byte ptr [rcx - 3], '.'
+    jne 7f
+    cmp r12, 3
+    je .Liict_no
+    cmp byte ptr [rcx - 4], '/'
+    je .Liict_no
+7:  dec r12
+    jmp .Liict_parent
+
+.Liict_yes:
+    mov eax, 1
+    jmp .Liict_ret
+.Liict_no:
+    xor eax, eax
+.Liict_ret:
+    add rsp, 40
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+.Liict_zero:
+    xor eax, eax
+    ret
+
 # resolve_input_only() -> sets m_in_file (from luma.toml project if omitted)
+# Loads CWD/ancestor luma.toml for named files only when CWD is an actual ancestor (#303, #304, #550)
 resolve_input_only:
-    cmp qword ptr [rip + m_in_file], 0
-    jne .Lrio_ok
+    mov rdi, qword ptr [rip + m_in_file]
+    test rdi, rdi
+    jz .Lrio_load
+    call input_in_cwd_tree
+    test eax, eax
+    jz .Lrio_ok
+.Lrio_load:
     call project_load_manifest
     cmp rax, -2
     je .Lrio_ver_err
     test eax, eax
-    js .Lrio_no_proj
+    js .Lrio_no_manifest
     call merge_proj_link_args
-    lea rax, [rip + .Ldef_main_lm]
+    cmp qword ptr [rip + m_in_file], 0
+    jne .Lrio_ok
+    call project_default_entry
     mov qword ptr [rip + m_in_file], rax
+    jmp .Lrio_ok
+.Lrio_no_manifest:
+    cmp qword ptr [rip + m_in_file], 0
+    je .Lrio_no_proj
 .Lrio_ok:
     mov rax, qword ptr [rip + m_cli_target]
     cmp rax, -1
@@ -1543,7 +2568,14 @@ check_build_output:
     test rax, rax
     jnz .Lout_collision
     lea rdi, [rip + g_manifest_path]
-    lea rsi, [rsp + 16]
+    cmp byte ptr [rip + g_proj_root_prefix], 0
+    je 1f
+    lea rdi, [rip + m_proj_path_buf]
+    lea rsi, [rip + g_proj_root_prefix]
+    lea rdx, [rip + g_manifest_path]
+    call cstr_concat
+    lea rdi, [rip + m_proj_path_buf]
+1:  lea rsi, [rsp + 16]
     call sys_stat_dev_ino
     test rax, rax
     js .Lout_ok
@@ -1580,7 +2612,9 @@ prepare_codegen:
 # of handing the parsed tree to a worker and immediately joining it.
 run_frontend_and_sema:
     push rbx
-    call arena_reset
+    mov rdi, qword ptr [rip + g_target]
+    mov rsi, qword ptr [rip + g_single_core]
+    call analysis_begin
     mov rdi, qword ptr [rip + m_in_file]
     call modules_load
     cmp rax, -2
@@ -1591,8 +2625,31 @@ run_frontend_and_sema:
     call sema_run
     test rax, rax
     jnz .Lrfs_err
+    call check_test_fn_sigs
+    test eax, eax
+    jnz .Lrfs_err
     call arena_release_after_sema
 
+    # Validate --no-bounds-checks / --fast against final resolved target (#293, #302)
+    cmp qword ptr [rip + g_no_bounds_checks], 0
+    je .Lrfs_chk_ssl
+    mov rax, qword ptr [rip + g_target]
+    cmp rax, TARGET_MACOS_ARM64;   je .Lrfs_nobc_arm64
+    cmp rax, TARGET_LINUX_ARM64;   je .Lrfs_nobc_arm64
+    cmp rax, TARGET_WINDOWS_ARM64; je .Lrfs_nobc_arm64
+    cmp rax, TARGET_FREEBSD_ARM64; je .Lrfs_nobc_arm64
+    cmp rax, TARGET_UEFI_ARM64;    je .Lrfs_nobc_arm64
+    lea rsi, [rip + .Lerr_nobc_target]
+    jmp .Lrfs_target_err
+.Lrfs_nobc_arm64:
+    cmp qword ptr [rip + m_warned_nobc], 0
+    jne .Lrfs_chk_ssl
+    mov qword ptr [rip + m_warned_nobc], 1
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lwarn_nobc]
+    call write_cstr
+
+.Lrfs_chk_ssl:
     # Directives and CLI overrides have now selected the final platform.
     # Only the optimizer and backend need the intermediate object target.
     # TLS builtins come from OpenSSL. An explicit --obj leaves the linking to
@@ -1639,6 +2696,407 @@ run_frontend_and_sema:
     mov eax, 1
     pop rbx
     ret
+
+# check_test_fn_sigs() -> eax (0 ok, 1 if any @test function has params or type params) (#131)
+check_test_fn_sigs:
+    push rbx
+    push r12
+    push r13
+    xor r13d, r13d                          # found_bad = 0
+    xor r12d, r12d
+.Lctfs_loop:
+    cmp r12, qword ptr [rip + g_node_count]
+    jae .Lctfs_done
+    mov rbx, r12
+    shl rbx, NODE_SHIFT
+    add rbx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rbx + NODE_OFF_KIND], NODE_FN
+    jne .Lctfs_next
+    mov eax, dword ptr [rbx + NODE_OFF_FLAGS]
+    test eax, FLAG_TEST
+    jz .Lctfs_next
+    test eax, FLAG_GENERIC
+    jnz .Lctfs_bad
+    cmp dword ptr [rbx + NODE_OFF_EXTRA], 0
+    je .Lctfs_next
+.Lctfs_bad:
+    mov r13d, 1
+    inc qword ptr [rip + g_err_count]
+    mov eax, dword ptr [rbx + NODE_OFF_TOK]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    push rax
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_test_sig1]; call write_cstr
+    pop rax
+    mov edi, STDERR_FD
+    mov rsi, qword ptr [rax + TOK_OFF_PTR]
+    mov edx, dword ptr [rax + TOK_OFF_LEN]
+    call sys_write
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_test_sig2]; call write_cstr
+.Lctfs_next:
+    inc r12
+    jmp .Lctfs_loop
+.Lctfs_done:
+    mov eax, r13d
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# test_fallback_host_target(): if luma.toml target is not runnable on this host
+# (e.g. mbr, uefi, kernel, embedded), switch to host default target and print a note (#603)
+test_fallback_host_target:
+    mov rdi, qword ptr [rip + g_target]
+    call sys_is_runnable_target
+    test eax, eax
+    jnz .Ltfht_done
+    call sys_default_target
+    mov qword ptr [rip + g_target], rax
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_host1]; call write_cstr
+    call project_host_target_str
+    mov rsi, rax; mov edi, STDOUT_FD; call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_host2]; call write_cstr
+.Ltfht_done:
+    ret
+
+# print_extra_help(edi=text_id): supplements built-in help texts (#293, #302, #573, #575, #577)
+print_extra_help:
+    cmp edi, TEXT_HELP_BUILD
+    je .Lpeh_build
+    cmp edi, TEXT_HELP_RUN
+    je .Lpeh_run
+    cmp edi, TEXT_HELP_CHECK
+    je .Lpeh_check
+    cmp edi, TEXT_HELP_TEST
+    je .Lpeh_test
+    cmp edi, TEXT_HELP_INSTALL
+    je .Lpeh_install
+    ret
+.Lpeh_build:
+    mov edi, STDOUT_FD
+    lea rsi, [rip + .Lhelp_nobc_note]
+    call write_cstr
+    mov edi, STDOUT_FD
+    lea rsi, [rip + .Lhelp_build_ext]
+    jmp write_cstr
+.Lpeh_run:
+    mov edi, STDOUT_FD
+    lea rsi, [rip + .Lhelp_nobc_note]
+    jmp write_cstr
+.Lpeh_check:
+    mov edi, STDOUT_FD
+    lea rsi, [rip + .Lhelp_check_opts]
+    jmp write_cstr
+.Lpeh_test:
+    mov edi, STDOUT_FD
+    lea rsi, [rip + .Lhelp_test_opts]
+    jmp write_cstr
+.Lpeh_install:
+    mov edi, STDOUT_FD
+    lea rsi, [rip + .Lhelp_install_rm]
+    jmp write_cstr
+
+# is_dir_path(rdi=path) -> eax=1 if path is an existing directory, else 0
+is_dir_path:
+.if HOST_WIN64
+    jmp win64_is_dir
+.else
+    push rbx
+    mov esi, O_RDONLY
+    xor edx, edx
+    call sys_open
+    test rax, rax
+    js .Lidp_no
+    mov rbx, rax
+    sub rsp, 16
+    mov rdi, rbx
+    mov rsi, rsp
+    mov edx, 1
+    call sys_read
+    add rsp, 16
+    push rax
+    mov rdi, rbx
+    call sys_close
+    pop rax
+    test rax, rax
+    js .Lidp_yes
+.Lidp_no:
+    xor eax, eax
+    pop rbx
+    ret
+.Lidp_yes:
+    mov eax, 1
+    pop rbx
+    ret
+.endif
+
+# list_dir_lm_files(rdi=dir_path) -> rax=byte length in m_test_list_buf (0 if none) (#294)
+list_dir_lm_files:
+.if HOST_WIN64 == 0
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp, 32
+    mov r12, rdi
+    call sys_getpid
+    mov r14d, eax
+    xor r13d, r13d                          # mkdir retry counter (0..63)
+
+.Lldlf_mkdir:
+    # Create private 0700 temp directory /tmp/luma_td_<pid>_<seq> (atomic, no symlink follow)
+    lea rdi, [rip + m_test_list_dir]
+    lea rsi, [rip + .Ltmp_tdir_pref]
+    mov edx, 13
+    call mem_copy
+    lea rcx, [rip + m_test_list_dir + 13]
+    lea r8, [rsp + 31]
+    mov eax, r14d
+    xor r9d, r9d
+1:  xor edx, edx
+    mov r10d, 10
+    div r10d
+    add dl, '0'
+    dec r8
+    mov byte ptr [r8], dl
+    inc r9d
+    test eax, eax
+    jnz 1b
+2:  mov al, byte ptr [r8]
+    mov byte ptr [rcx], al
+    inc r8
+    inc rcx
+    dec r9d
+    jnz 2b
+    mov byte ptr [rcx], '_'
+    inc rcx
+    mov rax, qword ptr [rip + m_test_list_seq]
+    inc qword ptr [rip + m_test_list_seq]
+    lea r8, [rsp + 31]
+    xor r9d, r9d
+    mov r10, 10
+3:  xor edx, edx
+    div r10
+    add dl, '0'
+    dec r8
+    mov byte ptr [r8], dl
+    inc r9d
+    test rax, rax
+    jnz 3b
+4:  mov al, byte ptr [r8]
+    mov byte ptr [rcx], al
+    inc r8
+    inc rcx
+    dec r9d
+    jnz 4b
+    mov byte ptr [rcx], 0
+
+    lea rdi, [rip + m_test_list_dir]
+    mov esi, 0700
+    call sys_mkdir
+    test rax, rax
+    jz .Lldlf_dir_ok
+    cmp rax, -17                            # -EEXIST
+    jne .Lldlf_fail
+    inc r13d
+    cmp r13d, 64
+    jb .Lldlf_mkdir
+    jmp .Lldlf_fail
+
+.Lldlf_dir_ok:
+    lea rdi, [rip + m_test_list_path]
+    lea rsi, [rip + m_test_list_dir]
+    lea rdx, [rip + .Ltmp_tlist_sub]
+    call cstr_concat
+
+    mov rbx, qword ptr [rip + g_run_argv]
+    lea rdi, [rip + m_tmp_argv]
+    lea rax, [rip + .Lsh_exe];          mov qword ptr [rdi + 0],  rax
+    lea rax, [rip + .Lsh_c];            mov qword ptr [rdi + 8],  rax
+    lea rax, [rip + .Lsh_listlm];       mov qword ptr [rdi + 16], rax
+    lea rax, [rip + .Lsh_under];        mov qword ptr [rdi + 24], rax
+    mov qword ptr [rdi + 32], r12
+    lea rax, [rip + m_test_list_path];  mov qword ptr [rdi + 40], rax
+    mov qword ptr [rdi + 48], 0
+    mov qword ptr [rip + g_run_argv], rdi
+    lea rdi, [rip + .Lsh_exe]
+    call sys_spawn_path
+    mov qword ptr [rip + g_run_argv], rbx
+    test eax, eax
+    jnz .Lldlf_fail_cleanup
+
+    lea rdi, [rip + m_test_list_path]
+    lea rsi, [rip + m_test_list_buf]
+    mov edx, 65535
+    call read_entire_file
+    mov r13, rax
+    lea rdi, [rip + m_test_list_path]
+    call sys_unlink
+    call .Lldlf_rmdir
+    test r13, r13
+    js .Lldlf_fail
+    mov rax, r13
+    lea rcx, [rip + m_test_list_buf]
+    mov byte ptr [rcx + rax], 0
+    add rsp, 32
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
+.Lldlf_rmdir:
+    lea rdi, [rip + m_test_list_dir]
+.if HOST_DARWIN
+    jmp sys_rmdir
+.elseif HOST_FREEBSD
+    mov eax, 137                            # FreeBSD SYS_rmdir
+    syscall
+    ret
+.else
+    mov eax, SYS_RMDIR                      # Linux x86_64/ARM64 SYS_rmdir
+    syscall
+    ret
+.endif
+
+.Lldlf_fail_cleanup:
+    lea rdi, [rip + m_test_list_path]
+    call sys_unlink
+    call .Lldlf_rmdir
+.Lldlf_fail:
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lerr_test_enum]
+    call write_cstr
+    jmp .Lexit_fail
+.else
+    lea rsi, [rip + m_test_list_buf]
+    call win64_list_lm_files
+    test rax, rax
+    jns 1f
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lerr_test_enum]
+    call write_cstr
+    jmp .Lexit_fail
+1:  ret
+.endif
+
+.if .Lcan_package
+# create_private_tmp_dir(rdi=out_buf) -> eax (0 ok, -1 err)
+# Creates an atomic 0700 directory "/tmp/luma_ld_<pid>_<seq>", retrying on -EEXIST.
+create_private_tmp_dir:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp, 32
+    mov r12, rdi
+    call sys_getpid
+    mov r14d, eax
+    xor r13d, r13d                          # mkdir retry counter (0..63)
+.Lcptd_try:
+    mov rdi, r12
+    lea rsi, [rip + .Ltmp_ld_pref]
+    mov edx, 13
+    call mem_copy
+    lea rcx, [r12 + 13]
+    lea r8, [rsp + 31]
+    mov eax, r14d
+    xor r9d, r9d
+1:  xor edx, edx
+    mov r10d, 10
+    div r10d
+    add dl, '0'
+    dec r8
+    mov byte ptr [r8], dl
+    inc r9d
+    test eax, eax
+    jnz 1b
+2:  mov al, byte ptr [r8]
+    mov byte ptr [rcx], al
+    inc r8
+    inc rcx
+    dec r9d
+    jnz 2b
+    mov byte ptr [rcx], '_'
+    inc rcx
+    mov rax, qword ptr [rip + m_tmp_ld_seq]
+    inc qword ptr [rip + m_tmp_ld_seq]
+    lea r8, [rsp + 31]
+    xor r9d, r9d
+    mov r10, 10
+3:  xor edx, edx
+    div r10
+    add dl, '0'
+    dec r8
+    mov byte ptr [r8], dl
+    inc r9d
+    test rax, rax
+    jnz 3b
+4:  mov al, byte ptr [r8]
+    mov byte ptr [rcx], al
+    inc r8
+    inc rcx
+    dec r9d
+    jnz 4b
+    mov byte ptr [rcx], 0
+
+    mov rdi, r12
+    mov esi, 0700
+    call sys_mkdir
+    test rax, rax
+    jz .Lcptd_ok
+    cmp rax, -17                            # -EEXIST
+    jne .Lcptd_err
+    inc r13d
+    cmp r13d, 64
+    jb .Lcptd_try
+.Lcptd_err:
+    mov eax, -1
+    jmp .Lcptd_ret
+.Lcptd_ok:
+    xor eax, eax
+.Lcptd_ret:
+    add rsp, 32
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
+# build_tmp_exe_path() -> eax (0 ok, -1 err): creates private 0700 dir and populates m_tmp_exe_path
+build_tmp_exe_path:
+    push rbp
+    mov rbp, rsp
+    lea rdi, [rip + m_tmp_exe_dir]
+    call create_private_tmp_dir
+    test eax, eax
+    jnz 1f
+    lea rdi, [rip + m_tmp_exe_path]
+    lea rsi, [rip + m_tmp_exe_dir]
+    lea rdx, [rip + .Ltmp_exe_sub]
+    call cstr_concat
+    xor eax, eax
+1:  leave
+    ret
+
+# cleanup_tmp_exe_dir(): unlinks m_tmp_exe_path and removes private m_tmp_exe_dir
+cleanup_tmp_exe_dir:
+    push rbp
+    mov rbp, rsp
+    lea rdi, [rip + m_tmp_exe_path]
+    call sys_unlink
+    lea rdi, [rip + m_tmp_exe_dir]
+    mov eax, SYS_RMDIR
+    syscall
+    leave
+    ret
+.endif
 
 # compile_pipeline() -> runs full frontend + sema + opt + target backend
 compile_pipeline:
@@ -1696,50 +3154,39 @@ do_run_mode:
     mov rdi, qword ptr [rip + g_out_buf]
     mov rsi, qword ptr [rip + g_out_len]
     call run_elf_in_memory
-    ret
+    cmp rax, -1
+    jne 1f
+    mov eax, 1
+1:  ret
 .Ldrm_linked:
-    lea rdi, [rip + m_tmp_exe_path]
-    lea rsi, [rip + .Ltmp_exe_pref]
-    mov edx, 14
-    call mem_copy
-    call sys_getpid                         # mem_copy returns the destination in rax
-    lea rcx, [rip + m_tmp_exe_path + 14]
-    sub rsp, 32
-    lea r8, [rsp + 31]
-    xor r9d, r9d
-1:  xor edx, edx
-    mov r10d, 10
-    div r10d
-    add dl, 48
-    dec r8
-    mov byte ptr [r8], dl
-    inc r9d
+.if .Lcan_package
+    call build_tmp_exe_path
     test eax, eax
-    jnz 1b
-2:  mov al, byte ptr [r8]
-    mov byte ptr [rcx], al
-    inc r8
-    inc rcx
-    dec r9d
-    jnz 2b
-    add rsp, 32
-    mov byte ptr [rcx], 0
+    jnz .Ldrm_err
     lea rax, [rip + m_tmp_exe_path]
     mov qword ptr [rip + m_out_file], rax
     call link_with_cc_quiet
     test eax, eax
-    jnz .Ldrm_err
-    lea rdi, [rip + m_tmp_exe_path]
+    jz 2f
+    call cleanup_tmp_exe_dir
+    jmp .Ldrm_err
+2:  lea rdi, [rip + m_tmp_exe_path]
     call sys_spawn_path
-    push rax
-    lea rdi, [rip + m_tmp_exe_path]
-    call sys_unlink
-    pop rax
-    ret
+    sub rsp, 16
+    mov qword ptr [rsp], rax
+    call cleanup_tmp_exe_dir
+    mov rax, qword ptr [rsp]
+    add rsp, 16
+    cmp eax, -1
+    jne 1f
+    mov eax, 1
+1:  ret
+.endif
 .Ldrm_err:
     mov eax, 1
     ret
 
+.if .Lcan_package
 # link_with_cc() -> eax (0 ok, 1 err): writes temp .o, runs host cc, removes temp .o
 link_with_cc:
     push rbp
@@ -1759,46 +3206,24 @@ link_with_cc_quiet:
 .Llwc_body:
     push rax                                # quiet flag (0=print summary, 1=quiet)
 
-    # Build "/tmp/luma_link_<pid>.o"
-    call sys_getpid
-    mov r12d, eax
-    lea rdi, [rip + m_tmp_obj_path]
-    lea rsi, [rip + .Ltmp_obj_pref]
-    mov edx, 15
-    call mem_copy
-    lea rcx, [rip + m_tmp_obj_path + 15]
-    sub rsp, 32
-    lea r8, [rsp + 31]
-    mov eax, r12d
-    xor r9d, r9d
-1:  xor edx, edx
-    mov r10d, 10
-    div r10d
-    add dl, '0'
-    dec r8
-    mov byte ptr [r8], dl
-    inc r9d
+    # Create private 0700 temp directory "/tmp/luma_ld_<pid>_<seq>" and place "link.o" inside
+    lea rdi, [rip + m_tmp_obj_dir]
+    call create_private_tmp_dir
     test eax, eax
-    jnz 1b
-2:  mov al, byte ptr [r8]
-    mov byte ptr [rcx], al
-    inc r8
-    inc rcx
-    dec r9d
-    jnz 2b
-    add rsp, 32
-    mov byte ptr [rcx], '.'
-    mov byte ptr [rcx + 1], 'o'
-    mov byte ptr [rcx + 2], 0
+    jnz .Llwc_err
+    lea rdi, [rip + m_tmp_obj_path]
+    lea rsi, [rip + m_tmp_obj_dir]
+    lea rdx, [rip + .Ltmp_obj_sub]
+    call cstr_concat
 
-    # Write ELF64 .o into temp file
+    # Write ELF64 .o into private temp file (mode 0600)
     lea rdi, [rip + m_tmp_obj_path]
     mov rsi, qword ptr [rip + g_out_buf]
     mov rdx, qword ptr [rip + g_out_len]
-    mov ecx, 0644
+    mov ecx, 0600
     call write_entire_file
     test rax, rax
-    js .Llwc_err
+    js .Llwc_write_err
 
     # Build argv: ["cc", tmp_obj, "-o", m_out_file, m_link_args..., NULL]
     lea rbx, [rip + m_cc_argv]
@@ -1832,6 +3257,9 @@ link_with_cc_quiet:
     mov r12d, eax
     lea rdi, [rip + m_tmp_obj_path]
     call sys_unlink
+    lea rdi, [rip + m_tmp_obj_dir]
+    mov eax, SYS_RMDIR
+    syscall
     test r12d, r12d
     jnz .Llwc_cc_fail
 
@@ -1854,12 +3282,23 @@ link_with_cc_quiet:
     cmp qword ptr [rip + m_libc], 2
     jne 1f
     lea rsi, [rip + .Lerr_musl]
-1:  call write_cstr
+    jmp 2f
+1:  cmp r12d, 127
+    jne 2f
+    lea rsi, [rip + .Lerr_cc_missing]
+2:  call write_cstr
     cmp qword ptr [rip + g_libc_ssl], 0
     je .Llwc_err
     mov edi, STDERR_FD
     lea rsi, [rip + .Lerr_cc_ssl]
     call write_cstr
+    jmp .Llwc_err
+.Llwc_write_err:
+    lea rdi, [rip + m_tmp_obj_path]
+    call sys_unlink
+    lea rdi, [rip + m_tmp_obj_dir]
+    mov eax, SYS_RMDIR
+    syscall
 .Llwc_err:
     pop rax
     mov eax, 1
@@ -1869,6 +3308,7 @@ link_with_cc_quiet:
     pop rbx
     leave
     ret
+.endif
 
 SEC_RODATA
 .Lf_help:       .asciz "--help"
@@ -1883,6 +3323,7 @@ SEC_RODATA
 .Lf_tcp_auto:   .asciz "auto"
 .Lf_no_ovf:     .asciz "--no-overflow-checks"
 .Lf_no_bnd:     .asciz "--no-bounds-checks"
+.Lf_no_kernels: .asciz "--no-kernels"
 .Lf_fast:       .asciz "--fast"
 .Lf_target:     .asciz "--target"
 .Lf_out:        .asciz "-o"
@@ -1890,7 +3331,7 @@ SEC_RODATA
 .Lf_c:          .asciz "-c"
 .Lf_lib:        .asciz "--lib"
 .Lcc_shared:    .asciz "-shared"
-.Lld_output:    .asciz "--output"
+.Lld_depend:    .asciz "dep"
 .Ldef_out_so:   .asciz "libluma.so"
 .Ldef_out_uf2:  .asciz "a.uf2"
 .Lf_j:          .asciz "-j"
@@ -1899,14 +3340,26 @@ SEC_RODATA
 .Lf_check:      .asciz "--check"
 .Lf_stdout:     .asciz "--stdout"
 .Lf_stdin:      .asciz "--stdin"
-.Ltmp_obj_pref: .asciz "/tmp/luma_link_"
-.Ltmp_exe_pref: .asciz "/tmp/luma_run_"
+.Ltmp_ld_pref:  .asciz "/tmp/luma_ld_"
+.Ltmp_obj_sub:  .asciz "/link.o"
+.Ltmp_exe_sub:  .asciz "/run"
+.Ltmp_tdir_pref:.asciz "/tmp/luma_td_"
+.Ltmp_tlist_sub:.asciz "/list"
+.Lsh_exe:       .asciz "/bin/sh"
+.Lsh_c:         .asciz "-c"
+.Lsh_under:     .asciz "_"
+.Lsh_listlm:    .asciz "for f in \"$1\"/*.lm; do if [ -f \"$f\" ]; then printf \"%s\\n\" \"$f\" || exit 1; fi; done > \"$2\""
+.Ldef_tests_dir:.asciz "tests"
+.Ls_main_name:  .asciz "main"
+.Ls_orig_main:  .asciz "__luma_orig_main"
 .Ldef_test_lm:  .asciz "tests/basic.lm"
 .Ltst_run1:     .asciz "running "
-.Ltst_run2:     .asciz " tests\n"
+.Ltst_run2a:    .asciz " tests ("
+.Ltst_run2b:    .asciz ")\n"
 .Ltst_item:     .asciz "  test "
 .Ltst_dots:     .asciz " ... "
 .Ltst_ok:       .asciz "ok\n"
+.Ltst_start_err:.asciz "ERROR (could not start test)\n"
 .Ltst_fail1:    .asciz "FAILED (exit "
 .Ltst_fail2:    .asciz ")\n"
 .Ltst_res:      .asciz "\ntest result: "
@@ -1919,6 +3372,7 @@ SEC_RODATA
 .Lfmt_bad_mode: .asciz "error: choose only one of --check, --stdout or --stdin\n"
 .Lfmt_stdin_files: .asciz "error: luma fmt --stdin does not accept file arguments\n"
 .Lfmt_read_err: .asciz "error: could not read source file: "
+.Lfmt_file_large: .asciz "error: source file too large (input must be smaller than 256 MiB): "
 .Lfmt_write_err: .asciz "error: could not write formatted source: "
 .Lfmt_source_large: .asciz "error: formatted source too large to write (must be smaller than 256 MiB): "
 .Lfmt_output_large: .asciz "error: formatted output too large for: "
@@ -1930,6 +3384,7 @@ SEC_RODATA
 .Llnk_musl:     .asciz " (native C/FFI via musl-gcc)\n"
 .Llnk_ok2:      .asciz " (native C/FFI via cc)\n"
 .Lerr_cc_fail:  .asciz "error: native linker (cc) failed\n"
+.Lerr_cc_missing: .asciz "error: native linker (cc) failed: could not run cc. Install a C compiler such as gcc or clang and check PATH.\n"
 .Lerr_link_target: .asciz "error[E0501]: native linking requires a Linux x86_64 host and target\n  help / what you can do: omit linker flags for cross-builds; use named DLL imports on windows-x86_64\n"
 .Lerr_cc_ssl: .asciz "  note: SSL_* and TLS_* builtins link with OpenSSL 1.1 or later; install its development package (libssl-dev, openssl-devel)\n"
 .Llnk_ssl:      .asciz "-lssl"
@@ -1939,14 +3394,42 @@ SEC_RODATA
 .Lerr_obj_target: .asciz "error: --obj requires the x86_64 object target\n"
 .Lerr_tcp_spin: .asciz "error: --tcp-spin expects auto or an integer from 0 to 128\n"
 .Lerr_cores:    .asciz "error: --cores / -j expects an integer between 1 and 256\n"
+.Lerr_cores_gt1:.asciz "error: --cores / -j N with N > 1 is not supported (thread count is determined at runtime by CPU affinity); use --single-core / --cores 1 for single-core mode, --multi-core for all CPUs, or taskset to limit cores\n"
+.Lerr_nobc_target: .asciz "error[E0501]: --no-bounds-checks and --fast are only supported on ARM64 targets (linux-arm64, macos-arm64, windows-arm64, freebsd-arm64)\n  help / what you can do: use --release --no-overflow-checks on this target\n"
+.Lwarn_nobc:    .asciz "warning: --no-bounds-checks / --fast disables array bounds checks on ARM64 targets; out-of-bounds accesses are unchecked\n"
+.Lhelp_nobc_note: .asciz "  --no-bounds-checks       Disable array bounds checks (ARM64 targets only; unsafe)\n  --fast                   Shorthand for --release --no-overflow-checks --no-bounds-checks (ARM64 targets only; unsafe)\n"
+.Lhelp_build_ext: .asciz "  Default single-file outputs: a.efi (uefi, uefi-arm64), a.bin (mbr), a.uf2 (arm-cortex-m, pico), a.c (esp32s3-c, linux-kernel-c)\n"
+.Lhelp_check_opts: .asciz "\nOptions:\n    --target <target>    target platform to validate against\n    --release            check with release mode settings\n    --no-overflow-checks disable integer overflow traps\n    --no-bounds-checks   disable array bounds checks (ARM64 targets only; unsafe)\n    --fast               shorthand for --release --no-overflow-checks --no-bounds-checks (ARM64 only)\n    --single-core        single-core mode\n    --multi-core         multi-core mode\n    --cores 1, -j 1      single-core mode\n    --tcp-spin N|auto    TCP poll setting (standalone Linux x86_64)\n"
+.Lhelp_test_opts: .asciz "\nOptions:\n    --target <target>    target platform (must be runnable on host)\n    --release            compile tests in release mode\n    --no-overflow-checks disable integer overflow traps\n    --no-bounds-checks   disable array bounds checks (ARM64 targets only; unsafe)\n    --fast               shorthand for --release --no-overflow-checks --no-bounds-checks (ARM64 only)\n    --single-core        run tests in single-core mode\n    --multi-core         run tests in multi-core mode\n    --cores 1, -j 1      single-core mode\n    --tcp-spin N|auto    TCP poll setting (standalone Linux x86_64)\n    -l<lib>, -L<dir>, -Wl,<arg>, --link <file>  native linker flags (Linux x86_64)\n"
+.Lhelp_install_rm: .asciz "To remove a package, run 'luma remove <name>' (or delete its entry under [dependencies] in luma.toml and run 'luma install').\n"
+.Lerr_test_enum: .asciz "error: cannot enumerate test files or the file list exceeds 65535 bytes\n"
+.Lerr_test_sig1:.asciz "error[E0104]: @test function '"
+.Lerr_test_sig2:.asciz "' cannot take parameters or type parameters\n  help / what you can do: remove parameters from '@test' functions, or remove '@test' from helper functions\n"
+.Lerr_test_native: .asciz "error[E0501]: luma test with extern \"C\" or native libraries requires a Linux x86_64 host and target\n"
+.Lerr_unk_cmd1: .asciz "error: unknown command '"
+.Lerr_unk_cmd2: .asciz "'\n  help / what you can do: run 'luma help' to see available commands\n"
 .Lerr_spin_target: .asciz "error[E0501]: --tcp-spin requires a standalone Linux x86_64 executable without native linking\n"
 .Lerr_lib_obj: .asciz "error: --lib cannot be combined with --obj, -c or --target obj\n"
 .Lerr_lib_run: .asciz "error: --lib builds a shared library; use 'luma build --lib' instead\n"
 .Ls_one:        .asciz "1"
 
 .Lc_install:    .asciz "install"
+.Lc_remove:     .asciz "remove"
+.Lrm_deps_key:  .asciz "dependencies"
+.Lrm_ok:        .asciz "Removed package "
+.Lrm_err_nf1:   .asciz "error: package '"
+.Lrm_err_nf2:   .asciz "' is not in [dependencies] in luma.toml\n"
+.Lrm_err_rd:    .asciz "error: could not read luma.toml\n"
+.Lrm_err_wr:    .asciz "error: could not update luma.toml\n"
+.Lhelp_remove:
+    .ascii "Usage: luma remove <name>\n\n"
+    .asciz "Remove a dependency from [dependencies] in luma.toml and update luma.lock.\n"
 .Lf_path:       .asciz "--path"
 .Lc_new:        .asciz "new"
+.Lc_init:       .asciz "init"
+.Lhelp_init:
+    .ascii "Usage: luma init [--template app|http|lib|mbr|uefi|kernel|embedded]\n\n"
+    .asciz "Initialize a Luma project in the current directory.\n"
 .Lc_build:      .asciz "build"
 .Lc_run:        .asciz "run"
 .Lc_check:      .asciz "check"
@@ -1954,6 +3437,7 @@ SEC_RODATA
 .Lc_fmt:        .asciz "fmt"
 
 .Ldef_main_lm:  .asciz "src/main.lm"
+.Ldot_cwd:      .asciz "."
 .Ldef_out:      .asciz "a.out"
 .Ldef_out_exe:  .asciz "a.exe"
 .Ldef_out_efi:  .asciz "a.efi"
@@ -1972,6 +3456,136 @@ SEC_RODATA
 .Lc_targets:    .asciz "targets"
 .Lc_list:       .asciz "list"
 .Lc_lsp:        .asciz "lsp"
+.Lc_completions:.asciz "completions"
+.Lc_bash:       .asciz "bash"
+.Lc_zsh:        .asciz "zsh"
+.Lc_fish:       .asciz "fish"
+.Lhelp_completions:
+    .ascii "Usage: luma completions <bash|zsh|fish>\n\n"
+    .asciz "Print a shell completion script for bash, zsh, or fish.\n"
+.Lcomp_bash:
+    .ascii "_luma_completions() {\n"
+    .ascii "    local cur prev cmd\n"
+    .ascii "    cur=\"${COMP_WORDS[COMP_CWORD]}\"\n"
+    .ascii "    prev=\"${COMP_WORDS[COMP_CWORD-1]}\"\n"
+    .ascii "    cmd=\"${COMP_WORDS[1]}\"\n"
+    .ascii "    local cmds=\"install remove new init build package run check test fmt lsp targets version help completions\"\n"
+    .ascii "    local targets=\"x86_64 linux-arm64 linux-x86 linux-arm32 riscv64 riscv32 windows-x86_64 windows-arm64 windows-x86 windows-arm32 macos-x86_64 macos-arm64 freebsd-x86_64 freebsd-arm64 obj esp32s3-c linux-kernel-c linux-kernel mbr uefi uefi-arm64 arm-cortex-m pico\"\n"
+    .ascii "    if [[ $COMP_CWORD -eq 1 ]]; then\n"
+    .ascii "        COMPREPLY=( $(compgen -W \"$cmds --help -h --version -V -vV\" -- \"$cur\") )\n"
+    .ascii "        return\n"
+    .ascii "    fi\n"
+    .ascii "    case \"$prev\" in\n"
+    .ascii "        --target) COMPREPLY=( $(compgen -W \"$targets\" -- \"$cur\") ); return ;;\n"
+    .ascii "        --template) COMPREPLY=( $(compgen -W \"app http lib mbr uefi kernel embedded\" -- \"$cur\") ); return ;;\n"
+    .ascii "        --libc) COMPREPLY=( $(compgen -W \"glibc musl\" -- \"$cur\") ); return ;;\n"
+    .ascii "        --tcp-spin) COMPREPLY=( $(compgen -W \"auto 0 16 32 64 128\" -- \"$cur\") ); return ;;\n"
+    .ascii "    esac\n"
+    .ascii "    case \"$cmd\" in\n"
+    .ascii "        build) COMPREPLY=( $(compgen -W \"-o --obj -c --lib --release --no-overflow-checks --no-bounds-checks --fast --libc --static --sysroot= --all-targets --target --single-core --multi-core --cores -j --tcp-spin --link --help -h\" -- \"$cur\") ) ;;\n"
+    .ascii "        run) COMPREPLY=( $(compgen -W \"--release --no-overflow-checks --no-bounds-checks --fast --target --single-core --multi-core --cores -j --tcp-spin --link --help -h\" -- \"$cur\") ) ;;\n"
+    .ascii "        check) COMPREPLY=( $(compgen -W \"--release --no-overflow-checks --no-bounds-checks --fast --target --single-core --multi-core --cores -j --tcp-spin --help -h\" -- \"$cur\") ) ;;\n"
+    .ascii "        test) COMPREPLY=( $(compgen -W \"--release --no-overflow-checks --no-bounds-checks --fast --target --single-core --multi-core --cores -j --tcp-spin --link --help -h\" -- \"$cur\") ) ;;\n"
+    .ascii "        new) COMPREPLY=( $(compgen -W \"--template --help -h\" -- \"$cur\") ) ;;\n"
+    .ascii "        init) COMPREPLY=( $(compgen -W \"--template --help -h\" -- \"$cur\") ) ;;\n"
+    .ascii "        install) COMPREPLY=( $(compgen -W \"--path --git --tag --branch --rev --subdir --locked --offline --help -h\" -- \"$cur\") ) ;;\n"
+    .ascii "        remove) COMPREPLY=( $(compgen -W \"--help -h\" -- \"$cur\") ) ;;\n"
+    .ascii "        fmt) COMPREPLY=( $(compgen -W \"--check --stdout --stdin --help -h\" -- \"$cur\") ) ;;\n"
+    .ascii "        package) COMPREPLY=( $(compgen -W \"--all-targets --target --single-core --multi-core --help -h\" -- \"$cur\") ) ;;\n"
+    .ascii "        targets) COMPREPLY=( $(compgen -W \"list --help -h\" -- \"$cur\") ) ;;\n"
+    .ascii "        version) COMPREPLY=( $(compgen -W \"-v --verbose --help -h\" -- \"$cur\") ) ;;\n"
+    .ascii "        help) COMPREPLY=( $(compgen -W \"$cmds\" -- \"$cur\") ) ;;\n"
+    .ascii "        completions) COMPREPLY=( $(compgen -W \"bash zsh fish --help -h\" -- \"$cur\") ) ;;\n"
+    .ascii "    esac\n"
+    .ascii "}\n"
+    .asciz "complete -o default -F _luma_completions luma\n"
+.Lcomp_zsh:
+    .ascii "#compdef luma\n"
+    .ascii "_luma() {\n"
+    .ascii "    local -a cmds targets templates\n"
+    .ascii "    cmds=(\n"
+    .ascii "        'install:Install or restore project packages'\n"
+    .ascii "        'remove:Remove a package from luma.toml and luma.lock'\n"
+    .ascii "        'new:Create a new Luma project'\n"
+    .ascii "        'init:Initialize a Luma project in the current directory'\n"
+    .ascii "        'build:Compile a file or project'\n"
+    .ascii "        'package:Archive a release executable'\n"
+    .ascii "        'run:Compile and run a file or project'\n"
+    .ascii "        'check:Type and memory-safety check'\n"
+    .ascii "        'test:Run unit tests'\n"
+    .ascii "        'fmt:Format Luma source files'\n"
+    .ascii "        'lsp:Start the language server'\n"
+    .ascii "        'targets:List compilation targets'\n"
+    .ascii "        'version:Print compiler version'\n"
+    .ascii "        'help:Show command help'\n"
+    .ascii "        'completions:Print shell completion script'\n"
+    .ascii "    )\n"
+    .ascii "    targets=(x86_64 linux-arm64 linux-x86 linux-arm32 riscv64 riscv32 windows-x86_64 windows-arm64 windows-x86 windows-arm32 macos-x86_64 macos-arm64 freebsd-x86_64 freebsd-arm64 obj esp32s3-c linux-kernel-c linux-kernel mbr uefi uefi-arm64 arm-cortex-m pico)\n"
+    .ascii "    templates=(app http lib mbr uefi kernel embedded)\n"
+    .ascii "    if (( CURRENT == 2 )); then\n"
+    .ascii "        _describe -t commands 'luma command' cmds\n"
+    .ascii "        _files -g '*.lm'\n"
+    .ascii "        return\n"
+    .ascii "    fi\n"
+    .ascii "    case \"${words[CURRENT-1]}\" in\n"
+    .ascii "        --target) _values 'target' $targets; return ;;\n"
+    .ascii "        --template) _values 'template' $templates; return ;;\n"
+    .ascii "        --libc) _values 'libc' glibc musl; return ;;\n"
+    .ascii "        --tcp-spin) _values 'spin' auto 0 16 32 64 128; return ;;\n"
+    .ascii "    esac\n"
+    .ascii "    case \"${words[2]}\" in\n"
+    .ascii "        build) _values 'option' -o --obj -c --lib --release --no-overflow-checks --no-bounds-checks --fast --libc --static --sysroot= --all-targets --target --single-core --multi-core --cores -j --tcp-spin --link --help -h ;;\n"
+    .ascii "        run|test) _values 'option' --release --no-overflow-checks --no-bounds-checks --fast --target --single-core --multi-core --cores -j --tcp-spin --link --help -h ;;\n"
+    .ascii "        check) _values 'option' --release --no-overflow-checks --no-bounds-checks --fast --target --single-core --multi-core --cores -j --tcp-spin --help -h ;;\n"
+    .ascii "        new|init) _values 'option' --template --help -h ;;\n"
+    .ascii "        install) _values 'option' --path --git --tag --branch --rev --subdir --locked --offline --help -h ;;\n"
+    .ascii "        remove) _values 'option' --help -h ;;\n"
+    .ascii "        fmt) _values 'option' --check --stdout --stdin --help -h ;;\n"
+    .ascii "        package) _values 'option' --all-targets --target --single-core --multi-core --help -h ;;\n"
+    .ascii "        targets) _values 'subcommand' list ;;\n"
+    .ascii "        version) _values 'option' -v --verbose ;;\n"
+    .ascii "        help) _describe -t commands 'luma command' cmds ;;\n"
+    .ascii "        completions) _values 'shell' bash zsh fish ;;\n"
+    .ascii "    esac\n"
+    .ascii "    _files\n"
+    .ascii "}\n"
+    .asciz "(( $+functions[compdef] )) && compdef _luma luma\n"
+.Lcomp_fish:
+    .ascii "set -l luma_cmds install remove new init build package run check test fmt lsp targets version help completions\n"
+    .ascii "set -l luma_targets x86_64 linux-arm64 linux-x86 linux-arm32 riscv64 riscv32 windows-x86_64 windows-arm64 windows-x86 windows-arm32 macos-x86_64 macos-arm64 freebsd-x86_64 freebsd-arm64 obj esp32s3-c linux-kernel-c linux-kernel mbr uefi uefi-arm64 arm-cortex-m pico\n"
+    .ascii "complete -c luma -n \"not __fish_seen_subcommand_from $luma_cmds\" -a \"$luma_cmds\"\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from build run check test package\" -l target -xa \"$luma_targets\"\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from build\" -s o -r\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from build\" -s c -l obj\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from build\" -l lib\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from build\" -l static\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from build package\" -l all-targets\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from build\" -l libc -xa \"glibc musl\"\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from build run check test\" -l release\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from build run check test\" -l no-overflow-checks\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from build run check test\" -l no-bounds-checks\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from build run check test\" -l fast\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from build run check test package\" -l single-core\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from build run check test package\" -l multi-core\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from build run check test\" -s j -l cores -r\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from build run check test\" -l tcp-spin -xa \"auto 0 16 32 64 128\"\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from build run test\" -l link -r\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from new init\" -l template -xa \"app http lib mbr uefi kernel embedded\"\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from install\" -l path -r\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from install\" -l git -r\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from install\" -l tag -r\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from install\" -l branch -r\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from install\" -l rev -r\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from install\" -l subdir -r\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from install\" -l locked\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from install\" -l offline\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from fmt\" -l check\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from fmt\" -l stdout\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from fmt\" -l stdin\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from targets\" -a \"list\"\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from version\" -s v -l verbose\n"
+    .ascii "complete -c luma -n \"__fish_seen_subcommand_from help\" -a \"$luma_cmds\"\n"
+    .asciz "complete -c luma -n \"__fish_seen_subcommand_from completions\" -a \"bash zsh fish\"\n"
 
 .Ls_nl:         .asciz "\n"
 .Ls_space:      .asciz " "
@@ -2119,8 +3733,10 @@ project_targets:
 
 # name, help text, handler
 .Lcmd_tab:
-    .quad .Lc_install, TEXT_HELP_INSTALL, .Lcmd_install
-    .quad .Lc_new,     TEXT_HELP_NEW,     .Lcmd_new
+    .quad .Lc_install,     TEXT_HELP_INSTALL, .Lcmd_install
+    .quad .Lc_remove,      -2,                .Lcmd_remove
+    .quad .Lc_new,         TEXT_HELP_NEW,     .Lcmd_new
+    .quad .Lc_init,        -3,                .Lcmd_init
     .quad .Lc_build,   TEXT_HELP_BUILD,   .Lcmd_build
     .quad .Lc_package, TEXT_HELP_PACKAGE, .Lcmd_package
     .quad .Lc_run,     TEXT_HELP_RUN,     .Lcmd_run
@@ -2128,16 +3744,27 @@ project_targets:
     .quad .Lc_test,    TEXT_HELP_TEST,    .Lcmd_test
     .quad .Lc_fmt,     TEXT_HELP_FMT,     .Lcmd_fmt
     .quad .Lc_lsp,     TEXT_HELP_LSP,     .Lcmd_lsp
-    .quad .Lc_targets, TEXT_HELP_TARGETS, .Lcmd_targets
-    .quad .Lc_version, TEXT_HELP_VERSION, .Lcmd_version
-    .quad .Lc_help,    TEXT_HELP_HELP,    .Lcmd_help
+    .quad .Lc_targets,     TEXT_HELP_TARGETS, .Lcmd_targets
+    .quad .Lc_version,     TEXT_HELP_VERSION, .Lcmd_version
+    .quad .Lc_help,        TEXT_HELP_HELP,    .Lcmd_help
+    .quad .Lc_completions, -1,                .Lcmd_completions
     .quad 0
 
 SEC_RODATA
 .Lerr_new_usage:.asciz "error: expected a project directory and an optional template\n  usage: luma new <directory> [--template app|http|lib|mbr|uefi|kernel|embedded]\n"
+.Lerr_init_usage:.asciz "error: unexpected arguments for luma init\n  usage: luma init [--template app|http|lib|mbr|uefi|kernel|embedded]\n"
 .Lerr_open1:    .asciz "error: could not open source file '"
 .Lerr_open2:    .asciz "'\n  help / what you can do: verify the file path exists and is readable\n"
-.Lerr_wout:     .asciz "error: failed to write output binary file\n"
+.Lerr_wout1:    .asciz "error: failed to write output binary file '"
+.Lerr_wout2:    .asciz "': "
+.Lerr_wout3:    .asciz "\n  help / what you can do: verify the output directory exists and is writable, or choose another path with -o\n"
+.Lewo_r_enoent: .asciz "parent directory does not exist"
+.Lewo_r_eacces: .asciz "permission denied or unwritable destination"
+.Lewo_r_enotdir:.asciz "a path component is not a directory"
+.Lewo_r_eisdir: .asciz "output path is a directory"
+.Lewo_r_etxtbsy:.asciz "file is currently being executed (text file busy)"
+.Lewo_r_enospc: .asciz "no space left on device"
+.Lewo_r_erofs:  .asciz "read-only file system"
 .Lerr_collision1: .asciz "error: refusing to overwrite build input '"
 .Lerr_collision2: .asciz "'\n  help / what you can do: choose a different output path with -o\n"
 .Lerr_oom:      .asciz "fatal: mmap arena allocation failed\n"

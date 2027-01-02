@@ -1,3 +1,4 @@
+// Protects Vec of aggregate structs, optional aggregates, and field access after push/copy.
 struct Point {
     x: i64;
     y: i64;

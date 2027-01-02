@@ -1,4 +1,4 @@
-// The 64 KiB fixture from bench_prod_crypto_gzip_tls.py. All keys here are test data.
+// The 64 KiB fixtures for Linux production benchmarks. All keys here are test data.
 import * as crypto from "crypto";
 import * as os from "os";
 import * as fs from "fs";
@@ -7,14 +7,17 @@ import * as time from "time";
 
 function main() {
     const pat = "Luma-Zero-Dependency-Pure-Assembly-Production-Benchmark-2026!! ";
-    let input = Vec<u8>.new();
+    let input = Vec<u8>.zeroed(65536);
     let text = StringBuilder.new();
-    let gz = Vec<u8>.zeroed(69632);
+    let gz = Vec<u8>.zeroed(140000);
     let out = Vec<u8>.zeroed(69632);
+    if (fs.readBytes("fixture_phrase.bin", input) != 65536) {
+        for (let i = 0; i < 65536; i += 1) {
+            input[i] = pat[i % pat.len()];
+        }
+    }
     for (let i = 0; i < 65536; i += 1) {
-        const b = pat[i % pat.len()];
-        input.push(b);
-        text.appendByte(b);
+        text.appendByte(input[i]);
     }
     if (os.argc() > 1) {
         let key32: u8[32] = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32];
@@ -33,7 +36,7 @@ function main() {
         return;
     }
     const data = text.toString();
-    let n = gzip.compress(input, gz);
+    let n = 0;
     let start = time.nowNs();
     for (let i = 0; i < 128; i += 1) { n = gzip.compress(input, gz); }
     let elapsed = time.nowNs() - start;
@@ -42,12 +45,45 @@ function main() {
 
     let compressed = Vec<u8>.new();
     for (let i = 0; i < n; i += 1) { compressed.push(gz[i]); }
-    n = gzip.decompress(compressed, out);
     start = time.nowNs();
     for (let i = 0; i < 128; i += 1) { n = gzip.decompress(compressed, out); }
     elapsed = time.nowNs() - start;
     print("gz_dec "); println(elapsed);
     fs.writeBytes("decoded", out, n);
+
+    let textIn = Vec<u8>.zeroed(65536);
+    if (fs.readBytes("fixture_text.bin", textIn) == 65536) {
+        start = time.nowNs();
+        for (let i = 0; i < 128; i += 1) { n = gzip.compress(textIn, gz); }
+        elapsed = time.nowNs() - start;
+        print("gz_text_enc "); println(elapsed);
+        fs.writeBytes("encoded_text.gz", gz, n);
+
+        let textComp = Vec<u8>.new();
+        for (let i = 0; i < n; i += 1) { textComp.push(gz[i]); }
+        start = time.nowNs();
+        for (let i = 0; i < 128; i += 1) { n = gzip.decompress(textComp, out); }
+        elapsed = time.nowNs() - start;
+        print("gz_text_dec "); println(elapsed);
+        fs.writeBytes("decoded_text", out, n);
+    }
+
+    let randIn = Vec<u8>.zeroed(65536);
+    if (fs.readBytes("fixture_random.bin", randIn) == 65536) {
+        start = time.nowNs();
+        for (let i = 0; i < 128; i += 1) { n = gzip.compress(randIn, gz); }
+        elapsed = time.nowNs() - start;
+        print("gz_rand_enc "); println(elapsed);
+        fs.writeBytes("encoded_rand.gz", gz, n);
+
+        let randComp = Vec<u8>.new();
+        for (let i = 0; i < n; i += 1) { randComp.push(gz[i]); }
+        start = time.nowNs();
+        for (let i = 0; i < 128; i += 1) { n = gzip.decompress(randComp, out); }
+        elapsed = time.nowNs() - start;
+        print("gz_rand_dec "); println(elapsed);
+        fs.writeBytes("decoded_rand", out, n);
+    }
 
     let sum: i64 = 0;
     start = time.nowNs();

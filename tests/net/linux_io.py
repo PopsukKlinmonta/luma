@@ -171,8 +171,11 @@ function main() {{
     assert(n == 4096);
     assert(net.recv({fd}, 4096).len() == 2);
     assert(net.recv({fd}, 4097).len() == 4097);
-    assert(net.recv({fd}, 0).len() == 1);
-    assert(net.recv({fd}, -1).len() == 1);
+    // Nonpositive limits return empty without consuming the next packet (#735).
+    assert(net.recv({fd}, 0).len() == 0);
+    assert(net.recv({fd}, -1).len() == 0);
+    assert(net.recv({fd}, 2) == "ab");
+    assert(net.recv({fd}, 2) == "cd");
     const saved = net.recv({fd}, 4);
     const count = saved.len();
     assert(net.recv({fd}, 32).len() == 0);
@@ -185,7 +188,7 @@ function main() {{
             for packet in (b"x" * 16 + b"\0", b"Q", b"x" * 62 + b"\0",
                            b"x" * 31 + b"\0\0" + b"x" * 31, b"x" * 127 + b"\0z",
                            b"x" * 4096, b"ab\0c",
-                           b"z" * 4097, b"ab", b"ab", b"live", b"\0z"):
+                           b"z" * 4097, b"ab", b"cd", b"live", b"\0z"):
                 tx.sendall(packet)
             out = subprocess.check_output([exe], pass_fds=(fd,), timeout=5)
             assert out == b"fd\nsize\nok\n", out
@@ -477,51 +480,65 @@ function main() {{
 
 def check_send(cc, root):
     # Constrain the kernel buffer so a nonblocking send makes some progress
-    # and then hits EAGAIN. Check both the returned count and the actual bytes.
+    # and then hits EAGAIN. Check both the returned count and the actual bytes
+    # for both runtime strings (os.argStr) and string literals.
     payload = b"abcdefghijk0123456789" * 3000 + b"end"
-    for mode in ("partial", "complete", "closed"):
-        tx, rx = socket.socketpair()
-        with tx, rx:
-            fd = tx.fileno()
-            (root / "receiver.lm").write_text(f'''import * as net from "net";
+    payload_text = payload.decode("ascii")
+    for source in ("arg", "literal"):
+        for mode in ("partial", "complete", "closed"):
+            tx, rx = socket.socketpair()
+            with tx, rx:
+                fd = tx.fileno()
+                if source == "arg":
+                    (root / "receiver.lm").write_text(f'''import * as net from "net";
 import * as os from "os";
 function main() {{
     const message = os.argStr(1);
     println(net.send({fd}, message));
 }}
 ''')
-            exe = build(cc, root)
-            if mode == "partial":
-                tx.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
-                tx.setblocking(False)
-            elif mode == "closed":
-                rx.close()
-            if mode == "complete":
+                    cmd = [build(cc, root), payload]
+                else:
+                    (root / "receiver.lm").write_text(f'''import * as net from "net";
+function main() {{
+    println(net.send({fd}, "{payload_text}"));
+}}
+''')
+                    cmd = [build(cc, root)]
+                if mode == "partial":
+                    tx.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+                    tx.setblocking(False)
+                elif mode == "closed":
+                    rx.close()
+                if mode == "complete":
+                    rx.settimeout(5)
+                    with subprocess.Popen(cmd, pass_fds=(fd,), stdout=subprocess.PIPE) as proc:
+                        tx.close()
+                        try:
+                            with rx.makefile("rb") as stream:
+                                assert stream.read() == payload
+                            out, _ = proc.communicate(timeout=5)
+                            assert proc.returncode == 0 and int(out) == len(payload)
+                        finally:
+                            if proc.poll() is None:
+                                proc.kill()
+                    continue
+                sent = int(subprocess.check_output(cmd, pass_fds=(fd,), timeout=5))
+                if mode == "closed":
+                    assert sent == -errno.EPIPE
+                    continue
+                assert 0 < sent < len(payload)
+                tx.shutdown(socket.SHUT_WR)
                 rx.settimeout(5)
-                with subprocess.Popen([exe, payload], pass_fds=(fd,), stdout=subprocess.PIPE) as proc:
-                    tx.close()
-                    try:
-                        with rx.makefile("rb") as stream:
-                            assert stream.read() == payload
-                        out, _ = proc.communicate(timeout=5)
-                        assert proc.returncode == 0 and int(out) == len(payload)
-                    finally:
-                        if proc.poll() is None:
-                            proc.kill()
-                continue
-            sent = int(subprocess.check_output([exe, payload], pass_fds=(fd,), timeout=5))
-            if mode == "closed":
-                assert sent == -errno.EPIPE
-                continue
-            assert 0 < sent < len(payload)
-            tx.shutdown(socket.SHUT_WR)
-            rx.settimeout(5)
-            with rx.makefile("rb") as stream:
-                assert stream.read() == payload[:sent]
+                with rx.makefile("rb") as stream:
+                    assert stream.read() == payload[:sent]
 
 
 def main():
-    cc = Path(sys.argv[1]).resolve()
+    args = sys.argv[1:]
+    require_tools = "--require-tools" in args
+    positional = [a for a in args if a != "--require-tools"]
+    cc = Path(positional[0]).resolve()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         source = root / "receiver.lm"
@@ -536,11 +553,17 @@ def main():
         p = subprocess.run([cc, "check", source, "--tcp-spin"], capture_output=True, timeout=10)
         assert p.returncode == 2 and b"needs a value" in p.stderr, p
         for flags in (["--target", "windows-x86_64"], ["--target", "linux-arm64"],
-                      ["--target", "macos-x86_64"], ["--lib"], ["-lm"], ["--obj"]):
+                      ["--target", "macos-x86_64"]):
             for command in ("check", "build"):
                 p = subprocess.run([cc, command, source, "--tcp-spin", "1", *flags],
                                    cwd=root, capture_output=True, timeout=10)
                 assert p.returncode == 1 and b"--tcp-spin" in p.stderr, (flags, p)
+        # `luma check` rejects build/linker flags (--lib, -l*, --obj) with exit 2 (#573);
+        # on `luma build`, combining them with --tcp-spin must still diagnose --tcp-spin (exit 1).
+        for flags in (["--lib"], ["-lm"], ["--obj"]):
+            p = subprocess.run([cc, "build", source, "--tcp-spin", "1", *flags],
+                               cwd=root, capture_output=True, timeout=10)
+            assert p.returncode == 1 and b"--tcp-spin" in p.stderr, (flags, p)
         for attempts in (0, 1, 64, 128, "auto"):
             check_receives(cc, root, attempts)
         check_equal_ranges(cc, root)
@@ -548,8 +571,13 @@ def main():
         check_direct_lengths(cc, root)
         check_auto(cc, root)
         check_send(cc, root)
-        trace = shutil.which("strace") and subprocess.run(
+        trace = bool(shutil.which("strace")) and subprocess.run(
             ["strace", "-qq", "-e", "none", "true"], capture_output=True, timeout=5).returncode == 0
+        if not trace:
+            if require_tools:
+                raise AssertionError("linux_io.py: strace missing or blocked (--require-tools)")
+            print("SKIP linux_io check_budget, check_backoff and MSG_MORE comparisons "
+                  "(check_coalescing, check_branch_close): strace missing or blocked")
         check_coalescing(cc, root, trace)
         check_branch_close(cc, root, trace)
         if trace:

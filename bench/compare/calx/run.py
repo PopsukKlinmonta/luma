@@ -12,10 +12,13 @@ import random
 import shutil
 from statistics import median
 import subprocess
+import sys
 import tempfile
 from time import perf_counter_ns
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from profiles import paired_bootstrap
 
 
 def build(args, folder, trial=0):
@@ -105,9 +108,8 @@ def check_edges(folder, programs):
 
 def compare(times, baseline):
     changes = [100 * (a / b - 1) for a, b in zip(times, baseline)]
-    rng = random.Random(27)
-    bootstrap = sorted(median(rng.choices(changes, k=len(changes))) for _ in range(10000))
-    return dict(median_pct=median(changes), interval95_pct=[bootstrap[250], bootstrap[9749]])
+    mid, lo, hi = paired_bootstrap(changes)
+    return dict(median_pct=mid, interval95_pct=[lo, hi])
 
 
 def measure(programs, args, expected, seed, rounds):
@@ -156,17 +158,22 @@ def main():
     parser.add_argument("--luma", default=HERE.parents[2] / "build" / "luma")
     parser.add_argument("--calx", default="calx")
     parser.add_argument("--blood", help="include Blood using this compiler")
-    parser.add_argument("--cpu", type=int, default=min(os.sched_getaffinity(0)))
+    parser.add_argument("--cpu", type=int, default=None)
     parser.add_argument("-n", type=int, help="rounds (default 48 runtime or 5 build rounds)")
     parser.add_argument("--builds-only", action="store_true",
                         help="time fresh builds and unchanged rebuilds in new directories")
     parser.add_argument("--seed", action="append", type=int, help="repeatable, defaults to 173 and 5827")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
+    if platform.system() != "Linux" or not hasattr(os, "sched_getaffinity") or not hasattr(os, "sched_setaffinity"):
+        parser.error("calx comparison requires Linux with CPU affinity support")
+    allowed = os.sched_getaffinity(0)
+    if args.cpu is None:
+        args.cpu = min(allowed)
     if args.n is None:
         args.n = 5 if args.builds_only else 48
     seeds = args.seed or [173, 5827]
-    if args.cpu not in os.sched_getaffinity(0):
+    if args.cpu not in allowed:
         parser.error("choose an available logical CPU")
     if args.n < 1 or any(not 0 <= seed < 2**32 for seed in seeds):
         parser.error("use positive rounds and unsigned 32-bit seeds")

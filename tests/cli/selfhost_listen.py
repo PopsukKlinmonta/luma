@@ -82,13 +82,30 @@ def test(compiler, runner, root):
     invalid = ("", "127.0.0", "127..0.1", "127.0.0.256", "127.0.0.0001", "127.0.0.1x", "127.0.0.1.")
     build(native, "\n".join(f'println(net.tcpListen("{ip}", 0));' for ip in invalid))
     assert run() == [-errno.EINVAL] * len(invalid)
+
+    # Out-of-range ports (> 65535 or negative) must fail with -EINVAL without truncating (#426).
+    build(native, '''
+    println(net.tcpListen("127.0.0.1", 65536));
+    println(net.tcpListen("127.0.0.1", 113747));
+    println(net.tcpListen("127.0.0.1", 0 - 1));
+    const ok = net.tcpListen("127.0.0.1", 0);
+    println(ok);
+    println(net.close(ok));''')
+    vals = run()
+    assert len(vals) == 5 and vals[:3] == [-errno.EINVAL] * 3 and vals[3] >= 0 and vals[4] == 0, vals
+
     for args in ("0, 1", '"127.0.0.1"', '"127.0.0.1", "0"', '"127.0.0.1", 0, 0'):
         build(native, f'println(net.tcpListen({args}));', reject=True)
 
     # The single-port form binds INADDR_ANY. Only inspect its generated code.
+    # Also verify the upper-bit port range check (lsr x10, x1, #16; cbz x10, +12; mov x0, #-22; ret)
+    # is present on both linux-arm64 and macos-arm64 (#426).
+    port_check = struct.pack("<4I", 0xD350FC2A, 0xB400006A, 0x928002A0, 0xD65F03C0)
     for target in ("linux-arm64", "macos-arm64"):
         build(target, "println(net.tcpListen(0));")
-        check_error_paths(binary.read_bytes(), target == "macos-arm64")
+        img = binary.read_bytes()
+        check_error_paths(img, target == "macos-arm64")
+        assert port_check in img, f"missing upper-bit port check for {target}"
 
 
 if __name__ == "__main__":

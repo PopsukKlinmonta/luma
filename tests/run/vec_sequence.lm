@@ -1,3 +1,4 @@
+// Protects sequential Vec<i64> push/fill/compare loops across growth boundaries (>512 elements).
 function sequence(seed: i64) {
     let first = Vec<i64>.new();
     for (const i of 0..514) { first.push((i + seed) & 341); }

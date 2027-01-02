@@ -22,7 +22,7 @@ is in scope, `await(task)` calls it. Use `await task` to await the result.
 | `u8` `u16` `u32` `u64` | unsigned integers; `usize` = `u64` |
 | `f32` `f64` | IEEE-754 floating-point (x86_64 SSE2, ARM64 FP, RV64FD); float literals default to `f64` and adapt to `f32` |
 | `bool` | `true` / `false` (prints as `true` / `false`) |
-| `str` | immutable UTF-8 NUL-terminated string; supports `.len()`, `==`/`!=`, `+`, bounds-checked `s[i]: u8`, `.slice(a, b)`, `.split(delim): Vec<str>`, `.trim()`, `.replace(from, to)`, `.toUpper()`, `.toLower()`, `.startsWith()`, `.endsWith()`, `.contains()`, `.indexOf(): i64?`, `.toString()` |
+| `str` | immutable UTF-8 NUL-terminated string; supports `.len()`, `==`/`!=`, `+`, bounds-checked `s[i]: u8`, `.slice(a, b)`, `.split(delim): Vec<str>` (an empty delimiter `""` splits into single UTF-8 codepoint strings), `.trim()`, `.replace(from, to)`, `.toUpper()`, `.toLower()`, `.startsWith()`, `.endsWith()`, `.contains()`, `.indexOf(): i64?`, `.toString()` |
 | `Vec<T>` | owned heap-backed growable array (`Vec<T>.new()`, `.push()`, `.pop(): T?`, `.len()`, `.cap()`, `.isEmpty()`, `.clear()`, bounds-checked `v[i]`/`v[i] = x`, `for (const x of v)`, slice coercion to `readonly T[]`/`T[]`, automatic cleanup at scope exit) |
 | `Map<K, V>` | owned hash map (`Map<K, V>.new()` or inferred `Map.new()`, `.set(k, v)`, `.get(k): V?`, `.has(k)`, `.remove(k)`, `.len()`, `.isEmpty()`, `.clear()`, `mut m: Map<K, V>` params, deterministic auto-drop) |
 | `Set<T>` | owned hash set (`Set<T>.new()` or inferred `Set.new()`, `.add(v): bool`, `.has(v)`, `.remove(v)`, `.len()`, `.isEmpty()`, `.clear()`, `mut s: Set<T>` params, deterministic auto-drop) |
@@ -63,12 +63,13 @@ unsafe let ptr = 0xB8000;    // mutable, only usable inside unsafe { }
 | shift | `<< >>` (`>>` is arithmetic for signed, logical for unsigned) |
 | additive | `+ -`, wrapping `+% -%`, saturating `+\| -\|` |
 | multiplicative | `* / %`, wrapping `*%`, saturating `*\|` |
-| cast | `x as u8` (truncates / sign-converts explicitly) |
+| cast | `x as u8` (truncates / sign-converts integers; float-to-int saturates) |
 | unary | `-x`, `!x`, `~x` |
 | postfix | `.field`, `?` (`Result<T, E>` unwrap / propagate) |
 
 - Assignment: `= += -= *= /= %= &= \|= ^= <<= >>=`, `x++`, `x--` (statements, not expressions).
 - Integer overflow, division by zero and shifting by `>= bit width` stop the program (see Errors).
+- Float-to-integer casts (`f32`/`f64` `as` integer) truncate toward zero and saturate consistently across targets: `NaN` converts to `0`, and out-of-range values (including `+Inf` / `-Inf`) clamp to the target integer type's `MIN` or `MAX`.
 - Both operands of a binary operator must have the same type after literal adaptation and lossless widening; otherwise `E0401` with a hint to use `as`.
 
 ## Arrays and slices
@@ -117,7 +118,7 @@ function area(s: Shape): f64 {
 - Struct literals require every declared field (in any order): `const p = Point { y: 4.0, x: 3.0 };`.
 - Field mutation (`p.x += 1.0;`, `box.origin.x = 2.0;`) requires the root struct variable to be declared with `let` or a `mut` struct parameter (`function movePt(mut p: Point, dx: f64)` — caller must pass a `let` struct or mutable field, enforced with `E0201`).
 - Structs and tagged-union enums use value semantics (copied on assignment, passed by read-only reference unless `mut`, returned via hidden `sret` pointer; max 5 user params on `sret` functions).
-- `switch` arms never fall through (an optional trailing `break;` is accepted). Enum and `Result` switches require all variants to be covered unless a `default:` arm is present (`E0404`); both qualified (`Shape.Circle(r)`) and shorthand (`Circle(r)`) patterns and `_` wildcards work.
+- `switch` arms never fall through. A `break;` anywhere inside a `switch` arm (outside a nested loop) exits the `switch` statement rather than an enclosing loop, while `continue;` continues the enclosing loop. Enum and `Result` switches require all variants to be covered unless a `default:` arm is present (`E0404`); both qualified (`Shape.Circle(r)`) and shorthand (`Circle(r)`) patterns and `_` wildcards work.
 
 ## Optionals (`T?`), `Result<T, E>`, `?`, `try`/`catch`, and `panic`
 ```ts
@@ -185,6 +186,7 @@ println(score(10, 4));     // 43
 println(score(10, 4, 9));  // 49
 ```
 - `function` is the primary keyword (`fn` is also accepted as a transition alias).
+- Function call arguments are evaluated from left to right on all targets.
 - The full compiler uses registers and stack slots for Luma arguments on Linux x86-64, ARM64 and RISC-V 64. A slice uses two words for its address and length. The `extern "C"` declaration limit is 16 scalar System V arguments.
 - `unsafe function` and `extern "C" function` may only be called inside `unsafe { }`.
 - Functions are private to their file. Use `export function` for [Luma imports](modules.md) and `export "C" function` for a [native symbol](ffi.md#linux-x86_64). Plain exports in the entry file also remain global in direct `--obj` and `--target linux-kernel` output.
@@ -200,7 +202,7 @@ println(score(10, 4, 9));  // 49
     - **Pipe operator `|>`:** `x |> f |> g`, `x |> add(10)`, and `x |> (v) => v * 3` (left-associative).
     - **Chainable combinators:** `.map`, `.filter`, `.reduce`/`.fold`, `.forEach`, `.any`, `.all`, `.find` on `Vec<T>`, slices, and fixed arrays, plus `T?.map` and `T?.unwrapOr` on optionals.
   - **Template / format strings:** `` `hello ${name}, sum=${a + b}` `` (nested templates, expressions, `\${` / `` \` `` escapes, and custom struct `toString(self): str`).
-  - **Struct methods & `impl` blocks:** inline `function m(self, ...)` / `function m(mut self, ...)` inside `struct Name { ... }`, standalone `impl Name { ... }`, and static associated methods `Name.make(...)`. Calling a `mut self` method on a `const` struct fails with `E0201`.
+  - **Struct methods & `impl` blocks:** inline `function m(self, ...)` / `function m(mut self, ...)` inside `struct Name { ... }`, standalone `impl Name { ... }`, and static associated methods `Name.make(...)`. Calling a `mut self` method on a `const` struct fails with `E0201`. Only plain (non-generic) structs can have methods or `impl` blocks; **Not supported:** methods on `enum`s, methods or `impl` blocks on generic structs, and generic methods (`function m<T>(...)`).
   - **Monomorphized generics:** generic functions `function maxOf<T>(a: T, b: T): T` (explicit `maxOf<i64>(a, b)` or inferred `maxOf(a, b)`) and generic structs `struct Pair<A, B> { first: A, second: B }` (including nested `Box<Pair<i64, str>>`).
 
 ## Top-Level Scripts
@@ -252,21 +254,21 @@ termination skip cleanup.
 
 ## Builtins
 - After `import * as math from "math";`, `"math"` provides pure-Assembly `sqrt`/`abs`/`floor`/`ceil`/`round`/`trunc`/`min`/`max`/`isNaN`/`isInf`/`fmod`/`sin`/`cos`/`tan`/`asin`/`acos`/`atan`/`atan2`/`exp`/`ln`/`log2`/`log10`/`pow`/`pi`/`e` (zero external APIs on x86_64 & ARM64). Precision-preserving functions keep the argument's `f32` or `f64` type.
-- `print(x)` (no trailing newline), `println(x)` (with `\n`): integers, `f32`/`f64`, `bool`, `str`. String escapes supported: `\n`, `\r`, `\t`, `\0`, `\"`, `\\`, `\'`, `\b`, `\f`, `\v`, `\e`, and `\xNN` (2-digit hex byte).
-- `toString(x)` / `x.toString()`: converts integers, `f32`/`f64`, `bool`, `StringBuilder`, or `str` to `str`.
+- `print(x)` (no trailing newline), `println(x)` (with `\n`): integers, `f32`/`f64`, `bool`, `str`. Both positive and negative floating-point zero (`0.0` and `-0.0`) print as `0`. String escapes supported: `\n`, `\r`, `\t`, `\0`, `\"`, `\\`, `\'`, `\b`, `\f`, `\v`, `\e`, and `\xNN` (2-digit hex byte).
+- `toString(x)` / `x.toString()`: converts integers, `f32`/`f64`, `bool`, `StringBuilder`, or `str` to `str` (both `0.0` and `-0.0` format as `"0"`, including in template strings).
 - `T.parse(s)` (`i8`..`u64`): parses decimal integer string to `Result<T, str>` (checks sign, digits, and type bounds).
 - `strEq(a, b)` (or `a == b` / `a != b`): compares two `str` values by content (`bool`).
 - `ok(v)`, `err(e)`: construct `Result<T, E>` values (typed from context: `return`, typed `const`/`let`, or assignment).
 - `assert(cond: bool [, msg: str])`: panics (exit 101) if `cond` is false; used inside `@test` functions and runtime checks.
 - `panic(msg: str)`: prints `error: panic: <msg>` to stderr and exits 101 (`ud2` on `linux-kernel`).
 - Built-in `"fs"` module (`import * as fs from "fs"`): `readFile(path): Result<str, i64>`, `writeFile(path, data): Result<i64, i64>`, `exists(path): bool`, `remove(path): Result<i64, i64>`, `readLine(): str?`, `mkdir(path): Result<i64, i64>`, `rmdir(path): Result<i64, i64>`, `isDir(path): bool`, `isFile(path): bool`, `fileSize(path): Result<i64, i64>`, `rename(from, to): Result<i64, i64>`, `listDir(path): Vec<str>` (Linux x86_64/ARM64, macOS ARM64/x86_64, Windows x86_64).
-- Built-in `"os"` module (`import * as os from "os"`): `argc(): i64`, `arg(i: i64): str?`, `env(name: str): str?`, `nowMs(): i64`, `exit(code: i64): void`, `pid(): i64`, `sleepMs(ms: i64): void`, `cwd(): str`, `chdir(path: str): Result<i64, i64>`, `exec(cmd: str): i64`, `execOutput(cmd: str): Result<str, i64>`.
+- Built-in `"os"` module (`import * as os from "os"`): `argc(): i64`, `arg(i: i64): str?`, `env(name: str): str?`, `nowMs(): i64`, `exit(code: i64): void`, `pid(): i64`, `sleepMs(ms: i64): void`, `cwd(): str`, `chdir(path: str): Result<i64, i64>`, `exec(cmd: str): i64`, `execOutput(cmd: str): Result<str, i64>`, `tempDir(): str` (checks `TMPDIR` then falls back to `/tmp` on POSIX, or `TMP` → `TEMP` → `USERPROFILE` → `C:\Windows\Temp` on Windows, with trailing separators stripped).
 - Built-in `"net"` module (`import * as net from "net"` or named `import { ... } from "net"`): `tcpListen`, `tcpAccept`, `tcpConnect`, `send`, `recv`, `recvBytes`, `waitReadable`, `close`, `udpBind`, `udpSendTo`, `udpRecv`, plus nonblocking event loop APIs on Linux x86_64 and ARM64 `setNonBlocking(fd)`, `epollCreate()`, `epollAdd(ep, fd, events)`, `epollMod(ep, fd, events)`, `epollDel(ep, fd)`, `epollWait(ep, outFds: i64[], timeoutMs)`.
 - Built-in `"sync"` module (`import * as sync from "sync"` or named `import { ... } from "sync"`, Linux, macOS, and Windows x86_64/ARM64): `spawn(workerFn, arg): i64` (compile-time checked `(i64) -> i64` OS thread), `join(handle): i64`, `atomicNew(init)` / `atomicLoad` / `atomicStore` / `atomicAdd` / `atomicCas` / `atomicFree`, `mutexNew()` / `mutexLock` / `mutexUnlock` / `mutexFree`, bounded MPMC `chanNew(cap)` / `chanSend(ch, val): bool` / `chanRecv(ch): i64?` / `chanClose(ch)` / `chanFree(ch)`.
 - `memRead(addr)`, `memWrite(addr, val)`: **unsafe** 64-bit raw memory access.
 - `memRead8/16/32(addr)`, `memWrite8/16/32(addr, val)`: **unsafe** 8/16/32-bit raw memory access (`memRead8/16/32` return `u8`/`u16`/`u32`).
 - `inb(port: u16): u8`, `outb(port: u16, val: u8): void`: **unsafe** x86 hardware port I/O (`in al, dx` / `out dx, al`; rejected on non-x86 targets with `E0501`).
-- `asm(insns: str): void`: **unsafe** native inline assembly (`;` or newline-separated mnemonics and `.byte 0xNN` across x86_64/`linux-kernel`, ARM64, RISC-V 64/32, and ARM Cortex-M).
+- `asm(insns: str): void`: **unsafe** native inline assembly (`;` or newline-separated mnemonics and `.byte 0xNN` across x86_64/`linux-kernel`, ARM64, RISC-V 64/32, and ARM Cortex-M). Inline assembly (including `.byte` sequences) must preserve the target's callee-saved and frame/stack registers (`rbx`, `rbp`, `rsp`, `r12`–`r15` on x86-64; `x19`–`x29`, `x30`/`lr`, `sp` on ARM64; `s0`–`s11`, `sp`, `ra` on RISC-V; `r4`–`r11`, `sp`, `lr` on ARM Cortex-M); the built-in `cpuid` mnemonic preserves `rbx` automatically.
 - `addrOf(lvalue): ptr`, `fnPtr(funcName): ptr`: **unsafe** raw memory/function pointer intrinsics for C/Rust/GUI FFI.
 
 ## Error Handling

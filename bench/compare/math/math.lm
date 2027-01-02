@@ -1,4 +1,5 @@
-// Integer Math Benchmark in Luma (TypeScript-style syntax, v0.2.3)
+// Integer Math Benchmark in Luma
+import * as os from "os";
 
 function isPrime(n: i64): i64 {
     if (n < 2) {
@@ -103,22 +104,58 @@ function benchModPow(count: i64): i64 {
     return total;
 }
 
-function main() {
-    const r1 = benchPrimes(200000);
-    const r2 = fib(34);
-    const r3 = benchCollatz(200000);
-    const r4 = benchGcd(600);
-    const r5 = benchModPow(300000);
+function parseArg(idx: i64, fallback: i64): i64 {
+    if (os.argc() <= idx) {
+        return fallback;
+    }
+    const s = os.argStr(idx);
+    const n = s.len();
+    if (n == 0) {
+        return fallback;
+    }
+    let val = 0;
+    for (let i = 0; i < n; i += 1) {
+        const c = s[i] as i64;
+        if (c < 48 || c > 57) {
+            return fallback;
+        }
+        val = val * 10 + (c - 48);
+    }
+    return val;
+}
 
-    print("primes(200000): ");
+function main() {
+    const primesLimit = parseArg(1, 200000);
+    const fibN = parseArg(2, 34);
+    const collatzLimit = parseArg(3, 200000);
+    const gcdN = parseArg(4, 600);
+    const modPowCount = parseArg(5, 300000);
+
+    const r1 = benchPrimes(primesLimit);
+    const r2 = fib(fibN);
+    const r3 = benchCollatz(collatzLimit);
+    const r4 = benchGcd(gcdN);
+    const r5 = benchModPow(modPowCount);
+
+    print("primes(");
+    print(primesLimit);
+    print("): ");
     println(r1);
-    print("fib(34): ");
+    print("fib(");
+    print(fibN);
+    print("): ");
     println(r2);
-    print("collatz(200000): ");
+    print("collatz(");
+    print(collatzLimit);
+    print("): ");
     println(r3);
-    print("gcd_sum(600): ");
+    print("gcd_sum(");
+    print(gcdN);
+    print("): ");
     println(r4);
-    print("mod_pow(300000): ");
+    print("mod_pow(");
+    print(modPowCount);
+    print("): ");
     println(r5);
     print("checksum: ");
     println(r1 + r2 + r3 + r4 + r5);

@@ -721,12 +721,22 @@ rv_emit_expr:
     RV_R 0x53, 0, 0x79, 10, RV_A0, 0
     mov r9d, 2; cmp r14d, TY_U64; jne 1f; mov r9d, 3
 1:  mov edi, 0x53; mov esi, 1; mov edx, 0x61; mov ecx, RV_A0; mov r8d, 10; call rv_r
+    WORDS
+    RV_R 0x53, 2, 0x51, RV_T0, 10, 10           # feq.d t0, fa0, fa0 (0 iff NaN)
+    RV_R 0x33, 0, 0x20, RV_T0, RV_ZERO, RV_T0   # sub t0, x0, t0 (0 if NaN, -1 otherwise)
+    RV_R 0x33, 7, 0, RV_A0, RV_A0, RV_T0        # and a0, a0, t0 (NaN -> 0, #211)
+    WORDS_END
     mov edi, r14d; call rv_emit_wrap
     jmp .Lrve_ret
 .Lrve_from_f32:
     RV_R 0x53, 0, 0x78, 10, RV_A0, 0
     mov r9d, 2; cmp r14d, TY_U64; jne 1f; mov r9d, 3
 1:  mov edi, 0x53; mov esi, 1; mov edx, 0x60; mov ecx, RV_A0; mov r8d, 10; call rv_r
+    WORDS
+    RV_R 0x53, 2, 0x50, RV_T0, 10, 10           # feq.s t0, fa0, fa0 (0 iff NaN)
+    RV_R 0x33, 0, 0x20, RV_T0, RV_ZERO, RV_T0   # sub t0, x0, t0 (0 if NaN, -1 otherwise)
+    RV_R 0x33, 7, 0, RV_A0, RV_A0, RV_T0        # and a0, a0, t0 (NaN -> 0, #211)
+    WORDS_END
     mov edi, r14d; call rv_emit_wrap
     jmp .Lrve_ret
 

@@ -1,10 +1,11 @@
-// A local reference using the same fixture and test-only keys as production.lm.
+// A local reference using the same fixture files and test-only keys as production.lm.
 import crypto from "node:crypto";
 import zlib from "node:zlib";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
-const pat = "Luma-Zero-Dependency-Pure-Assembly-Production-Benchmark-2026!! ";
-const data = Buffer.from(pat.repeat(2048).slice(0, 65536));
+const data = readFileSync("fixture_phrase.bin");
+const textData = readFileSync("fixture_text.bin");
+const randData = readFileSync("fixture_random.bin");
 function run(name, count, op, check = () => "") {
   let result;
   const start = process.hrtime.bigint();
@@ -14,9 +15,16 @@ function run(name, count, op, check = () => "") {
   return result;
 }
 
-const gz = run("gz_enc", 128, () => zlib.gzipSync(data));
-writeFileSync("encoded.gz", gz);
-writeFileSync("decoded", run("gz_dec", 128, () => zlib.gunzipSync(gz)));
+for (const [encLabel, decLabel, encFile, decFile, buf] of [
+  ["gz_enc", "gz_dec", "encoded.gz", "decoded", data],
+  ["gz_text_enc", "gz_text_dec", "encoded_text.gz", "decoded_text", textData],
+  ["gz_rand_enc", "gz_rand_dec", "encoded_rand.gz", "decoded_rand", randData],
+]) {
+  const gz = run(encLabel, 128, () => zlib.gzipSync(buf, { level: 6 }));
+  writeFileSync(encFile, gz);
+  writeFileSync(decFile, run(decLabel, 128, () => zlib.gunzipSync(gz)));
+}
+
 let sum = 0;
 run("crc32", 4096, () => sum += zlib.crc32(data), n => n);
 for (const [name, alg, count, size] of [

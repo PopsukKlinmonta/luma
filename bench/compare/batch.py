@@ -25,19 +25,48 @@ def build(args, directory, source):
     return programs
 
 
-def timed_run(directory, cmd, expected):
+TIMEOUT_S = 60
+
+
+def pin_cpu(parser, cpu):
+    if not hasattr(os, "sched_getaffinity") or not hasattr(os, "sched_setaffinity"):
+        parser.error("CPU pinning requires Linux (sched_getaffinity/sched_setaffinity)")
+    allowed = os.sched_getaffinity(0)
+    if cpu not in allowed:
+        parser.error(f"CPU {cpu} is unavailable")
+    os.sched_setaffinity(0, {cpu})
+
+
+def timed_run(directory, cmd, expected, timeout=TIMEOUT_S):
     with subprocess.Popen(cmd, cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
-        timer = threading.Timer(60, child.kill)
+        timed_out = threading.Event()
+
+        def on_timeout():
+            timed_out.set()
+            child.kill()
+
+        timer = threading.Timer(timeout, on_timeout)
         timer.start()
         try:
-            if child.stdout.readline().strip() != b"ready":
+            ready = child.stdout.readline().strip()
+            if timed_out.is_set():
+                raise TimeoutError(f"{cmd}: timeout after {timeout}s")
+            if ready != b"ready":
                 raise RuntimeError(f"{cmd}: setup failed")
             start = time.perf_counter_ns()
-            child.stdin.write(b"go\n")
-            child.stdin.flush()
+            try:
+                child.stdin.write(b"go\n")
+                child.stdin.flush()
+            except BrokenPipeError:
+                if timed_out.is_set():
+                    raise TimeoutError(f"{cmd}: timeout after {timeout}s") from None
+                raise
             result = child.stdout.readline().strip()
             elapsed = time.perf_counter_ns() - start
-            if child.wait() or result != str(expected).encode():
+            rc = child.wait()
+            if timed_out.is_set():
+                raise TimeoutError(f"{cmd}: timeout after {timeout}s")
+            if rc or result != str(expected).encode():
                 raise RuntimeError(f"{cmd}: expected {expected}, got {result!r} (exit {child.returncode})")
             return elapsed
         finally:

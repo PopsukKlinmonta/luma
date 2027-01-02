@@ -55,14 +55,420 @@ expect:
     mov eax, -1
     ret
 
-# type_from_slice(rdi=ptr, rsi=len) -> eax (type id, or -1 if not a type name)
-.global type_from_slice
-type_from_slice:
+# imp_find_ns_target(rdi=ptr, rsi=len, edx=cur_mod) -> eax (target_mod or -1)
+# Scans g_imp_tab[g_mod_imp_start[cur_mod]..g_imp_count) for namespace imports
+# (IMP_OFF_MOD == cur_mod && IMP_OFF_REMOTE == -1) matching (ptr, len).
+.global imp_find_ns_target
+imp_find_ns_target:
     push rbx
     push r12
     push r13
+    push r14
+    mov r12, rdi
+    mov r13d, esi
+    mov r14d, edx
+    cmp qword ptr [rip + g_imp_tab], 0
+    je .Lifnt_none
+    cmp r14, qword ptr [rip + g_mod_count]
+    jae .Lifnt_none
+    lea rcx, [rip + g_mod_imp_start]
+    mov ebx, dword ptr [rcx + r14 * 4]
+.Lifnt_loop:
+    cmp rbx, qword ptr [rip + g_imp_count]
+    jae .Lifnt_none
+    mov rax, rbx
+    shl rax, IMP_SHIFT
+    add rax, qword ptr [rip + g_imp_tab]
+    cmp dword ptr [rax + IMP_OFF_MOD], r14d
+    jne .Lifnt_none
+    cmp dword ptr [rax + IMP_OFF_REMOTE], -1
+    jne .Lifnt_next
+    mov ecx, dword ptr [rax + IMP_OFF_LOCAL]
+    shl rcx, TOK_SHIFT
+    add rcx, qword ptr [rip + g_toks]
+    cmp r13d, dword ptr [rcx + TOK_OFF_LEN]
+    jne .Lifnt_next
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, qword ptr [rcx + TOK_OFF_PTR]
+    mov ecx, r13d
+    call slice_eq
+    test eax, eax
+    jnz .Lifnt_found
+.Lifnt_next:
+    inc rbx
+    jmp .Lifnt_loop
+.Lifnt_found:
+    mov rax, rbx
+    shl rax, IMP_SHIFT
+    add rax, qword ptr [rip + g_imp_tab]
+    mov eax, dword ptr [rax + IMP_OFF_TARGET]
+    jmp .Lifnt_ret
+.Lifnt_none:
+    mov eax, -1
+.Lifnt_ret:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# gstruct_find_in_mod(rdi=ptr, rsi=len, edx=mod) -> eax (gsid or -1)
+.global gstruct_find_in_mod
+gstruct_find_in_mod:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    mov r13d, esi
+    mov r14d, edx
+    xor ebx, ebx
+1:  cmp rbx, qword ptr [rip + g_gstruct_count]
+    jae 2f
+    mov rax, rbx
+    shl rax, GSTRUCT_SHIFT
+    lea r8, [rip + g_gstructs]
+    cmp dword ptr [r8 + rax + 28], r14d
+    jne 10f
+    cmp r13d, dword ptr [r8 + rax + 8]
+    jne 10f
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, qword ptr [r8 + rax + 0]
+    mov ecx, r13d
+    call slice_eq
+    test eax, eax
+    jnz 3f
+10: inc rbx
+    jmp 1b
+3:  mov eax, ebx
+    jmp 4f
+2:  mov eax, -1
+4:  pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# gstruct_export_info(edi=gsid) -> eax (1 if exported else 0), edx (def_tok)
+.global gstruct_export_info
+gstruct_export_info:
+    mov eax, edi
+    shl rax, GSTRUCT_SHIFT
+    lea rcx, [rip + g_gstructs]
+    mov edx, dword ptr [rcx + rax + 12]     # def_tok
+    mov r8d, dword ptr [rcx + rax + 28]     # mod
+    shl r8, MOD_SHIFT
+    lea r9, [rip + g_mod_tab]
+    mov r9d, dword ptr [r9 + r8 + MOD_OFF_TOK0]
+    add r9d, 2
+    cmp edx, r9d
+    jb 1f
+    mov r8d, edx
+    sub r8d, 2
+    shl r8, TOK_SHIFT
+    add r8, qword ptr [rip + g_toks]
+    cmp dword ptr [r8 + TOK_OFF_KIND], TOK_EXPORT
+    jne 1f
+    mov eax, 1
+    ret
+1:  xor eax, eax
+    ret
+
+# gstruct_find_mod(rdi=ptr, rsi=len, edx=mod) -> eax (gsid or -1)
+# Searches cur_mod first, then ONLY named imports (IMP_OFF_REMOTE != -1) with exported check.
+gstruct_find_mod:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    mov r13d, esi
+    mov r14d, edx
+    call gstruct_find_in_mod
+    cmp eax, -1
+    jne 4f
+    cmp qword ptr [rip + g_imp_tab], 0
+    je 2f
+    cmp r14, qword ptr [rip + g_mod_count]
+    jae 2f
+    lea rcx, [rip + g_mod_imp_start]
+    mov ebx, dword ptr [rcx + r14 * 4]
+1:  cmp rbx, qword ptr [rip + g_imp_count]
+    jae 2f
+    mov rax, rbx
+    shl rax, IMP_SHIFT
+    add rax, qword ptr [rip + g_imp_tab]
+    cmp dword ptr [rax + IMP_OFF_MOD], r14d
+    jne 2f
+    cmp dword ptr [rax + IMP_OFF_REMOTE], -1
+    je 10f
+    mov ecx, dword ptr [rax + IMP_OFF_LOCAL]
+    shl rcx, TOK_SHIFT
+    add rcx, qword ptr [rip + g_toks]
+    cmp r13d, dword ptr [rcx + TOK_OFF_LEN]
+    jne 10f
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, qword ptr [rcx + TOK_OFF_PTR]
+    mov ecx, r13d
+    call slice_eq
+    test eax, eax
+    jz 10f
+    mov rax, rbx
+    shl rax, IMP_SHIFT
+    add rax, qword ptr [rip + g_imp_tab]
+    mov ecx, dword ptr [rax + IMP_OFF_REMOTE]
+    mov edx, dword ptr [rax + IMP_OFF_TARGET]
+    shl rcx, TOK_SHIFT
+    add rcx, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rcx + TOK_OFF_PTR]
+    mov esi, dword ptr [rcx + TOK_OFF_LEN]
+    call gstruct_find_in_mod
+    cmp eax, -1
+    je 10f
+    push rax
+    mov edi, eax
+    call gstruct_export_info
+    pop rcx
+    test eax, eax
+    jz 10f
+    mov eax, ecx
+    jmp 4f
+10: inc rbx
+    jmp 1b
+2:  mov eax, -1
+4:  pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# enum_find_in_mod(rdi=ptr, rsi=len, edx=mod) -> eax (enum_id or -1)
+.global enum_find_in_mod
+enum_find_in_mod:
+    push rbx
+    push r12
+    push r13
+    push r14
     mov r12, rdi
     mov r13, rsi
+    mov r14d, edx
+    xor ebx, ebx
+1:  cmp rbx, qword ptr [rip + g_enum_count]
+    jae 2f
+    mov rax, rbx
+    shl rax, ENUM_SHIFT
+    lea r8, [rip + g_enums]
+    cmp dword ptr [r8 + rax + ENUM_OFF_MOD], r14d
+    jne 10f
+    cmp r13d, dword ptr [r8 + rax + ENUM_OFF_NAME_LEN]
+    jne 10f
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, qword ptr [r8 + rax + ENUM_OFF_NAME_PTR]
+    mov ecx, r13d
+    call slice_eq
+    test eax, eax
+    jnz 3f
+10: inc rbx
+    jmp 1b
+3:  mov eax, ebx
+    jmp 4f
+2:  mov eax, -1
+4:  pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# enum_find_mod(rdi=ptr, rsi=len, edx=mod) -> eax (enum_id or -1)
+# First searches cur_mod, then ONLY named imports (IMP_OFF_REMOTE != -1) with exported check.
+.global enum_find_mod
+enum_find_mod:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    mov r13d, esi
+    mov r14d, edx
+    call enum_find_in_mod
+    cmp eax, -1
+    jne 4f
+    cmp qword ptr [rip + g_imp_tab], 0
+    je 2f
+    cmp r14, qword ptr [rip + g_mod_count]
+    jae 2f
+    lea rcx, [rip + g_mod_imp_start]
+    mov ebx, dword ptr [rcx + r14 * 4]
+1:  cmp rbx, qword ptr [rip + g_imp_count]
+    jae 2f
+    mov rax, rbx
+    shl rax, IMP_SHIFT
+    add rax, qword ptr [rip + g_imp_tab]
+    cmp dword ptr [rax + IMP_OFF_MOD], r14d
+    jne 2f
+    cmp dword ptr [rax + IMP_OFF_REMOTE], -1
+    je 10f
+    mov ecx, dword ptr [rax + IMP_OFF_LOCAL]
+    shl rcx, TOK_SHIFT
+    add rcx, qword ptr [rip + g_toks]
+    cmp r13d, dword ptr [rcx + TOK_OFF_LEN]
+    jne 10f
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, qword ptr [rcx + TOK_OFF_PTR]
+    mov ecx, r13d
+    call slice_eq
+    test eax, eax
+    jz 10f
+    mov rax, rbx
+    shl rax, IMP_SHIFT
+    add rax, qword ptr [rip + g_imp_tab]
+    mov ecx, dword ptr [rax + IMP_OFF_REMOTE]
+    mov edx, dword ptr [rax + IMP_OFF_TARGET]
+    shl rcx, TOK_SHIFT
+    add rcx, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rcx + TOK_OFF_PTR]
+    mov esi, dword ptr [rcx + TOK_OFF_LEN]
+    call enum_find_in_mod
+    cmp eax, -1
+    je 10f
+    mov ecx, eax
+    lea r9, [rip + g_enum_exported]
+    cmp byte ptr [r9 + rcx], 0
+    jne 4f
+10: inc rbx
+    jmp 1b
+2:  mov eax, -1
+4:  pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# struct_find_in_mod(rdi=ptr, rsi=len, edx=mod) -> eax (struct_id or -1)
+.global struct_find_in_mod
+struct_find_in_mod:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    mov r13, rsi
+    mov r14d, edx
+    xor ebx, ebx
+1:  cmp rbx, qword ptr [rip + g_struct_count]
+    jae 2f
+    mov rax, rbx
+    shl rax, STRUCT_SHIFT
+    lea r8, [rip + g_structs]
+    mov ecx, dword ptr [r8 + rax + STRUCT_OFF_FLAGS]
+    shr ecx, 16
+    cmp ecx, r14d
+    jne 10f
+    cmp r13d, dword ptr [r8 + rax + STRUCT_OFF_NAME_LEN]
+    jne 10f
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, qword ptr [r8 + rax + STRUCT_OFF_NAME_PTR]
+    mov ecx, r13d
+    call slice_eq
+    test eax, eax
+    jnz 3f
+10: inc rbx
+    jmp 1b
+3:  mov eax, ebx
+    jmp 4f
+2:  mov eax, -1
+4:  pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# struct_find_mod(rdi=ptr, rsi=len, edx=mod) -> eax (struct_id or -1)
+# First searches cur_mod, then ONLY named imports (IMP_OFF_REMOTE != -1) with exported check.
+.global struct_find_mod
+struct_find_mod:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    mov r13d, esi
+    mov r14d, edx
+    call struct_find_in_mod
+    cmp eax, -1
+    jne 4f
+    cmp qword ptr [rip + g_imp_tab], 0
+    je 2f
+    cmp r14, qword ptr [rip + g_mod_count]
+    jae 2f
+    lea rcx, [rip + g_mod_imp_start]
+    mov ebx, dword ptr [rcx + r14 * 4]
+1:  cmp rbx, qword ptr [rip + g_imp_count]
+    jae 2f
+    mov rax, rbx
+    shl rax, IMP_SHIFT
+    add rax, qword ptr [rip + g_imp_tab]
+    cmp dword ptr [rax + IMP_OFF_MOD], r14d
+    jne 2f
+    cmp dword ptr [rax + IMP_OFF_REMOTE], -1
+    je 10f
+    mov ecx, dword ptr [rax + IMP_OFF_LOCAL]
+    shl rcx, TOK_SHIFT
+    add rcx, qword ptr [rip + g_toks]
+    cmp r13d, dword ptr [rcx + TOK_OFF_LEN]
+    jne 10f
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, qword ptr [rcx + TOK_OFF_PTR]
+    mov ecx, r13d
+    call slice_eq
+    test eax, eax
+    jz 10f
+    mov rax, rbx
+    shl rax, IMP_SHIFT
+    add rax, qword ptr [rip + g_imp_tab]
+    mov ecx, dword ptr [rax + IMP_OFF_REMOTE]
+    mov edx, dword ptr [rax + IMP_OFF_TARGET]
+    shl rcx, TOK_SHIFT
+    add rcx, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rcx + TOK_OFF_PTR]
+    mov esi, dword ptr [rcx + TOK_OFF_LEN]
+    call struct_find_in_mod
+    cmp eax, -1
+    je 10f
+    mov ecx, eax
+    lea r9, [rip + g_struct_exported]
+    cmp byte ptr [r9 + rcx], 0
+    jne 4f
+10: inc rbx
+    jmp 1b
+2:  mov eax, -1
+4:  pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# type_from_slice(rdi=ptr, rsi=len) -> eax (type id, or -1 if not a type name; uses p_mod)
+.global type_from_slice
+type_from_slice:
+    mov edx, dword ptr [rip + p_mod]
+# type_from_slice_mod(rdi=ptr, rsi=len, edx=mod) -> eax (type id, or -1 if not a type name)
+.global type_from_slice_mod
+type_from_slice_mod:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    mov r13, rsi
+    mov r14d, edx
     lea rbx, [rip + .Lty_tab]
 .Ltfs_loop:
     mov rdx, qword ptr [rbx]
@@ -81,7 +487,8 @@ type_from_slice:
 .Ltfs_none:
     mov rdi, r12
     mov rsi, r13
-    call enum_find
+    mov edx, r14d
+    call enum_find_mod
     cmp eax, -1
     je .Ltfs_try_struct
     add eax, TY_ENUM_BASE
@@ -89,11 +496,13 @@ type_from_slice:
 .Ltfs_try_struct:
     mov rdi, r12
     mov rsi, r13
-    call struct_find
+    mov edx, r14d
+    call struct_find_mod
     cmp eax, -1
     je .Ltfs_ret
     add eax, TY_STRUCT_BASE
 .Ltfs_ret:
+    pop r14
     pop r13
     pop r12
     pop rbx
@@ -117,6 +526,101 @@ parse_type_name:
     add rax, qword ptr [rip + g_toks]
     mov rdi, qword ptr [rax + TOK_OFF_PTR]
     mov esi, dword ptr [rax + TOK_OFF_LEN]
+    # Namespace-qualified imported type: `ns.TypeName`
+    push rdi
+    push rsi
+    call peek_kind
+    cmp eax, TOK_DOT
+    jne .Lpt_not_qual
+    mov rdi, qword ptr [rsp + 8]
+    mov rsi, qword ptr [rsp + 0]
+    mov edx, dword ptr [rip + p_mod]
+    call imp_find_ns_target
+    test eax, eax
+    js .Lpt_not_qual
+    add rsp, 16
+    mov ebx, eax                            # target_mod
+    call advance                            # consume '.'
+    mov edi, TOK_IDENT
+    lea rsi, [rip + .Lerr_exp_ident]
+    call expect
+    cmp eax, -1
+    je .Lpt_qual_err_ret
+    mov r12d, eax                           # tok2
+    mov rax, r12
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    push rdi
+    push rsi
+    mov edx, ebx
+    call struct_find_in_mod
+    cmp eax, -1
+    je .Lpt_qual_enum
+    add rsp, 16
+    mov ecx, eax
+    lea r8, [rip + g_struct_exported]
+    cmp byte ptr [r8 + rcx], 0
+    je .Lpt_qual_struct_priv
+    add eax, TY_STRUCT_BASE
+    jmp .Lpt_after_base
+.Lpt_qual_struct_priv:
+    shl rcx, STRUCT_SHIFT
+    lea r8, [rip + g_structs]
+    mov r9d, dword ptr [r8 + rcx + STRUCT_OFF_DEF_TOK]
+    jmp .Lpt_qual_priv
+.Lpt_qual_enum:
+    mov rdi, qword ptr [rsp + 8]
+    mov rsi, qword ptr [rsp + 0]
+    mov edx, ebx
+    call enum_find_in_mod
+    cmp eax, -1
+    je .Lpt_qual_gstruct
+    add rsp, 16
+    mov ecx, eax
+    lea r8, [rip + g_enum_exported]
+    cmp byte ptr [r8 + rcx], 0
+    je .Lpt_qual_enum_priv
+    add eax, TY_ENUM_BASE
+    jmp .Lpt_after_base
+.Lpt_qual_enum_priv:
+    shl rcx, ENUM_SHIFT
+    lea r8, [rip + g_enums]
+    mov r9d, dword ptr [r8 + rcx + ENUM_OFF_DEF_TOK]
+    jmp .Lpt_qual_priv
+.Lpt_qual_gstruct:
+    pop rsi
+    pop rdi
+    mov edx, ebx
+    call gstruct_find_in_mod
+    cmp eax, -1
+    je .Lpt_err_prev
+    mov ebx, eax                            # gsid
+    mov edi, eax
+    call gstruct_export_info                # eax = 1 if exported, edx = def_tok
+    test eax, eax
+    jz .Lpt_qual_gstruct_priv
+    mov eax, ebx
+    jmp .Lpt_gstruct
+.Lpt_qual_gstruct_priv:
+    mov r9d, edx
+.Lpt_qual_priv:
+    inc r9d
+    mov edi, r12d
+    lea rsi, [rip + .Lerr_priv_ty_code]
+    lea rdx, [rip + .Lerr_priv_ty_title]
+    lea rcx, [rip + .Lerr_priv_ty_cause]
+    lea r8, [rip + .Lerr_priv_ty_help]
+    push 0
+    call diag_report_tok
+    add rsp, 8
+.Lpt_qual_err_ret:
+    mov eax, TY_I64
+    jmp .Lpt_ret
+.Lpt_not_qual:
+    pop rsi
+    pop rdi
     push rdi
     push rsi
     lea rdx, [rip + .Lstr_result]
@@ -167,12 +671,17 @@ parse_type_name:
     cmp eax, -1
     jne .Lpt_after_base
     # Generic struct instantiation: Pair<i64, str>
-    call gstruct_find
+    mov edx, dword ptr [rip + p_mod]
+    call gstruct_find_mod
     cmp eax, -1
     jne .Lpt_gstruct
-    dec qword ptr [rip + p_pos]     # point the diagnostic at the bad name
+.Lpt_err_prev:
+    mov rdi, qword ptr [rip + p_pos]
+    dec rdi                         # point diagnostic at the consumed bad type name without rewinding
+    jmp .Lpt_err_at
 .Lpt_err:
     mov rdi, qword ptr [rip + p_pos]
+.Lpt_err_at:
     lea rsi, [rip + .Lerr_p_code]
     lea rdx, [rip + .Lerr_exp_type]
     lea rcx, [rip + .Lerr_p_cause]
@@ -264,8 +773,6 @@ parse_type_name:
     cmp eax, TOK_RPAREN
     je .Lpt_ft_close
 .Lpt_ft_loop:
-    cmp ebx, 4
-    jae .Lpt_ft_err
     call parse_type_name
     mov dword ptr [rsp + rbx * 4], eax
     inc ebx
@@ -273,7 +780,33 @@ parse_type_name:
     cmp eax, TOK_COMMA
     jne .Lpt_ft_close
     call advance
-    jmp .Lpt_ft_loop
+    call peek_kind
+    cmp eax, TOK_RPAREN
+    je .Lpt_ft_close
+    cmp ebx, 4
+    jb .Lpt_ft_loop
+    # 5th parameter type after 4: report one clear error and skip to matching ')' (#617)
+    mov rdi, qword ptr [rip + p_pos]
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_lam_maxp]
+    lea rcx, [rip + .Lerr_lam_maxp_cause]
+    lea r8, [rip + .Lerr_lam_maxp_help]
+    call diag_report
+    mov ecx, 1
+.Lpt_ft_skip:
+    call peek_kind
+    cmp eax, TOK_EOF; je .Lpt_ft_close
+    cmp eax, TOK_LPAREN; jne 31f
+    inc ecx; jmp 33f
+31: cmp eax, TOK_RPAREN; jne 32f
+    dec ecx
+    jz .Lpt_ft_close
+    jmp 33f
+32: cmp ecx, 1; jne 33f
+    cmp eax, TOK_SEMI; je .Lpt_ft_close
+    cmp eax, TOK_RBRACE; je .Lpt_ft_close
+33: push rcx; call advance; pop rcx
+    jmp .Lpt_ft_skip
 .Lpt_ft_close:
     mov edi, TOK_RPAREN
     lea rsi, [rip + .Lerr_exp_rparen]
@@ -374,9 +907,7 @@ pt_check_vec_elem:
     call parse_type_name
     mov ebx, eax
     call pt_check_elem              # V in ebx
-    mov edi, TOK_GT
-    lea rsi, [rip + .Lerr_exp_gt]
-    call expect
+    call expect_gt
     shl r12d, 16
     shl ebx, 24
     mov eax, TY_MAP
@@ -393,9 +924,7 @@ pt_check_vec_elem:
     call parse_type_name
     mov ebx, eax
     call pt_check_elem
-    mov edi, TOK_GT
-    lea rsi, [rip + .Lerr_exp_gt]
-    call expect
+    call expect_gt
     shl ebx, 16
     mov eax, TY_SET
     or eax, ebx
@@ -427,8 +956,7 @@ pt_check_vec_elem:
 10: call type_from_slice
     cmp eax, -1
     jne 1f
-    dec qword ptr [rip + p_pos]
-    jmp .Lpt_err
+    jmp .Lpt_err_prev
 1:  mov ebx, eax
     call pt_check_elem
     mov edi, TOK_LBRACKET
@@ -607,4 +1135,11 @@ decode_string_tok:
     pop r12
     pop rbx
     ret
+
+SEC_RODATA
+.Lerr_priv_ty_code:  .asciz "E0103"
+.Lerr_priv_ty_title: .asciz "type is not exported"
+.Lerr_priv_ty_cause: .asciz "structs and enums are private to their file unless declared with 'export'"
+.Lerr_priv_ty_help:  .asciz "add 'export' before 'struct' or 'enum' where the type is defined"
+SEC_TEXT
 

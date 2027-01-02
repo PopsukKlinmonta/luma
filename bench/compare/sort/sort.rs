@@ -112,4 +112,7 @@ fn main() {
     println!("edge_cases_ok: {}", edge_ok);
     println!("all_sorted_ok: {}", all_sorted);
     println!("checksum: {}", checksum);
+    if !edge_ok || !all_sorted {
+        std::process::exit(1);
+    }
 }

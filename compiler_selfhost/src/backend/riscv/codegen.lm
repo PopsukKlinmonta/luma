@@ -1,4 +1,4 @@
-// compiler_selfhost/src/backend_riscv.lm - Pure-Luma Direct RISC-V 64 (RV64IM) & RISC-V 32 (RV32IM) Backends
+// compiler_selfhost/src/backend/riscv/codegen.lm - Pure-Luma Direct RISC-V 64 (RV64IM) & RISC-V 32 (RV32IM) Backends
 import { emitLinuxRV32, emitLinuxRV64 } from "../host/runtime.lm";
 import {
     TGT_RISCV64,
@@ -6,11 +6,12 @@ import {
     ST_H_OS_EXEC, HLP_OS_EXEC, OP_OS_EXEC,
     ST_H_PINT, ST_H_PSTR, ST_H_PBOOL, ST_H_PNL, ST_RO_TRUE, ST_RO_FALSE,
     ST_H_TRAP, ST_H_STRLEN, ST_H_STREQ, ST_H_EXIT, ST_H_FS_READ, ST_H_FS_WRITE, ST_H_ARG_STR,
-    ST_RO_TRAP, ST_RO_EMPTY, usesHelper,
+    ST_RO_EMPTY, usesHelper,
     FN_BASE, PAT_BASE, LBL_BASE, IR_BASE,
     PAT_FN, PAT_LBL, PAT_RO, PAT_HELPER, PAT_BSS,
     HLP_PINT, HLP_PSTR, HLP_PBOOL, HLP_PNL, HLP_TRAP, HLP_STRLEN, HLP_STREQ, HLP_EXIT,
     HLP_FS_READ, HLP_FS_WRITE, HLP_ARG_STR,
+    HLP_OVERFLOW, HLP_SHIFT, HLP_ZERO, HLP_BOUNDS, HLP_PANIC, arithmeticSlot,
     OP_FUNC, OP_ENDFUNC, OP_PUSH_INT, OP_PUSH_STR, OP_LOAD, OP_STORE,
     OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_AND, OP_OR, OP_XOR, OP_SHL, OP_SHR, OP_NEG, OP_NOT,
     OP_EQ, OP_NEQ, OP_LT, OP_LE, OP_GT, OP_GE,
@@ -18,45 +19,86 @@ import {
     OP_PRINT_INT, OP_PRINT_STR, OP_PRINT_BOOL, OP_PRINT_NL,
     OP_BITNOT, OP_CAST, OP_LEA_SLOT, OP_IDX_LOAD, OP_IDX_STORE,
     OP_STR_LEN, OP_STR_IDX, OP_STR_EQ, OP_OS_EXIT, OP_OS_ARGC, OP_OS_ARG_STR,
-    OP_FS_READ, OP_FS_WRITE, OP_FS_READ_LINE, OP_FS_EXISTS, OP_TRAP,
+    OP_FS_READ, OP_FS_WRITE, OP_FS_READ_LINE, OP_FS_EXISTS, OP_TRAP, OP_PANIC,
     emit32, patchCode32, readCode32, addPatch, addRodataStr, alignUp, getHelperOff, calcBssRelCode, compilerLimit
 } from "../../common/defs.lm";
 
-// RISC-V registers: zero=0, ra=1, sp=2, t0=5, t1=6, t2=7, s0=8, s1=9, a0=10, a1=11, a2=12, a3=13, a7=17, t3=28, t4=29
+// RISC-V integer register numbers
+function RV_ZERO(): i64 { return 0; }
+function RV_RA(): i64   { return 1; }
+function RV_SP(): i64   { return 2; }
+function RV_T0(): i64   { return 5; }
+function RV_T1(): i64   { return 6; }
+function RV_T2(): i64   { return 7; }
+function RV_S0(): i64   { return 8; }
+function RV_S1(): i64   { return 9; }
+function RV_A0(): i64   { return 10; }
+function RV_A1(): i64   { return 11; }
+function RV_A2(): i64   { return 12; }
+function RV_A3(): i64   { return 13; }
+function RV_A7(): i64   { return 17; }
+function RV_T3(): i64   { return 28; }
+function RV_T4(): i64   { return 29; }
 
-function rvR(ir: i64[], mem: u8[], f7f3: i64, regs: i64) {
-    const f7  = (f7f3 >> 8) & 127;
-    const f3  = f7f3 & 7;
-    const rs2 = (regs >> 10) & 31;
-    const rs1 = (regs >> 5) & 31;
-    const rd  = regs & 31;
-    emit32(ir, mem, (f7 << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | 0x33);
+// RISC-V B-type branch funct3 encodings
+function BR_EQ(): i64  { return 0; }
+function BR_NE(): i64  { return 1; }
+function BR_LT(): i64  { return 4; }
+function BR_GE(): i64  { return 5; }
+function BR_LTU(): i64 { return 6; }
+function BR_GEU(): i64 { return 7; }
+
+function rvR(ir: i64[], mem: u8[], f7: i64, f3: i64, rd: i64, rs1: i64, rs2: i64) {
+    emit32(ir, mem, ((f7 & 127) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | 0x33);
 }
 
-function rvI(ir: i64[], mem: u8[], hdr: i64, imm: i64) {
-    const op  = (hdr >> 20) & 127;
-    const f3  = (hdr >> 12) & 7;
-    const rd  = (hdr >> 5) & 31;
-    const rs1 = hdr & 31;
+function rvI(ir: i64[], mem: u8[], op: i64, f3: i64, rd: i64, rs1: i64, imm: i64) {
     emit32(ir, mem, ((imm & 4095) << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op);
 }
 
-function rvS(ir: i64[], mem: u8[], hdr: i64, imm: i64) {
-    const f3  = (hdr >> 10) & 7;
-    const rs1 = (hdr >> 5) & 31;
-    const rs2 = hdr & 31;
-    const lo  = imm & 31;
-    const hi  = (imm >> 5) & 127;
+function rvAddi(ir: i64[], mem: u8[], rd: i64, rs1: i64, imm: i64) {
+    rvI(ir, mem, 0x13, 0, rd, rs1, imm);
+}
+
+function rvMv(ir: i64[], mem: u8[], rd: i64, rs1: i64) {
+    rvAddi(ir, mem, rd, rs1, 0);
+}
+
+function rvLoad(ir: i64[], mem: u8[], f3: i64, rd: i64, rs1: i64, imm: i64) {
+    rvI(ir, mem, 0x03, f3, rd, rs1, imm);
+}
+
+function rvStore(ir: i64[], mem: u8[], f3: i64, rs1: i64, rs2: i64, imm: i64) {
+    const lo = imm & 31;
+    const hi = (imm >> 5) & 127;
     emit32(ir, mem, (hi << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (lo << 7) | 0x23);
 }
 
-function rvAddi(ir: i64[], mem: u8[], rdrs1: i64, imm: i64) {
-    rvI(ir, mem, (0x13 << 20) | rdrs1, imm);
+function rvBranch(ir: i64[], mem: u8[], f3: i64, rs1: i64, rs2: i64, off: i64) {
+    const b12  = (off >> 12) & 1;
+    const b105 = (off >> 5) & 63;
+    const b41  = (off >> 1) & 15;
+    const b11  = (off >> 11) & 1;
+    emit32(ir, mem, (b12 << 31) | (b105 << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (b41 << 8) | (b11 << 7) | 0x63);
+}
+
+function rvEcall(ir: i64[], mem: u8[]) {
+    emit32(ir, mem, 0x00000073);
+}
+
+function rvRet(ir: i64[], mem: u8[]) {
+    emit32(ir, mem, 0x00008067);
+}
+
+function rvJumpSlot(ir: i64[], mem: u8[]): i64 {
+    const off = ir[ST_CODE_LEN()];
+    emit32(ir, mem, 0x0000006F);
+    return off;
 }
 
 function rvLi(ir: i64[], mem: u8[], rd: i64, imm: i64) {
     if (imm >= -2048 && imm <= 2047) {
-        rvAddi(ir, mem, rd << 5, imm);
+        rvAddi(ir, mem, rd, RV_ZERO(), imm);
         return;
     }
     const sign = imm >> 31;
@@ -66,8 +108,8 @@ function rvLi(ir: i64[], mem: u8[], rd: i64, imm: i64) {
         const low = imm & 4095;
         if (low >= 2048) { prefix += 1; }
         rvLi(ir, mem, rd, prefix);
-        rvI(ir, mem, (0x13 << 20) | (1 << 12) | (rd << 5) | rd, 12);         // slli rd, rd, 12
-        if (low != 0) { rvAddi(ir, mem, (rd << 5) | rd, low); }
+        rvI(ir, mem, 0x13, 1, rd, rd, 12);                                    // slli rd, rd, 12
+        if (low != 0) { rvAddi(ir, mem, rd, rd, low); }
         return;
     }
     // LUI sign-extends bit 31 on RV64. A rounded positive high part of
@@ -76,23 +118,23 @@ function rvLi(ir: i64[], mem: u8[], rd: i64, imm: i64) {
     const lo = imm & 4095;
     emit32(ir, mem, hi | (rd << 7) | 0x37);
     if (ir[ST_TARGET()] == TGT_RISCV64() && imm >= 2147481600 && imm <= 2147483647) {
-        rvI(ir, mem, (0x1B << 20) | (rd << 5) | rd, lo);
+        rvI(ir, mem, 0x1B, 0, rd, rd, lo);
     } else {
-        rvAddi(ir, mem, (rd << 5) | rd, lo);
+        rvAddi(ir, mem, rd, rd, lo);
     }
 }
 
 function rvAuipcRo(ir: i64[], mem: u8[], rd: i64, roOff: i64) {
     const off = ir[ST_CODE_LEN()];
     emit32(ir, mem, (rd << 7) | 0x17);
-    rvAddi(ir, mem, (rd << 5) | rd, 0);
+    rvAddi(ir, mem, rd, rd, 0);
     addPatch(ir, off, PAT_RO(), roOff, 0);
 }
 
 function rvAuipcBss(ir: i64[], mem: u8[], rd: i64, bssOff: i64) {
     const off = ir[ST_CODE_LEN()];
     emit32(ir, mem, (rd << 7) | 0x17);
-    rvAddi(ir, mem, (rd << 5) | rd, 0);
+    rvAddi(ir, mem, rd, rd, 0);
     addPatch(ir, off, PAT_BSS(), bssOff, 0);
 }
 
@@ -100,18 +142,18 @@ function rvAuipcBss(ir: i64[], mem: u8[], rd: i64, bssOff: i64) {
 // Use a PC-relative AUIPC/JALR pair for references patched after emission.
 function rvTransfer(ir: i64[], mem: u8[], link: i64) {
     emit32(ir, mem, 0x00000F97);                  // auipc t6,hi20
-    emit32(ir, mem, 0x000F8067 | (link << 7));   // jalr link,lo12(t6)
+    emit32(ir, mem, 0x000F8067 | (link << 7));    // jalr link,lo12(t6)
 }
 
 function rvJalHelper(ir: i64[], mem: u8[], hid: i64) {
     const off = ir[ST_CODE_LEN()];
-    rvTransfer(ir, mem, 1);
+    rvTransfer(ir, mem, RV_RA());
     addPatch(ir, off, PAT_HELPER(), hid, 0);
 }
 
 function rvJHelper(ir: i64[], mem: u8[], hid: i64) {
     const off = ir[ST_CODE_LEN()];
-    rvTransfer(ir, mem, 0);
+    rvTransfer(ir, mem, RV_ZERO());
     addPatch(ir, off, PAT_HELPER(), hid, 0);
 }
 
@@ -139,148 +181,193 @@ function rvPatchAuipc(mem: u8[], insnOff: i64, destOff: i64) {
 function rvPushA0(ir: i64[], mem: u8[], wsf3: i64) {
     const ws = wsf3 >> 4;
     const f3 = wsf3 & 7;
-    rvAddi(ir, mem, (2 << 5) | 2, 0 - ws);
-    rvS(ir, mem, (f3 << 10) | (2 << 5) | 10, 0);
+    rvAddi(ir, mem, RV_SP(), RV_SP(), 0 - ws);
+    rvStore(ir, mem, f3, RV_SP(), RV_A0(), 0);
 }
 
 function rvPopReg(ir: i64[], mem: u8[], rd: i64, wsf3: i64) {
     const ws = wsf3 >> 4;
     const f3 = wsf3 & 7;
-    rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (rd << 5) | 2, 0);
-    rvAddi(ir, mem, (2 << 5) | 2, ws);
+    rvLoad(ir, mem, f3, rd, RV_SP(), 0);
+    rvAddi(ir, mem, RV_SP(), RV_SP(), ws);
+}
+
+// Shared C-string length loop: scans [strReg + lenReg] until NUL.
+function rvEmitStrlenLoop(ir: i64[], mem: u8[], strReg: i64, lenReg: i64) {
+    rvAddi(ir, mem, lenReg, RV_ZERO(), 0);
+    const top = ir[ST_CODE_LEN()];
+    rvR(ir, mem, 0, 0, RV_T0(), strReg, lenReg);                              // add t0, strReg, lenReg
+    rvLoad(ir, mem, 4, RV_T1(), RV_T0(), 0);                                  // lbu t1, 0(t0)
+    rvBranch(ir, mem, BR_NE(), RV_T1(), RV_ZERO(), 8);
+    const done = rvJumpSlot(ir, mem);
+    rvAddi(ir, mem, lenReg, lenReg, 1);
+    const back = rvJumpSlot(ir, mem);
+    rvPatchJ(mem, back, top);
+    rvPatchJ(mem, done, ir[ST_CODE_LEN()]);
+}
+
+function rvEmitErr(ir: i64[], mem: u8[], hid: i64, msg: str) {
+    if (hid != HLP_TRAP() && !usesHelper(ir, hid)) { return; }
+    if (hid == HLP_TRAP()) { ir[ST_H_TRAP()] = ir[ST_CODE_LEN()]; }
+    else { ir[arithmeticSlot(hid)] = ir[ST_CODE_LEN()]; }
+    rvAddi(ir, mem, RV_A0(), RV_ZERO(), 2); // a0 = 2 (stderr)
+    rvAuipcRo(ir, mem, RV_A1(), addRodataStr(ir, mem, msg));
+    rvAddi(ir, mem, RV_A2(), RV_ZERO(), msg.len() as i64);
+    rvAddi(ir, mem, RV_A7(), RV_ZERO(), 64);
+    rvEcall(ir, mem);
+    rvAddi(ir, mem, RV_A0(), RV_ZERO(), 101);
+    rvJHelper(ir, mem, HLP_EXIT());
 }
 
 function emitRvHelpers(ir: i64[], mem: u8[], wsf3: i64) {
-    ir[ST_RO_TRUE()]  = addRodataStr(ir, mem, "true");
-    ir[ST_RO_FALSE()] = addRodataStr(ir, mem, "false");
-    ir[ST_RO_TRAP()]  = addRodataStr(ir, mem, "luma runtime error: bounds/div0 trap\n");
-    ir[ST_RO_EMPTY()] = addRodataStr(ir, mem, "");
+    if (usesHelper(ir, HLP_PBOOL())) {
+        ir[ST_RO_TRUE()]  = addRodataStr(ir, mem, "true");
+        ir[ST_RO_FALSE()] = addRodataStr(ir, mem, "false");
+    }
+    if (usesHelper(ir, HLP_ARG_STR())) { ir[ST_RO_EMPTY()] = addRodataStr(ir, mem, ""); }
 
     // HLP_EXIT(a0 = code)
     ir[ST_H_EXIT()] = ir[ST_CODE_LEN()];
-    rvAddi(ir, mem, 17 << 5, 94);
-    emit32(ir, mem, 0x00000073);
+    rvAddi(ir, mem, RV_A7(), RV_ZERO(), 94);
+    rvEcall(ir, mem);
 
-    // HLP_TRAP
-    ir[ST_H_TRAP()] = ir[ST_CODE_LEN()];
-    rvAddi(ir, mem, 10 << 5, 1);
-    rvAuipcRo(ir, mem, 11, ir[ST_RO_TRAP()]);
-    rvAddi(ir, mem, 12 << 5, 37);
-    rvAddi(ir, mem, 17 << 5, 64);
-    emit32(ir, mem, 0x00000073);
-    rvAddi(ir, mem, 10 << 5, 101);
-    rvJHelper(ir, mem, HLP_EXIT());
+    // Stderr runtime trap helpers (#261, #409)
+    rvEmitErr(ir, mem, HLP_TRAP(), "error: runtime trap\n");
+    rvEmitErr(ir, mem, HLP_BOUNDS(), "error: index out of bounds\n");
+    rvEmitErr(ir, mem, HLP_ZERO(), "error: division by zero\n");
+    rvEmitErr(ir, mem, HLP_OVERFLOW(), "error: integer overflow\n");
+    rvEmitErr(ir, mem, HLP_SHIFT(), "error: shift amount out of range\n");
+    if (usesHelper(ir, HLP_PANIC())) {
+        ir[arithmeticSlot(HLP_PANIC())] = ir[ST_CODE_LEN()];
+        rvMv(ir, mem, RV_S1(), RV_A0()); // s1 = a0 (msg)
+        rvAddi(ir, mem, RV_A0(), RV_ZERO(), 2);
+        rvAuipcRo(ir, mem, RV_A1(), addRodataStr(ir, mem, "error: panic: "));
+        rvAddi(ir, mem, RV_A2(), RV_ZERO(), 14);
+        rvAddi(ir, mem, RV_A7(), RV_ZERO(), 64);
+        rvEcall(ir, mem);
+        rvMv(ir, mem, RV_A0(), RV_S1()); // a0 = s1
+        rvJalHelper(ir, mem, HLP_STRLEN());
+        rvMv(ir, mem, RV_A2(), RV_A0()); // a2 = len
+        rvMv(ir, mem, RV_A1(), RV_S1()); // a1 = s1
+        rvAddi(ir, mem, RV_A0(), RV_ZERO(), 2);
+        rvAddi(ir, mem, RV_A7(), RV_ZERO(), 64);
+        rvEcall(ir, mem);
+        rvAddi(ir, mem, RV_A0(), RV_ZERO(), 2);
+        rvAuipcRo(ir, mem, RV_A1(), addRodataStr(ir, mem, "\n"));
+        rvAddi(ir, mem, RV_A2(), RV_ZERO(), 1);
+        rvAddi(ir, mem, RV_A7(), RV_ZERO(), 64);
+        rvEcall(ir, mem);
+        rvAddi(ir, mem, RV_A0(), RV_ZERO(), 101);
+        rvJHelper(ir, mem, HLP_EXIT());
+    }
 
     // HLP_STRLEN(a0 = cstr) -> a0 = len
-    ir[ST_H_STRLEN()] = ir[ST_CODE_LEN()];
-    rvAddi(ir, mem, 11 << 5, 0);
-    const slTop = ir[ST_CODE_LEN()];
-    rvR(ir, mem, 0, (11 << 10) | (10 << 5) | 5);
-    rvI(ir, mem, (0x03 << 20) | (4 << 12) | (6 << 5) | 5, 0);
-    emit32(ir, mem, (6 << 15) | (1 << 12) | (8 << 7) | 0x63);
-    const slDone = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
-    rvAddi(ir, mem, (11 << 5) | 11, 1);
-    const slBk = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
-    rvPatchJ(mem, slBk, slTop); rvPatchJ(mem, slDone, ir[ST_CODE_LEN()]);
-    rvAddi(ir, mem, (10 << 5) | 11, 0);
-    emit32(ir, mem, 0x00008067);
+    if (usesHelper(ir, HLP_STRLEN()) || usesHelper(ir, HLP_PANIC())) {
+        ir[ST_H_STRLEN()] = ir[ST_CODE_LEN()];
+        rvEmitStrlenLoop(ir, mem, RV_A0(), RV_A1());
+        rvMv(ir, mem, RV_A0(), RV_A1());
+        rvRet(ir, mem);
+    }
 
     // HLP_STREQ(a0 = s1, a1 = s2) -> a0 = 1/0
-    ir[ST_H_STREQ()] = ir[ST_CODE_LEN()];
-    rvAddi(ir, mem, 12 << 5, 0);
-    const seTop = ir[ST_CODE_LEN()];
-    rvR(ir, mem, 0, (12 << 10) | (10 << 5) | 5);
-    rvI(ir, mem, (0x03 << 20) | (4 << 12) | (6 << 5) | 5, 0);                 // lbu t1, 0(t0)
-    rvR(ir, mem, 0, (12 << 10) | (11 << 5) | 5);
-    rvI(ir, mem, (0x03 << 20) | (4 << 12) | (7 << 5) | 5, 0);                 // lbu t2, 0(t0)
-    emit32(ir, mem, (7 << 20) | (6 << 15) | (8 << 7) | 0x63);                 // beq t1, t2, +8
-    const seNo = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
-    emit32(ir, mem, (6 << 15) | (1 << 12) | (8 << 7) | 0x63);                 // bne t1, x0, +8
-    const seYes = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
-    rvAddi(ir, mem, (12 << 5) | 12, 1);
-    const seBk = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
-    rvPatchJ(mem, seBk, seTop);
-    rvPatchJ(mem, seYes, ir[ST_CODE_LEN()]);
-    rvAddi(ir, mem, 10 << 5, 1); emit32(ir, mem, 0x00008067);
-    rvPatchJ(mem, seNo, ir[ST_CODE_LEN()]);
-    rvAddi(ir, mem, 10 << 5, 0); emit32(ir, mem, 0x00008067);
+    if (usesHelper(ir, HLP_STREQ())) {
+        ir[ST_H_STREQ()] = ir[ST_CODE_LEN()];
+        rvAddi(ir, mem, RV_A2(), RV_ZERO(), 0);
+        const seTop = ir[ST_CODE_LEN()];
+        rvR(ir, mem, 0, 0, RV_T0(), RV_A0(), RV_A2());
+        rvLoad(ir, mem, 4, RV_T1(), RV_T0(), 0);                              // lbu t1, 0(t0)
+        rvR(ir, mem, 0, 0, RV_T0(), RV_A1(), RV_A2());
+        rvLoad(ir, mem, 4, RV_T2(), RV_T0(), 0);                              // lbu t2, 0(t0)
+        rvBranch(ir, mem, BR_EQ(), RV_T1(), RV_T2(), 8);                      // beq t1, t2, +8
+        const seNo = rvJumpSlot(ir, mem);
+        rvBranch(ir, mem, BR_NE(), RV_T1(), RV_ZERO(), 8);                    // bne t1, x0, +8
+        const seYes = rvJumpSlot(ir, mem);
+        rvAddi(ir, mem, RV_A2(), RV_A2(), 1);
+        const seBk = rvJumpSlot(ir, mem);
+        rvPatchJ(mem, seBk, seTop);
+        rvPatchJ(mem, seYes, ir[ST_CODE_LEN()]);
+        rvAddi(ir, mem, RV_A0(), RV_ZERO(), 1); rvRet(ir, mem);
+        rvPatchJ(mem, seNo, ir[ST_CODE_LEN()]);
+        rvAddi(ir, mem, RV_A0(), RV_ZERO(), 0); rvRet(ir, mem);
+    }
 
     // HLP_PNL
-    ir[ST_H_PNL()] = ir[ST_CODE_LEN()];
-    rvAddi(ir, mem, (2 << 5) | 2, -16);
-    rvAddi(ir, mem, 5 << 5, 10);
-    rvS(ir, mem, (2 << 5) | 5, 0);
-    rvAddi(ir, mem, 10 << 5, 1);
-    rvAddi(ir, mem, (11 << 5) | 2, 0);
-    rvAddi(ir, mem, 12 << 5, 1);
-    rvAddi(ir, mem, 17 << 5, 64);
-    emit32(ir, mem, 0x00000073);
-    rvAddi(ir, mem, (2 << 5) | 2, 16);
-    emit32(ir, mem, 0x00008067);
+    if (usesHelper(ir, HLP_PNL())) {
+        ir[ST_H_PNL()] = ir[ST_CODE_LEN()];
+        rvAddi(ir, mem, RV_SP(), RV_SP(), -16);
+        rvAddi(ir, mem, RV_T0(), RV_ZERO(), 10);
+        rvStore(ir, mem, 0, RV_SP(), RV_T0(), 0);
+        rvAddi(ir, mem, RV_A0(), RV_ZERO(), 1);
+        rvMv(ir, mem, RV_A1(), RV_SP());
+        rvAddi(ir, mem, RV_A2(), RV_ZERO(), 1);
+        rvAddi(ir, mem, RV_A7(), RV_ZERO(), 64);
+        rvEcall(ir, mem);
+        rvAddi(ir, mem, RV_SP(), RV_SP(), 16);
+        rvRet(ir, mem);
+    }
 
     // HLP_PSTR(a0 = cstr)
-    ir[ST_H_PSTR()] = ir[ST_CODE_LEN()];
-    rvAddi(ir, mem, (11 << 5) | 10, 0);
-    rvAddi(ir, mem, 12 << 5, 0);
-    const sTop = ir[ST_CODE_LEN()];
-    rvR(ir, mem, 0, (12 << 10) | (11 << 5) | 5);
-    rvI(ir, mem, (0x03 << 20) | (4 << 12) | (6 << 5) | 5, 0);
-    emit32(ir, mem, (6 << 15) | (1 << 12) | (8 << 7) | 0x63);
-    const sDone = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
-    rvAddi(ir, mem, (12 << 5) | 12, 1);
-    const sBk = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
-    rvPatchJ(mem, sBk, sTop); rvPatchJ(mem, sDone, ir[ST_CODE_LEN()]);
-    rvAddi(ir, mem, 10 << 5, 1);
-    rvAddi(ir, mem, 17 << 5, 64);
-    emit32(ir, mem, 0x00000073);
-    emit32(ir, mem, 0x00008067);
+    if (usesHelper(ir, HLP_PSTR())) {
+        ir[ST_H_PSTR()] = ir[ST_CODE_LEN()];
+        rvMv(ir, mem, RV_A1(), RV_A0());
+        rvEmitStrlenLoop(ir, mem, RV_A1(), RV_A2());
+        rvAddi(ir, mem, RV_A0(), RV_ZERO(), 1);
+        rvAddi(ir, mem, RV_A7(), RV_ZERO(), 64);
+        rvEcall(ir, mem);
+        rvRet(ir, mem);
+    }
 
     // HLP_PBOOL(a0 = b)
-    ir[ST_H_PBOOL()] = ir[ST_CODE_LEN()];
-    emit32(ir, mem, (10 << 15) | (1 << 12) | (8 << 7) | 0x63);
-    const bF = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
-    rvAuipcRo(ir, mem, 11, ir[ST_RO_TRUE()]);
-    rvAddi(ir, mem, 12 << 5, 4);
-    const bE = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
-    rvPatchJ(mem, bF, ir[ST_CODE_LEN()]);
-    rvAuipcRo(ir, mem, 11, ir[ST_RO_FALSE()]);
-    rvAddi(ir, mem, 12 << 5, 5);
-    rvPatchJ(mem, bE, ir[ST_CODE_LEN()]);
-    rvAddi(ir, mem, 10 << 5, 1);
-    rvAddi(ir, mem, 17 << 5, 64);
-    emit32(ir, mem, 0x00000073);
-    emit32(ir, mem, 0x00008067);
+    if (usesHelper(ir, HLP_PBOOL())) {
+        ir[ST_H_PBOOL()] = ir[ST_CODE_LEN()];
+        rvBranch(ir, mem, BR_NE(), RV_A0(), RV_ZERO(), 8);
+        const bF = rvJumpSlot(ir, mem);
+        rvAuipcRo(ir, mem, RV_A1(), ir[ST_RO_TRUE()]);
+        rvAddi(ir, mem, RV_A2(), RV_ZERO(), 4);
+        const bE = rvJumpSlot(ir, mem);
+        rvPatchJ(mem, bF, ir[ST_CODE_LEN()]);
+        rvAuipcRo(ir, mem, RV_A1(), ir[ST_RO_FALSE()]);
+        rvAddi(ir, mem, RV_A2(), RV_ZERO(), 5);
+        rvPatchJ(mem, bE, ir[ST_CODE_LEN()]);
+        rvAddi(ir, mem, RV_A0(), RV_ZERO(), 1);
+        rvAddi(ir, mem, RV_A7(), RV_ZERO(), 64);
+        rvEcall(ir, mem);
+        rvRet(ir, mem);
+    }
 
-    // HLP_PINT(a0 = signed int)
-    ir[ST_H_PINT()] = ir[ST_CODE_LEN()];
-    rvAddi(ir, mem, (2 << 5) | 2, -48);
-    rvAddi(ir, mem, (5 << 5) | 2, 47);
-    rvAddi(ir, mem, (6 << 5) | 5, 0);
-    rvAddi(ir, mem, 7 << 5, 0);
-    emit32(ir, mem, (10 << 15) | (5 << 12) | (12 << 7) | 0x63);
-    rvAddi(ir, mem, 7 << 5, 1);
-    rvR(ir, mem, 0x20 << 8, (10 << 10) | 10);
-    rvAddi(ir, mem, 28 << 5, 10);
-    const dTop = ir[ST_CODE_LEN()];
-    rvR(ir, mem, (1 << 8) | 7, (28 << 10) | (10 << 5) | 29);
-    rvR(ir, mem, (1 << 8) | 5, (28 << 10) | (10 << 5) | 10);
-    rvAddi(ir, mem, (29 << 5) | 29, 48);
-    rvAddi(ir, mem, (5 << 5) | 5, -1);
-    rvS(ir, mem, (5 << 5) | 29, 0);
-    emit32(ir, mem, (10 << 15) | (8 << 7) | 0x63);
-    const dBk = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
-    rvPatchJ(mem, dBk, dTop);
-    emit32(ir, mem, (7 << 15) | (16 << 7) | 0x63);
-    rvAddi(ir, mem, 29 << 5, 45);
-    rvAddi(ir, mem, (5 << 5) | 5, -1);
-    rvS(ir, mem, (5 << 5) | 29, 0);
-    rvAddi(ir, mem, (11 << 5) | 5, 0);
-    rvR(ir, mem, 0x20 << 8, (5 << 10) | (6 << 5) | 12);
-    rvAddi(ir, mem, 10 << 5, 1);
-    rvAddi(ir, mem, 17 << 5, 64);
-    emit32(ir, mem, 0x00000073);
-    rvAddi(ir, mem, (2 << 5) | 2, 48);
-    emit32(ir, mem, 0x00008067);
+    // HLP_PINT(a0 = val, a1 = unsigned)
+    if (usesHelper(ir, HLP_PINT())) {
+        ir[ST_H_PINT()] = ir[ST_CODE_LEN()];
+        rvAddi(ir, mem, RV_SP(), RV_SP(), -48);
+        rvAddi(ir, mem, RV_T0(), RV_SP(), 47);
+        rvMv(ir, mem, RV_T1(), RV_T0());
+        rvAddi(ir, mem, RV_T2(), RV_ZERO(), 0);
+        rvBranch(ir, mem, BR_NE(), RV_A1(), RV_ZERO(), 16);                   // bne a1, x0, +16 (skip sign handling)
+        rvBranch(ir, mem, BR_GE(), RV_A0(), RV_ZERO(), 12);                   // bge a0, x0, +12
+        rvAddi(ir, mem, RV_T2(), RV_ZERO(), 1);
+        rvR(ir, mem, 0x20, 0, RV_A0(), RV_ZERO(), RV_A0());
+        rvAddi(ir, mem, RV_T3(), RV_ZERO(), 10);
+        const dTop = ir[ST_CODE_LEN()];
+        rvR(ir, mem, 1, 7, RV_T4(), RV_A0(), RV_T3());                        // remu t4, a0, t3
+        rvR(ir, mem, 1, 5, RV_A0(), RV_A0(), RV_T3());                        // divu a0, a0, t3
+        rvAddi(ir, mem, RV_T4(), RV_T4(), 48);
+        rvAddi(ir, mem, RV_T0(), RV_T0(), -1);
+        rvStore(ir, mem, 0, RV_T0(), RV_T4(), 0);
+        rvBranch(ir, mem, BR_EQ(), RV_A0(), RV_ZERO(), 8);
+        const dBk = rvJumpSlot(ir, mem);
+        rvPatchJ(mem, dBk, dTop);
+        rvBranch(ir, mem, BR_EQ(), RV_T2(), RV_ZERO(), 16);
+        rvAddi(ir, mem, RV_T4(), RV_ZERO(), 45);
+        rvAddi(ir, mem, RV_T0(), RV_T0(), -1);
+        rvStore(ir, mem, 0, RV_T0(), RV_T4(), 0);
+        rvMv(ir, mem, RV_A1(), RV_T0());
+        rvR(ir, mem, 0x20, 0, RV_A2(), RV_T1(), RV_T0());
+        rvAddi(ir, mem, RV_A0(), RV_ZERO(), 1);
+        rvAddi(ir, mem, RV_A7(), RV_ZERO(), 64);
+        rvEcall(ir, mem);
+        rvAddi(ir, mem, RV_SP(), RV_SP(), 48);
+        rvRet(ir, mem);
+    }
 
     if (usesHelper(ir, HLP_ARG_STR())) { rvEmitArgStr(ir, mem, wsf3); }
     if (usesHelper(ir, HLP_FS_READ())) { rvEmitFileRead(ir, mem); }
@@ -292,325 +379,168 @@ function rvEmitArgStr(ir: i64[], mem: u8[], wsf3: i64) {
     const f3 = wsf3 & 7;
     // HLP_ARG_STR(a0 = idx) -> a0 = cstr
     ir[ST_H_ARG_STR()] = ir[ST_CODE_LEN()];
-    rvAuipcBss(ir, mem, 5, 0);
-    rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (6 << 5) | 5, 0);                // t1 = argc
-    emit32(ir, mem, (6 << 20) | (10 << 15) | (6 << 12) | (8 << 7) | 0x63);    // bltu a0, t1, +8
-    const aOob = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
-    rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (7 << 5) | 5, ws);               // t2 = argv
+    rvAuipcBss(ir, mem, RV_T0(), 0);
+    rvLoad(ir, mem, f3, RV_T1(), RV_T0(), 0);                                 // t1 = argc
+    rvBranch(ir, mem, BR_LTU(), RV_A0(), RV_T1(), 8);                         // bltu a0, t1, +8
+    const aOob = rvJumpSlot(ir, mem);
+    rvLoad(ir, mem, f3, RV_T2(), RV_T0(), ws);                                // t2 = argv
     let sh: i64 = 2;
     if (ws == 8) { sh = 3; }
-    rvI(ir, mem, (0x13 << 20) | (1 << 12) | (10 << 5) | 10, sh);              // slli a0, a0, sh
-    rvR(ir, mem, 0, (10 << 10) | (7 << 5) | 10);                              // add a0, t2, a0
-    rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (10 << 5) | 10, 0);              // ld/lw a0, 0(a0)
-    emit32(ir, mem, 0x00008067);
+    rvI(ir, mem, 0x13, 1, RV_A0(), RV_A0(), sh);                              // slli a0, a0, sh
+    rvR(ir, mem, 0, 0, RV_A0(), RV_T2(), RV_A0());                            // add a0, t2, a0
+    rvLoad(ir, mem, f3, RV_A0(), RV_A0(), 0);                                 // ld/lw a0, 0(a0)
+    rvRet(ir, mem);
     rvPatchJ(mem, aOob, ir[ST_CODE_LEN()]);
-    rvAuipcRo(ir, mem, 10, ir[ST_RO_EMPTY()]);
-    emit32(ir, mem, 0x00008067);
+    rvAuipcRo(ir, mem, RV_A0(), ir[ST_RO_EMPTY()]);
+    rvRet(ir, mem);
+}
+
+// Shared openat(AT_FDCWD, path, flags, mode) prologue for file read/write helpers.
+// Saves buf->t0, rem->t1, calls openat, and returns the jump slot taken on error.
+function rvEmitOpenAt(ir: i64[], mem: u8[], flags: i64, zeroMode: bool): i64 {
+    rvMv(ir, mem, RV_T0(), RV_A1());                                          // t0 = buf
+    rvMv(ir, mem, RV_T1(), RV_A2());                                          // t1 = rem
+    rvMv(ir, mem, RV_A1(), RV_A0());                                          // a1 = path
+    rvLi(ir, mem, RV_A0(), -100);                                             // AT_FDCWD
+    rvLi(ir, mem, RV_A2(), flags);
+    if (zeroMode) { rvAddi(ir, mem, RV_A3(), RV_ZERO(), 0); }
+    rvAddi(ir, mem, RV_A7(), RV_ZERO(), 56);
+    rvEcall(ir, mem);                                                         // openat
+    rvBranch(ir, mem, BR_GE(), RV_A0(), RV_ZERO(), 8);                        // bge a0, x0, +8
+    return rvJumpSlot(ir, mem);
 }
 
 function rvEmitFileRead(ir: i64[], mem: u8[]) {
     // HLP_FS_READ(a0=path, a1=buf, a2=len) -> a0
     ir[ST_H_FS_READ()] = ir[ST_CODE_LEN()];
-    rvAddi(ir, mem, (5 << 5) | 11, 0);                                        // t0 = buf
-    rvAddi(ir, mem, (6 << 5) | 12, 0);                                        // t1 = len
-    rvAddi(ir, mem, (11 << 5) | 10, 0);                                       // a1 = path
-    rvLi(ir, mem, 10, -100);                                                  // AT_FDCWD
-    rvAddi(ir, mem, 12 << 5, 0); rvAddi(ir, mem, 13 << 5, 0);
-    rvAddi(ir, mem, 17 << 5, 56); emit32(ir, mem, 0x00000073);                // openat
-    emit32(ir, mem, (10 << 15) | (5 << 12) | (8 << 7) | 0x63);                // bge a0, x0, +8
-    const eR = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
-    rvAddi(ir, mem, (7 << 5) | 10, 0);                                        // t2 = fd
-    rvAddi(ir, mem, (11 << 5) | 5, 0); rvAddi(ir, mem, (12 << 5) | 6, 0);
-    rvAddi(ir, mem, 17 << 5, 63); emit32(ir, mem, 0x00000073);                // read
-    rvAddi(ir, mem, (5 << 5) | 10, 0);                                        // t0 = nread
-    rvAddi(ir, mem, (10 << 5) | 7, 0);
-    rvAddi(ir, mem, 17 << 5, 57); emit32(ir, mem, 0x00000073);                // close
-    rvAddi(ir, mem, (10 << 5) | 5, 0); emit32(ir, mem, 0x00008067);
+    const eR = rvEmitOpenAt(ir, mem, 0, true);
+    rvMv(ir, mem, RV_T2(), RV_A0());                                          // t2 = fd
+    rvAddi(ir, mem, RV_T3(), RV_ZERO(), 0);                                   // t3 = 0 (total)
+    rvAddi(ir, mem, RV_T4(), RV_ZERO(), -4);                                  // t4 = -4 (EINTR)
+    rvBranch(ir, mem, BR_LT(), RV_ZERO(), RV_T1(), 8);                        // blt x0, t1, +8
+    const jZr = rvJumpSlot(ir, mem);                                          // j done
+    const rdLp = ir[ST_CODE_LEN()];
+    rvMv(ir, mem, RV_A0(), RV_T2());                                          // a0 = fd
+    rvMv(ir, mem, RV_A1(), RV_T0()); rvMv(ir, mem, RV_A2(), RV_T1());         // a1 = buf, a2 = rem
+    rvAddi(ir, mem, RV_A7(), RV_ZERO(), 63); rvEcall(ir, mem);                // read
+    rvBranch(ir, mem, BR_NE(), RV_A0(), RV_T4(), 8);                          // bne a0, t4, +8
+    const jIntr = rvJumpSlot(ir, mem);                                        // j rdLp
+    rvPatchJ(mem, jIntr, rdLp);
+    rvBranch(ir, mem, BR_NE(), RV_A0(), RV_ZERO(), 8);                        // bne a0, x0, +8
+    const jEof = rvJumpSlot(ir, mem);                                         // j done
+    rvBranch(ir, mem, BR_LT(), RV_ZERO(), RV_A0(), 12);                       // blt x0, a0, +12
+    rvMv(ir, mem, RV_T3(), RV_A0());                                          // t3 = a0 (neg errno)
+    const jRdErr = rvJumpSlot(ir, mem);                                       // j done
+    rvR(ir, mem, 0, 0, RV_T3(), RV_T3(), RV_A0());                            // add t3, t3, a0
+    rvR(ir, mem, 0, 0, RV_T0(), RV_T0(), RV_A0());                            // add t0, t0, a0
+    rvR(ir, mem, 0x20, 0, RV_T1(), RV_T1(), RV_A0());                         // sub t1, t1, a0
+    rvBranch(ir, mem, BR_GE(), RV_ZERO(), RV_T1(), 8);                        // bge x0, t1, +8
+    const jMore = rvJumpSlot(ir, mem);                                        // j rdLp
+    rvPatchJ(mem, jMore, rdLp);
+    const rdDone = ir[ST_CODE_LEN()];
+    rvPatchJ(mem, jZr, rdDone); rvPatchJ(mem, jEof, rdDone); rvPatchJ(mem, jRdErr, rdDone);
+    rvMv(ir, mem, RV_A0(), RV_T2());
+    rvAddi(ir, mem, RV_A7(), RV_ZERO(), 57); rvEcall(ir, mem);                // close
+    rvMv(ir, mem, RV_A0(), RV_T3()); rvRet(ir, mem);
     rvPatchJ(mem, eR, ir[ST_CODE_LEN()]);
-    rvAddi(ir, mem, 10 << 5, -1); emit32(ir, mem, 0x00008067);
+    rvAddi(ir, mem, RV_A0(), RV_ZERO(), -1); rvRet(ir, mem);
 }
 
 function rvEmitFileWrite(ir: i64[], mem: u8[]) {
     // HLP_FS_WRITE(a0=path, a1=buf, a2=len, a3=mode) -> a0
     ir[ST_H_FS_WRITE()] = ir[ST_CODE_LEN()];
-    rvAddi(ir, mem, (5 << 5) | 11, 0);
-    rvAddi(ir, mem, (6 << 5) | 12, 0);
-    rvAddi(ir, mem, (11 << 5) | 10, 0);
-    rvLi(ir, mem, 10, -100);
-    rvLi(ir, mem, 12, 577);
-    rvAddi(ir, mem, 17 << 5, 56); emit32(ir, mem, 0x00000073);
-    emit32(ir, mem, (10 << 15) | (5 << 12) | (8 << 7) | 0x63);
-    const eW = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x0000006F);
-    rvAddi(ir, mem, (7 << 5) | 10, 0);
-    rvAddi(ir, mem, (11 << 5) | 5, 0); rvAddi(ir, mem, (12 << 5) | 6, 0);
-    rvAddi(ir, mem, 17 << 5, 64); emit32(ir, mem, 0x00000073);                // write
-    rvAddi(ir, mem, (5 << 5) | 10, 0);
-    rvAddi(ir, mem, (10 << 5) | 7, 0);
-    rvAddi(ir, mem, 17 << 5, 57); emit32(ir, mem, 0x00000073);
-    rvAddi(ir, mem, (10 << 5) | 5, 0); emit32(ir, mem, 0x00008067);
+    const eW = rvEmitOpenAt(ir, mem, 577, false);
+    rvMv(ir, mem, RV_T2(), RV_A0());                                          // t2 = fd
+    rvAddi(ir, mem, RV_T3(), RV_ZERO(), 0);                                   // t3 = 0 (total)
+    rvAddi(ir, mem, RV_T4(), RV_ZERO(), -4);                                  // t4 = -4 (EINTR)
+    rvBranch(ir, mem, BR_LT(), RV_ZERO(), RV_T1(), 8);                        // blt x0, t1, +8
+    const jZw = rvJumpSlot(ir, mem);                                          // j done
+    const wrLp = ir[ST_CODE_LEN()];
+    rvMv(ir, mem, RV_A0(), RV_T2());
+    rvMv(ir, mem, RV_A1(), RV_T0()); rvMv(ir, mem, RV_A2(), RV_T1());
+    rvAddi(ir, mem, RV_A7(), RV_ZERO(), 64); rvEcall(ir, mem);                // write
+    rvBranch(ir, mem, BR_NE(), RV_A0(), RV_T4(), 8);                          // bne a0, t4, +8
+    const jIntrW = rvJumpSlot(ir, mem);                                       // j wrLp
+    rvPatchJ(mem, jIntrW, wrLp);
+    rvBranch(ir, mem, BR_LT(), RV_ZERO(), RV_A0(), 12);                       // blt x0, a0, +12
+    rvAddi(ir, mem, RV_T3(), RV_ZERO(), -1);                                  // t3 = -1
+    const jWrErr = rvJumpSlot(ir, mem);                                       // j done
+    rvR(ir, mem, 0, 0, RV_T3(), RV_T3(), RV_A0());                            // add t3, t3, a0
+    rvR(ir, mem, 0, 0, RV_T0(), RV_T0(), RV_A0());                            // add t0, t0, a0
+    rvR(ir, mem, 0x20, 0, RV_T1(), RV_T1(), RV_A0());                         // sub t1, t1, a0
+    rvBranch(ir, mem, BR_GE(), RV_ZERO(), RV_T1(), 8);                        // bge x0, t1, +8
+    const jMoreW = rvJumpSlot(ir, mem);                                       // j wrLp
+    rvPatchJ(mem, jMoreW, wrLp);
+    const wrDone = ir[ST_CODE_LEN()];
+    rvPatchJ(mem, jZw, wrDone); rvPatchJ(mem, jWrErr, wrDone);
+    rvMv(ir, mem, RV_A0(), RV_T2());
+    rvAddi(ir, mem, RV_A7(), RV_ZERO(), 57); rvEcall(ir, mem);                // close
+    rvMv(ir, mem, RV_A0(), RV_T3()); rvRet(ir, mem);
     rvPatchJ(mem, eW, ir[ST_CODE_LEN()]);
-    rvAddi(ir, mem, 10 << 5, -1); emit32(ir, mem, 0x00008067);
+    rvAddi(ir, mem, RV_A0(), RV_ZERO(), -1); rvRet(ir, mem);
 }
 
-export function codegenRiscv(ir: i64[], mem: u8[]) {
-    let ws: i64 = 4;
-    let f3: i64 = 2;
-    let sh: i64 = 2;
-    if (ir[ST_TARGET()] == TGT_RISCV64()) { ws = 8; f3 = 3; sh = 3; }
-    const wsf3 = (ws << 4) | f3;
-
-    ir[ST_CODE_LEN()] = 0;
-    ir[ST_PATCH_CNT()] = 0;
-
-    // _start: save argc/argv, jal ra, main; exit(0)
-    rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (10 << 5) | 2, 0);               // a0 = [sp] (argc)
-    rvAddi(ir, mem, (11 << 5) | 2, ws);                                       // a1 = sp + ws (argv)
-    rvAuipcBss(ir, mem, 5, 0);
-    rvS(ir, mem, (f3 << 10) | (5 << 5) | 10, 0);
-    rvS(ir, mem, (f3 << 10) | (5 << 5) | 11, ws);
-    const mc = ir[ST_CODE_LEN()]; rvTransfer(ir, mem, 1);
-    addPatch(ir, mc, PAT_FN(), ir[ST_MAIN_FN()], 0);
-    rvAddi(ir, mem, 10 << 5, 0);
-    rvJHelper(ir, mem, HLP_EXIT());
-
-    const n = ir[ST_IR_CNT()];
-    for (let i: i64 = 0; i < n; i = i + 1) {
-        const p = IR_BASE(ir) + i * 3;
-        const op = ir[p + 0];
-        const a  = ir[p + 1];
-        const b  = ir[p + 2];
-
-        if (op == OP_FUNC()) {
-            ir[FN_BASE(ir) + a * 6 + 5] = ir[ST_CODE_LEN()];
-            const np = (b >> 24) & 127;
-            const nl = b & 0xFFFFFF;
-            const frame = alignUp((nl + 2) * ws, 16);
-            rvAddi(ir, mem, (2 << 5) | 2, -16);
-            rvS(ir, mem, (f3 << 10) | (2 << 5) | 1, 16 - ws);
-            rvS(ir, mem, (f3 << 10) | (2 << 5) | 8, 16 - ws * 2);
-            rvAddi(ir, mem, (8 << 5) | 2, 0);
-            if (frame <= 2048) {
-                rvAddi(ir, mem, (2 << 5) | 2, 0 - frame);
-            } else {
-                rvLi(ir, mem, 5, frame);
-                rvR(ir, mem, 0x20 << 8, (5 << 10) | (2 << 5) | 2);            // sub sp, sp, t0
-            }
-            for (let k: i64 = 0; k < np; k = k + 1) {
-                const srcOff = 16 + (np - 1 - k) * ws;
-                const dstOff = 0 - (k + 1) * ws;
-                rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (10 << 5) | 8, srcOff);
-                rvS(ir, mem, (f3 << 10) | (8 << 5) | 10, dstOff);
-            }
-        } else if (op == OP_PUSH_INT()) {
-            rvLi(ir, mem, 10, a); rvPushA0(ir, mem, wsf3);
-        } else if (op == OP_PUSH_STR()) {
-            rvAuipcRo(ir, mem, 10, a); rvPushA0(ir, mem, wsf3);
-        } else if (op == OP_LOAD()) {
-            const off = 0 - (a + 1) * ws;
-            if (off >= -2048) {
-                rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (10 << 5) | 8, off);
-            } else {
-                rvLi(ir, mem, 5, off);
-                rvR(ir, mem, 0, (5 << 10) | (8 << 5) | 5);
-                rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (10 << 5) | 5, 0);
-            }
-            rvPushA0(ir, mem, wsf3);
-        } else if (op == OP_STORE()) {
-            rvPopReg(ir, mem, 10, wsf3);
-            const off = 0 - (a + 1) * ws;
-            if (off >= -2048) {
-                rvS(ir, mem, (f3 << 10) | (8 << 5) | 10, off);
-            } else {
-                rvLi(ir, mem, 5, off);
-                rvR(ir, mem, 0, (5 << 10) | (8 << 5) | 5);
-                rvS(ir, mem, (f3 << 10) | (5 << 5) | 10, 0);
-            }
-        } else if (op == OP_LEA_SLOT()) {
-            const off = 0 - (a + 1) * ws;
-            rvLi(ir, mem, 5, off);
-            rvR(ir, mem, 0, (5 << 10) | (8 << 5) | 10);                       // add a0, s0, t0
-            rvPushA0(ir, mem, wsf3);
-        } else if (op == OP_IDX_LOAD()) {
-            rvPopReg(ir, mem, 11, wsf3);                                      // a1 = idx
-            rvPopReg(ir, mem, 12, wsf3);                                      // a2 = len
-            rvPopReg(ir, mem, 13, wsf3);                                      // a3 = ptr
-            emit32(ir, mem, (12 << 20) | (11 << 15) | (6 << 12) | (12 << 7) | 0x63); // bltu a1, a2, +12
-            rvJHelper(ir, mem, HLP_TRAP());
-            if (a != 0) {
-                rvR(ir, mem, 0, (11 << 10) | (13 << 5) | 5);
-                rvI(ir, mem, (0x03 << 20) | (4 << 12) | (10 << 5) | 5, 0);    // lbu a0, 0(t0)
-            } else {
-                rvI(ir, mem, (0x13 << 20) | (1 << 12) | (11 << 5) | 11, sh);
-                rvR(ir, mem, 0, (11 << 10) | (13 << 5) | 5);
-                rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (10 << 5) | 5, 0);
-            }
-            rvPushA0(ir, mem, wsf3);
-        } else if (op == OP_IDX_STORE()) {
-            rvPopReg(ir, mem, 10, wsf3);                                      // a0 = val
-            rvPopReg(ir, mem, 11, wsf3);                                      // a1 = idx
-            rvPopReg(ir, mem, 12, wsf3);                                      // a2 = len
-            rvPopReg(ir, mem, 13, wsf3);                                      // a3 = ptr
-            emit32(ir, mem, (12 << 20) | (11 << 15) | (6 << 12) | (12 << 7) | 0x63);
-            rvJHelper(ir, mem, HLP_TRAP());
-            if (a != 0) {
-                rvR(ir, mem, 0, (11 << 10) | (13 << 5) | 5);
-                rvS(ir, mem, (5 << 5) | 10, 0);                               // sb a0, 0(t0)
-            } else {
-                rvI(ir, mem, (0x13 << 20) | (1 << 12) | (11 << 5) | 11, sh);
-                rvR(ir, mem, 0, (11 << 10) | (13 << 5) | 5);
-                rvS(ir, mem, (f3 << 10) | (5 << 5) | 10, 0);
-            }
-        } else if (op == OP_POP()) {
-            rvAddi(ir, mem, (2 << 5) | 2, ws);
-        } else if (op == OP_NEG()) {
-            rvPopReg(ir, mem, 10, wsf3);
-            rvR(ir, mem, 0x20 << 8, (10 << 10) | 10);
-            rvPushA0(ir, mem, wsf3);
-        } else if (op == OP_BITNOT()) {
-            rvPopReg(ir, mem, 10, wsf3);
-            rvI(ir, mem, (0x13 << 20) | (4 << 12) | (10 << 5) | 10, -1);      // xori a0, a0, -1
-            rvPushA0(ir, mem, wsf3);
-        } else if (op == OP_CAST()) {
-            if (a == 1) {
-                rvPopReg(ir, mem, 10, wsf3);
-                rvI(ir, mem, (0x13 << 20) | (7 << 12) | (10 << 5) | 10, 255); // andi a0, a0, 255
-                rvPushA0(ir, mem, wsf3);
-            } else if (a == 2 && ws == 8) {
-                rvPopReg(ir, mem, 10, wsf3);
-                rvI(ir, mem, (0x13 << 20) | (1 << 12) | (10 << 5) | 10, 32);  // slli a0, a0, 32
-                rvI(ir, mem, (0x13 << 20) | (5 << 12) | (10 << 5) | 10, 32);  // srli a0, a0, 32
-                rvPushA0(ir, mem, wsf3);
-            } else if (a == 3 && ws == 8) {
-                rvPopReg(ir, mem, 10, wsf3);
-                rvI(ir, mem, (0x1B << 20) | (10 << 5) | 10, 0);               // addiw a0, a0, 0
-                rvPushA0(ir, mem, wsf3);
-            }
-        } else if (op == OP_NOT()) {
-            rvPopReg(ir, mem, 10, wsf3);
-            rvI(ir, mem, (0x13 << 20) | (3 << 12) | (10 << 5) | 10, 1);
-            rvPushA0(ir, mem, wsf3);
-        } else if (op >= OP_ADD() && op <= OP_GE()) {
-            rvPopReg(ir, mem, 11, wsf3);
-            rvPopReg(ir, mem, 10, wsf3);
-            const r10_11 = (11 << 10) | (10 << 5) | 10;
-            const r11_10 = (10 << 10) | (11 << 5) | 10;
-            if (op == OP_ADD())      { rvR(ir, mem, 0, r10_11); }
-            else if (op == OP_SUB()) { rvR(ir, mem, 0x20 << 8, r10_11); }
-            else if (op == OP_MUL()) { rvR(ir, mem, 1 << 8, r10_11); }
-            else if (op == OP_DIV() || op == OP_MOD()) {
-                emit32(ir, mem, (11 << 15) | (1 << 12) | (12 << 7) | 0x63);    // bne a1, x0, +12
-                rvJHelper(ir, mem, HLP_TRAP());
-                if (op == OP_DIV()) { rvR(ir, mem, (1 << 8) | 4, r10_11); }
-                else { rvR(ir, mem, (1 << 8) | 6, r10_11); }
-            }
-            else if (op == OP_AND()) { rvR(ir, mem, 7, r10_11); }
-            else if (op == OP_OR())  { rvR(ir, mem, 6, r10_11); }
-            else if (op == OP_XOR()) { rvR(ir, mem, 4, r10_11); }
-            else if (op == OP_SHL()) { rvR(ir, mem, 1, r10_11); }
-            else if (op == OP_SHR()) { rvR(ir, mem, (0x20 << 8) | 5, r10_11); }
-            else if (op == OP_EQ())  { rvR(ir, mem, 4, r10_11); rvI(ir, mem, (0x13 << 20) | (3 << 12) | (10 << 5) | 10, 1); }
-            else if (op == OP_NEQ()) { rvR(ir, mem, 4, r10_11); rvR(ir, mem, 3, (10 << 10) | 10); }
-            else if (op == OP_LT())  { rvR(ir, mem, 2, r10_11); }
-            else if (op == OP_GT())  { rvR(ir, mem, 2, r11_10); }
-            else if (op == OP_LE())  { rvR(ir, mem, 2, r11_10); rvI(ir, mem, (0x13 << 20) | (4 << 12) | (10 << 5) | 10, 1); }
-            else if (op == OP_GE())  { rvR(ir, mem, 2, r10_11); rvI(ir, mem, (0x13 << 20) | (4 << 12) | (10 << 5) | 10, 1); }
-            rvPushA0(ir, mem, wsf3);
-        } else if (op == OP_LABEL()) {
-            ir[LBL_BASE(ir) + a] = ir[ST_CODE_LEN()];
-        } else if (op == OP_JMP()) {
-            const po = ir[ST_CODE_LEN()]; rvTransfer(ir, mem, 0);
-            addPatch(ir, po, PAT_LBL(), a, 0);
-        } else if (op == OP_JZ()) {
-            rvPopReg(ir, mem, 10, wsf3);
-            emit32(ir, mem, (10 << 15) | (1 << 12) | (12 << 7) | 0x63);
-            const po = ir[ST_CODE_LEN()]; rvTransfer(ir, mem, 0);
-            addPatch(ir, po, PAT_LBL(), a, 0);
-        } else if (op == OP_CALL()) {
-            const po = ir[ST_CODE_LEN()]; rvTransfer(ir, mem, 1);
-            addPatch(ir, po, PAT_FN(), a, 0);
-            if (b > 0) { rvAddi(ir, mem, (2 << 5) | 2, b * ws); }
-            rvPushA0(ir, mem, wsf3);
-        } else if (op == OP_RET()) {
-            if (a != 0) { rvPopReg(ir, mem, 10, wsf3); }
-            else { rvAddi(ir, mem, 10 << 5, 0); }
-            rvAddi(ir, mem, (2 << 5) | 8, 0);
-            rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (1 << 5) | 2, 16 - ws);
-            rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (8 << 5) | 2, 16 - ws * 2);
-            rvAddi(ir, mem, (2 << 5) | 2, 16);
-            emit32(ir, mem, 0x00008067);
-        } else if (op == OP_PRINT_INT()) {
-            rvPopReg(ir, mem, 10, wsf3); rvJalHelper(ir, mem, HLP_PINT());
-        } else if (op == OP_PRINT_STR()) {
-            rvPopReg(ir, mem, 10, wsf3); rvJalHelper(ir, mem, HLP_PSTR());
-        } else if (op == OP_PRINT_BOOL()) {
-            rvPopReg(ir, mem, 10, wsf3); rvJalHelper(ir, mem, HLP_PBOOL());
-        } else if (op == OP_PRINT_NL()) {
-            rvJalHelper(ir, mem, HLP_PNL());
-        } else if (op == OP_STR_LEN()) {
-            rvPopReg(ir, mem, 10, wsf3); rvJalHelper(ir, mem, HLP_STRLEN()); rvPushA0(ir, mem, wsf3);
-        } else if (op == OP_STR_IDX()) {
-            rvPopReg(ir, mem, 11, wsf3);                                      // a1 = idx
-            rvPopReg(ir, mem, 10, wsf3);                                      // a0 = cstr
-            rvAddi(ir, mem, (2 << 5) | 2, -16);
-            rvS(ir, mem, (f3 << 10) | (2 << 5) | 10, 0);
-            rvS(ir, mem, (f3 << 10) | (2 << 5) | 11, ws);
-            rvJalHelper(ir, mem, HLP_STRLEN());                               // a0 = len
-            rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (12 << 5) | 2, 0);       // a2 = cstr
-            rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (11 << 5) | 2, ws);      // a1 = idx
-            rvAddi(ir, mem, (2 << 5) | 2, 16);
-            emit32(ir, mem, (10 << 20) | (11 << 15) | (6 << 12) | (12 << 7) | 0x63); // bltu a1, a0, +12
-            rvJHelper(ir, mem, HLP_TRAP());
-            rvR(ir, mem, 0, (11 << 10) | (12 << 5) | 5);
-            rvI(ir, mem, (0x03 << 20) | (4 << 12) | (10 << 5) | 5, 0);
-            rvPushA0(ir, mem, wsf3);
-        } else if (op == OP_STR_EQ()) {
-            rvPopReg(ir, mem, 11, wsf3); rvPopReg(ir, mem, 10, wsf3);
-            rvJalHelper(ir, mem, HLP_STREQ());
-            if (a != 0) { rvI(ir, mem, (0x13 << 20) | (4 << 12) | (10 << 5) | 10, 1); }
-            rvPushA0(ir, mem, wsf3);
-        } else if (op == OP_OS_EXIT()) {
-            rvPopReg(ir, mem, 10, wsf3); rvJHelper(ir, mem, HLP_EXIT());
-        } else if (op == OP_OS_ARGC()) {
-            rvAuipcBss(ir, mem, 5, 0);
-            rvI(ir, mem, (0x03 << 20) | (f3 << 12) | (10 << 5) | 5, 0);
-            rvPushA0(ir, mem, wsf3);
-        } else if (op == OP_OS_ARG_STR()) {
-            rvPopReg(ir, mem, 10, wsf3); rvJalHelper(ir, mem, HLP_ARG_STR()); rvPushA0(ir, mem, wsf3);
-        } else if (op == OP_FS_READ_LINE() || (op >= OP_FS_EXISTS() && op <= OP_OS_EXEC())) {
-            if (op != OP_FS_READ_LINE()) { rvPopReg(ir, mem, 10, wsf3); }
-            rvLi(ir, mem, 11, op);
-            rvAuipcBss(ir, mem, 12, 0);
-            rvJalHelper(ir, mem, HLP_OS_EXEC());
-            rvPushA0(ir, mem, wsf3);
-        } else if (op == OP_FS_READ()) {
-            rvPopReg(ir, mem, 12, wsf3); rvPopReg(ir, mem, 11, wsf3); rvPopReg(ir, mem, 10, wsf3);
-            rvJalHelper(ir, mem, HLP_FS_READ()); rvPushA0(ir, mem, wsf3);
-        } else if (op == OP_FS_WRITE()) {
-            rvPopReg(ir, mem, 12, wsf3); rvPopReg(ir, mem, 13, wsf3);           // a2 = request, a3 = capacity
-            emit32(ir, mem, 0x00065463);                                       // bge a2, zero, +8
-            rvAddi(ir, mem, 12 << 5, 0);
-            emit32(ir, mem, 0x00C6F463);                                       // bgeu a3, a2, +8
-            rvAddi(ir, mem, (12 << 5) | 13, 0);
-            rvPopReg(ir, mem, 11, wsf3); rvPopReg(ir, mem, 10, wsf3);
-            if (a != 0) { rvLi(ir, mem, 13, 493); } else { rvLi(ir, mem, 13, 420); }
-            rvJalHelper(ir, mem, HLP_FS_WRITE()); rvPushA0(ir, mem, wsf3);
-        } else if (op == OP_TRAP()) {
-            rvJHelper(ir, mem, HLP_TRAP());
-        } else if (op == OP_ENDFUNC()) {
-            // function end marker
+function rvEmitBinOp(ir: i64[], mem: u8[], op: i64, a: i64, b: i64, wsf3: i64) {
+    const ws = wsf3 >> 4;
+    rvPopReg(ir, mem, RV_A1(), wsf3);
+    rvPopReg(ir, mem, RV_A0(), wsf3);
+    let sltOp: i64 = 2;
+    if (a != 0) { sltOp = 3; }
+    if (op == OP_ADD()) {
+        if (ws == 4 && b > 1) {
+            rvMv(ir, mem, RV_T0(), RV_A0());                                  // t0 = a0
+            rvR(ir, mem, 0, 0, RV_A0(), RV_A0(), RV_A1());                    // a0 = a0 + a1
+            rvR(ir, mem, 0, 4, RV_T0(), RV_A0(), RV_T0());                    // t0 = a0 ^ t0
+            rvR(ir, mem, 0, 4, RV_T1(), RV_A0(), RV_A1());                    // t1 = a0 ^ a1
+            rvR(ir, mem, 0, 7, RV_T0(), RV_T0(), RV_T1());                    // t0 = t0 & t1
+            rvBranch(ir, mem, BR_GE(), RV_T0(), RV_ZERO(), 12);               // bge t0, x0, +12
+            rvJHelper(ir, mem, HLP_OVERFLOW());
+        } else { rvR(ir, mem, 0, 0, RV_A0(), RV_A0(), RV_A1()); }
+    } else if (op == OP_SUB()) {
+        if (ws == 4 && b > 1) {
+            rvMv(ir, mem, RV_T0(), RV_A0());                                  // t0 = a0
+            rvR(ir, mem, 0x20, 0, RV_A0(), RV_A0(), RV_A1());                 // a0 = a0 - a1
+            rvR(ir, mem, 0, 4, RV_T1(), RV_T0(), RV_A1());                    // t1 = t0 ^ a1
+            rvR(ir, mem, 0, 4, RV_T0(), RV_T0(), RV_A0());                    // t0 = t0 ^ a0
+            rvR(ir, mem, 0, 7, RV_T0(), RV_T0(), RV_T1());                    // t0 = t0 & t1
+            rvBranch(ir, mem, BR_GE(), RV_T0(), RV_ZERO(), 12);               // bge t0, x0, +12
+            rvJHelper(ir, mem, HLP_OVERFLOW());
+        } else { rvR(ir, mem, 0x20, 0, RV_A0(), RV_A0(), RV_A1()); }
+    } else if (op == OP_MUL()) {
+        if (ws == 4 && b > 1) {
+            rvR(ir, mem, 1, 1, RV_T0(), RV_A0(), RV_A1());                    // mulh t0, a0, a1
+            rvR(ir, mem, 1, 0, RV_A0(), RV_A0(), RV_A1());                    // mul a0, a0, a1
+            rvI(ir, mem, 0x13, 5, RV_T1(), RV_A0(), 0x41F);                   // srai t1, a0, 31
+            rvBranch(ir, mem, BR_EQ(), RV_T0(), RV_T1(), 12);                 // beq t0, t1, +12
+            rvJHelper(ir, mem, HLP_OVERFLOW());
+        } else { rvR(ir, mem, 1, 0, RV_A0(), RV_A0(), RV_A1()); }
+    } else if (op == OP_DIV() || op == OP_MOD()) {
+        rvBranch(ir, mem, BR_NE(), RV_A1(), RV_ZERO(), 12);                   // bne a1, x0, +12
+        rvJHelper(ir, mem, HLP_ZERO());
+        if (op == OP_DIV()) {
+            if (a != 0) { rvR(ir, mem, 1, 5, RV_A0(), RV_A0(), RV_A1()); }    // divu
+            else { rvR(ir, mem, 1, 4, RV_A0(), RV_A0(), RV_A1()); }           // div
         } else {
-            compilerLimit(ir, "unsupported operation on riscv target");
-            return;
+            if (a != 0) { rvR(ir, mem, 1, 7, RV_A0(), RV_A0(), RV_A1()); }    // remu
+            else { rvR(ir, mem, 1, 6, RV_A0(), RV_A0(), RV_A1()); }           // rem
         }
-    }
+    } else if (op == OP_AND()) { rvR(ir, mem, 0, 7, RV_A0(), RV_A0(), RV_A1()); }
+    else if (op == OP_OR())    { rvR(ir, mem, 0, 6, RV_A0(), RV_A0(), RV_A1()); }
+    else if (op == OP_XOR())   { rvR(ir, mem, 0, 4, RV_A0(), RV_A0(), RV_A1()); }
+    else if (op == OP_SHL())   { rvR(ir, mem, 0, 1, RV_A0(), RV_A0(), RV_A1()); }
+    else if (op == OP_SHR()) {
+        if (a != 0) { rvR(ir, mem, 0, 5, RV_A0(), RV_A0(), RV_A1()); }        // srl
+        else { rvR(ir, mem, 0x20, 5, RV_A0(), RV_A0(), RV_A1()); }            // sra
+    } else if (op == OP_EQ())  { rvR(ir, mem, 0, 4, RV_A0(), RV_A0(), RV_A1()); rvI(ir, mem, 0x13, 3, RV_A0(), RV_A0(), 1); }
+    else if (op == OP_NEQ())   { rvR(ir, mem, 0, 4, RV_A0(), RV_A0(), RV_A1()); rvR(ir, mem, 0, 3, RV_A0(), RV_ZERO(), RV_A0()); }
+    else if (op == OP_LT())    { rvR(ir, mem, 0, sltOp, RV_A0(), RV_A0(), RV_A1()); }
+    else if (op == OP_GT())    { rvR(ir, mem, 0, sltOp, RV_A0(), RV_A1(), RV_A0()); }
+    else if (op == OP_LE())    { rvR(ir, mem, 0, sltOp, RV_A0(), RV_A1(), RV_A0()); rvI(ir, mem, 0x13, 4, RV_A0(), RV_A0(), 1); }
+    else if (op == OP_GE())    { rvR(ir, mem, 0, sltOp, RV_A0(), RV_A0(), RV_A1()); rvI(ir, mem, 0x13, 4, RV_A0(), RV_A0(), 1); }
+    rvPushA0(ir, mem, wsf3);
+}
 
-    if (usesHelper(ir, HLP_OS_EXEC())) {
-        ir[ST_H_OS_EXEC()] = ir[ST_CODE_LEN()];
-        if (ws == 8) { emitLinuxRV64(ir, mem); }
-        else { emitLinuxRV32(ir, mem); }
-    }
-    emitRvHelpers(ir, mem, wsf3);
-
+function rvEmitPatchAll(ir: i64[], mem: u8[]) {
     const codeLen = ir[ST_CODE_LEN()];
     const roLen = ir[ST_RO_LEN()];
     const bssRel = calcBssRelCode(ir[ST_TARGET()], codeLen, roLen);
@@ -632,4 +562,252 @@ export function codegenRiscv(ir: i64[], mem: u8[]) {
             rvPatchAuipc(mem, coff, getHelperOff(ir, targ));
         }
     }
+}
+
+export function codegenRiscv(ir: i64[], mem: u8[]) {
+    let ws: i64 = 4;
+    let f3: i64 = 2;
+    let sh: i64 = 2;
+    if (ir[ST_TARGET()] == TGT_RISCV64()) { ws = 8; f3 = 3; sh = 3; }
+    const wsf3 = (ws << 4) | f3;
+
+    ir[ST_CODE_LEN()] = 0;
+    ir[ST_PATCH_CNT()] = 0;
+
+    // _start: save argc/argv, jal ra, main; exit(0)
+    rvLoad(ir, mem, f3, RV_A0(), RV_SP(), 0);                                 // a0 = [sp] (argc)
+    rvAddi(ir, mem, RV_A1(), RV_SP(), ws);                                    // a1 = sp + ws (argv)
+    rvAuipcBss(ir, mem, RV_T0(), 0);
+    rvStore(ir, mem, f3, RV_T0(), RV_A0(), 0);
+    rvStore(ir, mem, f3, RV_T0(), RV_A1(), ws);
+    const mc = ir[ST_CODE_LEN()]; rvTransfer(ir, mem, RV_RA());
+    addPatch(ir, mc, PAT_FN(), ir[ST_MAIN_FN()], 0);
+    rvAddi(ir, mem, RV_A0(), RV_ZERO(), 0);
+    rvJHelper(ir, mem, HLP_EXIT());
+
+    const n = ir[ST_IR_CNT()];
+    for (let i: i64 = 0; i < n; i = i + 1) {
+        const p = IR_BASE(ir) + i * 3;
+        const op = ir[p + 0];
+        const a  = ir[p + 1];
+        const b  = ir[p + 2];
+
+        if (op == OP_FUNC()) {
+            ir[FN_BASE(ir) + a * 6 + 5] = ir[ST_CODE_LEN()];
+            const np = (b >> 24) & 127;
+            const nl = b & 0xFFFFFF;
+            const frame = alignUp((nl + 2) * ws, 16);
+            rvAddi(ir, mem, RV_SP(), RV_SP(), -16);
+            rvStore(ir, mem, f3, RV_SP(), RV_RA(), 16 - ws);
+            rvStore(ir, mem, f3, RV_SP(), RV_S0(), 16 - ws * 2);
+            rvMv(ir, mem, RV_S0(), RV_SP());
+            if (frame <= 2048) {
+                rvAddi(ir, mem, RV_SP(), RV_SP(), 0 - frame);
+            } else {
+                rvLi(ir, mem, RV_T0(), frame);
+                rvR(ir, mem, 0x20, 0, RV_SP(), RV_SP(), RV_T0());             // sub sp, sp, t0
+            }
+            for (let k: i64 = 0; k < np; k = k + 1) {
+                const srcOff = 16 + (np - 1 - k) * ws;
+                const dstOff = 0 - (k + 1) * ws;
+                rvLoad(ir, mem, f3, RV_A0(), RV_S0(), srcOff);
+                rvStore(ir, mem, f3, RV_S0(), RV_A0(), dstOff);
+            }
+        } else if (op == OP_PUSH_INT()) {
+            rvLi(ir, mem, RV_A0(), a); rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_PUSH_STR()) {
+            rvAuipcRo(ir, mem, RV_A0(), a); rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_LOAD()) {
+            const off = 0 - (a + 1) * ws;
+            if (off >= -2048) {
+                rvLoad(ir, mem, f3, RV_A0(), RV_S0(), off);
+            } else {
+                rvLi(ir, mem, RV_T0(), off);
+                rvR(ir, mem, 0, 0, RV_T0(), RV_S0(), RV_T0());
+                rvLoad(ir, mem, f3, RV_A0(), RV_T0(), 0);
+            }
+            rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_STORE()) {
+            rvPopReg(ir, mem, RV_A0(), wsf3);
+            const off = 0 - (a + 1) * ws;
+            if (off >= -2048) {
+                rvStore(ir, mem, f3, RV_S0(), RV_A0(), off);
+            } else {
+                rvLi(ir, mem, RV_T0(), off);
+                rvR(ir, mem, 0, 0, RV_T0(), RV_S0(), RV_T0());
+                rvStore(ir, mem, f3, RV_T0(), RV_A0(), 0);
+            }
+        } else if (op == OP_LEA_SLOT()) {
+            const off = 0 - (a + 1) * ws;
+            rvLi(ir, mem, RV_T0(), off);
+            rvR(ir, mem, 0, 0, RV_A0(), RV_S0(), RV_T0());                    // add a0, s0, t0
+            rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_IDX_LOAD()) {
+            rvPopReg(ir, mem, RV_A1(), wsf3);                                 // a1 = idx
+            rvPopReg(ir, mem, RV_A2(), wsf3);                                 // a2 = len
+            rvPopReg(ir, mem, RV_A3(), wsf3);                                 // a3 = ptr
+            rvBranch(ir, mem, BR_LTU(), RV_A1(), RV_A2(), 12);                // bltu a1, a2, +12
+            rvJHelper(ir, mem, HLP_BOUNDS());
+            if (a != 0) {
+                rvR(ir, mem, 0, 0, RV_T0(), RV_A3(), RV_A1());
+                rvLoad(ir, mem, 4, RV_A0(), RV_T0(), 0);                      // lbu a0, 0(t0)
+            } else {
+                rvI(ir, mem, 0x13, 1, RV_A1(), RV_A1(), sh);
+                rvR(ir, mem, 0, 0, RV_T0(), RV_A3(), RV_A1());
+                rvLoad(ir, mem, f3, RV_A0(), RV_T0(), 0);
+            }
+            rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_IDX_STORE()) {
+            rvPopReg(ir, mem, RV_A0(), wsf3);                                 // a0 = val
+            rvPopReg(ir, mem, RV_A1(), wsf3);                                 // a1 = idx
+            rvPopReg(ir, mem, RV_A2(), wsf3);                                 // a2 = len
+            rvPopReg(ir, mem, RV_A3(), wsf3);                                 // a3 = ptr
+            rvBranch(ir, mem, BR_LTU(), RV_A1(), RV_A2(), 12);
+            rvJHelper(ir, mem, HLP_BOUNDS());
+            if (a != 0) {
+                rvR(ir, mem, 0, 0, RV_T0(), RV_A3(), RV_A1());
+                rvStore(ir, mem, 0, RV_T0(), RV_A0(), 0);                     // sb a0, 0(t0)
+            } else {
+                rvI(ir, mem, 0x13, 1, RV_A1(), RV_A1(), sh);
+                rvR(ir, mem, 0, 0, RV_T0(), RV_A3(), RV_A1());
+                rvStore(ir, mem, f3, RV_T0(), RV_A0(), 0);
+            }
+        } else if (op == OP_POP()) {
+            rvAddi(ir, mem, RV_SP(), RV_SP(), ws);
+        } else if (op == OP_NEG()) {
+            rvPopReg(ir, mem, RV_A0(), wsf3);
+            if (ws == 4 && b > 1) {
+                rvMv(ir, mem, RV_T0(), RV_A0());                              // t0 = a0
+                rvR(ir, mem, 0x20, 0, RV_A0(), RV_ZERO(), RV_A0());           // a0 = -a0
+                rvR(ir, mem, 0, 7, RV_T1(), RV_A0(), RV_T0());                // t1 = a0 & t0
+                rvBranch(ir, mem, BR_GE(), RV_T1(), RV_ZERO(), 12);           // bge t1, x0, +12
+                rvJHelper(ir, mem, HLP_OVERFLOW());
+            } else {
+                rvR(ir, mem, 0x20, 0, RV_A0(), RV_ZERO(), RV_A0());
+            }
+            rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_BITNOT()) {
+            rvPopReg(ir, mem, RV_A0(), wsf3);
+            rvI(ir, mem, 0x13, 4, RV_A0(), RV_A0(), -1);                      // xori a0, a0, -1
+            rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_CAST()) {
+            if (a == 1) {
+                rvPopReg(ir, mem, RV_A0(), wsf3);
+                rvI(ir, mem, 0x13, 7, RV_A0(), RV_A0(), 255);                 // andi a0, a0, 255
+                rvPushA0(ir, mem, wsf3);
+            } else if (a == 2 && ws == 8) {
+                rvPopReg(ir, mem, RV_A0(), wsf3);
+                rvI(ir, mem, 0x13, 1, RV_A0(), RV_A0(), 32);                  // slli a0, a0, 32
+                rvI(ir, mem, 0x13, 5, RV_A0(), RV_A0(), 32);                  // srli a0, a0, 32
+                rvPushA0(ir, mem, wsf3);
+            } else if (a == 3 && ws == 8) {
+                rvPopReg(ir, mem, RV_A0(), wsf3);
+                rvI(ir, mem, 0x1B, 0, RV_A0(), RV_A0(), 0);                   // addiw a0, a0, 0
+                rvPushA0(ir, mem, wsf3);
+            }
+        } else if (op == OP_NOT()) {
+            rvPopReg(ir, mem, RV_A0(), wsf3);
+            rvI(ir, mem, 0x13, 3, RV_A0(), RV_A0(), 1);
+            rvPushA0(ir, mem, wsf3);
+        } else if (op >= OP_ADD() && op <= OP_GE()) {
+            rvEmitBinOp(ir, mem, op, a, b, wsf3);
+        } else if (op == OP_LABEL()) {
+            ir[LBL_BASE(ir) + a] = ir[ST_CODE_LEN()];
+        } else if (op == OP_JMP()) {
+            const po = ir[ST_CODE_LEN()]; rvTransfer(ir, mem, RV_ZERO());
+            addPatch(ir, po, PAT_LBL(), a, 0);
+        } else if (op == OP_JZ()) {
+            rvPopReg(ir, mem, RV_A0(), wsf3);
+            rvBranch(ir, mem, BR_NE(), RV_A0(), RV_ZERO(), 12);
+            const po = ir[ST_CODE_LEN()]; rvTransfer(ir, mem, RV_ZERO());
+            addPatch(ir, po, PAT_LBL(), a, 0);
+        } else if (op == OP_CALL()) {
+            const po = ir[ST_CODE_LEN()]; rvTransfer(ir, mem, RV_RA());
+            addPatch(ir, po, PAT_FN(), a, 0);
+            if (b > 0) { rvAddi(ir, mem, RV_SP(), RV_SP(), b * ws); }
+            if (ir[FN_BASE(ir) + a * 6 + 2] != 0) { rvPushA0(ir, mem, wsf3); }
+        } else if (op == OP_RET()) {
+            if (a != 0) { rvPopReg(ir, mem, RV_A0(), wsf3); }
+            else { rvAddi(ir, mem, RV_A0(), RV_ZERO(), 0); }
+            rvMv(ir, mem, RV_SP(), RV_S0());
+            rvLoad(ir, mem, f3, RV_RA(), RV_SP(), 16 - ws);
+            rvLoad(ir, mem, f3, RV_S0(), RV_SP(), 16 - ws * 2);
+            rvAddi(ir, mem, RV_SP(), RV_SP(), 16);
+            rvRet(ir, mem);
+        } else if (op == OP_PRINT_INT()) {
+            rvPopReg(ir, mem, RV_A0(), wsf3); rvAddi(ir, mem, RV_A1(), RV_ZERO(), a); rvJalHelper(ir, mem, HLP_PINT());
+        } else if (op == OP_PRINT_STR()) {
+            rvPopReg(ir, mem, RV_A0(), wsf3); rvJalHelper(ir, mem, HLP_PSTR());
+        } else if (op == OP_PRINT_BOOL()) {
+            rvPopReg(ir, mem, RV_A0(), wsf3); rvJalHelper(ir, mem, HLP_PBOOL());
+        } else if (op == OP_PRINT_NL()) {
+            rvJalHelper(ir, mem, HLP_PNL());
+        } else if (op == OP_STR_LEN()) {
+            rvPopReg(ir, mem, RV_A0(), wsf3); rvJalHelper(ir, mem, HLP_STRLEN()); rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_STR_IDX()) {
+            rvPopReg(ir, mem, RV_A1(), wsf3);                                 // a1 = idx
+            rvPopReg(ir, mem, RV_A0(), wsf3);                                 // a0 = cstr
+            rvAddi(ir, mem, RV_SP(), RV_SP(), -16);
+            rvStore(ir, mem, f3, RV_SP(), RV_A0(), 0);
+            rvStore(ir, mem, f3, RV_SP(), RV_A1(), ws);
+            rvJalHelper(ir, mem, HLP_STRLEN());                               // a0 = len
+            rvLoad(ir, mem, f3, RV_A2(), RV_SP(), 0);                         // a2 = cstr
+            rvLoad(ir, mem, f3, RV_A1(), RV_SP(), ws);                        // a1 = idx
+            rvAddi(ir, mem, RV_SP(), RV_SP(), 16);
+            rvBranch(ir, mem, BR_LTU(), RV_A1(), RV_A0(), 12);                // bltu a1, a0, +12
+            rvJHelper(ir, mem, HLP_BOUNDS());
+            rvR(ir, mem, 0, 0, RV_T0(), RV_A2(), RV_A1());
+            rvLoad(ir, mem, 4, RV_A0(), RV_T0(), 0);
+            rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_STR_EQ()) {
+            rvPopReg(ir, mem, RV_A1(), wsf3); rvPopReg(ir, mem, RV_A0(), wsf3);
+            rvJalHelper(ir, mem, HLP_STREQ());
+            if (a != 0) { rvI(ir, mem, 0x13, 4, RV_A0(), RV_A0(), 1); }
+            rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_OS_EXIT()) {
+            rvPopReg(ir, mem, RV_A0(), wsf3); rvJHelper(ir, mem, HLP_EXIT());
+        } else if (op == OP_OS_ARGC()) {
+            rvAuipcBss(ir, mem, RV_T0(), 0);
+            rvLoad(ir, mem, f3, RV_A0(), RV_T0(), 0);
+            rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_OS_ARG_STR()) {
+            rvPopReg(ir, mem, RV_A0(), wsf3); rvJalHelper(ir, mem, HLP_ARG_STR()); rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_FS_READ_LINE() || (op >= OP_FS_EXISTS() && op <= OP_OS_EXEC())) {
+            if (op != OP_FS_READ_LINE()) { rvPopReg(ir, mem, RV_A0(), wsf3); }
+            rvLi(ir, mem, RV_A1(), op);
+            rvAuipcBss(ir, mem, RV_A2(), 0);
+            rvJalHelper(ir, mem, HLP_OS_EXEC());
+            rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_FS_READ()) {
+            rvPopReg(ir, mem, RV_A2(), wsf3); rvPopReg(ir, mem, RV_A1(), wsf3); rvPopReg(ir, mem, RV_A0(), wsf3);
+            rvJalHelper(ir, mem, HLP_FS_READ()); rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_FS_WRITE()) {
+            rvPopReg(ir, mem, RV_A2(), wsf3); rvPopReg(ir, mem, RV_A3(), wsf3); // a2 = request, a3 = capacity
+            rvBranch(ir, mem, BR_GE(), RV_A2(), RV_ZERO(), 8);                  // bge a2, zero, +8
+            rvAddi(ir, mem, RV_A2(), RV_ZERO(), 0);
+            rvBranch(ir, mem, BR_GEU(), RV_A3(), RV_A2(), 8);                   // bgeu a3, a2, +8
+            rvMv(ir, mem, RV_A2(), RV_A3());
+            rvPopReg(ir, mem, RV_A1(), wsf3); rvPopReg(ir, mem, RV_A0(), wsf3);
+            if (a != 0) { rvLi(ir, mem, RV_A3(), 493); } else { rvLi(ir, mem, RV_A3(), 420); }
+            rvJalHelper(ir, mem, HLP_FS_WRITE()); rvPushA0(ir, mem, wsf3);
+        } else if (op == OP_PANIC()) {
+            rvPopReg(ir, mem, RV_A0(), wsf3);
+            rvJHelper(ir, mem, HLP_PANIC());
+        } else if (op == OP_TRAP()) {
+            rvJHelper(ir, mem, HLP_TRAP());
+        } else if (op == OP_ENDFUNC()) {
+            // function end marker
+        } else {
+            compilerLimit(ir, "unsupported operation on riscv target");
+            return;
+        }
+    }
+
+    if (usesHelper(ir, HLP_OS_EXEC())) {
+        ir[ST_H_OS_EXEC()] = ir[ST_CODE_LEN()];
+        if (ws == 8) { emitLinuxRV64(ir, mem); }
+        else { emitLinuxRV32(ir, mem); }
+    }
+    emitRvHelpers(ir, mem, wsf3);
+    rvEmitPatchAll(ir, mem);
 }

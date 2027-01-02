@@ -1,11 +1,11 @@
 # compiler/backend/x86_64/prod_ext/entry.s
 # 100% Pure Hand-Written x86_64 Assembly Production Runtime Engine (0 C, 0 libc, 0 relocations)
 # Entry ABI:
-#   rdi = op (0..46)
+#   rdi = op (0..95)
 #   rsi = args_ptr (ProdArgs on stack: pairs of {ptr_or_val, len} at +0,+16,+32,+48,+64,+80)
 #   r9  = alloc_fn (Luma arena allocator: rdi=size -> rax=ptr)
 #   r10 = bss_ptr  (4096-byte zero-initialized state block)
-#   r11 = os_flag  (0 = Linux x86_64, 1 = macOS x86_64)
+#   r11 = os_flag  (0 = Linux x86_64, 1 = macOS x86_64, 2 = FreeBSD x86_64)
 # Preserves rbx, rbp, r12..r15.
 .intel_syntax noprefix
 .text
@@ -29,7 +29,7 @@ _luma_x64_prod_ext_start:
     mov r14, r10
     mov r15, r11
 
-    cmp rdi, 95
+    cmp rdi, 96
     ja .Lxpe_ret_neg1
     # 8-byte aligned branch table (each slot = `jmp rel32` (5B) + 3 NOPs = 8B, 0 relocations!)
     lea rax, [rip + .Lxpe_btab]
@@ -138,6 +138,7 @@ _luma_x64_prod_ext_start:
     XPE_J .Lxpe_op_b64u_enc
     XPE_J .Lxpe_op_base32_enc
     XPE_J .Lxpe_op_url_enc
+    XPE_J .Lxpe_op_net_udp_send_bytes6
 
 .Lxpe_ret_neg1:
     mov rax, -1
@@ -240,8 +241,9 @@ xpe_hex_to_bytes:
 1:  ret
 2:  mov eax, -1; ret
 
-# xpe_syscall6(rdi,rsi,rdx,r10,r8,r9 = args; eax=linux_nr, ecx=darwin_nr; uses r15=os_flag: 0=Linux, 1=Darwin, 2=FreeBSD) -> rax
+# xpe_syscall6(rdi,rsi,rdx,r10,r8,r9 = args; eax=linux_nr, ecx=darwin_nr; uses r15=os_flag: 0=Linux, 1=Darwin, 2=FreeBSD, >=3=unsupported) -> rax
 xpe_syscall6:
+    cmp r15, 3; jae 9f
     test r15, r15; jnz 1f
     syscall
     ret
@@ -255,13 +257,16 @@ xpe_syscall6:
     jnc 2f
     neg rax
 2:  ret
+9:  mov rax, -38                # -ENOSYS on UEFI/Windows
+    ret
 
-# xpe_getrandom(rdi=buf, rsi=len)
+# xpe_getrandom(rdi=buf, rsi=len) -> rax=0 on success, -1 on failure
 xpe_getrandom:
     push rbx; push r12
+    cmp r15, 3; jae 8f
     mov rbx, rdi
     mov r12, rsi
-1:  test r12, r12; jz 9f
+1:  test r12, r12; jz 7f
     mov rdi, rbx
     mov rsi, r12
     test r15, r15; jz 2f
@@ -272,21 +277,24 @@ xpe_getrandom:
     push rsi
     syscall
     pop rsi
-    jc 9f
+    jc 8f
     add rbx, rsi; sub r12, rsi; jmp 1b
 3:  xor edx, edx
     mov eax, 563                # FreeBSD getrandom
     syscall
     jnc 31f
     cmp eax, 4; je 1b           # EINTR retry
-    jmp 9f
-31: test rax, rax; jle 9f
+    jmp 8f
+31: test rax, rax; jle 8f
     add rbx, rax; sub r12, rax; jmp 1b
 2:  xor edx, edx
     mov eax, 318                # Linux getrandom
     syscall
-    test rax, rax; jle 9f
+    cmp rax, -4; je 1b          # -EINTR retry
+    test rax, rax; jle 8f
     add rbx, rax; sub r12, rax; jmp 1b
+7:  xor eax, eax; jmp 9f
+8:  mov rax, -1
 9:  pop r12; pop rbx
     ret
 

@@ -1,3 +1,4 @@
+// Protects ASCII toLower/toUpper across boundary characters (@AZ[az`{), UTF-8 bytes, and embedded NULs.
 function main() {
     const mixed = "@AZ[az`{!09_~+-=Éß中Zz";
     const lower = mixed.toLower();

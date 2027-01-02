@@ -603,9 +603,9 @@ LCFN strstr
 8:  mov rax, rdi
     ret
 
-# memmem: an SSE2 filter compares the first and last needle bytes and checks
-# candidates directly. Checking work is limited; once the limit is spent the
-# search continues with Two-Way, so the worst case stays linear.
+# memmem: an AVX2 (when supported) or SSE2 filter compares the first and last
+# needle bytes and checks candidates directly. Checking work is limited; once
+# the limit is spent the search continues with Two-Way, so the worst case stays linear.
 LCFN memmem, 4
     test rcx, rcx
     jnz 1f
@@ -622,7 +622,92 @@ LCFN memmem, 4
     lea r15, [rsi + rcx]
     shr r15, 1
     add r15, 1024               # checking budget in bytes
-    movzx eax, byte ptr [r13]
+    # AVX2 fast path: 64 bytes/iter (2x32B) when haystack window >= 64
+    lea rax, [rbx + 63]
+    cmp rax, r12
+    ja 15f
+    CPU_FLAGS
+    test eax, CPU_AVX2
+    jz 15f
+    vpbroadcastb ymm6, byte ptr [r13]
+    vpbroadcastb ymm7, byte ptr [r13 + r14 - 1]
+    lea r8, [r12 - 63]
+    lea r9, [r14 - 1]
+.p2align 4
+20: vmovdqu ymm0, ymmword ptr [rbx]
+    vmovdqu ymm1, ymmword ptr [rbx + r9]
+    vmovdqu ymm2, ymmword ptr [rbx + 32]
+    vmovdqu ymm3, ymmword ptr [rbx + r9 + 32]
+    vpcmpeqb ymm0, ymm0, ymm6
+    vpcmpeqb ymm1, ymm1, ymm7
+    vpcmpeqb ymm2, ymm2, ymm6
+    vpcmpeqb ymm3, ymm3, ymm7
+    vpand ymm0, ymm0, ymm1
+    vpand ymm2, ymm2, ymm3
+    vpor ymm4, ymm0, ymm2
+    vptest ymm4, ymm4
+    jnz 24f
+21: add rbx, 64
+    cmp rbx, r8
+    jbe 20b
+    # Single 32B AVX2 block if remaining >= 32
+22: lea rax, [rbx + 31]
+    cmp rax, r12
+    ja 28f
+    vmovdqu ymm0, ymmword ptr [rbx]
+    vmovdqu ymm1, ymmword ptr [rbx + r9]
+    vpcmpeqb ymm0, ymm0, ymm6
+    vpcmpeqb ymm1, ymm1, ymm7
+    vpand ymm0, ymm0, ymm1
+    vpmovmskb ebp, ymm0
+    test ebp, ebp
+    jnz 26f
+23: add rbx, 32
+    jmp 22b
+24: vpmovmskb ebp, ymm0
+    vpmovmskb r10d, ymm2
+    shl r10, 32
+    mov eax, ebp
+    or r10, rax                 # 64-bit candidate mask across [rbx..rbx+63]
+25: bsf rax, r10
+    add rax, rbx
+    xor ecx, ecx
+251: cmp rcx, r14
+    je 29f
+    movzx edx, byte ptr [rax + rcx]
+    cmp dl, byte ptr [r13 + rcx]
+    jne 252f
+    inc rcx
+    jmp 251b
+252: sub r15, rcx
+    js 27f
+    lea rcx, [r10 - 1]
+    and r10, rcx
+    jnz 25b
+    jmp 21b
+26: bsf eax, ebp
+    add rax, rbx
+    xor ecx, ecx
+261: cmp rcx, r14
+    je 29f
+    movzx edx, byte ptr [rax + rcx]
+    cmp dl, byte ptr [r13 + rcx]
+    jne 262f
+    inc rcx
+    jmp 261b
+262: sub r15, rcx
+    js 27f
+    lea ecx, [rbp - 1]
+    and ebp, ecx
+    jnz 26b
+    jmp 23b
+27: vzeroupper
+    jmp 7f
+28: vzeroupper
+    jmp 15f
+29: vzeroupper
+    jmp 90f
+15: movzx eax, byte ptr [r13]
     imul eax, eax, 0x01010101
     movd xmm6, eax
     pshufd xmm6, xmm6, 0

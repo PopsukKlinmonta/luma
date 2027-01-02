@@ -51,7 +51,7 @@
     # User function call
     mov rax, rbx; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
     test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXTERN
-    jnz .Lrve_unsupported
+    jnz .Lrve_extern_err
     xor r15d, r15d
     test dword ptr [rax + FN_OFF_FLAGS], FLAG_FN_SRET
     jz 1f
@@ -476,8 +476,10 @@
     mov r15, qword ptr [r13 + NODE_OFF_B]
     xor ebx, ebx
 .Lrva_loop:
-    cmp rbx, r15; jae .Lrve_ret
-    movzx eax, byte ptr [r14 + rbx]
+    cmp rbx, r15; jb 0f
+    test qword ptr [rip + g_code_len], 3; jz .Lrve_ret
+    jmp .Lrva_err_part
+0:  movzx eax, byte ptr [r14 + rbx]
     cmp eax, 32; je 1f; cmp eax, 9; je 1f; cmp eax, 59; je 1f; cmp eax, 10; je 1f; cmp eax, 13; jne 2f
 1:  inc rbx; jmp .Lrva_loop
 2:  mov r8, rbx
@@ -493,9 +495,25 @@
 7:  lea rdi, [r14 + r8]
     mov rsi, r9; sub rsi, r8
     push rdi; push rsi
-    lea r13, [rip + .Lasm_rv_tab]
+    call asm_dotbyte
+    cmp eax, -1; je 70f
+    test eax, eax; js .Lrva_err_item
+    add rsp, 16
+    mov edi, eax; call emit_u8
+    jmp .Lrva_loop
+70: test qword ptr [rip + g_code_len], 3; jz 71f
+    add rsp, 16
+    jmp .Lrva_err_part
+71: mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
+    call .Lrv_dotinst
+    cmp rax, -1; je 72f
+    test rax, rax; js .Lrva_err_item
+    add rsp, 16
+    mov edi, eax; call rv_emit32
+    jmp .Lrva_loop
+72: lea r13, [rip + .Lasm_rv_tab]
 8:  mov rdx, qword ptr [r13]
-    test rdx, rdx; jz 9f
+    test rdx, rdx; jz .Lrva_err_item
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     call slice_eq_cstr
     test eax, eax; jnz 10f
@@ -503,10 +521,50 @@
 10: add rsp, 16
     mov edi, dword ptr [r13 + 8]; call rv_emit32
     jmp .Lrva_loop
-9:  add rsp, 16
-    mov edi, STDERR_FD; lea rsi, [rip + .Lrv_asm_err]; call write_cstr
-    inc qword ptr [rip + g_err_count]
-
+.Lrva_err_item:
+    pop r15
+    pop r14
+    sub rsp, 256
+    lea rdi, [rsp]
+    lea rsi, [rip + .Lrva_cause_pfx]
+90: mov al, byte ptr [rsi]
+    test al, al; jz 91f
+    mov byte ptr [rdi], al
+    inc rsi; inc rdi; jmp 90b
+91: cmp r15, 220; jbe 92f
+    mov r15, 220
+92: xor ecx, ecx
+93: cmp rcx, r15; jae 94f
+    mov al, byte ptr [r14 + rcx]
+    mov byte ptr [rdi + rcx], al
+    inc rcx; jmp 93b
+94: mov byte ptr [rdi + rcx], 39
+    mov byte ptr [rdi + rcx + 1], 0
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Lrva_code]
+    lea rdx, [rip + .Lrva_title]
+    mov rcx, rsp
+    lea r8, [rip + .Lrva_help]
+    call diag_report
+    add rsp, 256
+    and qword ptr [rip + g_code_len], -4
+    jmp .Lrve_ret
+.Lrva_err_part:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Lrva_code]
+    lea rdx, [rip + .Lrva_part_title]
+    xor ecx, ecx
+    lea r8, [rip + .Lrva_part_help]
+    call diag_report
+    and qword ptr [rip + g_code_len], -4
+    jmp .Lrve_ret
+.Lrve_extern_err:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Lrv_ext_code]
+    lea rdx, [rip + .Lrv_ext_title]
+    lea rcx, [rip + .Lrv_ext_cause]
+    lea r8,  [rip + .Lrv_ext_help]
+    call diag_report
     jmp .Lrve_ret
 .Lrve_unsupported:
     mov rdi, r12
@@ -761,4 +819,56 @@ riscv_emit_str_affixes:
     mov edi, 0x00008067; call rv_emit32
     pop r13
     ret
+
+# .Lrv_dotinst(rdi=item, rsi=length) -> rax = 32-bit word (0..0xFFFFFFFF),
+# -1 when not `.inst `, -2 when missing, malformed, or > 0xFFFFFFFF
+.Lrv_dotinst:
+    mov rax, -1
+    cmp rsi, 6; jb 9f
+    push rdi; push rsi
+    mov esi, 6; lea rdx, [rip + .Lrva_dotinst_s]; call slice_eq_cstr
+    pop rsi; pop rdi
+    test eax, eax; mov rax, -1; jz 9f
+    add rdi, 6; sub rsi, 6
+    mov rax, -2
+1:  test rsi, rsi; jz 9f
+    movzx edx, byte ptr [rdi]
+    cmp edx, 32; je 11f
+    cmp edx, 9; jne 2f
+11: inc rdi; dec rsi; jmp 1b
+2:  xor ecx, ecx
+    mov r8d, 10
+    cmp rsi, 3; jb 3f
+    cmp byte ptr [rdi], '0'; jne 3f
+    movzx edx, byte ptr [rdi + 1]
+    or edx, 32
+    cmp edx, 'x'; jne 3f
+    add rdi, 2; sub rsi, 2
+    mov r8d, 16
+3:  movzx edx, byte ptr [rdi]
+    sub edx, '0'
+    cmp edx, 9; jbe 4f
+    add edx, '0'
+    or edx, 32
+    sub edx, 'a' - 10
+    cmp edx, 10; jb 9f
+4:  cmp edx, r8d; jae 9f
+    imul rcx, r8
+    add rcx, rdx
+    mov r9, rcx
+    shr r9, 32
+    test r9, r9; jnz 9f
+    inc rdi; dec rsi; jnz 3b
+    mov rax, rcx
+9:  ret
+
+SEC_RODATA
+.Lrva_dotinst_s:  .asciz ".inst "
+.Lrva_code:       .asciz "E0501"
+.Lrva_title:      .asciz "unknown or unsupported inline asm instruction for RISC-V"
+.Lrva_cause_pfx:  .asciz "unsupported item '"
+.Lrva_help:       .asciz "use supported RISC-V instructions (nop, wfi, ebreak, ecall, fence, ret, .byte 0xNN, or .inst 0xNNNNNNNN)"
+.Lrva_part_title: .asciz "inline asm `.byte` values must form whole 4-byte instructions on RISC-V"
+.Lrva_part_help:  .asciz "emit groups of four `.byte 0xNN` items or use `.inst 0xNNNNNNNN`"
+SEC_TEXT
 

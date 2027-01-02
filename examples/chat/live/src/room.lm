@@ -6,6 +6,8 @@ import * as writer from "./writer";
 import * as outgoing from "./outgoing";
 import * as records from "./history";
 
+extern "C" function g_malloc0(size: i64): ptr;
+extern "C" function g_free(data: ptr);
 extern "C" function g_bytes_new(text: str, size: i64): ptr;
 extern "C" function g_bytes_unref(bytes: ptr);
 extern "C" function g_object_get_data(obj: ptr, key: str): ptr;
@@ -15,9 +17,53 @@ extern "C" function g_queue_new(): ptr;
 extern "C" function g_queue_free(q: ptr);
 extern "C" function g_queue_push_tail(q: ptr, job: ptr);
 extern "C" function g_queue_peek_head(q: ptr): ptr;
+extern "C" function g_queue_peek_nth(q: ptr, index: u32): ptr;
 extern "C" function g_queue_pop_head(q: ptr): ptr;
 extern "C" function g_main_context_iteration(context: ptr, block: i32): i32;
 extern "C" function g_queue_get_length(q: ptr): u32;
+
+function seatCount(): i64 { return 8; }
+function pubCap(): i64 { return 1024; }
+function roomBytes(): i64 { return (seatCount() * 2 + 11) * 8; }
+
+unsafe function roomPeer(room: ptr, slot: i64): ptr { return memRead(room + 8 * slot); }
+unsafe function setRoomPeer(room: ptr, slot: i64, peer: ptr) { memWrite(room + 8 * slot, peer); }
+
+unsafe function roomHistory(room: ptr): ptr { return memRead(room + 8 * seatCount()); }
+unsafe function setRoomHistory(room: ptr, q: ptr) { memWrite(room + 8 * seatCount(), q); }
+
+unsafe function roomDb(room: ptr): ptr { return memRead(room + 8 * (seatCount() + 1)); }
+unsafe function setRoomDb(room: ptr, db: ptr) { memWrite(room + 8 * (seatCount() + 1), db); }
+
+unsafe function roomLastSeq(room: ptr): i64 { return memRead(room + 8 * (seatCount() + 2)); }
+unsafe function setRoomLastSeq(room: ptr, seq: i64) { memWrite(room + 8 * (seatCount() + 2), seq); }
+
+unsafe function roomKeep(room: ptr): i64 { return memRead(room + 8 * (seatCount() + 3)); }
+unsafe function setRoomKeep(room: ptr, keep: i64) { memWrite(room + 8 * (seatCount() + 3), keep); }
+
+unsafe function roomLimit(room: ptr): i64 { return memRead(room + 8 * (seatCount() + 4)); }
+unsafe function setRoomLimit(room: ptr, limit: i64) { memWrite(room + 8 * (seatCount() + 4), limit); }
+
+unsafe function roomCursor(room: ptr, slot: i64): i64 { return memRead(room + 8 * (seatCount() + 5 + slot)); }
+unsafe function setRoomCursor(room: ptr, slot: i64, depth: i64) { memWrite(room + 8 * (seatCount() + 5 + slot), depth); }
+
+unsafe function roomAuthor(room: ptr): i64 { return memRead(room + 8 * (seatCount() * 2 + 5)); }
+unsafe function setRoomAuthor(room: ptr, author: i64) { memWrite(room + 8 * (seatCount() * 2 + 5), author); }
+
+unsafe function roomQueue(room: ptr): ptr { return memRead(room + 8 * (seatCount() * 2 + 6)); }
+unsafe function setRoomQueue(room: ptr, q: ptr) { memWrite(room + 8 * (seatCount() * 2 + 6), q); }
+
+unsafe function roomCleanSeq(room: ptr): i64 { return memRead(room + 8 * (seatCount() * 2 + 7)); }
+unsafe function setRoomCleanSeq(room: ptr, seq: i64) { memWrite(room + 8 * (seatCount() * 2 + 7), seq); }
+
+unsafe function roomHasGap(room: ptr): i64 { return memRead(room + 8 * (seatCount() * 2 + 8)); }
+unsafe function setRoomHasGap(room: ptr, flag: i64) { memWrite(room + 8 * (seatCount() * 2 + 8), flag); }
+
+unsafe function roomPubBuf(room: ptr): ptr { return memRead(room + 8 * (seatCount() * 2 + 9)); }
+unsafe function setRoomPubBuf(room: ptr, buf: ptr) { memWrite(room + 8 * (seatCount() * 2 + 9), buf); }
+
+unsafe function roomPubLen(room: ptr): i64 { return memRead(room + 8 * (seatCount() * 2 + 10)); }
+unsafe function setRoomPubLen(room: ptr, n: i64) { memWrite(room + 8 * (seatCount() * 2 + 10), n); }
 
 function nickname(slot: i64): str {
     const names = ["Fern", "Sky", "Plum", "Reed", "Mint", "Ray", "Oak", "Lily"];
@@ -25,8 +71,8 @@ function nickname(slot: i64): str {
 }
 
 unsafe function peerSlot(room: ptr, peer: ptr): i64 {
-    for (const i of 0..8) {
-        if (memRead(room + 8 * i) == peer) { return i; }
+    for (const i of 0..seatCount()) {
+        if (roomPeer(room, i) == peer) { return i; }
     }
     return -1;
 }
@@ -35,7 +81,7 @@ export "C" function leaveRoom(peer: ptr, room: ptr) {
     unsafe {
         const slot = peerSlot(room, peer);
         if (slot >= 0) {
-            memWrite(room + 8 * slot, 0);
+            setRoomPeer(room, slot, 0);
             outgoing.detach(peer);
             ws.release(peer);
         }
@@ -48,16 +94,86 @@ function capacity(path: str, keep: i64): i64 {
     return 1000;
 }
 
+unsafe function wasPublished(room: ptr, seq: i64): bool {
+    if (seq <= roomCleanSeq(room)) { return true; }
+    const buf = roomPubBuf(room);
+    if (buf == 0) { return false; }
+    const n = roomPubLen(room);
+    let lo: i64 = 0;
+    let hi: i64 = n;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        const v = memRead(buf + 8 * mid);
+        if (v == seq) { return true; }
+        if (v < seq) { lo = mid + 1; }
+        else { hi = mid; }
+    }
+    return false;
+}
+
+unsafe function recordPublished(room: ptr, seq: i64) {
+    if (seq > roomLastSeq(room)) { setRoomLastSeq(room, seq); }
+    if (roomHasGap(room) == 0) {
+        if (seq > roomCleanSeq(room)) { setRoomCleanSeq(room, seq); }
+        return;
+    }
+    if (seq <= roomCleanSeq(room)) { return; }
+    let buf = roomPubBuf(room);
+    if (buf == 0) {
+        buf = g_malloc0(pubCap() * 8);
+        setRoomPubBuf(room, buf);
+    }
+    let n = roomPubLen(room);
+    let pos: i64 = n;
+    while (pos > 0 && memRead(buf + 8 * (pos - 1)) > seq) {
+        pos -= 1;
+    }
+    if (pos > 0 && memRead(buf + 8 * (pos - 1)) == seq) { return; }
+    if (n >= pubCap()) {
+        if (pos == 0) {
+            if (seq > roomCleanSeq(room)) { setRoomCleanSeq(room, seq); }
+            return;
+        }
+        const oldest = memRead(buf);
+        if (oldest > roomCleanSeq(room)) { setRoomCleanSeq(room, oldest); }
+        for (const i of 1..n) {
+            memWrite(buf + 8 * (i - 1), memRead(buf + 8 * i));
+        }
+        n -= 1;
+        pos -= 1;
+    }
+    let i = n;
+    while (i > pos) {
+        memWrite(buf + 8 * i, memRead(buf + 8 * (i - 1)));
+        i -= 1;
+    }
+    memWrite(buf + 8 * pos, seq);
+    n += 1;
+    let clean = roomCleanSeq(room);
+    let drop: i64 = 0;
+    while (drop < n && memRead(buf + 8 * drop) == clean + 1) {
+        clean += 1;
+        drop += 1;
+    }
+    if (drop > 0) {
+        setRoomCleanSeq(room, clean);
+        for (const j of drop..n) {
+            memWrite(buf + 8 * (j - drop), memRead(buf + 8 * j));
+        }
+        n -= drop;
+    }
+    setRoomPubLen(room, n);
+}
+
 unsafe function publish(room: ptr, line: str, id: str, author: i64, seq: i64) {
-    records.append(memRead(room + 64), memRead(room + 96), line, id, author, seq);
-    for (const i of 0..8) {
-        const target = memRead(room + 8 * i);
+    records.append(roomHistory(room), roomLimit(room), line, id, author, seq);
+    for (const i of 0..seatCount()) {
+        const target = roomPeer(room, i);
         if (target != 0) {
             // A browsing peer's cursor is a distance from the tail. Advance
             // it with every append so the next older page never repeats a row.
-            const cursor = room + 104 + 8 * i;
-            const depth = memRead(cursor);
-            if (depth > 0 && depth < 1000) { memWrite(cursor, depth + 1); }
+            const depth = roomCursor(room, i);
+            if (depth > 0 && depth < 1000) { setRoomCursor(room, i, depth + 1); }
             outgoing.send(target, line);
         }
     }
@@ -66,12 +182,11 @@ unsafe function publish(room: ptr, line: str, id: str, author: i64, seq: i64) {
 // GLib serializes callbacks. These frames stay together even when another
 // peer posts while the requesting window is reading earlier messages.
 unsafe function page(peer: ptr, room: ptr, slot: i64, mode: str) {
-    const history = memRead(room + 64);
+    const history = roomHistory(room);
     const count = g_queue_get_length(history) as i64;
-    const cursor = room + 104 + 8 * slot;
     let end = count;
     if (mode == "older") {
-        let skip = memRead(cursor);
+        let skip = roomCursor(room, slot);
         if (skip == 0) { skip = 100; }
         if (skip >= count) {
             outgoing.send(peer, "{\"type\":\"oldest\"}");
@@ -80,12 +195,12 @@ unsafe function page(peer: ptr, room: ptr, slot: i64, mode: str) {
         end -= skip;
         outgoing.send(peer, "{\"type\":\"older\"}");
     } else {
-        memWrite(cursor, 0);
+        setRoomCursor(room, slot, 0);
         if (mode == "latest") { outgoing.send(peer, "{\"type\":\"latest\"}"); }
     }
     let start = end - 100;
     if (start < 0) { start = 0; }
-    if (mode == "older") { memWrite(cursor, count - start); }
+    if (mode == "older") { setRoomCursor(room, slot, count - start); }
     for (const i of start..end) {
         outgoing.send(peer, records.frameAt(history, i));
     }
@@ -102,21 +217,21 @@ unsafe function applyWrite(chunk: ptr, room: ptr, job: ptr, seq: i64) {
     const seat = writer.seat(job);
     const text = writer.text(job);
     if (!writer.revision(job)) {
-        if (seq > memRead(room + 80)) {
+        if (!wasPublished(room, seq)) {
             publish(room, wire.message(chunk, seq, id, seat, text), id, author, seq);
-            memWrite(room + 80, seq);
+            recordPublished(room, seq);
         }
         outgoing.send(peer, wire.receipt(chunk, id, seq));
         return;
     }
-    const record = records.owned(memRead(room + 64), author, id);
+    const record = records.owned(roomHistory(room), author, id);
     const deleting = text == "";
     let kind = "edited";
     if (deleting) { kind = "deleted"; }
     records.replace(record, wire.message(chunk, seq, id, seat, text), deleting);
     const notice = wire.event(chunk, kind, seq, id, seat, text);
-    for (const i of 0..8) {
-        const target = memRead(room + 8 * i);
+    for (const i of 0..seatCount()) {
+        const target = roomPeer(room, i);
         if (target != 0) { outgoing.send(target, notice); }
     }
 }
@@ -124,14 +239,14 @@ unsafe function applyWrite(chunk: ptr, room: ptr, job: ptr, seq: i64) {
 // Only the queue head may write. Check ownership here so a queued edit
 // sees earlier inserts, evictions and deletions from the same burst.
 unsafe function startNext(room: ptr) {
-    const queue = memRead(room + 176);
+    const queue = roomQueue(room);
     while (g_queue_get_length(queue) != 0) {
         const job = g_queue_peek_head(queue);
         const peer = writer.peer(job);
         if (ws.isOpen(peer)) {
             let seq = 0;
             if (writer.revision(job)) {
-                const record = records.owned(memRead(room + 64), g_object_get_data(peer, "author"), writer.id(job));
+                const record = records.owned(roomHistory(room), g_object_get_data(peer, "author"), writer.id(job));
                 if (record == 0) {
                     outgoing.send(peer, "{\"type\":\"denied\"}");
                     writer.release(g_queue_pop_head(queue));
@@ -139,7 +254,7 @@ unsafe function startNext(room: ptr) {
                 }
                 seq = records.number(record);
             }
-            writer.run(job, memRead(room + 72), memRead(room + 88), seq, fnPtr(writeDone), room);
+            writer.run(job, roomDb(room), roomKeep(room), seq, fnPtr(writeDone), room);
             return;
         }
         writer.release(g_queue_pop_head(queue));
@@ -148,10 +263,12 @@ unsafe function startNext(room: ptr) {
 
 export "C" function writeDone(source: ptr, result: ptr, room: ptr) {
     unsafe {
-        const job = g_queue_pop_head(memRead(room + 176));
+        const job = g_queue_pop_head(roomQueue(room));
         const seq = writer.finish(result);
-        if (seq <= 0) { ws.closeSocket(writer.peer(job)); }
-        else {
+        if (seq <= 0) {
+            if (!writer.revision(job)) { setRoomHasGap(room, 1); }
+            ws.closeSocket(writer.peer(job));
+        } else {
             const chunk = wire.scratch();
             applyWrite(chunk, room, job, seq);
             wire.release(chunk);
@@ -161,14 +278,23 @@ export "C" function writeDone(source: ptr, result: ptr, room: ptr) {
     }
 }
 
+unsafe function queuedSend(queue: ptr, peer: ptr, id: str, text: str): bool {
+    const count = g_queue_get_length(queue) as i64;
+    for (const i of 0..count) {
+        const job = g_queue_peek_nth(queue, i as u32);
+        if (!writer.revision(job) && writer.peer(job) == peer && writer.id(job) == id && writer.text(job) == text) {
+            return true;
+        }
+    }
+    return false;
+}
+
 unsafe function deliver(chunk: ptr, peer: ptr, room: ptr, slot: i64, doc: str): Result<i64, i64> {
     const kind = wire.field(chunk, doc, "type")?;
     if (kind == "older" || kind == "latest") {
         page(peer, room, slot, kind);
         return ok(0);
     }
-    const queue = memRead(room + 176);
-    if (g_queue_get_length(queue) >= 64 || writer.full(peer)) { return err(-1); }
     if (kind != "send" && kind != "edit" && kind != "delete") { return err(-1); }
     const id = wire.field(chunk, doc, "id")?;
     if (!wire.validId(id)) { return err(-1); }
@@ -181,6 +307,9 @@ unsafe function deliver(chunk: ptr, peer: ptr, room: ptr, slot: i64, doc: str): 
     // A replay frame is at least as long as its corresponding edit notice.
     const event = wire.message(chunk, 9223372036854775807, id, seat, text);
     if (event.len() > 4096) { return err(-1); }
+    const queue = roomQueue(room);
+    if (kind == "send" && queuedSend(queue, peer, id, text)) { return ok(0); }
+    if (g_queue_get_length(queue) >= 64 || writer.full(peer)) { return err(-1); }
     g_queue_push_tail(queue, writer.create(peer, id, seat, text, kind != "send"));
     if (g_queue_get_length(queue) == 1) { startNext(room); }
     return ok(0);
@@ -191,7 +320,7 @@ export "C" function broadcast(peer: ptr, kind: i32, bytes: ptr, room: ptr) {
         const slot = peerSlot(room, peer);
         if (slot < 0) { return; }
         const text = ws.readText(kind, bytes);
-        if (memRead(room + 72) != 0) {
+        if (roomDb(room) != 0) {
             const chunk = wire.scratch();
             const result = deliver(chunk, peer, room, slot, text);
             wire.release(chunk);
@@ -212,69 +341,89 @@ export "C" function broadcast(peer: ptr, kind: i32, bytes: ptr, room: ptr) {
 
 export "C" function joinRoom(server: ptr, request: ptr, path: str, peer: ptr, room: ptr) {
     unsafe {
-        const slot = peerSlot(room, 0);
-        if (slot < 0 || path != "/room") {
+        if (path != "/room") {
             ws.closeSocket(peer);
             return;
         }
-        memWrite(room + 8 * slot, ws.retain(peer));
+        const slot = peerSlot(room, 0);
+        if (slot < 0) {
+            if (roomDb(room) != 0) {
+                ws.sendText(peer, "{\"type\":\"full\"}");
+            }
+            ws.closeSocket(peer);
+            return;
+        }
+        setRoomPeer(room, slot, ws.retain(peer));
         // Seat names and message IDs are public. A rejoined client receives
         // a new identity even if the allocator reuses the connection address.
-        const author = memRead(room + 168) + 1;
-        memWrite(room + 168, author);
+        const author = roomAuthor(room) + 1;
+        setRoomAuthor(room, author);
         g_object_set_data(peer, "author", author);
         outgoing.init(peer);
         ws.watch(peer, fnPtr(broadcast), fnPtr(leaveRoom), room);
         const chunk = wire.scratch();
-        if (memRead(room + 72) == 0) { outgoing.send(peer, wire.line(chunk, nickname(slot), "")); }
+        if (roomDb(room) == 0) { outgoing.send(peer, wire.line(chunk, nickname(slot), "")); }
         else { outgoing.send(peer, wire.hello(chunk, nickname(slot))); }
         wire.release(chunk);
         page(peer, room, slot, "join");
     }
 }
 
-// The caller owns 23 zeroed words. Eight peers, history, database path,
-// last sequence, retention, cache capacity, eight browsing cursors,
-// connection counter and pending writes.
-unsafe function start(chunk: ptr, port: i64, room: ptr, path: str, keep: i64): ptr {
+unsafe function start(chunk: ptr, port: i64, path: str, keep: i64): ptr {
+    const room = g_malloc0(roomBytes());
     let history = Vec<str>.new();
     const limit = capacity(path, keep);
-    memWrite(room + 88, keep);
-    memWrite(room + 96, limit);
+    setRoomKeep(room, keep);
+    setRoomLimit(room, limit);
     if (path != "") {
         switch (store.restore(chunk, path, limit, history)) {
-            case ok(last): memWrite(room + 80, last);
-            case err(code): { println("Cannot open chat history (" + code.toString() + ")"); return 0; }
+            case ok(last): {
+                setRoomLastSeq(room, last);
+                setRoomCleanSeq(room, last);
+            }
+            case err(code): {
+                println("Cannot open chat history in " + path + " (" + code.toString() + ")");
+                g_free(room);
+                return 0;
+            }
         }
     }
     const server = ws.listenLocal(port, "/room", "http://luma.invalid", fnPtr(joinRoom), room);
-    if (server == 0) { println("Cannot listen on loopback"); return 0; }
-    memWrite(room + 64, g_queue_new());
+    if (server == 0) {
+        println("Cannot listen on loopback");
+        g_free(room);
+        return 0;
+    }
+    setRoomHistory(room, g_queue_new());
     if (path != "") {
-        memWrite(room + 72, g_bytes_new(path, path.len() + 1));
-        memWrite(room + 176, g_queue_new());
+        setRoomDb(room, g_bytes_new(path, path.len() + 1));
+        setRoomQueue(room, g_queue_new());
         for (const i of 0..history.len()) {
-            records.append(memRead(room + 64), limit, history[i], "", 0, 0);
+            records.append(roomHistory(room), limit, history[i], "", 0, 0);
         }
     }
+    g_object_set_data(server, "room", room);
     return server;
 }
 
-export unsafe function listen(port: i64, room: ptr, path: str, keep: i64): ptr {
+export unsafe function listen(port: i64, path: str, keep: i64): ptr {
     const chunk = wire.scratch();
-    const server = start(chunk, port, room, path, keep);
+    const server = start(chunk, port, path, keep);
     wire.release(chunk);
     return server;
 }
 
 // Call after the last peer has left and the event loop has stopped.
-export unsafe function releaseRoom(server: ptr, room: ptr) {
+export unsafe function releaseRoom(server: ptr) {
+    const room = g_object_get_data(server, "room");
     ws.release(server);
-    const queue = memRead(room + 176);
+    const queue = roomQueue(room);
     if (queue != 0) {
         while (g_queue_get_length(queue) != 0) { g_main_context_iteration(0, 1); }
         g_queue_free(queue);
-        g_bytes_unref(memRead(room + 72));
+        g_bytes_unref(roomDb(room));
     }
-    records.release(memRead(room + 64));
+    if (roomPubBuf(room) != 0) { g_free(roomPubBuf(room)); }
+    records.release(roomHistory(room));
+    g_free(room);
 }

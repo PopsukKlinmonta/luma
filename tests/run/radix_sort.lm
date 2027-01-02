@@ -1,3 +1,4 @@
+// Protects std/core/sort radixSortI64 across i64.MIN, i64.MAX, negatives, duplicates, and >256 elements.
 import { radixSortI64 } from "../../std/core/sort";
 
 function main() {

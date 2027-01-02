@@ -2,6 +2,7 @@
 
 import argparse
 from pathlib import Path
+import select
 import socket
 import subprocess
 import tempfile
@@ -32,12 +33,32 @@ def serve(command, cwd):
         try:
             with connect(proc, address) as slow:
                 start = time.monotonic()
-                slow.sendall(b"GET / HTTP/1.1\r\n")
-                time.sleep(0.45)
-                slow.sendall(b"Host: localhost\r\n")
-                reply = slow.recv(1024)
+                fragments = [
+                    b"GET / HTTP/1.1\r\n",
+                    b"Host: localhost\r\n",
+                    b"X-A: 1\r\n",
+                    b"X-B: 2\r\n",
+                    b"X-C: 3\r\n",
+                ]
+                reply = b""
+                sent = 0
+                for frag in fragments:
+                    try:
+                        slow.sendall(frag)
+                    except OSError:
+                        break
+                    sent += 1
+                    ready, _, _ = select.select([slow], [], [], 0.45)
+                    if ready:
+                        reply = slow.recv(1024)
+                        break
+                if not reply:
+                    reply = slow.recv(1024)
                 assert reply.startswith(b"HTTP/1.1 408 "), reply
                 assert time.monotonic() - start >= 0.65
+                assert sent < len(fragments), (
+                    f"header deadline reset per fragment: sent all {sent} fragments before 408"
+                )
             # An incomplete request followed by EOF must release the server.
             with connect(proc, address) as early:
                 early.sendall(b"GET /")

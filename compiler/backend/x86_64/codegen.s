@@ -37,6 +37,8 @@ SEC_BSS
 .p2align 3
 cg_loop_bool_ret:    .quad 0, 0     # shared return guards for false and true
 cg_loop_depth:       .quad 0
+cg_sw_depth:         .quad 0
+cg_sw_lstack:        .space 64 * 8
 cg_range_head:       .quad 0        # current scalar range frame, or zero
 cg_brk_cnt:          .quad 0
 cg_bin_depth:        .quad 0        # nested calls of cg_bin_range
@@ -58,6 +60,7 @@ cg_str_cache_off:    .quad 0        # negative rbp offset of (pointer, byte leng
 cg_vcache_bss_off:   .quad 0        # BSS offset of Linux x86_64 recycled Vec mapping cache, or -1
 cg_avx2_bss_off:     .quad 0        # BSS offset of cached runtime CPUID AVX2 flag (0/1/2), or -1
 cg_se_bss_off:       .quad 0        # BSS offset of 256B stdlib_ext state + O(1) str-len/path cache, or -1
+.global cg_prog_is_mt
 cg_prog_is_mt:       .quad 0        # 1 if any parallel loop/accept/slice-dc/export-C exists in program
 cg_prog_has_unsafe:  .quad 0        # 1 if any unsafe block exists in program
 .global cg_str_may_change

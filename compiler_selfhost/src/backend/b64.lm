@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Shared base64 decoder for embedded position-independent runtime blobs.
+import { compilerLimit, emit8 } from "../common/defs.lm";
+
+function b64Digit(c: i64): i64 {
+    if (c >= 65 && c <= 90) { return c - 65; }
+    if (c >= 97 && c <= 122) { return c - 71; }
+    if (c >= 48 && c <= 57) { return c + 4; }
+    if (c == 43) { return 62; }
+    if (c == 47) { return 63; }
+    return -1;
+}
+
+export function emitB64Chunk(ir: i64[], mem: u8[], s: str) {
+    const n = s.len() as i64;
+    if ((n & 3) != 0) {
+        compilerLimit(ir, "invalid base64 runtime blob");
+        return;
+    }
+    let i: i64 = 0;
+    while (i + 3 < n) {
+        const ca = s[i] as i64;
+        const cb = s[i + 1] as i64;
+        const cc = s[i + 2] as i64;
+        const cd = s[i + 3] as i64;
+        const a = b64Digit(ca);
+        const b = b64Digit(cb);
+        const c = b64Digit(cc);
+        const d = b64Digit(cd);
+        const last = i + 4 == n;
+        if (a < 0 || b < 0) {
+            compilerLimit(ir, "invalid base64 runtime blob");
+            return;
+        }
+        if (c < 0) {
+            if (!last || cc != 61 || cd != 61) {
+                compilerLimit(ir, "invalid base64 runtime blob");
+                return;
+            }
+            emit8(ir, mem, (a << 2) | (b >> 4));
+        } else if (d < 0) {
+            if (!last || cd != 61) {
+                compilerLimit(ir, "invalid base64 runtime blob");
+                return;
+            }
+            emit8(ir, mem, (a << 2) | (b >> 4));
+            emit8(ir, mem, ((b & 15) << 4) | (c >> 2));
+        } else {
+            emit8(ir, mem, (a << 2) | (b >> 4));
+            emit8(ir, mem, ((b & 15) << 4) | (c >> 2));
+            emit8(ir, mem, ((c & 3) << 6) | d);
+        }
+        i = i + 4;
+    }
+}

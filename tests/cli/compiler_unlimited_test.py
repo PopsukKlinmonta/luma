@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stress-test all unlocked limits of the main Luma compiler (build/luma)."""
 
+import errno
 import os
 from pathlib import Path
 import platform
@@ -28,6 +29,32 @@ def compile_and_run(src: str, name: str, tmp: Path, extra_args=None, runner=()) 
     if rr.returncode != 0:
         raise AssertionError(f"{name}: runtime failed (rc={rr.returncode}):\n{rr.stdout}\n{rr.stderr}")
     return rr.stdout, bin_path
+
+
+def verify_macos_x64(src_path: Path, x64_bin: Path, expected: list[str], label: str):
+    r = subprocess.run([str(LUMA), "build", str(src_path),
+                        "--target", "macos-x86_64", "-o", str(x64_bin)],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, f"{label} macos-x86_64 compile failed:\n{r.stdout}\n{r.stderr}"
+    if sys.platform == "darwin":
+        try:
+            rx = subprocess.run([str(x64_bin)], capture_output=True, text=True, timeout=30)
+        except OSError as exc:
+            if exc.errno == getattr(errno, "EBADARCH", 86):
+                print(f"[SKIP] {label} — macOS x86_64 run skipped (Rosetta 2 unavailable)")
+                print(f"[PASS] {label} — native run + macOS x86_64 build!")
+                return
+            raise
+        if rx.returncode != 0:
+            raise AssertionError(
+                f"{label} macos-x86_64 runtime failed (rc={rx.returncode}):\n{rx.stdout}\n{rx.stderr}"
+            )
+        assert rx.stdout.strip().splitlines() == expected, (
+            f"{label} macos-x86_64 mismatch: got {rx.stdout.strip().splitlines()}, expected {expected}"
+        )
+        print(f"[PASS] {label} — native and macOS x86_64 verified!")
+        return
+    print(f"[PASS] {label} — native run + macOS x86_64 build!")
 
 
 def test_many_int_params(tmp: Path):
@@ -67,18 +94,12 @@ function main() {
     assert lines == expected, f"many_int_params mismatch: got {lines}, expected {expected}"
 
     # Also verify x86_64 codegen builds cleanly (and execute via Rosetta 2 on macOS if available)
-    x64_bin = tmp / "many_int_params_x64"
-    r = subprocess.run([str(LUMA), "build", str(tmp / "many_int_params.lm"),
-                        "--target", "macos-x86_64", "-o", str(x64_bin)],
-                       capture_output=True, text=True, timeout=30)
-    assert r.returncode == 0, f"macos-x86_64 compile failed:\n{r.stdout}\n{r.stderr}"
-    if sys.platform == "darwin":
-        rx = subprocess.run([str(x64_bin)], capture_output=True, text=True, timeout=30)
-        if rx.returncode == 0:
-            assert rx.stdout.strip().splitlines() == expected, f"x86_64 Rosetta mismatch: {rx.stdout}"
-            print("[PASS] Unlimited int params (12, 25 nested, 50, recursive 10) — native and macOS x86_64 verified!")
-            return
-    print("[PASS] Unlimited int params (12, 25 nested, 50, recursive 10) — native run + macOS x86_64 build!")
+    verify_macos_x64(
+        tmp / "many_int_params.lm",
+        tmp / "many_int_params_x64",
+        expected,
+        "Unlimited int params (12, 25 nested, 50, recursive 10)",
+    )
 
 
 def test_many_mixed_f64_slice_sret_params(tmp: Path):
@@ -145,18 +166,12 @@ function main() {{
     assert lines == expected, f"many_mixed mismatch: got {lines}, expected {expected}"
 
     # Verify x86_64 codegen too!
-    x64_bin = tmp / "many_mixed_x64"
-    r = subprocess.run([str(LUMA), "build", str(tmp / "many_mixed.lm"),
-                        "--target", "macos-x86_64", "-o", str(x64_bin)],
-                       capture_output=True, text=True, timeout=30)
-    assert r.returncode == 0, f"many_mixed macos-x86_64 failed:\n{r.stdout}\n{r.stderr}"
-    if sys.platform == "darwin":
-        rx = subprocess.run([str(x64_bin)], capture_output=True, text=True, timeout=30)
-        if rx.returncode == 0:
-            assert rx.stdout.strip().splitlines() == expected, f"many_mixed x64 mismatch: {rx.stdout}"
-            print("[PASS] Mixed 16x f64 + split-slice + Vec->slice + str + sret — native and macOS x86_64 verified!")
-            return
-    print("[PASS] Mixed 16x f64 + split-slice + Vec->slice + str + sret — native run + macOS x86_64 build!")
+    verify_macos_x64(
+        tmp / "many_mixed.lm",
+        tmp / "many_mixed_x64",
+        expected,
+        "Mixed 16x f64 + split-slice + Vec->slice + str + sret",
+    )
 
 
 def test_10000_functions(tmp: Path):

@@ -37,6 +37,13 @@ def test_packages(compiler, root):
     invoke(app, "install", "--path", "../geometry", error="cannot update")
     assert temp.read_text() == "preserve me" and manifest.read_bytes() == original
     temp.unlink()
+    hardlink = root / "luma_hardlink.toml"
+    os.link(manifest, hardlink)
+    try:
+        invoke(app, "install", "--path", "../geometry", error="cannot update manifest")
+        assert manifest.read_bytes() == original and hardlink.read_bytes() == original
+    finally:
+        hardlink.unlink()
     shadow = app / "src/geometry.lm"
     shadow.write_text("// local module")
     invoke(app, "install", "--path", "../geometry", error="ambiguous")
@@ -84,6 +91,11 @@ def test_packages(compiler, root):
     (app / "tests/basic.lm").write_text('import { area } from "geometry";\n'
                                          '@test\nfunction test_area() { assert(area(6) == 48); }\n')
     assert "1 passed" in invoke(app, "test")
+    extra = app / "tests" / "second test.lm"
+    extra.write_text("@test\nfunction test_second() { assert(3 + 4 == 7); }\n")
+    assert "2 passed" in invoke(app, "test")
+    assert "2 passed" in invoke(app, "test", "tests")
+    extra.unlink()
     source.write_text('import { factor } from "units";\nprintln(factor());\n')
     invoke(app, "check", error="E0305")
     invoke(root, "new", "units", "--template", "lib")
@@ -186,6 +198,28 @@ def test_packages(compiler, root):
         main.write_text(f'import * as api from "{name}";\nprintln({probe});\n')
         entry.unlink()
         invoke(consumer, "check", error="E0305")
+
+    # Regression #550: a relative entry path traversing outside cwd (../loose/tool.lm
+    # or ../../loose/tool.lm) must not inherit the current folder's luma.toml.
+    geo550 = root / "geo550"
+    proj550 = root / "proj550"
+    loose = root / "loose"
+    broken550 = root / "broken550"
+    loose.mkdir()
+    broken550.mkdir()
+    invoke(root, "new", geo550.name, "--template", "lib")
+    invoke(root, "new", proj550.name)
+    invoke(proj550, "install", "--path", "../geo550")
+    (proj550 / "src/main.lm").write_text('import { lumaAdd } from "geo550";\nprintln(lumaAdd(20, 22));\n')
+    (loose / "tool.lm").write_text('import { lumaAdd } from "geo550";\nprintln(lumaAdd(1, 2));\n')
+    (loose / "peer.lm").write_text('export function value(): i64 { return 2; }\n')
+    (loose / "plain.lm").write_text('import { value } from "peer";\nprintln(value());\n')
+    (broken550 / "luma.toml").write_text("[package\nbroken\n")
+    invoke(proj550, "check", "../loose/tool.lm", error="E0305")
+    invoke(proj550, "check", str(loose / "tool.lm"), error="E0305")
+    invoke(proj550 / "src", "check", "../../loose/tool.lm", error="E0305")
+    assert invoke(broken550, "run", "../loose/plain.lm") == "2"
+    assert invoke(proj550 / "src", "run", "../src/main.lm") == "42"
 
 
 if __name__ == "__main__":

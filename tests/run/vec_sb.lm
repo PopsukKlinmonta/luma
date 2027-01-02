@@ -1,3 +1,4 @@
+// Protects Vec, slice passing (readonly and mutable), and StringBuilder formatting/appending.
 function sumSlice(xs: readonly i64[]): i64 {
     let total = 0;
     for (const v of xs) { total += v; }

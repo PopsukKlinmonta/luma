@@ -3,108 +3,342 @@
 
 # ============================================================================
 # 1. SHA-1: xpe_sha1_raw(rdi=in, rsi=len, rdx=out20)
+#    Runtime-dispatches to SHA-NI (if CPUID leaf 7 EBX[29] & SSSE3),
+#    otherwise uses SSE2-scheduled unrolled 5-round-per-step compression.
 # ============================================================================
 xpe_sha1_raw:
     push rbp; mov rbp, rsp
-    push rbx; push r12; push r13; push r14
-    sub rsp, 448
-    # [rsp+0..19]: H[5], [rsp+32..95]: pad(64B), [rsp+96..415]: W[80](320B)
-    mov rbx, rdi; mov r12, rsi; mov r13, rsi; mov r14, rdx
-    lea rsi, [rip + .Lxs1_iv]
-    mov rdi, rsp; mov edx, 20; call xpe_memcpy
-1:  cmp r12, 64; jb 2f
-    mov rdi, rbx; mov rsi, rsp; lea rdx, [rsp + 96]; call .Lxs1_comp
-    add rbx, 64; sub r12, 64; jmp 1b
-2:  lea rdi, [rsp + 32]; xor esi, esi; mov edx, 64; call xpe_memset
-    lea rdi, [rsp + 32]; mov rsi, rbx; mov rdx, r12; call xpe_memcpy
-    mov byte ptr [rsp + 32 + r12], 0x80
-    cmp r12, 56; jb 3f
-    lea rdi, [rsp + 32]; mov rsi, rsp; lea rdx, [rsp + 96]; call .Lxs1_comp
-    lea rdi, [rsp + 32]; xor esi, esi; mov edx, 64; call xpe_memset
-3:  mov rax, r13; shl rax, 3; bswap rax
-    mov qword ptr [rsp + 32 + 56], rax
-    lea rdi, [rsp + 32]; mov rsi, rsp; lea rdx, [rsp + 96]; call .Lxs1_comp
-    xor ecx, ecx
+    push rbx; push r12; push r13; push r14; push r15
+    sub rsp, 168
+    # [rsp+0..19]: H[5], [rsp+24]: has_shani, [rsp+32..159]: pad(128B)
+    mov r12, rdi; mov r13, rsi; mov r14, rdx
+    mov rax, 0xEFCDAB8967452301
+    mov qword ptr [rsp], rax
+    mov rax, 0x1032547698BADCFE
+    mov qword ptr [rsp + 8], rax
+    mov dword ptr [rsp + 16], 0xC3D2E1F0
+    # Detect SSSE3 (leaf 1 ECX bit 9) + SHA-NI (leaf 7 EBX bit 29)
+    xor r15d, r15d
+    xor eax, eax; cpuid
+    cmp eax, 7; jb 0f
+    mov eax, 1; cpuid
+    bt ecx, 9; jnc 0f
+    mov eax, 7; xor ecx, ecx; cpuid
+    bt ebx, 29; jnc 0f
+    mov r15d, 1
+0:  mov rdx, r13; shr rdx, 6
+    jz 1f
+    mov rdi, rsp; mov rsi, r12
+    test r15d, r15d; jnz 10f
+    call .Lxs1_sse2; jmp 1f
+10: call .Lxs1_ni
+1:  # Build 1 or 2 final padded blocks in [rsp+32..159]
+    pxor xmm0, xmm0
+    movups xmmword ptr [rsp + 32], xmm0
+    movups xmmword ptr [rsp + 48], xmm0
+    movups xmmword ptr [rsp + 64], xmm0
+    movups xmmword ptr [rsp + 80], xmm0
+    movups xmmword ptr [rsp + 96], xmm0
+    movups xmmword ptr [rsp + 112], xmm0
+    movups xmmword ptr [rsp + 128], xmm0
+    movups xmmword ptr [rsp + 144], xmm0
+    mov rcx, r13; and rcx, 63
+    lea rsi, [r12 + r13]; sub rsi, rcx
+    lea rdi, [rsp + 32]
+    lea edx, [ecx + 8 + 64]
+    rep movsb
+    mov byte ptr [rdi], 0x80
+    shr edx, 6                              # 1 or 2 final blocks
+    mov ebx, edx
+    shl edx, 6
+    lea rax, [r13 * 8]; bswap rax
+    mov qword ptr [rsp + rdx + 32 - 8], rax
+    mov rdi, rsp; lea rsi, [rsp + 32]; mov edx, ebx
+    test r15d, r15d; jnz 20f
+    call .Lxs1_sse2; jmp 2f
+20: call .Lxs1_ni
+2:  xor ecx, ecx
 4:  mov eax, dword ptr [rsp + rcx * 4]; bswap eax
     mov dword ptr [r14 + rcx * 4], eax
     inc rcx; cmp rcx, 5; jb 4b
-    add rsp, 448
-    pop r14; pop r13; pop r12; pop rbx; pop rbp; ret
+    add rsp, 168
+    pop r15; pop r14; pop r13; pop r12; pop rbx; pop rbp; ret
 
-.Lxs1_comp:
-    push rbx; push r12; push r13; push r14; push r15
-    xor ecx, ecx
-1:  mov eax, dword ptr [rdi + rcx * 4]; bswap eax
-    mov dword ptr [rdx + rcx * 4], eax
-    inc rcx; cmp rcx, 16; jb 1b
-2:  mov eax, dword ptr [rdx + rcx * 4 - 12]
-    xor eax, dword ptr [rdx + rcx * 4 - 32]
-    xor eax, dword ptr [rdx + rcx * 4 - 56]
-    xor eax, dword ptr [rdx + rcx * 4 - 64]
-    rol eax, 1
-    mov dword ptr [rdx + rcx * 4], eax
-    inc rcx; cmp rcx, 80; jb 2b
-    mov r8d,  dword ptr [rsi + 0]
-    mov r9d,  dword ptr [rsi + 4]
-    mov r10d, dword ptr [rsi + 8]
-    mov r11d, dword ptr [rsi + 12]
-    mov r12d, dword ptr [rsi + 16]
-    xor ecx, ecx
-3:  cmp ecx, 20; jae 10f
-    mov eax, r10d; xor eax, r11d; and eax, r9d; xor eax, r11d
-    mov ebx, 0x5A827999; jmp 40f
-10: cmp ecx, 40; jae 20f
-    mov eax, r9d; xor eax, r10d; xor eax, r11d
-    mov ebx, 0x6ED9EBA1; jmp 40f
-20: cmp ecx, 60; jae 30f
-    mov eax, r9d; and eax, r10d
-    mov r13d, r9d; or r13d, r10d; and r13d, r11d; or eax, r13d
-    mov ebx, 0x8F1BBCDC; jmp 40f
-30: mov eax, r9d; xor eax, r10d; xor eax, r11d
-    mov ebx, 0xCA62C1D6
-40: mov r14d, r8d; rol r14d, 5
-    add r14d, eax; add r14d, r12d; add r14d, ebx; add r14d, dword ptr [rdx + rcx * 4]
-    mov r12d, r11d; mov r11d, r10d; mov r10d, r9d; rol r10d, 30; mov r9d, r8d; mov r8d, r14d
-    inc ecx; cmp ecx, 80; jb 3b
-    add dword ptr [rsi + 0],  r8d
-    add dword ptr [rsi + 4],  r9d
-    add dword ptr [rsi + 8],  r10d
-    add dword ptr [rsi + 12], r11d
-    add dword ptr [rsi + 16], r12d
-    pop r15; pop r14; pop r13; pop r12; pop rbx; ret
+# One round: e += W + K + f(b, c, d) + (a rol 5), b = b ror 2. r8 = &W, r9d = K.
+.macro XS1R f, i, a, b, c, d, e
+    add \e, dword ptr [r8 + \i * 4]
+    add \e, r9d
+    .ifc \f, choose
+    mov esi, \c
+    xor esi, \d
+    and esi, \b
+    xor esi, \d
+    .endif
+    .ifc \f, parity
+    mov esi, \b
+    xor esi, \c
+    xor esi, \d
+    .endif
+    .ifc \f, majority
+    mov esi, \b
+    mov edi, \b
+    xor esi, \c
+    and edi, \c
+    and esi, \d
+    add \e, edi
+    .endif
+    add \e, esi
+    mov edi, \a
+    rol edi, 5
+    add \e, edi
+    ror \b, 2
+.endm
+.macro XS1R5 f
+    XS1R \f, 0, eax, ebx, ecx, edx, ebp
+    XS1R \f, 1, ebp, eax, ebx, ecx, edx
+    XS1R \f, 2, edx, ebp, eax, ebx, ecx
+    XS1R \f, 3, ecx, edx, ebp, eax, ebx
+    XS1R \f, 4, ebx, ecx, edx, ebp, eax
+    add r8, 20
+    cmp r8, r12
+    jb 2b
+    add r12, 80
+.endm
+.macro XS1W
+    movaps xmm1, xmmword ptr [r11 - 32]
+    shufpd xmm1, xmm0, 1
+    pxor xmm1, xmmword ptr [r11 - 64]
+    pxor xmm1, xmmword ptr [r11 - 112]
+    pxor xmm1, xmmword ptr [r11 - 128]
+    movaps xmm0, xmm1
+    pslld xmm0, 2
+    psrld xmm1, 30
+    por xmm0, xmm1
+    movaps xmmword ptr [r11], xmm0
+    add r11, 16
+.endm
+
+# .Lxs1_sse2(rdi=state20, rsi=data, rdx=nblocks)
+.p2align 4
+.Lxs1_sse2:
+    push rbx; push rbp; push r12; push r13; push r14
+    mov r10, rdi; mov r13, rsi; mov r14, rdx
+    mov rax, rsp; and rsp, -16; sub rsp, 336
+    mov qword ptr [rsp + 320], rax
+1:  mov r8, rsp; lea r11, [rsp + 64]
+2:  movups xmm0, xmmword ptr [r13]
+    movaps xmm1, xmm0
+    psllw xmm0, 8; psrlw xmm1, 8; por xmm0, xmm1
+    pshuflw xmm0, xmm0, 0xB1; pshufhw xmm0, xmm0, 0xB1
+    movaps xmmword ptr [r8], xmm0
+    add r13, 16; add r8, 16; cmp r8, r11; jne 2b
+    mov r8, rsp; lea r12, [rsp + 80]
+    mov eax, dword ptr [r10]
+    mov ebx, dword ptr [r10 + 4]
+    mov ecx, dword ptr [r10 + 8]
+    mov edx, dword ptr [r10 + 12]
+    mov ebp, dword ptr [r10 + 16]
+    mov r9d, 0x5A827999
+2:  movaps xmm1, xmmword ptr [r11 - 64]
+    movaps xmm2, xmm1
+    shufpd xmm1, xmmword ptr [r11 - 48], 1
+    pxor xmm2, xmm1; pxor xmm2, xmmword ptr [r11 - 32]
+    psrldq xmm0, 4; pxor xmm0, xmm2
+    movaps xmm1, xmm0; movaps xmm2, xmm0
+    pslldq xmm2, 12; paddd xmm0, xmm0; psrld xmm1, 31
+    movaps xmm3, xmm2; por xmm0, xmm1
+    pslld xmm2, 2; psrld xmm3, 30; pxor xmm0, xmm2; pxor xmm0, xmm3
+    movaps xmmword ptr [r11], xmm0; add r11, 16
+    XS1R5 choose
+    mov r9d, 0x6ED9EBA1; call 8f
+    mov r9d, 0x8F1BBCDC
+2:  XS1W
+    XS1R5 majority
+    mov r9d, 0xCA62C1D6; call 8f
+    add dword ptr [r10], eax
+    add dword ptr [r10 + 4], ebx
+    add dword ptr [r10 + 8], ecx
+    add dword ptr [r10 + 12], edx
+    add dword ptr [r10 + 16], ebp
+    dec r14; jnz 1b
+    mov rsp, qword ptr [rsp + 320]
+    pop r14; pop r13; pop r12; pop rbp; pop rbx; ret
+8:
+2:  XS1W
+    XS1R5 parity
+    ret
+
+.macro XS1N k
+    .if \k
+    mov ecx, 5
+    .endif
+2:  sha1nexte xmm1, xmm3
+3:  movaps xmm2, xmm0
+    sha1rnds4 xmm0, xmm1, \k
+    movaps xmm1, xmm2
+    sha1msg1 xmm3, xmm4
+    xorps xmm3, xmm5
+    sha1msg2 xmm3, xmm6
+    movaps xmm2, xmm3; movaps xmm3, xmm4; movaps xmm4, xmm5; movaps xmm5, xmm6; movaps xmm6, xmm2
+    dec ecx; jnz 2b
+.endm
+
+# .Lxs1_ni(rdi=state20, rsi=data, rdx=nblocks)
+.p2align 4
+.Lxs1_ni:
+    movups xmm0, xmmword ptr [rdi]
+    pshufd xmm0, xmm0, 0x1B
+    movd xmm1, dword ptr [rdi + 16]
+    pslldq xmm1, 12
+    movaps xmm7, xmmword ptr [rip + .Lxs1_shuf]
+1:  movaps xmm8, xmm0; movaps xmm9, xmm1
+    movups xmm3, xmmword ptr [rsi];      pshufb xmm3, xmm7
+    movups xmm4, xmmword ptr [rsi + 16]; pshufb xmm4, xmm7
+    movups xmm5, xmmword ptr [rsi + 32]; pshufb xmm5, xmm7
+    movups xmm6, xmmword ptr [rsi + 48]; pshufb xmm6, xmm7
+    paddd xmm1, xmm3
+    mov ecx, 5; jmp 3f
+    XS1N 0
+    XS1N 1
+    XS1N 2
+    XS1N 3
+    sha1nexte xmm1, xmm9
+    paddd xmm0, xmm8
+    add rsi, 64
+    dec rdx; jnz 1b
+    pshufd xmm0, xmm0, 0x1B
+    movups xmmword ptr [rdi], xmm0
+    psrldq xmm1, 12
+    movd dword ptr [rdi + 16], xmm1
+    ret
 
 .p2align 4
-.Lxs1_iv: .long 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0
+.Lxs1_shuf: .quad 0x08090A0B0C0D0E0F, 0x0001020304050607
 
 # ============================================================================
 # 2. SHA-256: xpe_sha256_raw(rdi=in, rsi=len, rdx=out32)
+#    Runtime-dispatches to SHA-NI (CPUID leaf 7 EBX[29] & SSSE3),
+#    falling back to scalar compression on non-SHA-NI CPUs.
 # ============================================================================
 xpe_sha256_raw:
     push rbp; mov rbp, rsp
-    push rbx; push r12; push r13; push r14
-    sub rsp, 384
-    # [rsp+0..31]: H[8], [rsp+32..95]: pad(64B), [rsp+96..351]: W[64](256B)
-    mov rbx, rdi; mov r12, rsi; mov r13, rsi; mov r14, rdx
+    push rbx; push r12; push r13; push r14; push r15
+    sub rsp, 424
+    # [rsp+0..31]: H[8], [rsp+32..159]: pad(128B), [rsp+160..415]: W[64](256B)
+    mov r12, rdi; mov r13, rsi; mov r14, rdx
     lea rsi, [rip + .Lxs256_iv]
     mov rdi, rsp; mov edx, 32; call xpe_memcpy
+    # Detect SSSE3 (leaf 1 ECX bit 9) + SHA-NI (leaf 7 EBX bit 29); cpuid clobbers eax..edx
+    xor r15d, r15d
+    xor eax, eax; cpuid
+    cmp eax, 7; jb 0f
+    mov eax, 1; cpuid
+    bt ecx, 9; jnc 0f
+    mov eax, 7; xor ecx, ecx; cpuid
+    bt ebx, 29; jnc 0f
+    mov r15d, 1
+0:  mov rbx, r12; mov r12, r13
+    mov rdx, r12; shr rdx, 6
+    jz 2f
+    test r15d, r15d; jz 1f
+    mov rdi, rsp; mov rsi, rbx; call .Lxs256_ni
+    mov rax, r12; and rax, -64
+    add rbx, rax; and r12, 63
+    jmp 2f
 1:  cmp r12, 64; jb 2f
-    mov rdi, rbx; mov rsi, rsp; lea rdx, [rsp + 96]; call .Lxs256_comp
+    mov rdi, rbx; mov rsi, rsp; lea rdx, [rsp + 160]; call .Lxs256_comp
     add rbx, 64; sub r12, 64; jmp 1b
-2:  lea rdi, [rsp + 32]; xor esi, esi; mov edx, 64; call xpe_memset
+2:  pxor xmm0, xmm0
+    movups xmmword ptr [rsp + 32], xmm0
+    movups xmmword ptr [rsp + 48], xmm0
+    movups xmmword ptr [rsp + 64], xmm0
+    movups xmmword ptr [rsp + 80], xmm0
+    movups xmmword ptr [rsp + 96], xmm0
+    movups xmmword ptr [rsp + 112], xmm0
+    movups xmmword ptr [rsp + 128], xmm0
+    movups xmmword ptr [rsp + 144], xmm0
     lea rdi, [rsp + 32]; mov rsi, rbx; mov rdx, r12; call xpe_memcpy
     mov byte ptr [rsp + 32 + r12], 0x80
-    cmp r12, 56; jb 3f
-    lea rdi, [rsp + 32]; mov rsi, rsp; lea rdx, [rsp + 96]; call .Lxs256_comp
-    lea rdi, [rsp + 32]; xor esi, esi; mov edx, 64; call xpe_memset
-3:  mov rax, r13; shl rax, 3; bswap rax
+    mov rax, r13; shl rax, 3; bswap rax
+    cmp r12, 56; jae 3f
     mov qword ptr [rsp + 32 + 56], rax
-    lea rdi, [rsp + 32]; mov rsi, rsp; lea rdx, [rsp + 96]; call .Lxs256_comp
-    xor ecx, ecx
+    mov edx, 1; jmp 35f
+3:  mov qword ptr [rsp + 32 + 120], rax
+    mov edx, 2
+35: test r15d, r15d; jz 36f
+    mov rdi, rsp; lea rsi, [rsp + 32]; call .Lxs256_ni
+    jmp 38f
+36: mov r12d, edx
+    lea rdi, [rsp + 32]; mov rsi, rsp; lea rdx, [rsp + 160]; call .Lxs256_comp
+    cmp r12d, 1; je 38f
+    lea rdi, [rsp + 96]; mov rsi, rsp; lea rdx, [rsp + 160]; call .Lxs256_comp
+38: xor ecx, ecx
 4:  mov eax, dword ptr [rsp + rcx * 4]; bswap eax
     mov dword ptr [r14 + rcx * 4], eax
     inc rcx; cmp rcx, 8; jb 4b
-    add rsp, 384
-    pop r14; pop r13; pop r12; pop rbx; pop rbp; ret
+    add rsp, 424
+    pop r15; pop r14; pop r13; pop r12; pop rbx; pop rbp; ret
+
+.macro XS256_NI_R4 m0, m1, m2, m3, koff, do_msg
+    movdqa xmm0, \m0
+    paddd  xmm0, xmmword ptr [r8 + \koff]
+    sha256rnds2 xmm6, xmm5
+    .if \do_msg
+    sha256msg1 \m0, \m1
+    movdqa xmm7, \m3
+    palignr xmm7, \m2, 4
+    paddd \m0, xmm7
+    sha256msg2 \m0, \m3
+    .endif
+    pshufd xmm0, xmm0, 0x0E
+    sha256rnds2 xmm5, xmm6
+.endm
+
+# .Lxs256_ni(rdi=state32, rsi=data, rdx=nblocks)
+.p2align 4
+.Lxs256_ni:
+    movdqu xmm5, xmmword ptr [rdi]
+    movdqu xmm6, xmmword ptr [rdi + 16]
+    pshufd xmm5, xmm5, 0x1B
+    pshufd xmm6, xmm6, 0x1B
+    movdqa xmm7, xmm6
+    punpckhqdq xmm7, xmm5                   # STATE0 = (F, E, B, A)
+    punpcklqdq xmm6, xmm5                   # STATE1 = (H, G, D, C)
+    movdqa xmm5, xmm7
+    movdqa xmm10, xmmword ptr [rip + .Lxs256_shuf]
+1:  movdqa xmm8, xmm5; movdqa xmm9, xmm6
+    movdqu xmm1, xmmword ptr [rsi];      pshufb xmm1, xmm10
+    movdqu xmm2, xmmword ptr [rsi + 16]; pshufb xmm2, xmm10
+    movdqu xmm3, xmmword ptr [rsi + 32]; pshufb xmm3, xmm10
+    movdqu xmm4, xmmword ptr [rsi + 48]; pshufb xmm4, xmm10
+    lea r8, [rip + .Lxs256_k]
+    mov ecx, 3
+2:  XS256_NI_R4 xmm1, xmm2, xmm3, xmm4,  0, 1
+    XS256_NI_R4 xmm2, xmm3, xmm4, xmm1, 16, 1
+    XS256_NI_R4 xmm3, xmm4, xmm1, xmm2, 32, 1
+    XS256_NI_R4 xmm4, xmm1, xmm2, xmm3, 48, 1
+    add r8, 64
+    dec ecx; jnz 2b
+    XS256_NI_R4 xmm1, xmm2, xmm3, xmm4,  0, 0
+    XS256_NI_R4 xmm2, xmm3, xmm4, xmm1, 16, 0
+    XS256_NI_R4 xmm3, xmm4, xmm1, xmm2, 32, 0
+    XS256_NI_R4 xmm4, xmm1, xmm2, xmm3, 48, 0
+    paddd xmm5, xmm8
+    paddd xmm6, xmm9
+    add rsi, 64
+    dec rdx; jnz 1b
+    movdqa xmm7, xmm6
+    punpckhqdq xmm7, xmm5                   # (D, C, B, A)
+    punpcklqdq xmm6, xmm5                   # (H, G, F, E)
+    pshufd xmm7, xmm7, 0x1B                 # (A, B, C, D)
+    pshufd xmm6, xmm6, 0x1B                 # (E, F, G, H)
+    movdqu xmmword ptr [rdi], xmm7
+    movdqu xmmword ptr [rdi + 16], xmm6
+    ret
+.purgem XS256_NI_R4
+
+.p2align 4
+.Lxs256_shuf: .byte 3,2,1,0, 7,6,5,4, 11,10,9,8, 15,14,13,12
 
 .Lxs256_comp:
     push rbp; mov rbp, rsp
@@ -220,10 +454,30 @@ xpe_sha512_raw:
     add rsp, 864
     pop r15; pop r14; pop r13; pop r12; pop rbx; pop rbp; ret
 
+.macro XS512R a, b, c, d, e, f, g, h, off
+    add \h, qword ptr [rdi + \off]
+    add \h, qword ptr [rdx + \off]
+    mov rax, \e; ror rax, 14
+    mov rbx, \e; ror rbx, 18; xor rax, rbx
+    mov rbx, \e; ror rbx, 41; xor rax, rbx
+    mov rsi, \f; xor rsi, \g; and rsi, \e; xor rsi, \g
+    add \h, rax
+    add \h, rsi
+    add \d, \h
+    mov rax, \a; ror rax, 28
+    mov rbx, \a; ror rbx, 34; xor rax, rbx
+    mov rbx, \a; ror rbx, 39; xor rax, rbx
+    add \h, rax
+    mov rsi, \a; mov rax, \a
+    or  rsi, \b; and rax, \b
+    and rsi, \c; or  rsi, rax
+    add \h, rsi
+.endm
+
 .Lxs512_comp:
     push rbp; mov rbp, rsp
     push rbx; push r12; push r13; push r14; push r15
-    sub rsp, 48
+    sub rsp, 24
     mov qword ptr [rsp + 0], rsi
     xor ecx, ecx
 1:  mov rax, qword ptr [rdi + rcx * 8]; bswap rax
@@ -252,27 +506,19 @@ xpe_sha512_raw:
     mov r14, qword ptr [rsi + 48]
     mov r15, qword ptr [rsi + 56]
     lea rdi, [rip + .Lxs512_k]
-    xor ecx, ecx
-3:  mov rax, r12; ror rax, 14
-    mov rbx, r12; ror rbx, 18; xor rax, rbx
-    mov rbx, r12; ror rbx, 41; xor rax, rbx
-    mov rbx, r13; xor rbx, r14; and rbx, r12; xor rbx, r14
-    add rax, r15; add rax, rbx
-    add rax, qword ptr [rdi + rcx * 8]
-    add rax, qword ptr [rdx + rcx * 8]
-    mov qword ptr [rsp + 16], rax
-    mov rbx, r8; ror rbx, 28
-    mov rsi, r8; ror rsi, 34; xor rbx, rsi
-    mov rsi, r8; ror rsi, 39; xor rbx, rsi
-    mov rsi, r8; and rsi, r9
-    mov rax, r8; or rax, r9; and rax, r10; or rsi, rax
-    add rbx, rsi
-    mov rax, qword ptr [rsp + 16]
-    mov r15, r14; mov r14, r13; mov r13, r12
-    lea r12, [r11 + rax]
-    mov r11, r10; mov r10, r9; mov r9, r8
-    lea r8,  [rax + rbx]
-    inc rcx; cmp rcx, 80; jb 3b
+    mov ecx, 10
+.p2align 4
+3:  XS512R r8,  r9,  r10, r11, r12, r13, r14, r15,  0
+    XS512R r15, r8,  r9,  r10, r11, r12, r13, r14,  8
+    XS512R r14, r15, r8,  r9,  r10, r11, r12, r13, 16
+    XS512R r13, r14, r15, r8,  r9,  r10, r11, r12, 24
+    XS512R r12, r13, r14, r15, r8,  r9,  r10, r11, 32
+    XS512R r11, r12, r13, r14, r15, r8,  r9,  r10, 40
+    XS512R r10, r11, r12, r13, r14, r15, r8,  r9,  48
+    XS512R r9,  r10, r11, r12, r13, r14, r15, r8,  56
+    add rdi, 64
+    add rdx, 64
+    dec ecx; jnz 3b
 
     mov rsi, qword ptr [rsp + 0]
     add qword ptr [rsi + 0],  r8
@@ -283,8 +529,9 @@ xpe_sha512_raw:
     add qword ptr [rsi + 40], r13
     add qword ptr [rsi + 48], r14
     add qword ptr [rsi + 56], r15
-    add rsp, 48
+    add rsp, 24
     pop r15; pop r14; pop r13; pop r12; pop rbx; pop rbp; ret
+.purgem XS512R
 
 .p2align 4
 .Lxs384_iv:

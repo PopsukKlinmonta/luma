@@ -209,6 +209,8 @@ cg_collect_asg:
     cmp eax, NODE_MATCH;     je .Lca_switch
     cmp eax, NODE_CASE;      je .Lca_case
     cmp eax, NODE_TRY;       je .Lca_try
+    mov edi, eax
+    call cg_assert_known_no_asg
     jmp 9f
 .Lca_block:
     mov rbx, qword ptr [r12 + NODE_OFF_A]
@@ -340,7 +342,7 @@ cg_scan_bc:
     or r13d, eax
     jmp 9f
 10: cmp eax, NODE_BLOCK
-    jne 9f
+    jne 11f
     mov rbx, qword ptr [r12 + NODE_OFF_A]
 5:  cmp rbx, -1
     je 9f
@@ -351,11 +353,82 @@ cg_scan_bc:
     add rbx, qword ptr [rip + g_nodes]
     movsxd rbx, dword ptr [rbx + NODE_OFF_NEXT]
     jmp 5b
+11: # Nested loops catch their own break/continue; simple statements cannot contain them.
+    cmp eax, NODE_LET;       je 9f
+    cmp eax, NODE_ASSIGN;    je 9f
+    cmp eax, NODE_WHILE;     je 9f
+    cmp eax, NODE_FOR;       je 9f
+    cmp eax, NODE_FOR_RANGE; je 9f
+    cmp eax, NODE_FOR_EACH;  je 9f
+    cmp eax, NODE_CASE;      je 9f
+    mov edi, eax
+    call cg_assert_known_no_asg
 9:  mov eax, r13d
     pop r13
     pop r12
     pop rbx
     ret
+
+# cg_assert_known_no_asg(edi=node_kind): verify edi is a known statement/expression kind
+# with no scalar assignment (and no break/continue), else abort with an internal error (#224).
+cg_assert_known_no_asg:
+    cmp edi, NODE_RETURN;       je 1f
+    cmp edi, NODE_EXPR_STMT;    je 1f
+    cmp edi, NODE_BREAK;        je 1f
+    cmp edi, NODE_CONTINUE;     je 1f
+    cmp edi, NODE_INT;          je 1f
+    cmp edi, NODE_STR;          je 1f
+    cmp edi, NODE_BOOL;         je 1f
+    cmp edi, NODE_IDENT;        je 1f
+    cmp edi, NODE_UNARY;        je 1f
+    cmp edi, NODE_BINARY;       je 1f
+    cmp edi, NODE_CALL;         je 1f
+    cmp edi, NODE_CAST;         je 1f
+    cmp edi, NODE_INDEX;        je 1f
+    cmp edi, NODE_INDEX_ASSIGN; je 1f
+    cmp edi, NODE_LEN;          je 1f
+    cmp edi, NODE_ARRAY_LIT;    je 1f
+    cmp edi, NODE_FLOAT;        je 1f
+    cmp edi, NODE_ENUM_VAL;     je 1f
+    cmp edi, NODE_STRUCT_LIT;   je 1f
+    cmp edi, NODE_FIELD;        je 1f
+    cmp edi, NODE_FIELD_ASSIGN; je 1f
+    cmp edi, NODE_FIELD_INIT;   je 1f
+    cmp edi, NODE_NULL;         je 1f
+    cmp edi, NODE_OPT_WRAP;     je 1f
+    cmp edi, NODE_COALESCE;     je 1f
+    cmp edi, NODE_RES_OK;       je 1f
+    cmp edi, NODE_RES_ERR;      je 1f
+    cmp edi, NODE_TRY_OP;       je 1f
+    cmp edi, NODE_OPT_UNWRAP;   je 1f
+    cmp edi, NODE_METHOD;       je 1f
+    cmp edi, NODE_CLOSURE;      je 1f
+    cmp edi, NODE_CALL_IND;     je 1f
+    cmp edi, NODE_CAP_LOAD;     je 1f
+    cmp edi, NODE_AWAIT;        je 1f
+    cmp edi, NODE_SLICE_EXPR;   je 1f
+    jmp cg_ice_unknown_node
+1:  ret
+
+# cg_ice_unknown_node(edi=node_kind): abort with internal compiler error printing unknown AST node kind (#224).
+cg_ice_unknown_node:
+    mov ebx, edi
+    and rsp, -16
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lorf_ice_msg]
+    call write_cstr
+    mov edi, STDERR_FD
+    mov esi, ebx
+    call write_u64
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lorf_ice_nl]
+    call write_cstr
+    mov edi, 1
+    call sys_exit
+SEC_RODATA
+.Lorf_ice_msg: .asciz "internal compiler error: unknown AST node kind "
+.Lorf_ice_nl:  .asciz "\n"
+SEC_TEXT
 
 # cg_sink_pick(rdi=while node ptr) -> rax = idx of the next to last body statement `v = e` when the
 # loop is a top-level statement of the function without break or continue, the last statement
@@ -502,6 +575,7 @@ cg_mentions:
     cmp ecx, NODE_INDEX_ASSIGN; je .Lmn_sym_ab
     cmp ecx, NODE_WHILE;        je .Lmn_ab
     cmp ecx, NODE_IF;           je .Lmn_abc
+    cmp ecx, NODE_SLICE_EXPR;   je .Lmn_abc
     cmp ecx, NODE_FOR;          je .Lmn_abcd
     cmp ecx, NODE_LET;          je .Lmn_sym_a
     cmp ecx, NODE_ASSIGN;       je .Lmn_sym_a
@@ -916,6 +990,8 @@ cg_fix_walk:
     cmp eax, NODE_MATCH;     je .Lfw_switch
     cmp eax, NODE_CASE;      je .Lfw_case
     cmp eax, NODE_TRY;       je .Lfw_try
+    mov edi, eax
+    call cg_assert_known_no_asg
     jmp 9f
 .Lfw_block:
     mov rbx, qword ptr [r12 + NODE_OFF_A]
@@ -994,7 +1070,6 @@ cg_fix_walk:
 4:  mov rdi, qword ptr [r12 + NODE_OFF_A]; mov rsi, r13; call cg_fix_walk
     mov rdi, qword ptr [r12 + NODE_OFF_B]; mov rsi, r13; call cg_fix_walk
     jmp 9f
-    jmp .Lfw_c
 .Lfw_if:
     mov rdi, qword ptr [r12 + NODE_OFF_B]
     mov rsi, r13
@@ -1597,7 +1672,7 @@ cg_spec_ok:
 9:  ret
 
 # cg_cond_cheap(rdi=cond idx) -> eax = 1 for a comparison of variables and constants, or
-# `x % 2 == k`: testing it again only reads registers or the stack and sets flags (and rax)
+# `x % 2 == 0` / `x % 2 != 0`: testing it again only reads registers or the stack and sets flags (and rax)
 cg_cond_cheap:
     xor eax, eax
     shl rdi, NODE_SHIFT
@@ -1694,7 +1769,7 @@ emit_cmov_hw:
     pop rbx
     ret
 
-# cg_guard_take(rdi=code offset) -> eax = 1 when the code since rdx is one cmp/test that only
+# cg_guard_take(rdi=code offset) -> eax = 1 when the code since rdi is one cmp/test that only
 # reads variable registers; it becomes the guard test (cg_guard_buf) and is removed from the code
 cg_guard_take:
     mov rcx, qword ptr [rip + g_code_len]
@@ -1808,8 +1883,18 @@ cg_if_single_asg:
 9:  ret
 
 # cg_try_ifconv(rdi=NODE_IF ptr) -> eax = 1 after emitting `if (c) { v = a; } else { v = b; }`
-# (or without the else) as a conditional move: c goes to sil, a to rdi and b to v, then
-# `test sil, sil; cmovnz v, rdi`. A trap in a or b fires only when its own side was chosen.
+# (or without the else) branchlessly in one of four forms:
+#   1. Plain scalar copy (`if (c) { v = src; }`): evaluates c's flags, loads src (reg or rax),
+#      and emits `cmovcc v, src` directly.
+#   2. Counter increment (`if (c) { v += 1; }`, reg or private spilled slot): evaluates c's flags,
+#      emits `setcc al; movzx eax, al; add v, rax` with overflow check.
+#   3. Materialized condition cmov: saves c in sil (`setcc sil`), computes arms into rdi/v (or rdi/rdx
+#      when c is cheap), guards arm traps with `test sil, sil`, and finishes with `cmovcc rdx, rdi;
+#      mov v, rdx` (cheap c) or `test sil, sil; cmovnz v, rdi`.
+#   4. Replayed-compare cmov: when c is a single reg-only cmp/test (captured via cg_guard_take),
+#      replays those compare bytes before any arm trap and before the final `cmovcc v, rdi` (no else)
+#      or `cmovcc rax, rdi; mov v, rax` (with else; no sil).
+# In all forms, a trap in a or b fires only when its own side was chosen.
 cg_try_ifconv:
     push rbx
     push r12
@@ -1981,7 +2066,8 @@ cg_try_ifconv:
 .Lic_general:
     test r15d, r15d; js .Lic_no             # cmov requires a register destination
     # When c is one compare of variable registers, the guards and the final move test it again;
-    # otherwise c goes to sil (setcc on the negation of the jcc that skips a true branch)
+    # otherwise c goes to sil (setcc on the negation of the jcc that skips a true branch).
+    # Push g_code_len twice to keep rsp 16-byte aligned across call cg_emit_cond_cc.
     push qword ptr [rip + g_code_len]
     push qword ptr [rip + g_code_len]
     mov rdi, qword ptr [r12 + NODE_OFF_A]
@@ -2668,14 +2754,3 @@ cg_dot_base:
 1:  pop r12
     pop rbx
     ret
-
-# A masked rolling recurrence h = (h * c + f(i)) & (2^b - 1).
-# f is the counter, optionally combined with an invariant by &, | or ^.
-# For i divisible by 8 and 0 <= t < 8, f(i+t) splits into the high bits
-# of f(i) and the low bits of f(t). Fold the latter polynomial once in
-# the first eight iterations. The remaining eight-step transition is
-# h*c^8 + (f(i)&-8)*(1+c+...+c^7) + low, modulo 2^b.
-#
-# Only the incoming seed can be unbounded. Run the first group with
-# checked i64 arithmetic, trapping at the original multiply or add.
-# Thereafter h, c and f are all in [0,2^31), so neither i64 operation

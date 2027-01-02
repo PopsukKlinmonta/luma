@@ -1,10 +1,21 @@
 // Check the first byte of the request before choosing a response.
 // Like server.lm, this measures one read per connection, without parsing HTTP.
 import * as net from "net";
+import * as os from "os";
 
 function main() {
-    const srv = net.tcpListen("127.0.0.1", 18951);
+    let port: i64 = 18951;
+    if (os.argc() > 1) {
+        try { port = i64.parse(os.argStr(1))?; } catch (e) { return; }
+    }
+    const srv = net.tcpListen("127.0.0.1", port);
     if (srv < 0) { return; }
+    serve(srv);
+}
+
+// The parsing catch handler needs a stack frame. Keep it out of the
+// accept loop so the compiler can start workers in multi-core builds.
+function serve(srv: i64) {
     const ok = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nHello Luma\n";
     const bad = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     while (true) {

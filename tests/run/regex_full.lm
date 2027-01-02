@@ -1,4 +1,12 @@
+// Protects regex.test, find, findAll, count, and replace across character classes, quantifiers, and anchors.
 import * as regex from "regex";
+
+function checkCountParity(pat: str, text: str): i64 {
+    const c = regex.count(pat, text);
+    const all = regex.findAll(pat, text);
+    assert(c == all.len());
+    return c;
+}
 
 function main() {
     // 1. Tier 1: PF_PURE_LIT (exact + (?i) + long string)
@@ -6,21 +14,22 @@ function main() {
     println(regex.test("(?i)WORLD", "hello world!"));
     println(regex.find("needle", "0123456789abcdefghijklmnopqrstuvwxyz_needle_end") ?? "NONE");
     println(regex.findIndex("needle", "0123456789abcdefghijklmnopqrstuvwxyz_needle_end") ?? -1);
-    println(regex.count("ab", "ababxababab"));
+    println(checkCountParity("ab", "ababxababab"));
 
     // 2. Tier 2: PF_PURE_ALT_LIT (ERROR|WARN|FATAL)
     const logs = "INFO ok\nERROR disk full\nWARN slow\nINFO ok\nFATAL panic\nERROR net\n";
-    println(regex.count("ERROR|WARN|FATAL", logs));
+    println(checkCountParity("ERROR|WARN|FATAL", logs));
     const hits = regex.findAll("ERROR|WARN|FATAL", logs);
     println(hits.join(","));
 
     // 3. Tier 3: PF_LIT_PREFIX
     println(regex.find("ERROR [0-9]+", "ok ERROR 503 failed") ?? "NONE");
-    println(regex.count("user_[a-z]+", "user_alice user_bob admin user_carol"));
+    println(checkCountParity("user_[a-z]+", "user_alice user_bob admin user_carol"));
 
     // 4. Tier 4: PF_MULTI_FIRST
     const mf = regex.findAll("(foo|bar)[0-9]+", "xx foo12 yy bar999 zz baz5");
     println(mf.join(","));
+    assert(regex.count("(foo|bar)[0-9]+", "xx foo12 yy bar999 zz baz5") == mf.len());
 
     // 5. Tier 5: PF_ANCHORED
     println(regex.test("^hello", "hello world"));
@@ -31,13 +40,14 @@ function main() {
     println(regex.find("[0-9]{4}-[0-9]{2}-[0-9]{2}", "date: 2026-12-30 done") ?? "NONE");
     const nums = regex.findAll("\\d+", "a12 b345 c6");
     println(nums.join(","));
+    assert(regex.count("\\d+", "a12 b345 c6") == nums.len());
 
     // 7. Tier 0: PF_GENERAL (greedy, lazy, word boundary, negated class, multiline, bounded)
     println(regex.find("a.*b", "xx a1b2b yy") ?? "NONE");
     println(regex.find("a.*?b", "xx a1b2b yy") ?? "NONE");
-    println(regex.count("\\bcat\\b", "cat scatter bobcat cat"));
+    println(checkCountParity("\\bcat\\b", "cat scatter bobcat cat"));
     println(regex.find("[^a-z]+", "hello123world") ?? "NONE");
-    println(regex.count("(?m)^item", "item1\nfoo\nitem2\nitem3"));
+    println(checkCountParity("(?m)^item", "item1\nfoo\nitem2\nitem3"));
     println(regex.find("a{2,4}", "baaaaaac") ?? "NONE");
 
     // 8. replace, replaceAll, split
@@ -50,4 +60,46 @@ function main() {
     const evil = "a".repeat(500);
     println(regex.test("(a+)+b", evil));
     println(regex.test("(a+)+b", evil + "b"));
+
+    // 10. Issue #256: mixed lazy + greedy, >256-byte match, overlapping alternatives,
+    // empty matches, no-match inputs, and long (>128B .. 700B) count/findAll parity
+    // exercising ARM64 .Lrc_fd_vh64 and .Lrc_fast_flatseq SIMD loops.
+    println(regex.find("a.*?b.*c", "a1b2b3c4c") ?? "NONE");
+    const longRun = "<" + "x".repeat(300) + ">";
+    println((regex.find("x+", longRun) ?? "").len());
+    const longAll = regex.findAll("x+", longRun);
+    assert(longAll.len() == 1);
+    println(longAll[0].len());
+    println(regex.replaceAll("x+", longRun, "-"));
+
+    // Alternatives where one prefixes another
+    println(regex.find("abc|ab", "zabcd") ?? "NONE");
+    println(regex.find("abc|ab", "zabd") ?? "NONE");
+
+    // No-match text for replace, replaceAll, split, findAll, count
+    println(regex.replace("xyz", "hello", "X"));
+    println(regex.replaceAll("xyz", "hello", "X"));
+    println(regex.split("xyz", "hello").join("|"));
+    println(checkCountParity("xyz", "hello"));
+
+    // Empty match handling
+    println((regex.find("a*", "bbb") ?? "NONE").len());
+    assert(checkCountParity("a*", "bbb") >= 1);
+
+    // Long texts (>128 bytes up to ~640 bytes) for literal prefix + [0-9]+,
+    // literal prefix + [a-z]+, date flatseq, alt-lit, pure-lit, multi-first
+    const longErr = "ok ERR_12 pad_0123456789_pad ERR_9001 tail ".repeat(14);
+    println(checkCountParity("ERR_[0-9]+", longErr));
+    const longUsers = "hdr user_alice mid_0123456789 user_bob end ".repeat(14);
+    println(checkCountParity("user_[a-z]+", longUsers));
+    const longDates = "ts=2026-01-02 pad_0123456789_pad ts=2027-11-30 ".repeat(12);
+    println(checkCountParity("[0-9]{4}-[0-9]{2}-[0-9]{2}", longDates));
+    const longAlt = "INFO 0123456789 ERROR x WARN y FATAL z INFO ".repeat(12);
+    println(checkCountParity("ERROR|WARN|FATAL", longAlt));
+    const longLit = "0123456789_needle_abcdefghij_needle_".repeat(16);
+    println(checkCountParity("needle", longLit));
+    const longMf = "pad foo123 0123456789 bar456 baz789 ".repeat(14);
+    println(checkCountParity("(foo|bar)[0-9]+", longMf));
+    const longGen = "xx a1b2b3c4c 0123456789 yy\n".repeat(12);
+    println(checkCountParity("a.*?b.*c", longGen));
 }

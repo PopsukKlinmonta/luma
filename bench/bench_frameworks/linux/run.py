@@ -13,7 +13,10 @@ import sys
 import time
 
 HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(ROOT / "bench"))
+import bench_tools
 import run_bench_frameworks as suite
 
 # Each server chooses its own JSON whitespace and key order. Check the parsed
@@ -88,6 +91,24 @@ def check(port, name, request):
         conn.close()
 
 
+def _stderr_tail(stderr, max_lines=5):
+    if not stderr:
+        return ""
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", errors="replace")
+    lines = [line for line in stderr.strip().splitlines() if line.strip()]
+    return "\n".join(lines[-max_lines:])
+
+
+class ClientError(sp.CalledProcessError):
+    """CalledProcessError that includes the tail of stderr in its string representation."""
+
+    def __str__(self):
+        base = super().__str__()
+        tail = _stderr_tail(self.stderr)
+        return f"{base}: {tail}" if tail else base
+
+
 def measure(args, name, cmd):
     work = args.work
     port = suite.pick_port()
@@ -108,11 +129,18 @@ def measure(args, name, cmd):
             (work / "body").write_bytes(body)
             for depth in ([1, 16] if key == "json" else [1]):
                 label = key if depth == 1 else "json_p16"
-                result["endpoints"][label] = json.loads(sp.check_output([
-                    "taskset", "-c", ",".join(args.client_cpus), "./load", str(port),
-                    str(args.connections), str(depth), str(args.warm_ms), str(args.ms),
-                    "request", str(status), "body"], cwd=work, timeout=12+(args.ms+args.warm_ms)/1000,
-                    env=dict(os.environ, GOMAXPROCS=str(len(args.client_cpus)))))
+                try:
+                    out = sp.check_output([
+                        "taskset", "-c", ",".join(args.client_cpus), "./load", str(port),
+                        str(args.connections), str(depth), str(args.warm_ms), str(args.ms),
+                        "request", str(status), "body"], cwd=work, stderr=sp.PIPE,
+                        timeout=12+(args.ms+args.warm_ms)/1000,
+                        env=dict(os.environ, GOMAXPROCS=str(len(args.client_cpus))))
+                except sp.CalledProcessError as exc:
+                    raise ClientError(
+                        exc.returncode, exc.cmd, output=exc.output, stderr=exc.stderr
+                    ) from exc
+                result["endpoints"][label] = json.loads(out)
         result["rss_mib"] = suite.pgid_rss_mb(proc.pid)
         return result
     finally:
@@ -137,8 +165,25 @@ def main():
     if len(set(cpus)) != len(cpus) or not set(map(int, cpus)) <= os.sched_getaffinity(0):
         p.error("Choose distinct available CPU IDs.")
     args.work = args.work.resolve()
-    apps = build(args.work, args.lumora.resolve())
-    report = {"system": platform.platform(), "settings": vars(args), "results": {}}
+    lumora_dir = args.lumora.resolve()
+    apps = build(args.work, lumora_dir)
+    versions = {
+        "Luma": bench_tools.probe_version(suite.LUMA, "Luma"),
+        "Bun": bench_tools.probe_version("bun", "Bun"),
+        "Node": bench_tools.probe_version("node", "Node"),
+        "Deno": bench_tools.probe_version("deno", "Deno"),
+        "Go": bench_tools.probe_version("go", "Go"),
+        "Rust": bench_tools.probe_version("rustc", "Rust"),
+        "Cargo": bench_tools.probe_version("cargo", "Cargo"),
+    }
+    report = {
+        "system": platform.platform(),
+        "luma_commit": bench_tools.git_commit(ROOT),
+        "lumora_commit": bench_tools.git_commit(lumora_dir),
+        "versions": versions,
+        "settings": vars(args),
+        "results": {},
+    }
     rng = random.Random(2027)
     for i in range(args.rounds):
         for name in rng.sample(sorted(apps), len(apps)):
@@ -153,8 +198,13 @@ def main():
                     row["median_rps"] = {k: statistics.median(r["endpoints"][k]["rps"]
                         for r in row["samples"]) for k in sample["endpoints"]}
             except (ValueError, OSError, RuntimeError, sp.SubprocessError, http.client.HTTPException) as exc:
-                row["error"] = str(exc)
-                print(name, exc, flush=True)
+                msg = str(exc)
+                if isinstance(exc, sp.SubprocessError) and not isinstance(exc, ClientError):
+                    tail = _stderr_tail(getattr(exc, "stderr", None))
+                    if tail:
+                        msg = f"{msg}: {tail}"
+                row["error"] = msg
+                print(name, msg, flush=True)
             args.output.write_text(json.dumps(report, indent=2, default=str)+"\n")
     return int(any("error" in row for row in report["results"].values()))
 

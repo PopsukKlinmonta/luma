@@ -1,3 +1,4 @@
+// Protects binary recursion base-case entry guards across comparisons and non-trivial base values.
 function fib(n: i64): i64 {
     if (n <= 1) {
         return n;

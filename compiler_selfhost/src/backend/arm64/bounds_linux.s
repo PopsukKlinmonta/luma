@@ -19,10 +19,11 @@
     adr x1, .Lindex
     b .Lstatic
 .Lpanic:
-    // x16 is the user message. Append a newline as a third iovec.
-    adr x1, .Lnewline
-    mov x2, #1
-    stp x1, x2, [sp, #32]
+    // The stub saved the dynamic message in x15. The suffix includes a newline.
+    mov x0, x16
+    bl .Lsize
+    stp x16, x2, [sp, #32]
+    mov x16, x15
     mov x11, #3
     adr x1, .Lpanic_text
 .Lstatic:

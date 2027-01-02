@@ -1,0 +1,13 @@
+// Protects left-to-right evaluation order of function call arguments with side effects (#760).
+function trace(x: i64): i64 {
+    println(x);
+    return x;
+}
+
+function combine(a: i64, b: i64, c: i64): i64 {
+    return a * 100 + b * 10 + c;
+}
+
+function main() {
+    println(combine(trace(4), trace(5), trace(6)));
+}

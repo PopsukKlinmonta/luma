@@ -72,6 +72,7 @@ function nestedReturn(n: i64): i64 {
 
 function nestedEscape() {
     const render = savedClosure(4);
+    const identity = savedClosure(1);
     let kept = Message { text: "" };
     let items = Vec<str>.new();
     for (const i of 0..6) {
@@ -84,6 +85,7 @@ function nestedEscape() {
     }
     assert(nestedReturn(8) == 8);
     assert(render("!") == "tag2!");
+    assert(identity("x") == "x");
     assert(kept.text == "batch34");
     assert(items[0] == "batch01");
     assert(items[5] == "batch51");
@@ -91,7 +93,8 @@ function nestedEscape() {
 
 function main() {
     nestedEscape();
-    // 1. Heavy non-escaping loop: ~16+ MB of transient strings reclaimed in-place
+    // 1. Heavy non-escaping loop: ~6 to 8 MB of transient strings reclaimed in-place
+    // (real memory-growth bound is checked in tests/fs/string_arena.py)
     let checksum = 0;
     for (let i of 0..80000) {
         const a = "key_" + i.toString();

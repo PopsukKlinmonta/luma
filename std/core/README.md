@@ -6,6 +6,24 @@ Includes:
 - Scalar primitives (`i8`..`i64`, `u8`..`u64`, `bool`, `str`, `void`, `ptr`)
 - Explicit `unsafe` hardware primitives (`memRead`, `memWrite`, planned `port_in`, `port_out`, `asm`)
 - Zero-cost bounds & result primitives
+- Integer math helpers in `./math` (`abs`, `clamp`)
+
+## Integer math helpers
+
+Import `abs` and `clamp` from `./math` using the relative path from your
+source file:
+
+- `abs(x: i64): i64` — absolute value of a signed 64-bit integer.
+- `clamp(v: i64, lo: i64, hi: i64): i64` — clamps `v` to the inclusive range `[lo, hi]`.
+
+```lm
+import { abs, clamp } from "./std/core/math";
+
+function main() {
+    println(abs(-7));
+    println(clamp(12, 0, 10));
+}
+```
 
 ## Sorting signed integers
 

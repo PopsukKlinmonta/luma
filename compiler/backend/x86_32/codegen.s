@@ -21,6 +21,8 @@ x32_catch:        .quad 0                       # active catch landing pad
 x32_cur_vmeta:    .quad 0
 x32_cur_fn_idx:   .quad 0
 x32_loop_depth:   .quad 0
+x32_sw_depth:     .quad 0
+x32_sw_lstack:    .space 256
 x32_brk_cnt:      .quad 0
 x32_cnt_cnt:      .quad 0
 x32_brk_offs:     .quad 0
@@ -37,6 +39,10 @@ x32_ensure_bufs:
     jne 1f
     mov rdi, (X32_MAX_JUMPS * 4) * 4 + (X32_MAX_TRAPS * 16)
     call sys_mmap_anon
+    test rax, rax
+    jns 2f
+    jmp fatal_arena_oom
+2:
     mov qword ptr [rip + x32_brk_offs], rax
     add rax, X32_MAX_JUMPS * 4
     mov qword ptr [rip + x32_brk_depths], rax

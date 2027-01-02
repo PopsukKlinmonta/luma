@@ -17,10 +17,10 @@ make -C examples/mini_os run
 
 Close the QEMU window to exit. On a machine without a graphical display,
 run `make -C examples/mini_os serial` and press Ctrl+A then X to quit.
-The test boots six images without a window. On a regular boot it checks
+The test boots ten images without a window. On a regular boot it checks
 the BIOS memory map, the serial line, the character and color of each
 VGA cell in the banner, visible cyan pixels, a reused page, an advancing
-clock and all four spinner frames. The other five images exercise the
+clock and all four spinner frames. The other nine images exercise the
 failure paths described below.
 
 ## Follow the boot process
@@ -59,9 +59,11 @@ failure paths described below.
 ## Read a failure on COM1
 
 If the memory check fails, Luma prints `page pool unavailable`. The stub
-prints `!` and halts whenever the clock page is missing. Two tests supply
-an empty map and a map with frame 8 reserved inside a usable range. The
-second test reads a marker back from frame 8 to check it survived.
+prints `!` and halts whenever the clock page is missing. Six tests supply
+bad maps: an empty map, a map with frame 8 reserved after or before a
+usable range, a range with ACPI attribute bit 3 set, a disabled usable
+range, and a usable range that ends inside the pool. The non-empty
+tests read a marker back from frame 8 to check it survived.
 
 CPU exceptions on vectors 0 through 31 call `onFault` and halt. The
 serial line gives the vector, error code and saved instruction pointer

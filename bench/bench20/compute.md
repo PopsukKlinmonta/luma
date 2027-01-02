@@ -61,10 +61,17 @@ python3 -B bench/bench20/compare_main.py --ci \
 ```
 
 CI shuffles the compiler order over 60 pairs per command after three
-warmups. It verifies stable binaries for each compiler, then alternates
-launch order over 12 pairs and checks all 154 answers on every launch.
-Each kernel contributes one median per launch. The summary totals those
-medians within each launch so that all paired changes compare like runs.
+warmups. Before timing, it runs `check` on every case with each compiler.
+If the candidate rejects a case, the step fails immediately. If only the
+baseline compiler rejects a case (for example, when a pull request uses a
+new syntax form or builtin in `std/http` or an example), that case is
+marked not comparable and skipped across all compilers; if the compute
+program itself is skipped, the kernel launch comparison is skipped too.
+For comparable cases it verifies stable binaries for each compiler, then
+alternates launch order over 12 pairs and checks all 154 answers on every
+launch. Each kernel contributes one median per launch. The summary totals
+those medians within each launch so that all paired changes compare like
+runs.
 
 A warning means the median paired increase exceeded 10% in both halves
 of the run and at least 75% of pairs slowed down. Check `assembly.json`

@@ -3,7 +3,11 @@
 import * as net from "net";
 import * as os from "os";
 import { hasConnectionClose } from "./http1";
-import { h2IsPreface, h2WriteServerSettings, h2ProcessFrames } from "./http2";
+import {
+    h2IsPreface, h2IsPrefacePrefix, h2WriteServerSettings,
+    h2DynMetaStride, h2DynBufStride, h2PendingEntryStride, h2PendingParamStride,
+    h2ResetDynTable, h2ProcessFramesConn, h2DrainPending, h2ClearPending
+} from "./http2";
 import { h3ProcessDatagram } from "./http3";
 
 function fillBytes(dst: u8[], s: str): i64 {
@@ -42,22 +46,37 @@ function appendDecimal(dst: u8[], wpos: i64, val: i64): i64 {
 
 // Slow-path partial write finisher (never allocates 64KB stack frame on common full-write path!).
 function sendRest(fd: i64, buf: readonly u8[], sent0: i64, len: i64): bool {
-    if (sent0 <= 0) { return false; }
     let sent = sent0;
+    let retries = 0;
+    if (sent0 == -4 || sent0 == -11 || sent0 == -35) {
+        sent = 0;
+        retries = 1;
+    } else if (sent0 <= 0) {
+        return false;
+    }
     let rem: u8[65500] = [0; 65500];
     while (sent < len) {
-        const left = len - sent;
-        for (const k of 0..left) { rem[k] = buf[sent + k]; }
-        const m = net.sendBytes(fd, rem, left);
-        if (m == -4 || m == -11 || m == -35) { continue; }
+        let chunk = len - sent;
+        if (chunk > 65500) { chunk = 65500; }
+        for (const k of 0..chunk) { rem[k] = buf[sent + k]; }
+        const m = net.sendBytes(fd, rem, chunk);
+        if (m == -4 || m == -11 || m == -35) {
+            retries += 1;
+            if (retries > 10000) { return false; }
+            continue;
+        }
         if (m <= 0) { return false; }
         sent += m;
+        retries = 0;
     }
     return true;
 }
 
 function flushBuf(fd: i64, buf: readonly u8[], len: i64): bool {
-    const n = net.sendBytes(fd, buf, len);
+    if (len <= 0) { return true; }
+    let first = len;
+    if (first > 65500) { first = 65500; }
+    const n = net.sendBytes(fd, buf, first);
     if (n == len) { return true; }
     return sendRest(fd, buf, n, len);
 }
@@ -81,17 +100,36 @@ export function serveMulti(port: i64, workers: i64) {
     const resp404Len = fillBytes(resp404, "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 9\r\n\r\nNot Found");
 
     let rbuf: u8[65500] = [0; 65500];
+    let rbuf2: u8[64988] = [0; 64988]; // 65500 - slotSize (512)
     let wbuf: u8[65500] = [0; 65500];
     let peer: u8[16] = [0; 16];
     let events: i64[256] = [0; 256];
-    let h2Meta: i64[3] = [0; 3];
+    let h2Meta: i64[4] = [0; 4];
+    let h2ConnState: i64[2] = [65535, 65535];
 
     const maxFds = 2048;
     const slotSize = 512;
-    let carry = Vec<u8>.new();
-    for (const i of 0..(maxFds * slotSize)) { carry.push(0); }
+    let carry = Vec<u8>.zeroed(maxFds * slotSize);
     let used: i64[2048] = [0; 2048];
     let proto: i64[2048] = [0; 2048];
+    let h2LastSid: i64[2048] = [0; 2048];
+    let h2ConnWin: i64[2048] = [65535; 2048];
+    let h2InitWin: i64[2048] = [65535; 2048];
+    let h2PqCount: i64[2048] = [0; 2048];
+    let h2Slot: i64[2048] = [-1; 2048];
+
+    const maxH2 = 128;
+    const dtStride = h2DynMetaStride();
+    const dtBufStride = h2DynBufStride();
+    let h2SlotUsed: i64[128] = [0; 128];
+    let h2DtMeta = Vec<i64>.zeroed((maxH2 + 1) * dtStride);
+    let h2DtBuf = Vec<u8>.zeroed((maxH2 + 1) * dtBufStride);
+
+    const pqCap = 8192;
+    const pqEntry = h2PendingEntryStride();
+    let pqData = Vec<i64>.zeroed(pqCap * pqEntry);
+    let pqParamBuf = Vec<u8>.zeroed(pqCap * h2PendingParamStride());
+    let pqState: i64[4] = [0, 0, 0, pqCap];
 
     const tcpSrv = net.tcpListenReuse("127.0.0.1", port);
     const udpSrv = net.udpBind("127.0.0.1", port);
@@ -104,35 +142,80 @@ export function serveMulti(port: i64, workers: i64) {
         os.exit(1);
     }
 
+    const parentPid = os.pid();
+    let isChild = false;
+    let workerId = 0;
     for (const w of 1..workers) {
         const pid = os.fork();
-        if (pid == 0) { break; }
+        if (pid < 0) {
+            println("Failed to fork worker process");
+            os.exit(1);
+        }
+        if (pid == 0) {
+            isChild = true;
+            workerId = w;
+            break;
+        }
+    }
+
+    let udpFd = udpSrv;
+    if (workerId != 0) {
+        net.close(udpSrv);
+        udpFd = -1;
     }
 
     const ep = net.epollCreate();
-    if (ep < 0 || net.epollAdd(ep, tcpSrv, 1) < 0 || net.epollAdd(ep, udpSrv, 1) < 0) {
+    if (ep < 0 || net.epollAdd(ep, tcpSrv, 1) < 0) {
+        println("Failed to initialize event loop");
+        os.exit(1);
+    }
+    if (workerId == 0 && net.epollAdd(ep, udpFd, 1) < 0) {
         println("Failed to initialize event loop");
         os.exit(1);
     }
 
     let acceptBurst = 128;
     if (workers > 1) { acceptBurst = 1; }
+    let waitMs = -1;
+    let lastParentCheck = 0;
+    let parentCheckTick = 0;
+    if (isChild) {
+        waitMs = 1000;
+        lastParentCheck = os.nowMs();
+    }
 
     while (true) {
-        const count = net.epollWait(ep, events, -1);
+        const count = net.epollWait(ep, events, waitMs);
+        if (isChild) {
+            if (count <= 0) {
+                if (os.kill(parentPid, 0) < 0) { os.exit(0); }
+                lastParentCheck = os.nowMs();
+                parentCheckTick = 0;
+            } else {
+                parentCheckTick += 1;
+                if (parentCheckTick >= 64) {
+                    parentCheckTick = 0;
+                    const now = os.nowMs();
+                    if (now - lastParentCheck >= 1000) {
+                        if (os.kill(parentPid, 0) < 0) { os.exit(0); }
+                        lastParentCheck = now;
+                    }
+                }
+            }
+        }
         if (count <= 0) { continue; }
 
         for (const evIdx of 0..count) {
             const fd = events[evIdx];
 
             // --- HTTP/3 over UDP (drain up to 256 datagrams per wakeup) ---
-            if (fd == udpSrv) {
+            if (fd == udpFd) {
                 for (const d of 0..256) {
-                    const rn = net.udpRecvFrom(udpSrv, rbuf, peer);
+                    const rn = net.udpRecvFrom(udpFd, rbuf, peer);
                     if (rn <= 0) { break; }
                     const wn = h3ProcessDatagram(rbuf, rn, wbuf);
                     if (wn > 0) {
-                        net.udpSendToBytes(udpSrv, wbuf, wn, peer);
+                        net.udpSendToBytes(udpFd, wbuf, wn, peer);
                     }
                 }
                 continue;
@@ -149,33 +232,43 @@ export function serveMulti(port: i64, workers: i64) {
                     }
                     used[cli] = 0;
                     proto[cli] = 0;
+                    h2LastSid[cli] = 0;
+                    h2ConnWin[cli] = 65535;
+                    h2InitWin[cli] = 65535;
+                    h2PqCount[cli] = 0;
+                    h2Slot[cli] = -1;
                 }
                 continue;
             }
 
             // --- TCP Client Readable ---
-            const n = net.recvBytes(fd, rbuf);
-            if (n == -11 || n == -35 || n == -4) { continue; }
-            if (n <= 0) {
-                used[fd] = 0; proto[fd] = 0;
-                net.epollDel(ep, fd); net.close(fd);
-                continue;
-            }
-
-            let total = n;
             const prev = used[fd];
+            let total = 0;
             if (prev > 0) {
-                if (prev + n > 65500) {
-                    used[fd] = 0; proto[fd] = 0;
-                    net.epollDel(ep, fd); net.close(fd);
+                const n = net.recvBytes(fd, rbuf2);
+                if (n == -11 || n == -35 || n == -4) { continue; }
+                if (n <= 0) {
+                    if (h2Slot[fd] >= 0) { h2SlotUsed[h2Slot[fd]] = 0; h2Slot[fd] = -1; }
+                    if (h2PqCount[fd] > 0) { pqState[0] = h2PqCount[fd]; h2ClearPending(fd, pqData, pqState); h2PqCount[fd] = 0; }
+                    used[fd] = 0; proto[fd] = 0; h2LastSid[fd] = 0; h2ConnWin[fd] = 65535; h2InitWin[fd] = 65535;
+                    net.close(fd);
                     continue;
                 }
-                let m = n - 1;
-                while (m >= 0) { rbuf[prev + m] = rbuf[m]; m -= 1; }
                 const base = fd * slotSize;
                 for (const k of 0..prev) { rbuf[k] = carry[base + k]; }
-                total = prev + n;
+                total = net.copyBytes(rbuf, prev, rbuf2, n);
                 used[fd] = 0;
+            } else {
+                const n = net.recvBytes(fd, rbuf);
+                if (n == -11 || n == -35 || n == -4) { continue; }
+                if (n <= 0) {
+                    if (h2Slot[fd] >= 0) { h2SlotUsed[h2Slot[fd]] = 0; h2Slot[fd] = -1; }
+                    if (h2PqCount[fd] > 0) { pqState[0] = h2PqCount[fd]; h2ClearPending(fd, pqData, pqState); h2PqCount[fd] = 0; }
+                    used[fd] = 0; proto[fd] = 0; h2LastSid[fd] = 0; h2ConnWin[fd] = 65535; h2InitWin[fd] = 65535;
+                    net.close(fd);
+                    continue;
+                }
+                total = n;
             }
 
             let pr = proto[fd];
@@ -185,9 +278,18 @@ export function serveMulti(port: i64, workers: i64) {
                 if (total >= 24 && h2IsPreface(rbuf, total)) {
                     pr = 2;
                     proto[fd] = 2;
+                    h2ConnWin[fd] = 65535;
+                    h2InitWin[fd] = 65535;
+                    h2PqCount[fd] = 0;
+                    let sl = -1;
+                    for (const si of 0..maxH2) {
+                        if (h2SlotUsed[si] == 0) { h2SlotUsed[si] = 1; sl = si; break; }
+                    }
+                    h2Slot[fd] = sl;
+                    if (sl >= 0) { h2ResetDynTable(h2DtMeta, sl * dtStride); }
                     startOff = 24;
                     wpos = h2WriteServerSettings(wbuf, 0);
-                } else if (total >= 4 && net.readU32BE(rbuf, 0) == 0x50524920 && total < 24) {
+                } else if (total < 24 && h2IsPrefacePrefix(rbuf, total)) {
                     const base = fd * slotSize;
                     for (const k of 0..total) { carry[base + k] = rbuf[k]; }
                     used[fd] = total;
@@ -201,16 +303,38 @@ export function serveMulti(port: i64, workers: i64) {
             // === HTTP/2 (RFC 9113) Multiplexed Stream Path ===
             if (pr == 2) {
                 let alive = 1;
+                let sl = h2Slot[fd];
+                if (sl < 0) {
+                    sl = maxH2;
+                    h2ResetDynTable(h2DtMeta, sl * dtStride);
+                }
+                const dtBase = sl * dtStride;
+                const dtBufBase = sl * dtBufStride;
+                h2ConnState[0] = h2ConnWin[fd];
+                h2ConnState[1] = h2InitWin[fd];
+                pqState[0] = h2PqCount[fd];
+
                 while (startOff < total) {
                     h2Meta[0] = startOff;
                     h2Meta[1] = wpos;
                     h2Meta[2] = total;
-                    alive = h2ProcessFrames(rbuf, wbuf, h2Meta);
+                    h2Meta[3] = h2LastSid[fd];
+                    alive = h2ProcessFramesConn(
+                        rbuf, wbuf, h2Meta, fd, h2ConnState,
+                        h2DtMeta, dtBase, h2DtBuf, dtBufBase,
+                        pqData, pqState, pqParamBuf
+                    );
                     const consumed = h2Meta[0];
                     wpos = h2Meta[1];
+                    h2LastSid[fd] = h2Meta[3];
                     if (wpos > 0) {
                         if (!flushBuf(fd, wbuf, wpos)) { alive = 0; break; }
                         wpos = 0;
+                    }
+                    while (alive == 1 && h2ConnState[0] > 0 && pqState[0] > 0) {
+                        const nw = h2DrainPending(wbuf, 0, fd, h2ConnState, pqData, pqState, pqParamBuf);
+                        if (nw == 0) { break; }
+                        if (!flushBuf(fd, wbuf, nw)) { alive = 0; break; }
                     }
                     if (alive == 0) { break; }
                     if (consumed == startOff) {
@@ -225,12 +349,17 @@ export function serveMulti(port: i64, workers: i64) {
                     }
                     startOff = consumed;
                 }
+                h2ConnWin[fd] = h2ConnState[0];
+                h2InitWin[fd] = h2ConnState[1];
+                h2PqCount[fd] = pqState[0];
                 if (wpos > 0 && alive == 1) {
                     if (!flushBuf(fd, wbuf, wpos)) { alive = 0; }
                 }
                 if (alive == 0) {
-                    used[fd] = 0; proto[fd] = 0;
-                    net.epollDel(ep, fd); net.close(fd);
+                    if (h2Slot[fd] >= 0) { h2SlotUsed[h2Slot[fd]] = 0; h2Slot[fd] = -1; }
+                    if (h2PqCount[fd] > 0) { pqState[0] = h2PqCount[fd]; h2ClearPending(fd, pqData, pqState); h2PqCount[fd] = 0; }
+                    used[fd] = 0; proto[fd] = 0; h2LastSid[fd] = 0; h2ConnWin[fd] = 65535; h2InitWin[fd] = 65535;
+                    net.close(fd);
                 }
                 continue;
             }
@@ -242,14 +371,14 @@ export function serveMulti(port: i64, workers: i64) {
                 if (w0 == 0x474554202F204854) { // "GET / HT"
                     if (!hasConnectionClose(rbuf, 0, total)) {
                         if (net.sendBytes(fd, respHi, respHiLen) != respHiLen) {
-                            proto[fd] = 0; net.epollDel(ep, fd); net.close(fd);
+                            proto[fd] = 0; net.close(fd);
                         }
                         continue;
                     }
                 } else if (net.readU64BE(rbuf, 2) == 0x54202F6A736F6E20 && rbuf[0] == 71 && rbuf[1] == 69) { // "GET /json "
                     if (!hasConnectionClose(rbuf, 0, total)) {
                         if (net.sendBytes(fd, respJson, respJsonLen) != respJsonLen) {
-                            proto[fd] = 0; net.epollDel(ep, fd); net.close(fd);
+                            proto[fd] = 0; net.close(fd);
                         }
                         continue;
                     }
@@ -264,7 +393,7 @@ export function serveMulti(port: i64, workers: i64) {
                 if (w0 == 0x474554202F204854 && !hasConnectionClose(rbuf, 0, firstEnd)) {
                     firstRoute = 1;
                 } else if (rbuf[0] == 71 && rbuf[1] == 69 && net.readU64BE(rbuf, 2) == 0x54202F6A736F6E20
-                && !hasConnectionClose(rbuf, 0, firstEnd)) {
+                        && !hasConnectionClose(rbuf, 0, firstEnd)) {
                     firstRoute = 2;
                 }
                 if (firstRoute != 0) {
@@ -280,7 +409,7 @@ export function serveMulti(port: i64, workers: i64) {
                         else { ok = flushBuf(fd, respJsonTile, matched * respJsonLen); }
                         if (!ok) {
                             used[fd] = 0; proto[fd] = 0;
-                            net.epollDel(ep, fd); net.close(fd);
+                            net.close(fd);
                         }
                         continue;
                     }
@@ -295,7 +424,14 @@ export function serveMulti(port: i64, workers: i64) {
             let reqEnd = firstEnd;
 
             while (pos < total) {
-                if (pos > 0) { reqEnd = net.findHeaderEnd(rbuf, pos, total); }
+                // RFC 9112 Section 2.2: ignore empty CRLF line(s) before the request-line.
+                let skippedCrlf = false;
+                while (pos + 2 <= total && rbuf[pos] == 13 && rbuf[pos + 1] == 10) {
+                    pos += 2;
+                    skippedCrlf = true;
+                }
+                if (pos >= total) { break; }
+                if (pos > 0 || skippedCrlf) { reqEnd = net.findHeaderEnd(rbuf, pos, total); }
                 if (reqEnd == 0) {
                     const rem = total - pos;
                     if (rem > slotSize) { closeAfterReply = true; }
@@ -314,8 +450,14 @@ export function serveMulti(port: i64, workers: i64) {
                     wpos = 0;
                 }
 
-                if (net.readU32BE(rbuf, pos) == 0x47455420) {
-                    if (net.readU32BE(rbuf, pos + 2) == 0x54202F20) {
+                if (pos + 5 <= reqEnd && net.readU32BE(rbuf, pos) == 0x47455420) {
+                    let pathEnd = pos + 4;
+                    while (pathEnd < reqEnd && rbuf[pathEnd] != 32 && rbuf[pathEnd] != 63 && rbuf[pathEnd] != 13) {
+                        pathEnd += 1;
+                    }
+                    const pathLen = pathEnd - (pos + 4);
+                    const termOk = pathEnd < reqEnd && (rbuf[pathEnd] == 32 || rbuf[pathEnd] == 63);
+                    if (termOk && pathLen == 1 && rbuf[pos + 4] == 47) {
                         if (jsonRun > 0) { wpos = net.copyBytes(wbuf, wpos, respJsonTile, jsonRun * respJsonLen); jsonRun = 0; }
                         hiRun += 1;
                         if (hiRun == 256) {
@@ -326,42 +468,37 @@ export function serveMulti(port: i64, workers: i64) {
                             }
                             hiRun = 0;
                         }
-                    } else {
-                        const p4 = net.readU32BE(rbuf, pos + 4);
-                        if (p4 == 0x2F6A736F && net.readU32BE(rbuf, pos + 6) == 0x736F6E20) {
-                            if (hiRun > 0) { wpos = net.copyBytes(wbuf, wpos, respHiTile, hiRun * respHiLen); hiRun = 0; }
-                            jsonRun += 1;
-                            if (jsonRun == 256) {
-                                if (wpos == 0) {
-                                    if (!flushBuf(fd, respJsonTile, 256 * respJsonLen)) { writeFailed = true; break; }
-                                } else {
-                                    wpos = net.copyBytes(wbuf, wpos, respJsonTile, 256 * respJsonLen);
-                                }
-                                jsonRun = 0;
+                    } else if (termOk && pathLen == 5 && net.readU32BE(rbuf, pos + 4) == 0x2F6A736F && rbuf[pos + 8] == 110) {
+                        if (hiRun > 0) { wpos = net.copyBytes(wbuf, wpos, respHiTile, hiRun * respHiLen); hiRun = 0; }
+                        jsonRun += 1;
+                        if (jsonRun == 256) {
+                            if (wpos == 0) {
+                                if (!flushBuf(fd, respJsonTile, 256 * respJsonLen)) { writeFailed = true; break; }
+                            } else {
+                                wpos = net.copyBytes(wbuf, wpos, respJsonTile, 256 * respJsonLen);
                             }
-                        } else if (p4 == 0x2F69642F) {
-                            if (hiRun > 0) { wpos = net.copyBytes(wbuf, wpos, respHiTile, hiRun * respHiLen); hiRun = 0; }
-                            if (jsonRun > 0) { wpos = net.copyBytes(wbuf, wpos, respJsonTile, jsonRun * respJsonLen); jsonRun = 0; }
-                            if (wpos > 60000) { if (!flushBuf(fd, wbuf, wpos)) { writeFailed = true; break; } wpos = 0; }
-                            let pe = pos + 8;
-                            while (pe < reqEnd && rbuf[pe] != 32 && rbuf[pe] != 63 && rbuf[pe] != 13) { pe += 1; }
-                            const idLen = pe - (pos + 8);
-                            wpos = net.copyBytes(wbuf, wpos, respDynHead, respDynHeadLen);
-                            wpos = appendDecimal(wbuf, wpos, idLen);
-                            net.writeU32BE(wbuf, wpos, 0x0D0A0D0A);
-                            wpos += 4;
-                            if (idLen > wbuf.len() - wpos) {
-                                if (!flushBuf(fd, wbuf, wpos)) { writeFailed = true; break; }
-                                wpos = 0;
-                            }
-                            for (const k of 0..idLen) { wbuf[wpos + k] = rbuf[pos + 8 + k]; }
-                            wpos += idLen;
-                        } else {
-                            if (hiRun > 0) { wpos = net.copyBytes(wbuf, wpos, respHiTile, hiRun * respHiLen); hiRun = 0; }
-                            if (jsonRun > 0) { wpos = net.copyBytes(wbuf, wpos, respJsonTile, jsonRun * respJsonLen); jsonRun = 0; }
-                            if (wpos > 60000) { if (!flushBuf(fd, wbuf, wpos)) { writeFailed = true; break; } wpos = 0; }
-                            wpos = net.copyBytes(wbuf, wpos, resp404, resp404Len);
+                            jsonRun = 0;
                         }
+                    } else if (pathLen >= 4 && net.readU32BE(rbuf, pos + 4) == 0x2F69642F) {
+                        if (hiRun > 0) { wpos = net.copyBytes(wbuf, wpos, respHiTile, hiRun * respHiLen); hiRun = 0; }
+                        if (jsonRun > 0) { wpos = net.copyBytes(wbuf, wpos, respJsonTile, jsonRun * respJsonLen); jsonRun = 0; }
+                        if (wpos > 60000) { if (!flushBuf(fd, wbuf, wpos)) { writeFailed = true; break; } wpos = 0; }
+                        const idLen = pathLen - 4;
+                        wpos = net.copyBytes(wbuf, wpos, respDynHead, respDynHeadLen);
+                        wpos = appendDecimal(wbuf, wpos, idLen);
+                        net.writeU32BE(wbuf, wpos, 0x0D0A0D0A);
+                        wpos += 4;
+                        if (idLen > wbuf.len() - wpos) {
+                            if (!flushBuf(fd, wbuf, wpos)) { writeFailed = true; break; }
+                            wpos = 0;
+                        }
+                        for (const k of 0..idLen) { wbuf[wpos + k] = rbuf[pos + 8 + k]; }
+                        wpos += idLen;
+                    } else {
+                        if (hiRun > 0) { wpos = net.copyBytes(wbuf, wpos, respHiTile, hiRun * respHiLen); hiRun = 0; }
+                        if (jsonRun > 0) { wpos = net.copyBytes(wbuf, wpos, respJsonTile, jsonRun * respJsonLen); jsonRun = 0; }
+                        if (wpos > 60000) { if (!flushBuf(fd, wbuf, wpos)) { writeFailed = true; break; } wpos = 0; }
+                        wpos = net.copyBytes(wbuf, wpos, resp404, resp404Len);
                     }
                 } else {
                     if (hiRun > 0) { wpos = net.copyBytes(wbuf, wpos, respHiTile, hiRun * respHiLen); hiRun = 0; }
@@ -406,7 +543,7 @@ export function serveMulti(port: i64, workers: i64) {
 
             if (writeFailed || closeAfterReply) {
                 used[fd] = 0; proto[fd] = 0;
-                net.epollDel(ep, fd); net.close(fd);
+                net.close(fd);
             }
         }
     }

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Refresh the standalone x86-64 compiler's position-independent runtime routines."""
+import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -69,36 +70,118 @@ def linux_exec():
                       helper_calls(copy, "[rbp+24]")])
 
 
-def main():
-    math = section("modules/rt_sync_math.inc", ".Lrt_math_op_start", ".Lrt_math_op_end")
-    printer = section("modules/rt_core_uefi_win.inc", ".Lrt_print_f64_start", ".Lrt_print_f64_end")
-    rand = section("stdlib_ext_blob.s", "Lxe_rand_u64_leaf", "Lxe_rand_range_leaf")
-    seed = section("stdlib_ext_blob.s", "Lxe_rand_seed_leaf", "Lxe_rand_u64_leaf")
-    # Start at the draw routine and put its local fallback after the return.
-    chunks = {"Math": math, "PrintFloat": printer,
-              "Rand": rand + seed[seed.index("Lxe_rand_autoseed:"):]}
+def float_formatter():
+    # Share the full compiler's shortest-roundtrip conversion. The caller
+    # passes a null allocator for print (Linux) and a function for toString.
+    body = section("modules/rt_core_uefi_win.inc", ".Lrt_print_f64_start", ".Lrt_print_f64_end")
+    return body[:body.index(".Lpf_write:")] + """
+.Lpf_write:
+    lea rsi, [rsp + 720]
+    sub r12, rsi
+    mov r11, [rsp + 832]
+    test r11, r11
+    jnz .Lpf_string
+    mov rdx, r12
+    mov edi, 1
+    mov eax, 1
+    syscall
+    jmp .Lrt_print_f64_wr
+.Lpf_string:
+    lea rdi, [r12 + 1]
+    call r11
+    lea rsi, [rsp + 720]
+    mov rdi, rax
+    mov rcx, r12
+    rep movsb
+    mov byte ptr [rdi], 0
+""" + body[body.index(".Lrt_print_f64_wr:"):]
+
+
+def refresh_helper(name):
+    if name == "Text":
+        code = text_helpers()
+    elif name == "PrintFloat":
+        code = float_formatter()
+    else:
+        code = (SOURCE / "regex_blob.s").read_text()
+    label = f"emit{name}X64"
+    with TemporaryDirectory() as tmp:
+        source, include, luma = (Path(tmp) / f"numeric.{ext}" for ext in ("s", "inc", "lm"))
+        source.write_text(".intel_syntax noprefix\n.text\n" + code)
+        assemble_blob("x86_64", str(source), str(include), str(luma), label)
+        generated = luma.read_text()
+    text = OUTPUT.read_text()
+    header = f"export function {label}("
+    start = text.index(header)
+    end = text.index("\n}", start) + 2
+    OUTPUT.write_text(text[:start] + generated[generated.index(header):].rstrip() + text[end:])
+
+
+def text_helpers():
     # The self-hosted emitter supplies the allocator in r11. Replace the
     # assembly backend's rel32 placeholders before checking relocations.
-    routines = ("str_concat", "i64_to_str", "u64_to_str", "f64_to_str")
+    # Float conversions use the standalone shortest-roundtrip helper.
+    routines = ("str_concat", "i64_to_str", "u64_to_str")
+    collections = (SOURCE / "modules/rt_str_collections.inc").read_text()
+    macro = collections[collections.index(".macro X64_INT_TO_STR"):]
+    macro = macro[:macro.index(".endm") + 5]
     dispatch, bodies = [], []
     for index, name in enumerate(routines):
         label = ".Lrt_" + name
         body = section("modules/rt_str_collections.inc", label + "_start", label + "_end")
+        if index:
+            body = body.replace(f"X64_INT_TO_STR {2-index}, ", f"X64_INT_TO_STR_{index} {2-index}, ")
+            body = macro.replace("X64_INT_TO_STR", f"X64_INT_TO_STR_{index}") + "\n" + body
         if body.count(".byte 0xE8; .long 0") != 1:
             raise ValueError(f"Unexpected allocator calls for {name}")
         dispatch.append(f"cmp edx, {index}\nje {label}_start")
-        bodies.append(body.replace(".byte 0xE8; .long 0", "call r11"))
+        allocator = "call r11"
+        if index:
+            # The full compiler leaves the allocation end in rdi and preserves
+            # the magnitude in rcx. The standalone allocator returns the base.
+            allocator = "push rcx; push rdi; call r11; pop rdi; pop rcx; add rdi, rax"
+        bodies.append(body.replace(".byte 0xE8; .long 0", allocator))
     # Use the uncached path operations. An unsafe byte store can change
     # the length of a previously observed input at the same address.
     path = section("stdlib_ext_blob.s", "Lxe_path_join", "Lxe_os_cpucount")
     path = path.replace("call Lxmemcpy", "rep movsb")
     dispatch.extend(["cmp edx, 4", "je path_join", "cmp edx, 5", "je path_dirname"])
+    dispatch.append("cmp edx, 15\nje path_basename")
     bodies.append("""
+path_basename:
+    call Lxe_strlen
+1:  cmp rax, 1
+    jbe 2f
+    cmp byte ptr [rdi+rax-1], '/'
+    jne 2f
+    dec rax
+    jmp 1b
+2:  mov rcx, rax
+3:  test rcx, rcx
+    jz 4f
+    cmp byte ptr [rdi+rcx-1], '/'
+    je 4f
+    dec rcx
+    jmp 3b
+4:  sub rax, rcx
+    add rdi, rcx
+    push rax
+    push rdi
+    lea rdi, [rax+1]
+    call r11
+    pop rsi
+    pop rcx
+    mov rdi, rax
+    rep movsb
+    mov byte ptr [rdi], 0
+    ret
 path_join:
+    push rbx; push r12; push r13; push r14; push r15
     mov rdx, rsi
     mov rsi, rdi
     jmp Lxe_path_join
 path_dirname:
+    push rbx; push r12; push r13; push r14; push r15
     mov rsi, rdi
     jmp Lxe_path_dirname
 Lxe_strlen:
@@ -109,6 +192,7 @@ Lxe_strlen:
     jmp 1b
 2:  ret
 Lxe_ret:
+    pop r15; pop r14; pop r13; pop r12; pop rbx
     ret
 Lxstr_dot:
     .asciz "."
@@ -124,7 +208,36 @@ Lxstr_slash:
             ("rep", ("Lxe_strlen", "Lxe_strlen", "Lxe_strlen", "r11")),
             ("slice", ("Lxe_strlen", "r11"))), 6):
         label = ".Lrt_str_" + name
-        body = section("modules/rt_str_collections.inc", label + "_start", label + "_end")
+        if name == "indexof":
+            # The full compiler now uses a different calling convention.
+            body = """.Lrt_str_indexof_start:
+    cmp byte ptr [rsi], 0
+    jne 1f
+    xor eax, eax
+    ret
+1:  xor ecx, ecx
+2:  mov r8, rcx
+    xor r9d, r9d
+3:  mov al, byte ptr [rsi + r9]
+    test al, al
+    jz 5f
+    mov dl, byte ptr [rdi + r8]
+    test dl, dl
+    jz 6f
+    cmp dl, al
+    jne 4f
+    inc r8
+    inc r9
+    jmp 3b
+4:  inc rcx
+    jmp 2b
+5:  mov rax, rcx
+    ret
+6:  mov rax, -1
+    ret
+"""
+        else:
+            body = section("modules/rt_str_collections.inc", label + "_start", label + "_end")
         if body.count(".byte 0xE8; .long 0") != len(helpers):
             raise ValueError(f"Unexpected string helper calls for {name}")
         for helper in helpers:
@@ -146,10 +259,24 @@ split_next:
     jne split_scan
     cmp byte ptr [r8], 0
     je split_end
-    inc ecx
-    cmp byte ptr [r8+1], 0
+    # Match the full compiler's UTF-8 unit width, stopping at NUL.
+    movzx edx, byte ptr [r8]
+    mov eax, 1
+    cmp dl, 0xc0
+    jb 1f
+    inc eax
+    cmp dl, 0xe0
+    jb 1f
+    inc eax
+    cmp dl, 0xf0
+    jb 1f
+    inc eax
+1:  inc ecx
+    cmp byte ptr [r8+rcx], 0
     je split_end
-    lea rax, [r8+1]
+    cmp ecx, eax
+    jb 1b
+    lea rax, [r8+rcx]
     jmp split_copy
 split_scan:
     cmp byte ptr [r8+rcx], 0
@@ -182,7 +309,24 @@ split_copy:
     mov byte ptr [rdi], 0
     ret
 """)
-    chunks["Text"] = "\n".join(dispatch + ["ud2"] + bodies)
+    return "\n".join(dispatch + ["ud2"] + bodies)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--only", choices=("PrintFloat", "Regex", "Text"), help="refresh one shared helper")
+    args = parser.parse_args()
+    if args.only:
+        refresh_helper(args.only)
+        return
+    math = section("modules/rt_sync_math.inc", ".Lrt_math_op_start", ".Lrt_math_op_end")
+    printer = float_formatter()
+    rand = section("stdlib_ext_blob.s", "Lxe_rand_u64_leaf", "Lxe_rand_range_leaf")
+    seed = section("stdlib_ext_blob.s", "Lxe_rand_seed_leaf", "Lxe_rand_u64_leaf")
+    # Start at the draw routine and put its local fallback after the return.
+    chunks = {"Math": math, "PrintFloat": printer,
+              "Rand": rand + seed[seed.index("Lxe_rand_autoseed:"):]}
+    chunks["Text"] = text_helpers()
     chunks["BoundsLinux"] = (OUTPUT.parent / "bounds_linux.s").read_text()
     # Share Linux's allocation, futex and bounded channel implementations.
     # Luma-built x64 functions read arguments from the stack and can use

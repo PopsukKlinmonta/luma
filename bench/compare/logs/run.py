@@ -8,23 +8,28 @@ import random
 import shutil
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent))
+from profiles import c_compiler
 EXT = ".exe" if os.name == "nt" else ""
 
 
 def run(runs, luma):
-    cc = os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc") or "cl"
+    raw_cc = os.environ["CC"] if "CC" in os.environ else (shutil.which("cc") or shutil.which("gcc") or "cl")
+    cc = c_compiler(raw_cc, "CC")
+    is_msvc = Path(next((t for t in reversed(cc) if not t.startswith("-")), cc[0])).stem.lower() == "cl"
     with tempfile.TemporaryDirectory(prefix="luma_logs_") as tmp:
         out = Path(tmp)
         programs = {lang: out / (lang + EXT) for lang in ("Luma", "C", "Rust")}
         builds = [
             [luma, "build", "--release", "--single-core", ROOT / "logs.lm", "-o", programs["Luma"]],
-            ([cc, "/O2", ROOT / "logs.c", "/Fe:" + str(programs["C"])]
-             if Path(cc).stem.lower() == "cl" else
-             [cc, "-O3", ROOT / "logs.c", "-o", programs["C"]]),
+            ([*cc, "/O2", ROOT / "logs.c", "/Fe:" + str(programs["C"])]
+             if is_msvc else
+             [*cc, "-O3", ROOT / "logs.c", "-o", programs["C"]]),
             ["rustc", "-O", ROOT / "logs.rs", "-o", programs["Rust"]],
         ]
         for cmd in builds:

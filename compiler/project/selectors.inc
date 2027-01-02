@@ -14,6 +14,7 @@ ps_fullref:  .space 272
 ps_oid:      .space 64
 ps_path:     .space 192
 ps_catalog:  .quad 0
+ps_err:      .quad 0
 
 SEC_RODATA
 .Lps_tag:        .asciz "--tag"
@@ -38,11 +39,19 @@ SEC_RODATA
 .Lps_online:     .asciz "error: names, tags and branches need a lookup, use luma install --locked --offline to restore cached pins\n"
 .Lps_identity:   .asciz "package name or version differs from the catalog"
 .Lps_updated:    .asciz "Updated Git package "
-.Lps_busy:       .asciz "cannot create .luma/resolve.lock, check permissions or another running install"
+.Lps_busy:       .asciz "cannot create .luma/resolve.lock, check permissions or another running install (if no install is running, delete .luma/resolve.lock)"
 .Lps_failed:     .asciz "cannot resolve Git reference, check the URL, tag or branch"
 .Lps_missing:    .asciz "package not found in the Luma library catalog"
 .Lps_unlisted:   .asciz "version not found in the Luma library catalog"
 .Lps_invalid:    .asciz "invalid Luma library catalog entry"
+.Lps_err_mix:    .asciz "error: do not combine a package name with --git, --rev, --tag, --branch or --subdir\n"
+.Lps_err_name:   .asciz "error: invalid package name, use up to 127 ASCII letters, digits, underscores or hyphens\n"
+.Lps_err_ver:    .asciz "error: invalid version, use three decimal numbers like 1.2.3 without leading zeros\n"
+.Lps_err_rev:    .asciz "error: choose only one of --rev, --tag or --branch\n"
+.Lps_err_both:   .asciz "error: choose only one of --tag or --branch\n"
+.Lps_err_url:    .asciz "error: invalid --git URL or --subdir, use https:// or file:/// and a relative subdirectory\n"
+.Lps_err_ref:    .asciz "error: invalid --tag or --branch name, use a relative ref name without leading hyphens\n"
+.Lps_err_locked: .asciz "error: --locked cannot be combined with a package name, --tag or --branch\n"
 
 SEC_RELRO
 .p2align 3
@@ -54,9 +63,11 @@ SEC_RELRO
     .quad .Lga_checkout, .Lga_quiet, .Lga_nosub, .Lps_fetch, .Lga_end, 2, 0
 
 SEC_TEXT
-# ps_prepare() -> fully qualified ref or zero. Never pass a raw refspec to Git.
+# ps_prepare() -> fully qualified ref or zero (sets ps_err on error, #793).
+# Never pass a raw refspec to Git.
 ps_prepare:
     push rbx
+    mov qword ptr [rip + ps_err], 0
     mov rdi, qword ptr [rip + ps_spec]
     test rdi, rdi; jz .Lps_git
     mov rax, qword ptr [rip + pg_request + DEP_URL]
@@ -64,44 +75,45 @@ ps_prepare:
     or rax, qword ptr [rip + pg_request + DEP_SUB]
     or rax, qword ptr [rip + ps_branch]
     or rax, qword ptr [rip + ps_tag]
-    jnz .Lps_bad
+    jnz .Lps_bad_mix
     call pk_key
-    test rsi, rsi; jz .Lps_bad
-    cmp rsi, 127; ja .Lps_bad
+    test rsi, rsi; jz .Lps_bad_name
+    cmp rsi, 127; ja .Lps_bad_name
     mov rbx, rdi
     mov rcx, rsi
     mov rsi, rax
     lea rdi, [rip + ps_name]
     rep movsb
+    mov byte ptr [rdi], 0
     cmp byte ptr [rbx], 0; je 1f
-    cmp byte ptr [rbx], '@'; jne .Lps_bad
+    cmp byte ptr [rbx], '@'; jne .Lps_bad_name
     lea rdi, [rbx + 1]
     mov qword ptr [rip + ps_version], rdi
     call ps_exact
-    test eax, eax; jz .Lps_bad
+    test eax, eax; jz .Lps_bad_ver
 1:  lea rax, [rip + .Lps_library]
     mov qword ptr [rip + pg_request + DEP_URL], rax
     lea rax, [rip + .Lps_main]
     pop rbx
     ret
 .Lps_git:
-    cmp qword ptr [rip + pg_request + DEP_REV], 0; jne .Lps_bad
-    lea rdi, [rip + pg_request]
-    xor esi, esi
-    call pg_path
-    test rax, rax; jz .Lps_bad
+    cmp qword ptr [rip + pg_request + DEP_REV], 0; jne .Lps_bad_rev
     mov rbx, qword ptr [rip + ps_tag]
     test rbx, rbx; jz 1f
-    cmp qword ptr [rip + ps_branch], 0; jne .Lps_bad
+    cmp qword ptr [rip + ps_branch], 0; jne .Lps_bad_both
     jmp 2f
 1:  mov rbx, qword ptr [rip + ps_branch]
-2:  cmp byte ptr [rbx], '-'; je .Lps_bad
+2:  lea rdi, [rip + pg_request]
+    xor esi, esi
+    call pg_path
+    test rax, rax; jz .Lps_bad_url
+    cmp byte ptr [rbx], '-'; je .Lps_bad_ref
     mov rdi, rbx
     call cstr_len
-    cmp rax, 255; ja .Lps_bad
+    cmp rax, 255; ja .Lps_bad_ref
     mov rdi, rbx
     call pg_relative
-    test eax, eax; jz .Lps_bad
+    test eax, eax; jz .Lps_bad_ref
     lea rsi, [rip + .Lps_tags]
     cmp qword ptr [rip + ps_tag], 0; jne 3f
     lea rsi, [rip + .Lps_heads]
@@ -111,7 +123,28 @@ ps_prepare:
     lea rax, [rip + ps_fullref]
     pop rbx
     ret
+.Lps_bad_mix:
+    lea rax, [rip + .Lps_err_mix]
+    jmp .Lps_bad
+.Lps_bad_name:
+    lea rax, [rip + .Lps_err_name]
+    jmp .Lps_bad
+.Lps_bad_ver:
+    lea rax, [rip + .Lps_err_ver]
+    jmp .Lps_bad
+.Lps_bad_rev:
+    lea rax, [rip + .Lps_err_rev]
+    jmp .Lps_bad
+.Lps_bad_both:
+    lea rax, [rip + .Lps_err_both]
+    jmp .Lps_bad
+.Lps_bad_url:
+    lea rax, [rip + .Lps_err_url]
+    jmp .Lps_bad
+.Lps_bad_ref:
+    lea rax, [rip + .Lps_err_ref]
 .Lps_bad:
+    mov qword ptr [rip + ps_err], rax
     xor eax, eax
     pop rbx
     ret

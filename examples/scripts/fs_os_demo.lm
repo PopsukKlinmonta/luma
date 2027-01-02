@@ -4,14 +4,19 @@
 import * as fs from "fs";
 import * as os from "os";
 
+function cleanup(base: str) {
+    const _0 = fs.remove(base + "/a.txt");
+    const _1 = fs.remove(base + "/renamed.txt");
+    const _2 = fs.remove(base + "/b.txt");
+    const _3 = fs.rmdir(base + "/sub");
+    const _4 = fs.rmdir(base);
+}
+
 function main() {
     const pid = os.pid();
     const base = "luma_ex_fs_" + pid.toString();
 
-    const _0 = fs.remove(base + "/renamed.txt");
-    const _1 = fs.remove(base + "/b.txt");
-    const _2 = fs.rmdir(base + "/sub");
-    const _3 = fs.rmdir(base);
+    cleanup(base);
 
     try {
         fs.mkdir(base)?;
@@ -41,6 +46,7 @@ function main() {
         println("cleaned=" + (!fs.exists(base)).toString());
     } catch (e) {
         println("fs_err=" + e.toString());
+        cleanup(base);
     }
 
     println("pid_ok=" + (pid > 0).toString());

@@ -32,6 +32,8 @@ a64_guard_body:     .quad 0                 # where its prologue starts
 a64_trap_loc:       .quad 0
 a64_arr_elem:       .quad 0
 a64_loop_depth:     .quad 0
+a64_sw_depth:       .quad 0
+a64_sw_lstack:      .space 64 * 8
 a64_rand_hoisted:   .quad 0
 a64_str_active:     .quad 0         # number of 32-byte string marks on the guest stack
 a64_evac_stack:     .space 16 * 20  # per active scope: { cnt(4), vars[4](16) } = 20B (0 = plain rewind)

@@ -1,3 +1,4 @@
+// Protects Euclidean modulo loop (a % b while b != 0) against invalid loop-invariant or sign assumptions.
 function reduce(x: i64, y: i64) {
     let a = x;
     let b = y;

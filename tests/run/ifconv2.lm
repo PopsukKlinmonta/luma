@@ -1,3 +1,4 @@
+// Protects if-conversion when if/else branches assign different variables (a vs b), preventing wrong cmov.
 function pick(flag: i64, x: i64, y: i64): i64 {
     let a = 0;
     let b = 0;

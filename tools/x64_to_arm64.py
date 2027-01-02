@@ -808,7 +808,7 @@ def detect_and_extract_x86_blobs(lines, filename, consts, host_os, x86_asm_cmd=N
             if lname in lbl_line:
                 st = lbl_line[lname]
                 raw_spans.append((st, st + 1))
-        for la, lb in ((".Lva_store", ".Lva_publish"), (".Lrt_str_indexof_start", ".Lrt_str_indexof_end")):
+        for la, lb in ((".Lva_store", ".Lva_publish"),):
             if la in lbl_line and lb in lbl_line and lbl_line[la] < lbl_line[lb]:
                 raw_spans.append((lbl_line[la], lbl_line[lb]))
 
@@ -1862,11 +1862,14 @@ class Translator:
                 self.emit(f"    b.{cc} {nm}")
             else:
                 inv = {"eq":"ne","ne":"eq","lt":"ge","ge":"lt","le":"gt","gt":"le","lo":"hs","hs":"lo","hi":"ls","ls":"hi","mi":"pl","pl":"mi","vs":"vc","vc":"vs"}[cc]
-                self.emit(f"    b.{inv} 1f")
+                cid = getattr(self, "_cj_id", 0) + 1
+                self._cj_id = cid
+                lbl = f".Lx2a_cj_{cid}"
+                self.emit(f"    b.{inv} {lbl}")
                 if leave:
                     self.emit("    ldr x30, [x28], #8")
                 self.emit(f"    b {nm}")
-                self.emit("1:")
+                self.emit(f"{lbl}:")
             return last_flag_src
 
         # --- SETcc ---

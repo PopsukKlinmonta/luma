@@ -1,3 +1,4 @@
+// Protects closures, function values stored in structs, and Vec map/filter/reduce/any/all/find/forEach.
 struct Point {
     x: i64,
     y: i64

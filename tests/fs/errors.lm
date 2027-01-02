@@ -5,24 +5,63 @@ function main() {
     let buf: u8[4] = [1; 4];
     const path = os.argStr(1);
     const op = os.argStr(2);
+    const posix = os.platform() != "windows";
     if (op == "read") {
+        let expected = 0;
         switch (fs.readFile(path)) {
             case ok(_): { panic("unexpected readFile success: " + path); }
-            case err(e): { assert(e > 0); }
+            case err(e): {
+                assert(e > 0);
+                if (posix && path == "missing") { assert(e == 2); }
+                if (posix && path == ".") { assert(e == 21); }
+                expected = -e;
+            }
         }
         const n = fs.readBytes(path, buf);
         if (n >= 0) { panic("readBytes(" + path + ") returned " + n.toString()); }
+        if (posix) {
+            if (path == "missing") { assert(n == -2); }
+            if (path == ".") { assert(n == -21); }
+            assert(n == expected);
+        }
     } else {
+        let expected = 0;
         switch (fs.writeFile(path, "fail")) {
             case ok(_): { panic("unexpected writeFile success: " + path); }
-            case err(e): { assert(e > 0); }
+            case err(e): {
+                assert(e > 0);
+                if (posix && path == ".") { assert(e == 21); }
+                if (posix && path == "/dev/full") { assert(e == 28); }
+                if (posix && op == "partial") { assert(e == 27); }
+                expected = -e;
+            }
         }
         if (op == "partial") {
-            assert(fs.writeBytes("short-bytes", buf, 4) < 0);
-            assert(fs.writeExec("short-exec", buf, 4) < 0);
+            const wb = fs.writeBytes("short-bytes", buf, 4);
+            const we = fs.writeExec("short-exec", buf, 4);
+            assert(wb < 0);
+            assert(we < 0);
+            if (posix) {
+                assert(wb == -27 && wb == expected);
+                assert(we == -27 && we == expected);
+            }
         } else {
-            assert(fs.writeBytes(path, buf, 4) < 0);
-            assert(fs.writeExec(path, buf, 4) < 0);
+            const wb = fs.writeBytes(path, buf, 4);
+            const we = fs.writeExec(path, buf, 4);
+            assert(wb < 0);
+            assert(we < 0);
+            if (posix) {
+                if (path == ".") {
+                    assert(wb == -21);
+                    assert(we == -21);
+                }
+                if (path == "/dev/full") {
+                    assert(wb == -28);
+                    assert(we == -28);
+                }
+                assert(wb == expected);
+                assert(we == expected);
+            }
         }
     }
 }

@@ -27,12 +27,27 @@ def capture(port, image):
         while time.monotonic() < deadline:
             buffer.extend(device.read(1024))
             if b"MISMATCH" in buffer:
-                raise RuntimeError("device correctness check failed")
+                idx = buffer.find(b"MISMATCH")
+                line_deadline = min(deadline, time.monotonic() + 1.0)
+                while b"\n" not in buffer[idx:] and time.monotonic() < line_deadline:
+                    chunk = device.read(1024)
+                    if chunk:
+                        buffer.extend(chunk)
+                line_end = buffer.find(b"\n", idx)
+                line_bytes = buffer[idx:] if line_end < 0 else buffer[idx:line_end]
+                detail = line_bytes.decode("utf-8", errors="replace").strip()
+                raise RuntimeError(f"device correctness check failed: {detail}")
             if b"LUMA_S3_OK" in buffer:
                 start = buffer.find(b"LUMA_S3 samples=")
                 if start < 0:
                     raise RuntimeError("missing benchmark header")
                 return bytes(buffer[start:buffer.index(b"LUMA_S3_OK")]).decode().splitlines()
+    if buffer:
+        tail = bytes(buffer[-2048:]).decode("utf-8", errors="replace").strip()
+        if tail:
+            raise TimeoutError(
+                f"no complete benchmark on the USB Serial/JTAG console; device output:\n{tail}"
+            )
     raise TimeoutError("no complete benchmark on the USB Serial/JTAG console")
 
 

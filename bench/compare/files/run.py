@@ -16,7 +16,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import batch
-from profiles import compile_binary, profile, profiles
+from profiles import compile_binary, compiler_version, profile, profiles
 
 CASES = ("read-text", "read-helper-text", "read-bytes", "write-text", "write-bytes", "create-bytes")
 
@@ -83,7 +83,7 @@ def build(args, directory, info):
         source = HERE / ("io." + ext)
         binary = programs[name] = directory / name
         flag = "-V" if ext == "lm" else "--version"
-        version = subprocess.check_output([cmd[0], flag], text=True).splitlines()[0]
+        version = compiler_version(cmd, flag)
         compile_binary(cmd, source, binary)
         builds[name] = dict(flags=cmd, version=version, bytes=binary.stat().st_size)
         if args.pgo and suffix == "lto":
@@ -173,7 +173,7 @@ def main():
     if args.rounds < 1 or not 1 <= args.mib <= 256 or not all(1 <= n <= 16 << 20 for n in args.sizes):
         parser.error("use positive rounds, 1..256 MiB and file sizes from 1 byte to 16 MiB")
     if args.cpu is not None:
-        os.sched_setaffinity(0, {args.cpu})
+        batch.pin_cpu(parser, args.cpu)
     info = dict(seed=args.seed, system=platform.platform(), cpu=args.cpu, rounds=args.rounds, mib=args.mib,
                 rust=subprocess.check_output(["rustc", "--version"], text=True).strip(),
                 luma=subprocess.check_output([args.luma.resolve(), "--version"], text=True).strip())

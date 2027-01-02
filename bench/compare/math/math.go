@@ -1,6 +1,10 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+	"strconv"
+)
 
 func isPrime(n int64) int64 {
 	if n < 2 {
@@ -101,17 +105,34 @@ func benchModPow(count int64) int64 {
 	return total
 }
 
-func main() {
-	r1 := benchPrimes(200000)
-	r2 := fib(34)
-	r3 := benchCollatz(200000)
-	r4 := benchGcd(600)
-	r5 := benchModPow(300000)
+func parseArg(idx int, fallback int64) int64 {
+	if len(os.Args) <= idx {
+		return fallback
+	}
+	v, err := strconv.ParseInt(os.Args[idx], 10, 64)
+	if err != nil {
+		return fallback
+	}
+	return v
+}
 
-	fmt.Printf("primes(200000): %d\n", r1)
-	fmt.Printf("fib(34): %d\n", r2)
-	fmt.Printf("collatz(200000): %d\n", r3)
-	fmt.Printf("gcd_sum(600): %d\n", r4)
-	fmt.Printf("mod_pow(300000): %d\n", r5)
+func main() {
+	primesLimit := parseArg(1, 200000)
+	fibN := parseArg(2, 34)
+	collatzLimit := parseArg(3, 200000)
+	gcdN := parseArg(4, 600)
+	modPowCount := parseArg(5, 300000)
+
+	r1 := benchPrimes(primesLimit)
+	r2 := fib(fibN)
+	r3 := benchCollatz(collatzLimit)
+	r4 := benchGcd(gcdN)
+	r5 := benchModPow(modPowCount)
+
+	fmt.Printf("primes(%d): %d\n", primesLimit, r1)
+	fmt.Printf("fib(%d): %d\n", fibN, r2)
+	fmt.Printf("collatz(%d): %d\n", collatzLimit, r3)
+	fmt.Printf("gcd_sum(%d): %d\n", gcdN, r4)
+	fmt.Printf("mod_pow(%d): %d\n", modPowCount, r5)
 	fmt.Printf("checksum: %d\n", r1+r2+r3+r4+r5)
 }

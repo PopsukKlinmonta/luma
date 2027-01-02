@@ -1,3 +1,4 @@
+// Protects byte-comparison dispatch chains with break/continue inside string scanning loops.
 function scan(text: str): i64 {
     let score = 0;
     for (const i of 0..text.len()) {

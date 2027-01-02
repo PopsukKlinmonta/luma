@@ -42,5 +42,6 @@ function mixed(seed: i64): i64 {
 function main() {
     println(pressure(1, 2, 3, 4, 5, 6));
     println(pressure(-51, 41, -31, 21, -11, 1));
+    println(pressure(960, 563, -311, -791, -811, -222));
     println(mixed(13));
 }

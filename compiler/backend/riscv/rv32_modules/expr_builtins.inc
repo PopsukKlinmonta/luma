@@ -222,10 +222,18 @@ r32_emit_expr:
     cmp ebx, TOK_AND; je .Lr32e_and
     cmp ebx, TOK_OR;  je .Lr32e_or
     mov r13d, dword ptr [r12 + NODE_OFF_AUX]
-    mov edi, r13d; call r32_is_64; test eax, eax; jnz .Lr32e_binary64
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov eax, dword ptr [rax + NODE_OFF_TYPE]
+    cmp eax, TY_ENUM_BASE; jb 0f
+    cmp eax, TY_FN_BASE; jae 0f
+    mov r13d, TY_I32
+0:  mov edi, r13d; call r32_is_64; test eax, eax; jnz .Lr32e_binary64
     call r32_expr_a
     call r32_push_a0
     mov rdi, qword ptr [r12 + NODE_OFF_B]; call r32_emit_expr
+    mov edi, ebx; mov esi, r13d; mov rdx, qword ptr [r12 + NODE_OFF_B]; mov rcx, r12
+    call r32_fix_shift_cnt
     RV_I 0x13, 0, R32_A1, R32_A0, 0
     mov edi, R32_A0; call r32_pop
     cmp r13d, TY_STR; jne 1f
@@ -246,6 +254,8 @@ r32_emit_expr:
     call r32_expr_a
     call r32_push_a0a1
     mov rdi, qword ptr [r12 + NODE_OFF_B]; call r32_emit_expr
+    mov edi, ebx; mov esi, r13d; mov rdx, qword ptr [r12 + NODE_OFF_B]; mov rcx, r12
+    call r32_fix_shift_cnt
     RV32_ADDI R32_A2, R32_A0, 0
     RV32_ADDI R32_A3, R32_A1, 0
     mov edi, R32_A0; mov esi, R32_A1; call r32_pop_pair
@@ -472,8 +482,8 @@ r32_emit_expr:
     CASE ebx, BUILTIN_PANIC, .Lr32c_panic
     CASE ebx, BUILTIN_ASSERT, .Lr32c_assert
     CASE ebx, BUILTIN_STR_EQ, .Lr32c_str_eq
-    CASE ebx, BUILTIN_MEM_READ, .Lr32c_mread32
-    CASE ebx, BUILTIN_MEM_WRITE, .Lr32c_mwrite32
+    CASE ebx, BUILTIN_MEM_READ, .Lr32c_mread64
+    CASE ebx, BUILTIN_MEM_WRITE, .Lr32c_mwrite64
     CASE ebx, BUILTIN_MEM_READ8, .Lr32c_mread8
     CASE ebx, BUILTIN_MEM_READ16, .Lr32c_mread16
     CASE ebx, BUILTIN_MEM_READ32, .Lr32c_mread32
@@ -509,7 +519,7 @@ r32_emit_expr:
 
     # User function call
     mov rax, rbx; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
-    test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXTERN; jnz .Lr32c_unsup
+    test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXTERN; jnz .Lr32c_extern_err
     xor r15d, r15d
     test dword ptr [rax + FN_OFF_FLAGS], FLAG_FN_SRET; jz 1f
     push rax
@@ -673,6 +683,11 @@ r32_emit_expr:
     mov edi, R32_A0; call r32_pop
     mov edi, HELPER_STR_EQ; call r32_emit_call_helper; jmp .Lr32e_ret
 
+.Lr32c_mread64:
+    call r32_expr_a
+    RV_I 0x03, 2, R32_A1, R32_A0, 4                 # lw a1, 4(a0)
+    RV_I 0x03, 2, R32_A0, R32_A0, 0                 # lw a0, 0(a0)
+    jmp .Lr32e_ret
 .Lr32c_mread8:
     call r32_expr_a
     RV_I 0x03, 4, R32_A0, R32_A0, 0
@@ -684,8 +699,23 @@ r32_emit_expr:
 .Lr32c_mread32:
     call r32_expr_a
     RV_I 0x03, 2, R32_A0, R32_A0, 0
-    cmp ebx, BUILTIN_MEM_READ; jne .Lr32e_ret
-    RV32_ADDI R32_A1, R32_ZERO, 0; jmp .Lr32e_ret
+    jmp .Lr32e_ret
+.Lr32c_mwrite64:
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    mov rdi, r13; call r32_emit_expr; call r32_push_a0
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd r15, dword ptr [rax + NODE_OFF_NEXT]
+    mov rdi, r15; call r32_emit_expr
+    mov rax, r15; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov r15d, dword ptr [rax + NODE_OFF_TYPE]
+    mov edi, r15d; call r32_is_64; test eax, eax; jnz 1f
+    mov edi, r15d; call r32_is_unsigned; test eax, eax; jnz 2f
+    cmp r15d, TY_BOOL; je 2f
+    cmp r15d, TY_PTR; je 2f
+    RV_I 0x13, 5, R32_A1, R32_A0, 0x41F; jmp 1f     # srai a1, a0, 31
+2:  RV32_ADDI R32_A1, R32_ZERO, 0
+1:  mov edi, R32_T2; call r32_pop
+    mov edi, TY_I64; call r32_store_t2; jmp .Lr32e_ret
 .Lr32c_mwrite8:
     xor r14d, r14d; jmp 1f
 .Lr32c_mwrite16:
@@ -900,10 +930,13 @@ r32_emit_expr:
     mov edi, TEXT_ERR_ASM_RISCV32; call text_err
     inc qword ptr [rip + g_err_count]; jmp .Lr32e_ret
 
-.Lr32c_unsup:
-    mov edi, STDERR_FD; lea rsi, [rip + .Lr32_unsup]; call write_cstr
-    inc qword ptr [rip + g_err_count]
-
+.Lr32c_extern_err:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Lr32_ext_code]
+    lea rdx, [rip + .Lr32_ext_title]
+    lea rcx, [rip + .Lr32_ext_cause]
+    lea r8,  [rip + .Lr32_ext_help]
+    call diag_report
     jmp .Lr32e_ret
 .Lr32e_unsupported:
     mov rdi, r12

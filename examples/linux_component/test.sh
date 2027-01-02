@@ -13,7 +13,18 @@ arch=${ARCH:-x86_64}
 target=${TARGET:-linux-kernel-c}
 cross=${CROSS_COMPILE:-}
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+boot_log_out=${BOOT_LOG:-}
+if [[ -n $boot_log_out && $boot_log_out != /* ]]; then
+    boot_log_out="$PWD/$boot_log_out"
+fi
+cleanup() {
+    if [[ -n $boot_log_out && -f $work/boot.log ]]; then
+        mkdir -p "$(dirname "$boot_log_out")"
+        cp "$work/boot.log" "$boot_log_out"
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
 config="$work/guest.config"
 case "$arch" in
     i386|mips|mipsel|riscv32) sed '/^CONFIG_64BIT=/d' "$here/guest.config" > "$config" ;;
@@ -109,6 +120,12 @@ if [[ $arch != x86_64 && $target == linux-kernel ]]; then
     echo 'Use TARGET=linux-kernel-c for cross-builds' >&2
     exit 2
 fi
+for tool in "${qemu[0]}" "${cross}gcc"; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "Missing required tool: $tool" >&2
+        exit 2
+    fi
+done
 
 cd "$work"
 tar -xf "$archive"

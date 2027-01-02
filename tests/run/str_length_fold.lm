@@ -1,3 +1,4 @@
+// Protects string byte-folding loops reading s.len() and conditionally lowercasing ASCII bytes.
 function lower(text: str, seed: i64): i64 {
     let value = seed;
     for (const i of 0..text.len()) {

@@ -1,3 +1,4 @@
+// Protects slice wrapping-sum (+%) and XOR (^) fold loops against mismatched operators or dropped elements.
 function total(xs: readonly i64[], seed: i64): i64 {
     let value = seed;
     for (const x of xs) { value = value +% x; }
@@ -17,7 +18,10 @@ function check(xs: i64[]) {
         a = a +% xs[i];
         b = b ^ xs[i];
     }
-    println(total(xs, 73) == a && parity(xs, -173) == b);
+    assert(total(xs, 73) == a && parity(xs, -173) == b);
+    print(a);
+    print(" ");
+    println(b);
 }
 
 function main() {

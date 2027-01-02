@@ -7,35 +7,39 @@ from pathlib import Path
 import random
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+COMPARE_DIR = str(ROOT / "bench/compare")
+if COMPARE_DIR not in sys.path:
+    sys.path.insert(0, COMPARE_DIR)
+from run_all import EXPECTED_MATH_OUTPUT, EXPECTED_SORT_OUTPUT
+
 SRC = ROOT / "compiler_selfhost/src"
 MATH = ROOT / "bench/compare/math/math.lm"
 SORT = ROOT / "bench/compare/sort/sort.lm"
-SORT_OUTPUT = b"edge_cases_ok: true\nall_sorted_ok: true\nchecksum: 89674\n"
+MATH_OUTPUT = (EXPECTED_MATH_OUTPUT + "\n").encode()
+SORT_OUTPUT = (EXPECTED_SORT_OUTPUT + "\n").encode()
 
 
 def compare(compilers, work, rounds, include_sort=False):
     jobs = {}
     results = {}
-    reference = None
     for label, compiler in compilers.items():
         build = [compiler, "build", "--release", "--single-core"]
         binary = work / f"{label}-math"
         subprocess.run([*build, MATH, "-o", binary], check=True, stdout=subprocess.DEVNULL, timeout=30)
         math = subprocess.check_output([binary], timeout=10)
-        if reference is None:
-            reference = math
-        if math != reference or not math.endswith(b"checksum: 337164071\n"):
+        if math != MATH_OUTPUT:
             raise SystemExit(f"Wrong math output from {compiler}")
         image = work / f"{label}-compiler"
         rebuild = [*build, "main.lm", "-o", image]
         subprocess.run(rebuild, cwd=SRC, check=True, stdout=subprocess.DEVNULL, timeout=30)
         jobs[label, "check"] = ([compiler, "check", "main.lm"], None, None)
         jobs[label, "build"] = (rebuild, image, image.read_bytes())
-        jobs[label, "math"] = ([binary], None, reference)
+        jobs[label, "math"] = ([binary], None, MATH_OUTPUT)
         sizes = f"{image.stat().st_size} byte compiler, {binary.stat().st_size} byte math program"
         if include_sort:
             sort = work / f"{label}-sort"

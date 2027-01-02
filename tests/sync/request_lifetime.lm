@@ -81,15 +81,17 @@ function identity(value: i64): i64 {
 // A failed spawn must leave existing handles joinable. Each join releases
 // its stack mapping, so the next spawn can run under the same limit.
 function allocationFailure() {
-    let threads = [0; 8];
+    // The full compiler falls back to a completed task with a 4 KiB
+    // control block when the 1 MiB stack cannot fit. Exhaust those too.
+    let threads = [0; 256];
     let n = 0;
-    while (n < 8) {
+    while (n < 256) {
         const handle = sync.spawn(identity, n);
         if (handle == 0) { break; }
         threads[n] = handle;
         n += 1;
     }
-    assert(n > 0 && n < 8);
+    assert(n > 0 && n < 256);
     for (const i of 0..n) { assert(sync.join(threads[i]) == i); }
     const again = sync.spawn(identity, 87);
     assert(again != 0 && sync.join(again) == 87);

@@ -13,11 +13,15 @@ import subprocess
 import tempfile
 import time
 
+from service import host_target, runner_for
+
 PROJECT = Path(__file__).resolve().parents[1]
 
 
 def binaries(luma, folder, target):
-    prefix = ["qemu-aarch64"] if target == "linux-arm64" else []
+    prefix = runner_for(target)
+    if prefix is None:
+        raise RuntimeError(f"no runner available for target {target}")
     for name, source in (("watch", PROJECT / "src/main.lm"),
                          ("http", PROJECT.parent / "http_epoll/main.lm")):
         exe = folder / name
@@ -149,9 +153,11 @@ def stop(signum, frame):
 
 
 if __name__ == "__main__":
+    host = host_target()
+    default_target = host if host in ("x86_64", "linux-arm64") else "x86_64"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("luma")
-    parser.add_argument("--target", choices=["x86_64", "linux-arm64"], default="x86_64")
+    parser.add_argument("--target", choices=["x86_64", "linux-arm64"], default=default_target)
     parser.add_argument("--seconds", type=int, default=10, help="total active load time")
     parser.add_argument("--window", type=int, default=60, help="seconds per record")
     parser.add_argument("--restart", type=int, default=3600, help="seconds between restarts")

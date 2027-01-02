@@ -1,0 +1,61 @@
+// Issue #537: Exercise ARM64 peeled f64 loops (a64_try_peel_half_div, a64_try_peel_div1)
+// and hoisted f64 literal in d6 (a64_find_first_f64_lit) against unoptimized while loops.
+
+function root(x: f64): f64 {
+    let g = x;
+    if (g > 1.0) { g = g * 0.5; } else { g = 1.0; }
+    for (const i of 0..8) { g = (g + x / g) * 0.5; }
+    return g;
+}
+
+function rootWhile(x: f64): f64 {
+    let g = x;
+    if (g > 1.0) { g = g * 0.5; } else { g = 1.0; }
+    let i = 0;
+    while (i < 8) { g = (g + x / g) * 0.5; i += 1; }
+    return g;
+}
+
+function peel(x: f64, big: bool): f64 {
+    let g = x;
+    if (big) { g = 4.0; } else { g = 1.0; }
+    for (const i of 0..3) { g = x / g + 0.25; }
+    return g;
+}
+
+function peelWhile(x: f64, big: bool): f64 {
+    let g = x;
+    if (big) { g = 4.0; } else { g = 1.0; }
+    let i = 0;
+    while (i < 3) { g = x / g + 0.25; i += 1; }
+    return g;
+}
+
+function decay(x: f64): f64 {
+    let g = x;
+    for (const i of 0..4) { g = g * 0.75 + 0.3; }
+    return g;
+}
+
+function decayWhile(x: f64): f64 {
+    let g = x;
+    let i = 0;
+    while (i < 4) { g = g * 0.75 + 0.3; i += 1; }
+    return g;
+}
+
+function main() {
+    const xs = [0.0, 0.25, 2.0, 81.0];
+    for (const x of xs) {
+        println(root(x) == rootWhile(x));
+        println(peel(x, true) == peelWhile(x, true));
+        println(peel(x, false) == peelWhile(x, false));
+        println(decay(x) == decayWhile(x));
+    }
+    const nan = 0.0 / 0.0;
+    const rn = root(nan);
+    const pn = peel(nan, false);
+    const dn = decay(nan);
+    println(rn != rn && pn != pn && dn != dn);
+    println(root(81.0));
+}

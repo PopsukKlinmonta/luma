@@ -4,7 +4,7 @@ Luma checks mutability and unsafe access at compile time. Checked builds also en
 
 ## Storage lifetimes
 
-The x86_64 and ARM64 backends represent a string as a pointer to NUL-terminated bytes. Indexes and lengths count bytes. Each function that indexes strings or reads a length in a loop can cache one pointer and its length in its own frame. A different pointer causes a fresh scan. Every subscript still checks its index. Alternating different strings can evict the entry on every access.
+The x86_64 and ARM64 backends represent a string as a pointer to NUL-terminated bytes. Indexes and lengths count bytes. Each function that indexes strings or reads a length in a loop can cache up to two pointers and their lengths in its own frame. A pointer not in either slot causes a fresh scan and demotes the previous most-recent entry to the second slot. Every subscript still checks its index. Alternating three or more different strings can evict entries on every access.
 
 An immutable string returned by concatenation, conversion or a case transform may escape through a return value, a struct or a collection. The runtime reserves the first slab in BSS and grows with fresh allocations of at least 64 KiB. Storage that may still have live references remains allocated until process exit and can grow under sustained allocation. Capacity overflow or failed slab allocation causes a fatal machine trap. Collection buffers have separate automatic cleanup. Appending an integer directly to a builder avoids creating a temporary string.
 

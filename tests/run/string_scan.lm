@@ -1,3 +1,4 @@
+// Protects string byte-scanning loops, cached length reads, and volatile register preservation across Vec assignment.
 function count(s: str): i64 {
     let n = 0;
     for (const i of 0..s.len()) {
@@ -53,6 +54,7 @@ function main() {
     let b = Vec<i64>.new();
     b.push(7);
     assert(copyDuringScan("Hello", a, b) == 500);
+    assert(a.len() == 1 && a[0] == 7);
     assert(suffix("") == 0 && suffix("q") == 0);
     assert(suffix("q!é#z") == 364);
     assert(suffix("abc\0xyz") == 197);

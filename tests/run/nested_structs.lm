@@ -1,3 +1,4 @@
+// Protects layout, construction, and field reads of nested normal and @packed structs.
 struct Pair { x: i32, y: i32 }
 struct Row { key: i32, value: Pair }
 

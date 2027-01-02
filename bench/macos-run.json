@@ -4,6 +4,10 @@
   "full": "0.11.0",
   "selfhost": "0.10.12",
   "changes": "ARM64 work recorded in 80082e7, before follow-up cache corrections",
+  "notes": {
+    "intro": "The standard library timings predate the subsequent cache corrections.",
+    "selfhost": "This run used an older [self-hosted compiler](../compiler_selfhost/) before removal of its incorrect ARM64 optimizations. Its times cannot establish current performance."
+  },
   "inputs": {
     "bench20/results_compute_dev.json": "47a5c4f8f2e5eb6dc0cd6166325a2092a431d454ef549ef9c1971d5b975a103c",
     "bench20/results_io_net.json": "55f43fd694b168e9634a554ecf1362ebbec7002457339ab6b057821b436f797b",

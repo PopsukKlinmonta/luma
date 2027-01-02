@@ -13,11 +13,14 @@
 .equ FBSD_SYS_UNLINK,       10
 .equ FBSD_SYS_CHMOD,        15
 .equ FBSD_SYS_GETPID,       20
+.equ FBSD_SYS_KILL,         37
 .equ FBSD_SYS_EXECVE,       59
 .equ FBSD_SYS_MADVISE,      75
 .equ FBSD_SYS_RENAME,       128
 .equ FBSD_SYS_MKDIR,        136
 .equ FBSD_SYS_SYSCTL,       202
+.equ FBSD_SYS_NANOSLEEP,    240
+.equ FBSD_SYS_SIGACTION,    416
 .equ FBSD_SYS_MMAP,         477
 .equ FBSD_SYS_FSTAT,        551
 .equ FBSD_SYS_FSTATAT,      552
@@ -157,14 +160,17 @@ sys_close:
     neg rax
 1:  ret
 
-# sys_fstat(rdi=fd, rsi=stat_buf) -> rax
-.global sys_fstat
-sys_fstat:
-    mov eax, FBSD_SYS_FSTAT
+# sys_sleep_ns(rdi=ns) -> sleeps for rdi nanoseconds (< 1e9) (#599)
+.global sys_sleep_ns
+sys_sleep_ns:
+    push rdi
+    push 0
+    mov rdi, rsp
+    xor esi, esi
+    mov eax, FBSD_SYS_NANOSLEEP
     syscall
-    jnc 1f
-    neg rax
-1:  ret
+    add rsp, 16
+    ret
 
 # sys_mmap_anon(rdi=size) -> rax (ptr or negative)
 .global sys_mmap_anon
@@ -252,181 +258,28 @@ multicore_detect:
     add rsp, 32
     ret
 
-# write_cstr(rdi=fd, rsi=cstr) -> rax
-.global write_cstr
-write_cstr:
-    push rbx
-    push r12
-    sub rsp, 8
-    mov rbx, rdi
-    mov r12, rsi
-    mov rdi, rsi
-    call cstr_len
-    mov rdi, rbx
-    mov rsi, r12
-    mov rdx, rax
-    call sys_write
-    add rsp, 8
-    pop r12
-    pop rbx
-    ret
+SEC_BSS
+.p2align 3
+g_fbsd_run_seq:   .quad 0
+g_fbsd_child_pid: .long 0
+g_fbsd_got_sig:   .long 0
 
-# write_u64(rdi=fd, rsi=value)
-.global write_u64
-write_u64:
-    push rbp
-    mov rbp, rsp
-    sub rsp, 48
-    mov r8, rdi
-    mov rax, rsi
-    lea rcx, [rbp - 1]
-    mov byte ptr [rcx], 0
-    test rax, rax
-    jnz .Lfwu_loop
-    dec rcx
-    mov byte ptr [rcx], '0'
-    jmp .Lfwu_emit
-.Lfwu_loop:
-    xor edx, edx
-    mov r9, 10
-    div r9
-    add dl, '0'
-    dec rcx
-    mov byte ptr [rcx], dl
-    test rax, rax
-    jnz .Lfwu_loop
-.Lfwu_emit:
-    lea rdx, [rbp - 1]
-    sub rdx, rcx
-    mov rdi, r8
-    mov rsi, rcx
-    call sys_write
-    leave
-    ret
-
-# read_entire_file(rdi=path, rsi=dst_buf, rdx=max_cap) -> rax (bytes read or -1)
-.global read_entire_file
-read_entire_file:
-    push rbp
-    mov rbp, rsp
-    push rbx
-    push r12
-    push r13
-    push r14
-    sub rsp, 240                        # sizeof(struct stat) = 224 + align
-
-    mov r12, rsi
-    mov r13, rdx
-
-    xor esi, esi                        # O_RDONLY
-    xor edx, edx
-    call sys_open
-    test rax, rax
-    js .Lfref_err
-    mov rbx, rax
-
-    mov rdi, rbx
-    mov rsi, rsp
-    call sys_fstat
-    test rax, rax
-    js .Lfref_close_err
-
-    mov r14, qword ptr [rsp + FBSD_STAT_SIZE_OFF]
-    cmp r14, r13
-    jae .Lfref_close_err
-
-    xor r13d, r13d
-.Lfref_loop:
-    cmp r13, r14
-    jae .Lfref_done
-    mov rdi, rbx
-    lea rsi, [r12 + r13]
-    mov rdx, r14
-    sub rdx, r13
-    call sys_read
-    cmp rax, -4                         # EINTR
-    je .Lfref_loop
-    test rax, rax
-    jle .Lfref_close_err
-    add r13, rax
-    jmp .Lfref_loop
-
-.Lfref_done:
-    mov byte ptr [r12 + r13], 0
-    mov rdi, rbx
-    call sys_close
-    mov rax, r13
-    jmp .Lfref_ret
-
-.Lfref_close_err:
-    mov rdi, rbx
-    call sys_close
-.Lfref_err:
-    mov rax, -1
-.Lfref_ret:
-    add rsp, 240
-    pop r14
-    pop r13
-    pop r12
-    pop rbx
-    leave
-    ret
-
-# write_entire_file(rdi=path, rsi=buf, rdx=len, rcx=mode) -> rax (0 ok, -1 err)
-.global write_entire_file
-write_entire_file:
-    push rbp
-    mov rbp, rsp
-    push rbx
-    push r12
-    push r13
-    push r14
-    mov r12, rsi
-    mov r13, rdx
-    mov rdx, rcx
-    mov esi, O_WCT
-    call sys_open
-    test rax, rax
-    js .Lfwef_err
-    mov rbx, rax
-
-    xor r14d, r14d
-.Lfwef_loop:
-    cmp r14, r13
-    jae .Lfwef_done
-    mov rdi, rbx
-    lea rsi, [r12 + r14]
-    mov rdx, r13
-    sub rdx, r14
-    call sys_write
-    cmp rax, -4                         # EINTR
-    je .Lfwef_loop
-    test rax, rax
-    jle .Lfwef_close_err
-    add r14, rax
-    jmp .Lfwef_loop
-
-.Lfwef_done:
-    mov rdi, rbx
-    call sys_close
-    xor eax, eax
-    jmp .Lfwef_ret
-
-.Lfwef_close_err:
-    mov rdi, rbx
-    call sys_close
-.Lfwef_err:
-    mov rax, -1
-.Lfwef_ret:
-    pop r14
-    pop r13
-    pop r12
-    pop rbx
-    leave
-    ret
+SEC_TEXT
+# Signal handler for SIGINT/SIGTERM/SIGHUP: forwards signal to child via kill(2) (#97)
+fbsd_fwd_sig:
+    mov dword ptr [rip + g_fbsd_got_sig], edi
+    mov eax, dword ptr [rip + g_fbsd_child_pid]
+    test eax, eax
+    jz 1f
+    mov esi, edi
+    mov edi, eax
+    mov eax, FBSD_SYS_KILL
+    syscall
+1:  ret
 
 # run_elf_in_memory(rdi=bin_buf, rsi=bin_len) -> rax (child exit code or -1)
-# Writes executable to /tmp/luma_run_<pid>, executes via fork+execve+wait4, and unlinks it.
+# Creates a private O_CREAT|O_EXCL 0700 ELF in /tmp/luma_run_<pid>_<seq>, installs
+# signal forwarding, runs via fork+execve+wait4, and always unlinks it (#97, #296, #297, #298).
 .global run_elf_in_memory
 run_elf_in_memory:
     push rbp
@@ -435,21 +288,26 @@ run_elf_in_memory:
     push r12
     push r13
     push r14
-    sub rsp, 128                        # [rbp-96]: tmp path, [rbp-112]: argv[2], [rbp-116]: status
+    # [rbp-96..rbp-33]: tmp path (64B), [rbp-112]: argv[2], [rbp-116]: status,
+    # [rbp-160]: new sigaction (32B), [rbp-192]: old SIGINT, [rbp-224]: old SIGTERM,
+    # [rbp-256]: old SIGHUP, [rbp-264]: attempt/written, [rbp-296..rbp-265]: digit scratch
+    sub rsp, 272
 
     mov r12, rdi
     mov r13, rsi
 
     call sys_getpid
     mov r14d, eax
+    mov qword ptr [rbp - 264], 0        # attempt counter (0..63)
 
-    # Build "/tmp/luma_run_<pid>"
+.Lfrem_mktemp:
+    # Build "/tmp/luma_run_<pid>_<seq>"
     lea rdi, [rbp - 96]
     lea rsi, [rip + .Lftmp_pref]
     mov edx, 14
     call mem_copy
     lea rcx, [rbp - 96 + 14]
-    lea r8, [rbp - 48]
+    lea r8, [rbp - 265]
     mov eax, r14d
     xor r9d, r9d
 1:  xor edx, edx
@@ -467,26 +325,97 @@ run_elf_in_memory:
     inc rcx
     dec r9d
     jnz 2b
+    mov byte ptr [rcx], '_'
+    inc rcx
+    mov rax, qword ptr [rip + g_fbsd_run_seq]
+    inc qword ptr [rip + g_fbsd_run_seq]
+    lea r8, [rbp - 265]
+    xor r9d, r9d
+    mov r10, 10
+3:  xor edx, edx
+    div r10
+    add dl, '0'
+    dec r8
+    mov byte ptr [r8], dl
+    inc r9d
+    test rax, rax
+    jnz 3b
+4:  mov al, byte ptr [r8]
+    mov byte ptr [rcx], al
+    inc r8
+    inc rcx
+    dec r9d
+    jnz 4b
     mov byte ptr [rcx], 0
 
+    # Create exclusively with O_CREAT|O_EXCL mode 0700 (never follows symlinks, fresh vnode)
     lea rdi, [rbp - 96]
-    call sys_unlink
-
-    lea rdi, [rbp - 96]
-    mov rsi, r12
-    mov rdx, r13
-    mov ecx, 0755
-    call write_entire_file
+    mov esi, O_WCX
+    mov edx, 0700
+    call sys_open
     test rax, rax
-    js .Lfrem_err
+    jns .Lfrem_opened
+    cmp rax, -17                        # -EEXIST
+    jne .Lfrem_open_err
+    inc qword ptr [rbp - 264]
+    cmp qword ptr [rbp - 264], 64
+    jb .Lfrem_mktemp
+    jmp .Lfrem_open_err
+
+.Lfrem_opened:
+    mov rbx, rax                        # fd
+    mov qword ptr [rbp - 264], 0        # bytes written
+.Lfrem_wloop:
+    mov rcx, qword ptr [rbp - 264]
+    cmp rcx, r13
+    jae .Lfrem_wclose
+    mov rdi, rbx
+    lea rsi, [r12 + rcx]
+    mov rdx, r13
+    sub rdx, rcx
+    call sys_write
+    cmp rax, -4                         # -EINTR
+    je .Lfrem_wloop
+    test rax, rax
+    jle .Lfrem_wclose_err
+    add qword ptr [rbp - 264], rax
+    jmp .Lfrem_wloop
+.Lfrem_wclose_err:
+    mov rdi, rbx
+    call sys_close
+    jmp .Lfrem_write_err
+.Lfrem_wclose:
+    mov rdi, rbx
+    call sys_close
+    test rax, rax
+    js .Lfrem_write_err
+
+    mov dword ptr [rip + g_fbsd_child_pid], 0
+    mov dword ptr [rip + g_fbsd_got_sig], 0
+
+    lea rdi, [rbp - 160]; mov esi, 32; call mem_zero
+    lea rax, [rip + fbsd_fwd_sig]
+    mov qword ptr [rbp - 160], rax
+    mov edi, 2;  lea rsi, [rbp - 160]; lea rdx, [rbp - 192]; mov eax, FBSD_SYS_SIGACTION; syscall
+    mov edi, 15; lea rsi, [rbp - 160]; lea rdx, [rbp - 224]; mov eax, FBSD_SYS_SIGACTION; syscall
+    mov edi, 1;  lea rsi, [rbp - 160]; lea rdx, [rbp - 256]; mov eax, FBSD_SYS_SIGACTION; syscall
+
+    mov eax, dword ptr [rip + g_fbsd_got_sig]
+    test eax, eax
+    jnz .Lfrem_sig_abort
 
     mov eax, FBSD_SYS_FORK
     syscall
-    jc .Lfrem_unlink_err
+    jc .Lfrem_fork_err
     test edx, edx                       # FreeBSD fork: child has edx != 0
     jz .Lfrem_parent
 
     # --- Child process ---
+    mov qword ptr [rbp - 160], 0        # SIG_DFL
+    mov edi, 2;  lea rsi, [rbp - 160]; xor edx, edx; mov eax, FBSD_SYS_SIGACTION; syscall
+    mov edi, 15; lea rsi, [rbp - 160]; xor edx, edx; mov eax, FBSD_SYS_SIGACTION; syscall
+    mov edi, 1;  lea rsi, [rbp - 160]; xor edx, edx; mov eax, FBSD_SYS_SIGACTION; syscall
+
     lea rdi, [rbp - 96]
     mov qword ptr [rbp - 112], rdi
     mov qword ptr [rbp - 104], 0
@@ -496,13 +425,24 @@ run_elf_in_memory:
 3:  mov rdx, qword ptr [rip + g_envp]
     mov eax, FBSD_SYS_EXECVE
     syscall
+    mov r12, rax
+    mov edi, STDERR_FD; lea rsi, [rip + .Lferr_exec]; call write_cstr
+    mov edi, STDERR_FD; mov rsi, r12; call write_u64
+    mov edi, STDERR_FD; lea rsi, [rip + .Lferr_pnl]; call write_cstr
     mov edi, 127
     call sys_exit
 
 .Lfrem_parent:
     mov rbx, rax
-    mov dword ptr [rbp - 116], 0
-4:  mov rdi, rbx
+    mov dword ptr [rip + g_fbsd_child_pid], ebx
+    mov esi, dword ptr [rip + g_fbsd_got_sig]
+    test esi, esi
+    jz 4f
+    mov edi, ebx
+    mov eax, FBSD_SYS_KILL
+    syscall
+4:  mov dword ptr [rbp - 116], 0
+    mov rdi, rbx
     lea rsi, [rbp - 116]
     xor edx, edx
     xor r10d, r10d
@@ -510,33 +450,38 @@ run_elf_in_memory:
     syscall
     jnc 5f
     cmp eax, 4; je 4b                   # EINTR
+    mov ebx, -1
+    jmp 6f
+5:  mov ebx, 0
+6:  mov dword ptr [rip + g_fbsd_child_pid], 0
+    mov edi, 2;  lea rsi, [rbp - 192]; xor edx, edx; mov eax, FBSD_SYS_SIGACTION; syscall
+    mov edi, 15; lea rsi, [rbp - 224]; xor edx, edx; mov eax, FBSD_SYS_SIGACTION; syscall
+    mov edi, 1;  lea rsi, [rbp - 256]; xor edx, edx; mov eax, FBSD_SYS_SIGACTION; syscall
     lea rdi, [rbp - 96]
     call sys_unlink
-    jmp .Lfrem_err
-5:  lea rdi, [rbp - 96]
-    call sys_unlink
+
+    mov r12d, dword ptr [rip + g_fbsd_got_sig]
+    test r12d, r12d
+    jz .Lfrem_chk_wait
+    call sys_getpid
+    mov edi, eax
+    mov esi, r12d
+    mov eax, FBSD_SYS_KILL
+    syscall
+    lea eax, [r12 + 128]
+    jmp .Lfrem_ret
+
+.Lfrem_chk_wait:
+    test ebx, ebx
+    js .Lfrem_wait_err
 
     mov eax, dword ptr [rbp - 116]
     mov ecx, eax
     and ecx, 0x7F
     jz .Lfrem_exited
 
-    mov r12d, ecx
-    mov edi, STDERR_FD
-    lea rsi, [rip + .Lfsig_msg]
-    call write_cstr
-    mov edi, STDERR_FD
-    mov esi, r12d
-    call write_u64
-    lea rsi, [rip + .Lfsig_other]
-    cmp r12d, 4;  jne 1f; lea rsi, [rip + .Lfsig_ill]
-1:  cmp r12d, 6;  jne 2f; lea rsi, [rip + .Lfsig_abrt]
-2:  cmp r12d, 10; jne 3f; lea rsi, [rip + .Lfsig_bus]  # FreeBSD SIGBUS = 10
-3:  cmp r12d, 8;  jne 4f; lea rsi, [rip + .Lfsig_fpe]
-4:  cmp r12d, 11; jne 5f; lea rsi, [rip + .Lfsig_segv]
-5:  mov edi, STDERR_FD
-    call write_cstr
-    lea eax, [r12 + 128]
+    mov edi, ecx
+    call report_child_signal
     jmp .Lfrem_ret
 
 .Lfrem_exited:
@@ -544,13 +489,45 @@ run_elf_in_memory:
     and eax, 0xFF
     jmp .Lfrem_ret
 
-.Lfrem_unlink_err:
+.Lfrem_sig_abort:
+    mov r12d, eax
+    mov edi, 2;  lea rsi, [rbp - 192]; xor edx, edx; mov eax, FBSD_SYS_SIGACTION; syscall
+    mov edi, 15; lea rsi, [rbp - 224]; xor edx, edx; mov eax, FBSD_SYS_SIGACTION; syscall
+    mov edi, 1;  lea rsi, [rbp - 256]; xor edx, edx; mov eax, FBSD_SYS_SIGACTION; syscall
     lea rdi, [rbp - 96]
     call sys_unlink
+    call sys_getpid
+    mov edi, eax
+    mov esi, r12d
+    mov eax, FBSD_SYS_KILL
+    syscall
+    lea eax, [r12 + 128]
+    jmp .Lfrem_ret
+
+.Lfrem_write_err:
+    lea rdi, [rbp - 96]
+    call sys_unlink
+.Lfrem_open_err:
+    mov edi, STDERR_FD; lea rsi, [rip + .Lferr_write]; call write_cstr
+    mov edi, STDERR_FD; lea rsi, [rbp - 96]; call write_cstr
+    mov edi, STDERR_FD; lea rsi, [rip + .Lferr_nl]; call write_cstr
+    jmp .Lfrem_err
+
+.Lfrem_fork_err:
+    mov edi, 2;  lea rsi, [rbp - 192]; xor edx, edx; mov eax, FBSD_SYS_SIGACTION; syscall
+    mov edi, 15; lea rsi, [rbp - 224]; xor edx, edx; mov eax, FBSD_SYS_SIGACTION; syscall
+    mov edi, 1;  lea rsi, [rbp - 256]; xor edx, edx; mov eax, FBSD_SYS_SIGACTION; syscall
+    lea rdi, [rbp - 96]
+    call sys_unlink
+    mov edi, STDERR_FD; lea rsi, [rip + .Lferr_fork]; call write_cstr
+    jmp .Lfrem_err
+
+.Lfrem_wait_err:
+    mov edi, STDERR_FD; lea rsi, [rip + .Lferr_wait]; call write_cstr
 .Lfrem_err:
     mov rax, -1
 .Lfrem_ret:
-    add rsp, 128
+    add rsp, 272
     pop r14
     pop r13
     pop r12
@@ -564,13 +541,16 @@ sys_getpid:
     syscall
     ret
 
-# Spawn one of the fixed host tools (cc, git, tar) via PATH search without a shell.
-.global sys_spawn_tar
-sys_spawn_tar:
+# Spawn fixed host tools (git, cc) via PATH search without a shell (unused sys_spawn_tar removed, #296).
+# sys_spawn_git strips ambient Git hook env vars (#160) and forces files ref format (#165).
 .global sys_spawn_git
 sys_spawn_git:
+    mov eax, 1
+    jmp .Lfscc_common
 .global sys_spawn_cc
 sys_spawn_cc:
+    xor eax, eax
+.Lfscc_common:
     push rbp
     mov rbp, rsp
     sub rsp, 544                        # [rbp-528]: path buf (512B), [rbp-536]: status
@@ -578,6 +558,7 @@ sys_spawn_cc:
     push r12
     push r13
     mov r12, rdi                        # argv
+    mov ebx, eax                        # 1 for git, 0 for cc
 
     mov eax, FBSD_SYS_FORK
     syscall
@@ -585,8 +566,64 @@ sys_spawn_cc:
     test edx, edx
     jz .Lfscc_parent
 
-    # Child: scan g_envp for "PATH="
+    # Child: sanitize environment for git (#160/#165) and scan envp for "PATH="
     mov r13, qword ptr [rip + g_envp]
+    test ebx, ebx
+    jz .Lfscc_not_git
+    xor ecx, ecx
+    test r13, r13
+    jz .Lfscc_git_alloc
+.Lfscc_git_cnt:
+    cmp qword ptr [r13 + rcx * 8], 0
+    je .Lfscc_git_alloc
+    inc rcx
+    jmp .Lfscc_git_cnt
+.Lfscc_git_alloc:
+    lea rdi, [rcx * 8 + 16]             # kept entries + GIT_DEFAULT_REF_FORMAT=files + NULL
+    call sys_mmap_anon
+    test rax, rax
+    js .Lfscc_missing
+    mov r10, rax                        # new envp base
+    mov r9, rax                         # write cursor
+    test r13, r13
+    jz .Lfscc_git_append
+    mov r8, r13                         # read cursor
+.Lfscc_git_loop:
+    mov rax, qword ptr [r8]
+    add r8, 8
+    test rax, rax
+    jz .Lfscc_git_append
+    lea rdi, [rip + .Lfgit_strip_env]
+.Lfscc_git_chk_pref:
+    cmp byte ptr [rdi], 0
+    je .Lfscc_git_keep
+    mov rsi, rax
+.Lfscc_git_cmp_ch:
+    mov dl, byte ptr [rdi]
+    test dl, dl
+    jz .Lfscc_git_loop                  # matched a stripped prefix -> skip entry
+    cmp dl, byte ptr [rsi]
+    jne .Lfscc_git_skip_pref
+    inc rdi
+    inc rsi
+    jmp .Lfscc_git_cmp_ch
+.Lfscc_git_skip_pref:
+    inc rdi
+    cmp byte ptr [rdi - 1], 0
+    jne .Lfscc_git_skip_pref
+    jmp .Lfscc_git_chk_pref
+.Lfscc_git_keep:
+    mov qword ptr [r9], rax
+    add r9, 8
+    jmp .Lfscc_git_loop
+.Lfscc_git_append:
+    lea rax, [rip + .Lfgit_ref_files]
+    mov qword ptr [r9], rax
+    mov qword ptr [r9 + 8], 0
+    mov qword ptr [rip + g_envp], r10
+    mov r13, r10
+    jmp .Lfscc_env_loop
+.Lfscc_not_git:
     test r13, r13
     jz .Lfscc_fallbacks
 .Lfscc_env_loop:
@@ -716,6 +753,10 @@ sys_spawn_path:
     mov rdx, qword ptr [rip + g_envp]
     mov eax, FBSD_SYS_EXECVE
     syscall
+    mov r12, rax
+    mov edi, STDERR_FD; lea rsi, [rip + .Lferr_exec]; call write_cstr
+    mov edi, STDERR_FD; mov rsi, r12; call write_u64
+    mov edi, STDERR_FD; lea rsi, [rip + .Lferr_pnl]; call write_cstr
     mov edi, 127
     call sys_exit
 .Lfsp_parent:
@@ -749,15 +790,23 @@ sys_spawn_path:
     ret
 
 SEC_RODATA
+.Lfgit_strip_env:
+    .asciz "GIT_INDEX_FILE="
+    .asciz "GIT_OBJECT_DIRECTORY="
+    .asciz "GIT_ALTERNATE_OBJECT_DIRECTORIES="
+    .asciz "GIT_COMMON_DIR="
+    .asciz "GIT_DEFAULT_REF_FORMAT="
+    .byte 0
+.Lfgit_ref_files:
+    .asciz "GIT_DEFAULT_REF_FORMAT=files"
 .Lfcc_fb1:      .asciz "/usr/bin/cc"
 .Lfcc_fb2:      .asciz "/usr/local/bin/cc"
 .Lftmp_pref:    .asciz "/tmp/luma_run_"
-.Lfsig_msg:     .asciz "error: program terminated by signal "
-.Lfsig_ill:     .asciz " (SIGILL: illegal instruction)\n"
-.Lfsig_abrt:    .asciz " (SIGABRT: aborted)\n"
-.Lfsig_bus:     .asciz " (SIGBUS: bus error)\n"
-.Lfsig_fpe:     .asciz " (SIGFPE: integer division by zero or overflow)\n"
-.Lfsig_segv:    .asciz " (SIGSEGV: invalid memory access or stack overflow)\n"
-.Lfsig_other:   .asciz "\n"
+.Lferr_write:   .asciz "error: failed to write temporary program "
+.Lferr_fork:    .asciz "error: failed to fork process\n"
+.Lferr_wait:    .asciz "error: failed waiting for program\n"
+.Lferr_exec:    .asciz "error: could not start the program (errno "
+.Lferr_pnl:     .asciz ")\n"
+.Lferr_nl:      .asciz "\n"
 
 .include "compiler/common/sha256_x64.inc"

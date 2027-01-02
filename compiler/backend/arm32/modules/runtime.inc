@@ -2,6 +2,48 @@
 # ==============================================================================
 # Runtime Helpers (Linux ARM32 EABI svc #0)
 # ==============================================================================
+# a32_emit_stdout_write(): write-all loop for (r1=buf, r2=len) to stdout (fd=1) (#172)
+# Retries short writes, EINTR (-4), and EAGAIN (-11 via SYS_poll=168); exits 1 on write error / 0-byte write.
+# Clobbers r0, r1, r2, r3, r7; preserves r4..r6, r8..r11, sp, lr.
+a32_emit_stdout_write:
+    WORDS
+    .long 0xE3520000         # 0x00: cmp r2, #0
+    .long 0x0A00001F         # 0x04: beq 0x88 (done)
+    .long 0xE3A00001         # 0x08: mov r0, #1 (loop)
+    .long 0xE3A07004         # 0x0c: mov r7, #4 (SYS_write)
+    .long 0xEF000000         # 0x10: svc #0
+    .long 0xE3500000         # 0x14: cmp r0, #0
+    .long 0xDA000003         # 0x18: ble 0x2c (err)
+    .long 0xE0811000         # 0x1c: add r1, r1, r0
+    .long 0xE0522000         # 0x20: subs r2, r2, r0
+    .long 0x8AFFFFF7         # 0x24: bhi 0x08 (loop)
+    .long 0xEA000016         # 0x28: b 0x88 (done)
+    .long 0xE3700004         # 0x2c: cmn r0, #4 (-EINTR)
+    .long 0x0AFFFFF4         # 0x30: beq 0x08 (loop)
+    .long 0xE370000B         # 0x34: cmn r0, #11 (-EAGAIN)
+    .long 0x1A00000F         # 0x38: bne 0x7c (fatal)
+    .long 0xE24DD010         # 0x3c: sub sp, sp, #16
+    .long 0xE58D1000         # 0x40: str r1, [sp, #0]
+    .long 0xE58D2004         # 0x44: str r2, [sp, #4]
+    .long 0xE3A00001         # 0x48: mov r0, #1
+    .long 0xE58D0008         # 0x4c: str r0, [sp, #8]  (pollfd.fd = 1)
+    .long 0xE3A03004         # 0x50: mov r3, #4
+    .long 0xE58D300C         # 0x54: str r3, [sp, #12] (pollfd.events = POLLOUT, revents = 0)
+    .long 0xE28D0008         # 0x58: add r0, sp, #8
+    .long 0xE3A01001         # 0x5c: mov r1, #1
+    .long 0xE3E02000         # 0x60: mvn r2, #0        (timeout = -1)
+    .long 0xE3A070A8         # 0x64: mov r7, #168      (SYS_poll)
+    .long 0xEF000000         # 0x68: svc #0
+    .long 0xE59D1000         # 0x6c: ldr r1, [sp, #0]
+    .long 0xE59D2004         # 0x70: ldr r2, [sp, #4]
+    .long 0xE28DD010         # 0x74: add sp, sp, #16
+    .long 0xEAFFFFE2         # 0x78: b 0x08 (loop)
+    .long 0xE3A00001         # 0x7c: mov r0, #1        (fatal: exit code 1)
+    .long 0xE3A070F8         # 0x80: mov r7, #248      (SYS_exit_group)
+    .long 0xEF000000         # 0x84: svc #0
+    WORDS_END
+    ret
+
 # Z = success, r1 = value or errno, r3 = Result*. Clear upper words.
 a32_emit_fs_result:
     WORDS
@@ -321,15 +363,9 @@ a32_emit_runtime_helpers:
     mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_PRINT_NL * 8], rax
     WORD_PAIR 0xE92D4080, 0xE3A0000A  # push {r7, lr} ; mov r0, #10
     xor edi, edi; call a32_push
-    WORDS
-    .long 0xE3A00001         # r0 = 1 (stdout)
-    .long 0xE1A0100D         # r1 = sp
-    .long 0xE3A02001         # r2 = 1
-    .long 0xE3A07004         # r7 = 4 (SYS_write)
-    .long 0xEF000000
-    .long 0xE28DD004
-    .long 0xE8BD8080         # pop {r7, pc}
-    WORDS_END
+    WORD_PAIR 0xE1A0100D, 0xE3A02001  # mov r1, sp ; mov r2, #1
+    call a32_emit_stdout_write
+    WORD_PAIR 0xE28DD004, 0xE8BD8080  # add sp, sp, #4 ; pop {r7, pc}
 
     # --- HELPER_PRINT_STR (r0 = cstr) ---
 .La32h_pstr:
@@ -343,11 +379,7 @@ a32_emit_runtime_helpers:
     mov edi, 0xE2822001; call a32_word_b_al
     call a32_patch_b_r13
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call a32_patch_b
-    mov edi, 0xE3520000; call a32_word_b_eq
-    push rax
-    WORD_PAIR 0xE3A00001, 0xE3A07004
-    mov edi, 0xEF000000; call a32_emit32
-    pop rdi; mov rsi, qword ptr [rip + g_code_len]; call a32_patch_b
+    call a32_emit_stdout_write
     mov edi, 0xE8BD8080; call a32_emit32
 
     # --- HELPER_PRINT_I64 & HELPER_PRINT_U64 (r1:r0 = 64-bit integer) ---
@@ -393,12 +425,9 @@ a32_emit_runtime_helpers:
     .long 0xE28D2020         # r2 = sp + 32
     .long 0xE0422004         # r2 = len = (sp+32) - r4
     .long 0xE1A01004         # r1 = r4
-    .long 0xE3A00001
-    .long 0xE3A07004
-    .long 0xEF000000
-    .long 0xE28DD020
-    .long 0xE8BD80F0
     WORDS_END
+    call a32_emit_stdout_write
+    WORD_PAIR 0xE28DD020, 0xE8BD80F0
 
     # --- HELPER_PRINT_BOOL (r0 = b) ---
 .La32h_pbool:
@@ -415,8 +444,8 @@ a32_emit_runtime_helpers:
     mov edi, 1; mov esi, PATCH_RODATA; mov edx, r14d; call a32_mov_abs
     mov edi, 0xE3A02005; call a32_emit32
     mov edi, r15d; mov rsi, qword ptr [rip + g_code_len]; call a32_patch_b
-    WORD_PAIR 0xE3A00001, 0xE3A07004
-    WORD_PAIR 0xEF000000, 0xE8BD8080
+    call a32_emit_stdout_write
+    mov edi, 0xE8BD8080; call a32_emit32
 
     # --- HELPER_TRAP ---
 .La32h_trap:
@@ -1171,6 +1200,6 @@ SEC_RODATA
 .La32_s_nop:    .asciz "nop"
 .La32_s_wfi:    .asciz "wfi"
 .La32_s_dmb:    .asciz "dmb"
-.La32_e_nomain: .asciz "error[E0501]: no 'main' function found for ARM 32-bit target\n"
+.La32_e_nomain: .asciz "error[E0302]: missing entry point function 'main'\n  caused by: executable targets require either 'function main()' or top-level statements\n  help / what you can do: add 'function main() { ... }' to your source file\n"
 .La32_ty_size:
     .byte 0, 8, 1, 4, 4, 1, 2, 4, 1, 2, 4, 8, 4, 4, 0, 0

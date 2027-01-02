@@ -1,3 +1,4 @@
+// Protects recursive and tail-recursive functions (fib, fact, sum_to, down, tri, count_bits, walk, neg).
 function fib(n: i64): i64 {
     if (n <= 1) {
         return n;

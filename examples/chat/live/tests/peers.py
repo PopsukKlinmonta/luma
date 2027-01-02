@@ -4,13 +4,16 @@ import asyncio
 from contextlib import AsyncExitStack, closing, contextmanager
 import errno
 import json
+import os
 from pathlib import Path
+import selectors
 import signal
 import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import websockets
 
 
@@ -36,20 +39,66 @@ async def exercise(uri):
             await third.send("line\nbreak")
             await asyncio.wait_for(third.wait_closed(), timeout=3)
         await first.send("still here")
-        assert await second.recv() == "Fern    still here"
+        assert await second.recv() == await first.recv() == "Fern    still here"
+        # Boundary body sizes, empty/binary frames, and ninth-peer rejection.
+        max_body = "x" * 2048
+        await first.send(max_body)
+        assert await second.recv() == await first.recv() == f"Fern    {max_body}"
+        for bad_payload in ("x" * 2049, "", b"binary"):
+            async with connect(uri) as bad:
+                await bad.recv()
+                for _ in range(100):
+                    await bad.recv()
+                await bad.send(bad_payload)
+                await asyncio.wait_for(bad.wait_closed(), timeout=3)
+        async with AsyncExitStack() as stack:
+            for _ in range(6):
+                extra = await stack.enter_async_context(connect(uri))
+                await extra.recv()
+                for _ in range(100):
+                    await extra.recv()
+            async with connect(uri) as ninth:
+                await asyncio.wait_for(ninth.wait_closed(), timeout=3)
+        await first.send("after limits")
+        assert await second.recv() == "Fern    after limits"
+
+
+def _read_line_with_timeout(stream, timeout):
+    fd = stream.fileno()
+    deadline = time.monotonic() + timeout
+    buf = bytearray()
+    with selectors.DefaultSelector() as sel:
+        sel.register(fd, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not sel.select(remaining):
+                raise TimeoutError(f"server did not print startup line within {timeout}s")
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if b"\n" in buf:
+                break
+    return buf.decode("utf-8", errors="replace").splitlines()[0] if buf else ""
 
 
 @contextmanager
-def server(exe, *options):
+def server(exe, *options, startup_timeout=5):
     port = available_port()
     uri = f"ws://127.0.0.1:{port}/room"
-    with subprocess.Popen([exe, "server", port, *options], stdout=subprocess.PIPE, text=True) as proc:
+    with subprocess.Popen([exe, "server", port, *options], stdout=subprocess.PIPE) as proc:
         try:
-            assert proc.stdout.readline().strip() == f"Listening on {uri}"
+            line = _read_line_with_timeout(proc.stdout, startup_timeout).strip()
+            assert line == f"Listening on {uri}", f"unexpected startup line: {line!r}"
             yield uri, proc.pid
         finally:
-            proc.terminate()
-            proc.wait(timeout=3)
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=3)
 
 
 def connect(uri):
@@ -234,6 +283,63 @@ async def failed_edit(uri, db):
         await post(reader, "after", "still running")
         with closing(sqlite3.connect(db)) as conn:
             assert conn.execute("SELECT body FROM chat_messages WHERE id='before'").fetchone() == ("preserved",)
+            conn.execute("DROP TRIGGER fail")
+    # Deleting the row externally must make an edit fail without broadcasting.
+    async with connect(uri) as author, connect(uri) as observer:
+        await hello(author)
+        await hello(observer)
+        for _ in range(2):
+            await read(author, "message")
+            await read(observer, "message")
+        gone = await post(author, "gone", "ephemeral")
+        assert await read(observer, "message") == gone
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("DELETE FROM chat_messages WHERE id='gone'")
+            conn.commit()
+        await author.send('{"type":"edit","id":"gone","text":"ghost"}')
+        await asyncio.wait_for(author.wait_closed(), timeout=3)
+        after = await post(observer, "after-gone", "no ghost edit")
+        assert after["id"] == "after-gone"
+
+
+async def saved_limits(uri):
+    async with connect(uri) as observer:
+        await hello(observer)
+        # 2,048-byte body is accepted.
+        max_body = "a" * 2048
+        accepted = await post(observer, "max-body", max_body)
+        assert accepted["text"] == max_body
+        # Bad frames close only the offending peer.
+        bad_frames = [
+            send("too-long", "a" * 2049),
+            send("escaped-overflow", '"' * 2048),
+            '{"type":"unknown","id":"u1","text":"hi"}',
+            "",
+            b"binary",
+        ]
+        for payload in bad_frames:
+            async with connect(uri) as bad:
+                await hello(bad)
+                await read(bad, "message")
+                await bad.send(payload)
+                await asyncio.wait_for(bad.wait_closed(), timeout=3)
+        # Eight clients fill the room; the ninth gets {"type":"full"} and closes.
+        async with AsyncExitStack() as stack:
+            peers = []
+            for _ in range(7):
+                p = await stack.enter_async_context(connect(uri))
+                await hello(p)
+                await read(p, "message")
+                peers.append(p)
+            async with connect(uri) as ninth:
+                assert await read(ninth, "full") == {"type": "full"}
+                await asyncio.wait_for(ninth.wait_closed(), timeout=3)
+        # Once seats free up, a new client joins normally.
+        async with connect(uri) as newcomer:
+            await hello(newcomer)
+            await read(newcomer, "message")
+            live = await post(newcomer, "after-full", "welcome")
+            assert await read(observer, "message") == live
 
 
 @contextmanager
@@ -275,6 +381,9 @@ async def stalled_writer(uri, db):
                 return
             await writer.send(send("pending", "original"))
             await asyncio.wait_for(opening.wait(), timeout=2)
+            # Duplicate sends for an already-queued ID/body must not fill the queue.
+            for _ in range(10):
+                await writer.send(send("pending", "original"))
             edit = '{"type":"edit","id":"pending","text":"revised"}'
             await writer.send(edit)
             await writer.send('{"type":"delete","id":"pending"}')
@@ -321,11 +430,32 @@ async def stalled_writer(uri, db):
         assert late == await read(replacement, "message")
         assert late["id"] == "late" and late["seat"] == seat
         await read(replacement, "denied")
-        await post(reader, "live", "recovered")
+        live = await post(reader, "live", "recovered")
+        assert await read(replacement, "message") == live
+        # Fill the 64-job global queue via disconnected peers so reader (with 0 pending
+        # writes of its own) hits the room-wide 64-write cap and is closed.
+        with stalled_open(db) as opening:
+            await replacement.send(send("cap-head", "head"))
+            await asyncio.wait_for(opening.wait(), timeout=2)
+            for batch in range(8):
+                count = 8 if batch < 7 else 7
+                async with connect(uri) as filler:
+                    await hello(filler)
+                    for _ in range(4):
+                        await read(filler, "message")
+                    for j in range(count):
+                        await filler.send(send(f"fill-{batch}-{j}", "queued"))
+                    await filler.send('{"type":"older"}')
+                    await read(filler, "oldest")
+            await reader.send(send("cap-overflow", "rejected"))
+            await asyncio.wait_for(reader.wait_closed(), timeout=2)
+        head = await read(replacement, "message")
+        assert head["id"] == "cap-head"
+        assert (await read(replacement, "ack"))["seq"] == head["seq"]
         with closing(sqlite3.connect(db)) as conn:
             assert conn.execute("SELECT id FROM chat_messages ORDER BY seq").fetchall() == [
-                ("old",), ("pending",), ("late",), ("live",)]
-        print("PASS stalled SQLite, ordered edits, queue overflow and seat reuse")
+                ("old",), ("pending",), ("late",), ("live",), ("cap-head",)]
+        print("PASS stalled SQLite, ordered edits, queue overflow, 64-job cap and seat reuse")
 
 
 async def slow_reader(uri):
@@ -367,6 +497,66 @@ async def check_memory(uri, pid):
                 samples.append(memory(pid))
         print("Linux RSS in KiB after warmup and every 500 messages", samples)
         assert max(samples) - min(samples) < 4096, samples
+        assert max(samples[3:]) - min(samples[3:]) < 512, samples
+
+
+def check_bad_db(exe, db):
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(
+            "CREATE TABLE chat_messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "id TEXT NOT NULL UNIQUE, seat TEXT NOT NULL, body TEXT NOT NULL)"
+        )
+        conn.execute("INSERT INTO chat_messages(id, seat, body) VALUES('has space', 'Fern', 'x')")
+        conn.commit()
+    res = subprocess.run([exe, "server", available_port(), "--db", db],
+                         capture_output=True, text=True, timeout=5)
+    assert res.returncode == 1, res
+    combined = res.stdout + res.stderr
+    assert db.name in combined and "seq 1" in combined, combined
+
+
+async def gap_retry(uri, db):
+    """Simulate a post-commit read failure followed by another post and a retry (#382)."""
+    async with connect(uri) as first, connect(uri) as second:
+        await hello(first)
+        await hello(second)
+        # Force a failed save so the room records a potential sequence gap and closes first.
+        blocker = sqlite3.connect(db)
+        try:
+            blocker.execute("BEGIN EXCLUSIVE")
+            await first.send(send("first", "from A"))
+            await asyncio.wait_for(first.wait_closed(), timeout=3)
+        finally:
+            blocker.close()
+        # Simulate that the row had committed at seq=1 before the post-commit read failed.
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute(
+                "INSERT INTO chat_messages(seq, id, seat, body) VALUES(1, 'first', 'Fern', 'from A')"
+            )
+            conn.commit()
+        # Another client posts in between, getting seq=2.
+        second_ev = await post(second, "second", "from B")
+        assert second_ev["seq"] == 2
+        # Retrying the first ID must publish seq=1 to both clients and ack the sender.
+        async with connect(uri) as retry_peer:
+            await hello(retry_peer)
+            assert (await read(retry_peer, "message"))["id"] == "second"
+            await retry_peer.send(send("first", "from A"))
+            published = await read(retry_peer, "message")
+            assert published["seq"] == 1 and published["id"] == "first" and published["text"] == "from A"
+            assert await read(second, "message") == published
+            assert await read(retry_peer, "ack") == {"type": "ack", "id": "first", "seq": 1}
+            # A subsequent retry of the now-published message gives only an ack.
+            await retry_peer.send(send("first", "from A"))
+            assert await read(retry_peer, "ack") == {"type": "ack", "id": "first", "seq": 1}
+            third = await post(second, "third", "after retry")
+            assert await read(retry_peer, "message") == third
+            # Latest page contains all three messages including seq=1.
+            await second.send('{"type":"latest"}')
+            await read(second, "latest")
+            ids = [(await read(second, "message"))["id"] for _ in range(3)]
+            assert set(ids) == {"first", "second", "third"}, ids
+            await read(second, "oldest")
 
 
 def run(exe):
@@ -390,16 +580,29 @@ def run(exe):
         failed = Path(tmp) / "failed.db"
         with server(exe, "--db", failed) as (uri, _):
             asyncio.run(asyncio.wait_for(failed_edit(uri, failed), timeout=10))
-        print("PASS rejected SQLite update preserves history and other clients")
+        print("PASS rejected SQLite update and deleted-row edit preserve history and other clients")
+        limits_db = Path(tmp) / "limits.db"
+        with server(exe, "--db", limits_db) as (uri, _):
+            asyncio.run(asyncio.wait_for(saved_limits(uri), timeout=15))
+        print("PASS saved-room limits, bad frames and ninth-client full notice")
+        check_bad_db(exe, Path(tmp) / "corrupt.db")
+        print("PASS startup error reports database path and bad row sequence")
+        gap_db = Path(tmp) / "gap.db"
+        with server(exe, "--db", gap_db) as (uri, _):
+            asyncio.run(asyncio.wait_for(gap_retry(uri, gap_db), timeout=10))
+        print("PASS post-commit gap retry broadcasts missing row once and acks repeat")
         if sys.platform == "linux":
             stalled = Path(tmp) / "stalled.db"
             with server(exe, "--db", stalled) as (uri, _):
                 asyncio.run(asyncio.wait_for(stalled_writer(uri, stalled), timeout=12))
+        bad_port = subprocess.run([exe, "client", "abc"], timeout=3, capture_output=True, text=True)
+        assert bad_port.returncode == 2 and "chat-live" in (bad_port.stdout + bad_port.stderr), bad_port
         limited = Path(tmp) / "limited.db"
         for value in ("0", "99", "10001", "oops"):
             invalid = subprocess.run([exe, "server", available_port(), "--db", limited, "--keep", value],
-                                     timeout=3, capture_output=True)
-            assert invalid.returncode == 2 and not limited.exists()
+                                     timeout=3, capture_output=True, text=True)
+            assert invalid.returncode == 2 and not limited.exists(), invalid
+            assert "100 to 10000" in (invalid.stdout + invalid.stderr), invalid
         for restored in (False, True):
             with server(exe, "--db", limited, "--keep", "250") as (uri, _):
                 asyncio.run(asyncio.wait_for(paginate(uri, restored), timeout=30))

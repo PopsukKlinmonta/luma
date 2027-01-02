@@ -89,6 +89,17 @@ def variants(compiler, work, full=False):
                 actual = actual[0]
             assert actual == code, (mode, source, code, actual)
 
+    # A one-trip move reaches the exit but never another iteration. Empty
+    # ranges leave the source live. Test both compilers, including builds.
+    for bounds, trips in (("0..0", 0), ("3..2", 0), ("2..=1", 0),
+                          ("0..1", 1), ("0..=0", 1), ("-2..-1", 1),
+                          ("9223372036854775807..=9223372036854775807", 1),
+                          ("0..2", 2), ("0..=1", 2)):
+        loop = ("function main() { let a = Vec<i64>.new(); a.push(42); "
+                "for (const i of " + bounds + ") { let b = a; println(b.len()); }")
+        check(loop + "}", "E0206" if trips > 1 else None, output=b"1\n" * trips)
+        check(loop + "println(a.len()); }", "E0206" if trips else None, output=b"1\n")
+
     for literal in (
         "0b", "0B2", "0b_1", "0b1_", "0b1__0", "0b10z",
         "0o", "0O8", "0o_7", "0o7_", "0o7__1", "0o10x",
@@ -97,6 +108,33 @@ def variants(compiler, work, full=False):
         check(f"println({literal});", "E0001", site=(src, 1, 9))
     check("const n: u8 = 0b1_0000_0000;", "E0402", site=(src, 1, 15))
     check("const n: u8 = 0o400;", "E0402", site=(src, 1, 15))
+
+    # Issue #568: Negative lexer tests for unclosed comments, strings, templates,
+    # interpolations, empty exponents, unknown bytes and raw newlines in strings.
+    lexer_cases = [
+        ("function main() { println(1); }\n/* never closed\nfunction other() { bad }", "E0001", 2),
+        ('function main() {\nprintln("unterminated\n}', "E0001", 2),
+        ("function main() {\nprintln(`unterminated", "E0001", 2),
+        ("function main() {\nprintln(`a ${1", "E0001", 2),
+        ("function main() {\nprintln(1e);\n}", "E0001", 2),
+        ("function main() {\nprintln(2.5e+);\n}", "E0001", 2),
+    ]
+    if full:
+        lexer_cases.extend([
+            ("function main() {\n#;\n}", "E0001", 2),
+            ("function main() {\n\x01;\n}", "E0001", 2),
+            ('function main() {\nprintln("a\nb");\n}', "E0001", 2),
+        ])
+    for bad_src, code, exp_line in lexer_cases:
+        src.write_text(bad_src + "\n")
+        for mode in ("check", "build"):
+            res = subprocess.run(
+                [compiler, mode, src, *(["--release", "-o", work / "app"] if mode == "build" else [])],
+                cwd=work, capture_output=True, text=True, timeout=10,
+            )
+            log = res.stdout + res.stderr
+            assert res.returncode == 1 and f"error[{code}]" in log, (mode, bad_src, res)
+            assert f":{exp_line}:" in log or f"line {exp_line}" in log, (mode, bad_src, exp_line, log)
 
     for op in ("<", "<=", ">", ">=", "&&", "||"):
         check(f'const s = "cat"; println("dog" {op} s);', "E0401")
@@ -211,6 +249,19 @@ function main() {
     header, *functions, _ = re.split(r"(?=^function )", sync, flags=re.M)
     for function in functions:
         check(header + function + "function main() {}", "E0204")
+    # Narrowing a repeated guard must preserve errors on the taken edge,
+    # after the join, and when a guard or loop bound changes.
+    for body in (
+        "if (x) { sync.atomicFree(n); } else {} if (x) { sync.atomicLoad(n); }",
+        "if (x) { sync.atomicFree(n); } else {} if (y) { sync.atomicLoad(n); }",
+        "if (x) { sync.atomicFree(n); } else {} if (x) {} sync.atomicLoad(n);",
+        "let z = x; if (z) { sync.atomicFree(n); z = false; } else {} if (z) {} else { sync.atomicLoad(n); }",
+        "for (const i of 0..k) { sync.atomicFree(n); break; } if (k == 1) { sync.atomicLoad(n); }",
+        "for (const i of 0..=k) { sync.atomicFree(n); break; } if (k == 0) { sync.atomicLoad(n); }",
+        "for (const i of 0..k) { sync.atomicFree(n); break; } if (k == 0) {} sync.atomicLoad(n);",
+    ):
+        check(header + "function use(x: bool, y: bool, k: i64) { const n = sync.atomicNew(0); " +
+              body + " } function main() {}", "E0204")
     check(header + """function main() {
         const n = sync.atomicNew(0);
         if (true) { sync.atomicFree(n); } else { sync.atomicFree(n); }
@@ -262,7 +313,9 @@ function main() {
     check('import { exists as await } from "std/fs"; function main() { println(await("case.lm")); }',
           output=b"true\n")
     check("function main() { println(await()); }", "E0302")
-    for args in ('"x", "y",', '"x" "y"'):
+    # #705 permits one trailing comma. Missing and repeated separators remain errors.
+    check('import { rename } from "fs"; function main() { if (false) { rename("x", "y",); } }', output=b"")
+    for args in ('"x", "y",,', '"x" "y"'):
         check(f'import {{ rename }} from "fs"; function main() {{ rename({args}); }}', "E0002")
     check('import { exit as stop } from "os"; function main() { const v: usize = 1; stop(v); }', "E0401")
     for library, name, wrong in (("os", "exit", '"abc"'), ("os", "exec", "11"), ("os", "chdir", "1"),

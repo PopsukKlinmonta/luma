@@ -1,3 +1,4 @@
+// Protects binary (0b/0B) and octal (0o/0O) integer literals, underscore separators, and array lengths.
 function main() {
     const flags: u8 = 0b1010_0001;
     println(flags);

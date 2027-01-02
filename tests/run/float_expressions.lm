@@ -1,3 +1,4 @@
+// Protects f32/f64 arithmetic, closures taking/returning floats, and floating-point comparisons.
 function twice(x: f32): f32 { return x * 2.0; }
 function add(x: f32, y: f32): f32 { return x + y; }
 function apply(x: f32, f: (f32) => f32): f32 { return f(x); }

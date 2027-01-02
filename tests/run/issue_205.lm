@@ -1,0 +1,47 @@
+// Protects checked signed addition order in recursive sums near i64 overflow boundaries (issue #205).
+function amount(n: i64): i64 {
+    if (n == 3) {
+        return 6000000000000000000;
+    }
+    if (n == 2) {
+        return 5000000000000000000;
+    }
+    return -5000000000000000000;
+}
+
+function balance(n: i64): i64 {
+    if (n < 1) {
+        return 0;
+    }
+    return amount(n) + balance(n - 1);
+}
+
+function negAmount(n: i64): i64 {
+    if (n == 3) {
+        return -6000000000000000000;
+    }
+    if (n == 2) {
+        return -5000000000000000000;
+    }
+    return 5000000000000000000;
+}
+
+function negBalance(n: i64): i64 {
+    if (n < 1) {
+        return 0;
+    }
+    return negAmount(n) + negBalance(n - 1);
+}
+
+function tri(n: i64): i64 {
+    if (n <= 0) {
+        return 0;
+    }
+    return n + tri(n - 1);
+}
+
+function main() {
+    println(balance(3));
+    println(negBalance(3));
+    println(tri(10000000));
+}

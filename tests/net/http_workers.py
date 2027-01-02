@@ -1,11 +1,16 @@
 """Check fork results and the HTTP examples that start worker processes."""
 
 import argparse
+import concurrent.futures
+import os
 from pathlib import Path
+import platform
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 from readable import ROOT, connect
 
@@ -85,7 +90,12 @@ def check_requests(proc, address):
         assert peer.recv(1) == b""
 
 
-def check_server(name, build, runner, tmp):
+def count_pgroup(pgid):
+    out = subprocess.check_output(["ps", "-o", "pid=", "-g", str(pgid)], text=True)
+    return len([line for line in out.splitlines() if line.strip()])
+
+
+def check_server(name, build, runner, tmp, workers=1):
     exe = tmp / name
     source = ROOT / "examples" / name / "main.lm"
     subprocess.run([*build, "--release", "--single-core", source, "-o", exe],
@@ -93,11 +103,46 @@ def check_server(name, build, runner, tmp):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         address = probe.getsockname()
-    with subprocess.Popen([*runner, exe, str(address[1]), "1"], cwd=tmp) as proc:
+    with subprocess.Popen([*runner, exe, str(address[1]), str(workers)],
+                          cwd=tmp, start_new_session=True) as proc:
         try:
             check_requests(proc, address)
+            if workers > 1:
+                # Wait briefly for all forked worker processes to appear in the process group.
+                deadline = time.monotonic() + 5
+                live = 0
+                while time.monotonic() < deadline:
+                    live = count_pgroup(proc.pid)
+                    if live >= workers:
+                        break
+                    time.sleep(0.05)
+                assert live == workers, (name, workers, live)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                    futs = [pool.submit(check_requests, proc, address) for _ in range(8)]
+                    for f in futs:
+                        f.result()
         finally:
-            proc.terminate()
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait(timeout=5)
+            # Confirm no worker process from the process group remains alive.
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    if count_pgroup(proc.pid) == 0:
+                        break
+                except subprocess.CalledProcessError:
+                    break
+                time.sleep(0.05)
 
 
 def main():
@@ -112,9 +157,14 @@ def main():
     runner = [args.runner] if args.runner else []
     with tempfile.TemporaryDirectory() as tmp:
         check_fork(build, runner, Path(tmp))
-        if sys.platform.startswith("linux"):
+        if sys.platform.startswith("linux") or (
+            sys.platform == "darwin"
+            and args.target != "macos-x86_64"
+            and (args.target == "macos-arm64" or platform.machine() == "arm64")
+        ):
             for name in ("http_fast", "http_multi"):
-                check_server(name, build, runner, Path(tmp))
+                for workers in (1, 4):
+                    check_server(name, build, runner, Path(tmp), workers=workers)
 
 
 if __name__ == "__main__":

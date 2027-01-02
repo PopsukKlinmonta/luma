@@ -7,32 +7,63 @@ import { hostDefaultTarget, hostTargetName, hostReadLine, hostBytesToStr } from 
 import {
     TGT_LINUX_X64, TGT_LINUX_A64, TGT_LINUX_A32, TGT_LINUX_X86, TGT_RISCV64, TGT_RISCV32,
     TGT_MACOS_A64, TGT_MACOS_X64, TGT_WIN_X64, TGT_WIN_X86, TGT_WIN_A64, TGT_WIN_A32, TGT_MBR,
-    isTargetWin, MEM_SRC, SRC_MAX, initArenaLayout, patchCode32, ST_LARGE, ST_RETRY, ST_CODE_LEN, ST_RO_LEN,
+    isTargetWin, MEM_SRC, SRC_MAX, initArenaLayout, readCode32, patchCode32, ST_LARGE, ST_RETRY, ST_CODE_LEN, ST_RO_LEN,
     ST_SRC_LEN, ST_OUT_LEN, ST_TARGET, ST_MAIN_FN, ST_ERR_CNT
 } from "../common/defs.lm";
 import { rememberFile, printSite, reserveFiles, prepareLocations } from "../common/locations.lm";
-import { compileFrontend } from "../frontend/frontend.lm";
+import { formatSource } from "./format.lm";
+import { compileFrontend, requiresNewer } from "../frontend/frontend.lm";
 import { codegenX64, codegenX32, codegenMBR } from "../backend/x86_64/codegen.lm";
 import { codegenA64, codegenA32 } from "../backend/arm64/codegen.lm";
 import { codegenWA32 } from "../backend/arm32/win_arm32.lm";
 import { codegenRiscv } from "../backend/riscv/codegen.lm";
 import { emitBinaryFormat } from "../backend/formats/emitters.lm";
 
-function parseTarget(name: str): i64 {
-    if (name == "x86_64" || name == "linux-x86_64") { return TGT_LINUX_X64(); }
-    if (name == "linux-arm64" || name == "aarch64") { return TGT_LINUX_A64(); }
-    if (name == "linux-arm32" || name == "arm32" || name == "armv7") { return TGT_LINUX_A32(); }
-    if (name == "linux-x86" || name == "x86" || name == "i386") { return TGT_LINUX_X86(); }
-    if (name == "riscv64" || name == "linux-riscv64") { return TGT_RISCV64(); }
-    if (name == "riscv32" || name == "linux-riscv32") { return TGT_RISCV32(); }
-    if (name == "macos-arm64") { return TGT_MACOS_A64(); }
-    if (name == "macos-x86_64") { return TGT_MACOS_X64(); }
-    if (name == "windows-x86_64" || name == "win64") { return TGT_WIN_X64(); }
-    if (name == "windows-x86" || name == "win32" || name == "windows-i386") { return TGT_WIN_X86(); }
-    if (name == "windows-arm64" || name == "win-arm64") { return TGT_WIN_A64(); }
-    if (name == "windows-arm32" || name == "win-arm32" || name == "windows-armnt") { return TGT_WIN_A32(); }
-    if (name == "mbr") { return TGT_MBR(); }
+function parseTargetBuf(buf: u8[], st: i64, l: i64): i64 {
+    if (bufEqStr(buf, st, l, "x86_64") || bufEqStr(buf, st, l, "linux-x86_64")) { return TGT_LINUX_X64(); }
+    if (bufEqStr(buf, st, l, "linux-arm64") || bufEqStr(buf, st, l, "aarch64")) { return TGT_LINUX_A64(); }
+    if (bufEqStr(buf, st, l, "linux-arm32") || bufEqStr(buf, st, l, "arm32") || bufEqStr(buf, st, l, "armv7")) { return TGT_LINUX_A32(); }
+    if (bufEqStr(buf, st, l, "linux-x86") || bufEqStr(buf, st, l, "x86") || bufEqStr(buf, st, l, "i386")) { return TGT_LINUX_X86(); }
+    if (bufEqStr(buf, st, l, "riscv64") || bufEqStr(buf, st, l, "linux-riscv64")) { return TGT_RISCV64(); }
+    if (bufEqStr(buf, st, l, "riscv32") || bufEqStr(buf, st, l, "linux-riscv32")) { return TGT_RISCV32(); }
+    if (bufEqStr(buf, st, l, "macos-arm64")) { return TGT_MACOS_A64(); }
+    if (bufEqStr(buf, st, l, "macos-x86_64")) { return TGT_MACOS_X64(); }
+    if (bufEqStr(buf, st, l, "windows-x86_64") || bufEqStr(buf, st, l, "win64")) { return TGT_WIN_X64(); }
+    if (bufEqStr(buf, st, l, "windows-x86") || bufEqStr(buf, st, l, "win32") || bufEqStr(buf, st, l, "windows-i386")) { return TGT_WIN_X86(); }
+    if (bufEqStr(buf, st, l, "windows-arm64") || bufEqStr(buf, st, l, "win-arm64")) { return TGT_WIN_A64(); }
+    if (bufEqStr(buf, st, l, "windows-arm32") || bufEqStr(buf, st, l, "win-arm32") || bufEqStr(buf, st, l, "windows-armnt")) { return TGT_WIN_A32(); }
+    if (bufEqStr(buf, st, l, "mbr")) { return TGT_MBR(); }
     return -1;
+}
+
+function parseTarget(name: str): i64 {
+    const n = name.len() as i64;
+    if (n <= 0 || n > 64) { return -1; }
+    let tmp: u8[64] = [0; 64];
+    writeStrToBuf(tmp, 0, name);
+    return parseTargetBuf(tmp, 0, n);
+}
+
+function targetNameById(tgt: i64): str {
+    if (tgt == TGT_LINUX_X64()) { return "linux-x86_64"; }
+    if (tgt == TGT_LINUX_A64()) { return "linux-arm64"; }
+    if (tgt == TGT_LINUX_A32()) { return "linux-arm32"; }
+    if (tgt == TGT_LINUX_X86()) { return "linux-x86"; }
+    if (tgt == TGT_RISCV64()) { return "riscv64"; }
+    if (tgt == TGT_RISCV32()) { return "riscv32"; }
+    if (tgt == TGT_MACOS_A64()) { return "macos-arm64"; }
+    if (tgt == TGT_MACOS_X64()) { return "macos-x86_64"; }
+    if (tgt == TGT_WIN_X64()) { return "windows-x86_64"; }
+    if (tgt == TGT_WIN_X86()) { return "windows-x86"; }
+    if (tgt == TGT_WIN_A64()) { return "windows-arm64"; }
+    if (tgt == TGT_WIN_A32()) { return "windows-arm32"; }
+    if (tgt == TGT_MBR()) { return "mbr"; }
+    return "this target";
+}
+
+function hasReleaseOpt(tgt: i64): bool {
+    return tgt == TGT_LINUX_X64() || tgt == TGT_MACOS_X64() || tgt == TGT_WIN_X64() ||
+           tgt == TGT_LINUX_A64() || tgt == TGT_MACOS_A64() || tgt == TGT_WIN_A64();
 }
 
 function endsWithLm(s: str): bool {
@@ -50,8 +81,18 @@ function writeStrToBuf(buf: u8[], off: i64, s: str): i64 {
 }
 
 function writeTemplateProject(projName: str) {
+    if (fs.exists("luma.toml") || fs.exists("src/main.lm")) {
+        println("error: project files already exist (luma.toml or src/main.lm)");
+        os.exit(1);
+    }
     let tmp: u8[2048] = [0; 2048];
-    fs.mkdir("src");
+    if (!fs.exists("src")) {
+        fs.mkdir("src");
+    }
+    if (!fs.exists("src")) {
+        println("error: cannot create 'src' directory");
+        os.exit(1);
+    }
 
     // luma.toml
     let p: i64 = 0;
@@ -64,47 +105,100 @@ function writeTemplateProject(projName: str) {
     p = writeStrToBuf(tmp, p, "\"\n\n[build]\ntarget = \"");
     p = writeStrToBuf(tmp, p, hostTargetName());
     p = writeStrToBuf(tmp, p, "\"\n");
-    fs.writeBytes("luma.toml", tmp, p);
+    const w1 = fs.writeBytes("luma.toml", tmp, p) as i64;
+    if (w1 != p) {
+        println("error: failed to write luma.toml");
+        os.exit(1);
+    }
 
     // src/main.lm
     p = 0;
     p = writeStrToBuf(tmp, p, "function main() {\n    println(\"Hello from ");
     p = writeStrToBuf(tmp, p, projName);
     p = writeStrToBuf(tmp, p, "!\");\n}\n");
-    fs.writeBytes("src/main.lm", tmp, p);
+    const w2 = fs.writeBytes("src/main.lm", tmp, p) as i64;
+    if (w2 != p) {
+        println("error: failed to write src/main.lm");
+        os.exit(1);
+    }
 }
 
-// Parse `target = "..."` from luma.toml bytes in buf[0..n) -> target ID or -1
-function parseTomlTarget(buf: u8[], n: i64): i64 {
+// Parse luma.toml line by line: tracks sections, skips comments, accepts " and '.
+// meta[0]: target id (>=0), -1 absent, -2 unknown; meta[1..2]: unknown target off/len;
+// meta[3..4]: luma_version off/len (-1 if absent); meta[5..6]: [package] name off/len (-1 if absent).
+function parseTomlManifest(buf: u8[], n: i64, meta: i64[]) {
+    meta[0] = -1;
+    meta[1] = 0;
+    meta[2] = 0;
+    meta[3] = -1;
+    meta[4] = 0;
+    meta[5] = -1;
+    meta[6] = 0;
+    let section: i64 = 0; // 0 = root, 1 = [package], 2 = [build], 3 = other
     let i: i64 = 0;
-    while (i + 7 < n) {
-        if ((buf[i] as i64) == 116 && (buf[i + 1] as i64) == 97 && (buf[i + 2] as i64) == 114 &&
-            (buf[i + 3] as i64) == 103 && (buf[i + 4] as i64) == 101 && (buf[i + 5] as i64) == 116) {
-            let j = i + 6;
-            while (j < n && ((buf[j] as i64) == 32 || (buf[j] as i64) == 61)) { j = j + 1; }
-            if (j < n && (buf[j] as i64) == 34) {
-                j = j + 1;
-                const st = j;
-                while (j < n && (buf[j] as i64) != 34) { j = j + 1; }
-                const l = j - st;
-                if (bufEqStr(buf, st, l, "x86_64") || bufEqStr(buf, st, l, "linux-x86_64")) { return TGT_LINUX_X64(); }
-                if (bufEqStr(buf, st, l, "linux-arm64") || bufEqStr(buf, st, l, "aarch64")) { return TGT_LINUX_A64(); }
-                if (bufEqStr(buf, st, l, "linux-arm32") || bufEqStr(buf, st, l, "arm32")) { return TGT_LINUX_A32(); }
-                if (bufEqStr(buf, st, l, "linux-x86") || bufEqStr(buf, st, l, "x86")) { return TGT_LINUX_X86(); }
-                if (bufEqStr(buf, st, l, "riscv64") || bufEqStr(buf, st, l, "linux-riscv64")) { return TGT_RISCV64(); }
-                if (bufEqStr(buf, st, l, "riscv32") || bufEqStr(buf, st, l, "linux-riscv32")) { return TGT_RISCV32(); }
-                if (bufEqStr(buf, st, l, "macos-arm64")) { return TGT_MACOS_A64(); }
-                if (bufEqStr(buf, st, l, "macos-x86_64")) { return TGT_MACOS_X64(); }
-                if (bufEqStr(buf, st, l, "windows-x86_64") || bufEqStr(buf, st, l, "win64")) { return TGT_WIN_X64(); }
-                if (bufEqStr(buf, st, l, "windows-x86") || bufEqStr(buf, st, l, "win32")) { return TGT_WIN_X86(); }
-                if (bufEqStr(buf, st, l, "windows-arm64")) { return TGT_WIN_A64(); }
-                if (bufEqStr(buf, st, l, "windows-arm32")) { return TGT_WIN_A32(); }
-                if (bufEqStr(buf, st, l, "mbr")) { return TGT_MBR(); }
+    while (i < n) {
+        while (i < n && ((buf[i] as i64) == 32 || (buf[i] as i64) == 9)) { i = i + 1; }
+        if (i >= n) { break; }
+        const c = buf[i] as i64;
+        if (c == 10 || c == 13) { i = i + 1; continue; }
+        if (c == 35) {
+            while (i < n && (buf[i] as i64) != 10) { i = i + 1; }
+            continue;
+        }
+        if (c == 91) {
+            i = i + 1;
+            while (i < n && ((buf[i] as i64) == 32 || (buf[i] as i64) == 9)) { i = i + 1; }
+            const ss = i;
+            while (i < n && (buf[i] as i64) != 93 && (buf[i] as i64) != 10 && (buf[i] as i64) != 13 && (buf[i] as i64) != 35) {
+                i = i + 1;
+            }
+            let se = i;
+            while (se > ss && ((buf[se - 1] as i64) == 32 || (buf[se - 1] as i64) == 9)) { se = se - 1; }
+            const sl = se - ss;
+            if (bufEqStr(buf, ss, sl, "package")) { section = 1; }
+            else if (bufEqStr(buf, ss, sl, "build")) { section = 2; }
+            else { section = 3; }
+            while (i < n && (buf[i] as i64) != 10) { i = i + 1; }
+            continue;
+        }
+        const ks = i;
+        while (i < n) {
+            const kc = buf[i] as i64;
+            if (kc == 61 || kc == 32 || kc == 9 || kc == 10 || kc == 13 || kc == 35) { break; }
+            i = i + 1;
+        }
+        const kl = i - ks;
+        while (i < n && ((buf[i] as i64) == 32 || (buf[i] as i64) == 9)) { i = i + 1; }
+        if (i < n && (buf[i] as i64) == 61) {
+            i = i + 1;
+            while (i < n && ((buf[i] as i64) == 32 || (buf[i] as i64) == 9)) { i = i + 1; }
+            if (i < n && ((buf[i] as i64) == 34 || (buf[i] as i64) == 39)) {
+                const q = buf[i] as i64;
+                i = i + 1;
+                const vs = i;
+                while (i < n && (buf[i] as i64) != q && (buf[i] as i64) != 10 && (buf[i] as i64) != 13) {
+                    i = i + 1;
+                }
+                if (i < n && (buf[i] as i64) == q) {
+                    const vl = i - vs;
+                    if ((section == 0 || section == 2) && bufEqStr(buf, ks, kl, "target")) {
+                        const tt = parseTargetBuf(buf, vs, vl);
+                        if (tt >= 0) { meta[0] = tt; }
+                        else { meta[0] = -2; meta[1] = vs; meta[2] = vl; }
+                    }
+                    if ((section == 0 || section == 1) && bufEqStr(buf, ks, kl, "luma_version")) {
+                        meta[3] = vs;
+                        meta[4] = vl;
+                    }
+                    if ((section == 0 || section == 1) && bufEqStr(buf, ks, kl, "name")) {
+                        meta[5] = vs;
+                        meta[6] = vl;
+                    }
+                }
             }
         }
-        i = i + 1;
+        while (i < n && (buf[i] as i64) != 10) { i = i + 1; }
     }
-    return -1;
 }
 
 function bufEqStr(buf: u8[], pos: i64, len: i64, s: str): bool {
@@ -123,29 +217,31 @@ function bufEq0(a: u8[], b: u8[], ao: i64, len: i64): bool {
 }
 
 // Normalize path: dst[0..baseLen) holds current file path; relBuf[relOff..relOff+relLen) holds relative import path.
-// Overwrites dst[0..outLen) with normalized canonical path and returns outLen.
+// Overwrites dst[0..outLen) with normalized canonical path and returns outLen, or -1 if path limits are exceeded.
 function normalizeRelPath(dst: u8[], relBuf: u8[], baseLen: i64, relPacked: i64): i64 {
     const relOff = relPacked >> 20;
     const relLen = relPacked & 0xFFFFF;
-    let raw: u8[512] = [0; 512];
+    let raw: u8[1024] = [0; 1024];
     let rlen: i64 = 0;
     let dirEnd: i64 = -1;
     for (let i: i64 = 0; i < baseLen; i = i + 1) {
         if ((dst[i] as i64) == 47) { dirEnd = i; }
     }
     if (dirEnd >= 0 && (relLen == 0 || relBuf[relOff] != 47)) {
-        for (let i: i64 = 0; i <= dirEnd && rlen < 510; i = i + 1) {
+        for (let i: i64 = 0; i <= dirEnd; i = i + 1) {
+            if (rlen >= 1020) { return -1; }
             raw[rlen] = dst[i];
             rlen = rlen + 1;
         }
     }
-    for (let i: i64 = 0; i < relLen && rlen < 510; i = i + 1) {
+    for (let i: i64 = 0; i < relLen; i = i + 1) {
+        if (rlen >= 1020) { return -1; }
         raw[rlen] = relBuf[relOff + i];
         rlen = rlen + 1;
     }
 
-    let segOff: i64[32] = [0; 32];
-    let segLen: i64[32] = [0; 32];
+    let segOff: i64[128] = [0; 128];
+    let segLen: i64[128] = [0; 128];
     let sc: i64 = 0;
     let isAbs = false;
     if (rlen > 0 && (raw[0] as i64) == 47) { isAbs = true; }
@@ -163,20 +259,23 @@ function normalizeRelPath(dst: u8[], relBuf: u8[], baseLen: i64, relPacked: i64)
                 continue;
             }
         }
-        if (sc < 32) {
-            segOff[sc] = st;
-            segLen[sc] = sl;
-            sc = sc + 1;
-        }
+        if (sc >= 128) { return -1; }
+        segOff[sc] = st;
+        segLen[sc] = sl;
+        sc = sc + 1;
     }
 
     let outLen: i64 = 0;
     if (isAbs) { dst[outLen] = 47; outLen = outLen + 1; }
     for (let s: i64 = 0; s < sc; s = s + 1) {
-        if (s > 0) { dst[outLen] = 47; outLen = outLen + 1; }
+        if (s > 0) {
+            if (outLen >= 1020) { return -1; }
+            dst[outLen] = 47; outLen = outLen + 1;
+        }
         const so = segOff[s];
         const sl = segLen[s];
-        for (let k: i64 = 0; k < sl && outLen < 510; k = k + 1) {
+        for (let k: i64 = 0; k < sl; k = k + 1) {
+            if (outLen >= 1020) { return -1; }
             dst[outLen] = raw[so + k];
             outLen = outLen + 1;
         }
@@ -184,20 +283,74 @@ function normalizeRelPath(dst: u8[], relBuf: u8[], baseLen: i64, relPacked: i64)
     return outLen;
 }
 
-// qMeta[0..127] = (off<<20)|len, qMeta[128]=qPos, qMeta[129]=qTail, qMeta[130]=srcStart, qMeta[131]=srcLen, qMeta[132]=curOff, qMeta[133]=curLen
-// qMeta[136..263] holds the opening quote of the first import for each path.
+// Canonicalize dst[0..pathLen) against cwd stored in qBuf[7168..7168+cwdLen) for deduplication (#408).
+function canonicalizeInPlace(dst: u8[], qBuf: u8[], cwdLen: i64, pathLen: i64): i64 {
+    let n = pathLen;
+    if (!(pathLen > 0 && (dst[0] as i64) == 47) &&
+        cwdLen > 0 && cwdLen < 1018 && (qBuf[7168] as i64) == 47) {
+        let tmp: u8[1024] = [0; 1024];
+        for (let i: i64 = 0; i < pathLen && i < 1020; i = i + 1) { tmp[i] = dst[i]; }
+        for (let i: i64 = 0; i < cwdLen; i = i + 1) { dst[i] = qBuf[7168 + i]; }
+        dst[cwdLen] = 47;
+        n = normalizeRelPath(dst, tmp, cwdLen + 1, pathLen);
+    }
+    if (n <= 0) { return n; }
+    if ((hostDefaultTarget() == TGT_MACOS_A64() || hostDefaultTarget() == TGT_MACOS_X64()) && n > 12 &&
+        bufEqStr(dst, 0, 8, "/private") && (dst[8] as i64) == 47 &&
+        (bufEqStr(dst, 9, 4, "var/") || bufEqStr(dst, 9, 4, "tmp/") || bufEqStr(dst, 9, 4, "etc/"))) {
+        for (let i: i64 = 8; i < n; i = i + 1) { dst[i - 8] = dst[i]; }
+        n = n - 8;
+    }
+    return n;
+}
+
+function loadCwdIntoQueue(qBuf: u8[], qMeta: i64[], scratch: u8[], maxSrc: i64) {
+    qMeta[265] = 0;
+    if ((scratch.len() as i64) < maxSrc + 1040) { return; }
+    const clen = (scratch[maxSrc + 12] as i64) | ((scratch[maxSrc + 13] as i64) << 8);
+    if (clen <= 0 || clen >= 1020) { return; }
+    for (let i: i64 = 0; i < clen; i = i + 1) {
+        qBuf[7168 + i] = scratch[maxSrc + 16 + i];
+    }
+    qMeta[265] = clen;
+}
+
+// qMeta[0..126] = (off<<20)|len, qMeta[128]=qPos, qMeta[129]=qTail, qMeta[130]=srcStart, qMeta[131]=srcLen, qMeta[132]=curOff, qMeta[133]=curLen
+// qMeta[136..263] holds the opening quote of the first import for each path. qMeta[264] = maxSrc, qMeta[265] = cwdLen.
 function enqueuePath(qBuf: u8[], qMeta: i64[], normBuf: u8[]) {
     const normLen = qMeta[134];
+    if (normLen <= 0 || normLen >= 1020) {
+        if (qMeta[135] == 0) {
+            println("error[E0501]: file path exceeds self-hosted compiler limit");
+            qMeta[135] = 1;
+        }
+        return;
+    }
     const qTail = qMeta[129];
+    const cwdLen = qMeta[265];
+    let normCanon: u8[1024] = [0; 1024];
+    let normCanonLen: i64 = -1;
+    let existingCanon: u8[1024] = [0; 1024];
     for (let k: i64 = 0; k < qTail; k = k + 1) {
         const ko = qMeta[k] >> 20;
         const kl = qMeta[k] & 0xFFFFF;
         if (kl == normLen && bufEq0(qBuf, normBuf, ko, kl)) { return; }
+        if (cwdLen > 0) {
+            if (normCanonLen < 0) {
+                for (let j: i64 = 0; j < normLen; j = j + 1) { normCanon[j] = normBuf[j]; }
+                normCanonLen = canonicalizeInPlace(normCanon, qBuf, cwdLen, normLen);
+            }
+            if (normCanonLen > 0) {
+                for (let j: i64 = 0; j < kl && j < 1020; j = j + 1) { existingCanon[j] = qBuf[ko + j]; }
+                const ecl = canonicalizeInPlace(existingCanon, qBuf, cwdLen, kl);
+                if (ecl == normCanonLen && bufEq0(existingCanon, normCanon, 0, ecl)) { return; }
+            }
+        }
     }
     const qPos = qMeta[128];
-    if (qTail >= 128 || qPos + normLen + 1 >= 8192) {
+    if (qTail >= 127 || qPos + normLen + 1 >= 7160) {
         if (qMeta[135] == 0) {
-            println("error[E0501]: self-hosted compiler limit exceeded: imported modules (>128 files or >8 KB paths)");
+            println("error[E0501]: self-hosted compiler limit exceeded: imported modules (>127 files or >7 KB paths)");
             qMeta[135] = 1;
         }
         return;
@@ -210,12 +363,85 @@ function enqueuePath(qBuf: u8[], qMeta: i64[], normBuf: u8[]) {
     qMeta[129] = qTail + 1;
 }
 
-function scanFileImports(mem: u8[], qBuf: u8[], qMeta: i64[]) {
-    const srcStart = qMeta[130];
-    const srcLen = qMeta[131];
-    const curOff = qMeta[132];
-    const curLen = qMeta[133];
-    let normBuf: u8[512] = [0; 512];
+function isIdentChar(c: i64): bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95;
+}
+
+function isBuiltinModulePath(mem: u8[], st: i64, rl: i64): bool {
+    let p = st;
+    let n = rl;
+    if (n > 4 && bufEqStr(mem, p, 4, "std/")) { p = p + 4; n = n - 4; }
+    else if (n > 5 && bufEqStr(mem, p, 5, "luma/")) { p = p + 5; n = n - 5; }
+    return bufEqStr(mem, p, n, "net") || bufEqStr(mem, p, n, "fs") ||
+        bufEqStr(mem, p, n, "os") || bufEqStr(mem, p, n, "math") ||
+        bufEqStr(mem, p, n, "uefi") || bufEqStr(mem, p, n, "sync") ||
+        bufEqStr(mem, p, n, "json") || bufEqStr(mem, p, n, "regex") ||
+        bufEqStr(mem, p, n, "crypto") || bufEqStr(mem, p, n, "encoding") ||
+        bufEqStr(mem, p, n, "time") || bufEqStr(mem, p, n, "rand") ||
+        bufEqStr(mem, p, n, "path") || bufEqStr(mem, p, n, "gzip") ||
+        bufEqStr(mem, p, n, "tls") || bufEqStr(mem, p, n, "uuid") ||
+        bufEqStr(mem, p, n, "bits") || bufEqStr(mem, p, n, "bytes");
+}
+
+function skipTemplateLiteral(mem: u8[], srcStart: i64, srcLen: i64, startPos: i64): i64 {
+    let depth: i64[16] = [0; 16];
+    let top: i64 = 0;
+    let i = startPos + 1;
+    while (i < srcLen) {
+        const c = mem[srcStart + i] as i64;
+        if (depth[top] == 0) {
+            if (c == 92 && i + 1 < srcLen) { i = i + 2; continue; }
+            if (c == 96) {
+                i = i + 1;
+                if (top == 0) { return i; }
+                top = top - 1;
+                continue;
+            }
+            if (c == 36 && i + 1 < srcLen && (mem[srcStart + i + 1] as i64) == 123) {
+                depth[top] = 1;
+                i = i + 2;
+                continue;
+            }
+            i = i + 1;
+        } else {
+            if (c == 47 && i + 1 < srcLen) {
+                const c2 = mem[srcStart + i + 1] as i64;
+                if (c2 == 47) {
+                    i = i + 2;
+                    while (i < srcLen && (mem[srcStart + i] as i64) != 10) { i = i + 1; }
+                    continue;
+                }
+                if (c2 == 42) {
+                    i = i + 2;
+                    while (i + 1 < srcLen && !((mem[srcStart + i] as i64) == 42 && (mem[srcStart + i + 1] as i64) == 47)) { i = i + 1; }
+                    i = i + 2;
+                    continue;
+                }
+            }
+            if (c == 34 || c == 39) {
+                const q = c;
+                i = i + 1;
+                while (i < srcLen && (mem[srcStart + i] as i64) != q) {
+                    if ((mem[srcStart + i] as i64) == 92 && i + 1 < srcLen) { i = i + 2; }
+                    else { i = i + 1; }
+                }
+                i = i + 1;
+                continue;
+            }
+            if (c == 96) {
+                if (top + 1 < 16) { top = top + 1; depth[top] = 0; }
+                i = i + 1;
+                continue;
+            }
+            if (c == 123) { depth[top] = depth[top] + 1; i = i + 1; continue; }
+            if (c == 125) { depth[top] = depth[top] - 1; i = i + 1; continue; }
+            i = i + 1;
+        }
+    }
+    return i;
+}
+
+function findFirstRelativeImport(mem: u8[], srcStart: i64, srcLen: i64): i64 {
     let i: i64 = 0;
     while (i < srcLen) {
         const c = mem[srcStart + i] as i64;
@@ -233,51 +459,200 @@ function scanFileImports(mem: u8[], qBuf: u8[], qMeta: i64[]) {
                 continue;
             }
         }
-        if (c == 34) {
+        if (c == 34 || c == 39) {
+            const q = c;
             i = i + 1;
-            while (i < srcLen && (mem[srcStart + i] as i64) != 34) {
+            while (i < srcLen && (mem[srcStart + i] as i64) != q) {
                 if ((mem[srcStart + i] as i64) == 92 && i + 1 < srcLen) { i = i + 2; }
                 else { i = i + 1; }
             }
             i = i + 1;
             continue;
         }
-        if (c == 102 && i + 6 < srcLen &&
+        if (c == 96) {
+            i = skipTemplateLiteral(mem, srcStart, srcLen, i);
+            continue;
+        }
+        if (c == 102 && i + 4 < srcLen &&
             (mem[srcStart + i + 1] as i64) == 114 &&
             (mem[srcStart + i + 2] as i64) == 111 &&
             (mem[srcStart + i + 3] as i64) == 109) {
             let prevOk = true;
-            if (i > 0) {
-                const pc = mem[srcStart + i - 1] as i64;
-                if ((pc >= 65 && pc <= 90) || (pc >= 97 && pc <= 122) || (pc >= 48 && pc <= 57) || pc == 95) {
-                    prevOk = false;
-                }
-            }
-            const nc = mem[srcStart + i + 4] as i64;
-            if (prevOk && (nc == 32 || nc == 9)) {
+            if (i > 0 && isIdentChar(mem[srcStart + i - 1] as i64)) { prevOk = false; }
+            const nextOk = !isIdentChar(mem[srcStart + i + 4] as i64);
+            if (prevOk && nextOk) {
                 let j = i + 4;
-                while (j < srcLen && ((mem[srcStart + j] as i64) == 32 || (mem[srcStart + j] as i64) == 9)) { j = j + 1; }
-                if (j + 4 < srcLen && (mem[srcStart + j] as i64) == 34 &&
-                    (mem[srcStart + j + 1] == 46 || mem[srcStart + j + 1] == 47)) {
+                while (j < srcLen) {
+                    const wc = mem[srcStart + j] as i64;
+                    if (wc == 32 || wc == 9 || wc == 10 || wc == 13) { j = j + 1; continue; }
+                    if (wc == 47 && j + 1 < srcLen) {
+                        const wc2 = mem[srcStart + j + 1] as i64;
+                        if (wc2 == 47) {
+                            j = j + 2;
+                            while (j < srcLen && (mem[srcStart + j] as i64) != 10) { j = j + 1; }
+                            continue;
+                        }
+                        if (wc2 == 42) {
+                            j = j + 2;
+                            while (j + 1 < srcLen && !((mem[srcStart + j] as i64) == 42 && (mem[srcStart + j + 1] as i64) == 47)) { j = j + 1; }
+                            j = j + 2;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                if (j < srcLen && (mem[srcStart + j] as i64) == 34) {
+                    const quotePos = srcStart + j;
                     j = j + 1;
                     const st = j;
                     while (j < srcLen && (mem[srcStart + j] as i64) != 34 && (mem[srcStart + j] as i64) != 10) { j = j + 1; }
                     const rl = j - st;
-                    if (rl > 0 && rl < 508 && j < srcLen && (mem[srcStart + j] as i64) == 34) {
-                        for (let k: i64 = 0; k < curLen && k < 510; k = k + 1) {
+                    if (rl > 0 && j < srcLen && (mem[srcStart + j] as i64) == 34 &&
+                        !isBuiltinModulePath(mem, srcStart + st, rl)) {
+                        return quotePos;
+                    }
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+function scanFileImports(mem: u8[], qBuf: u8[], qMeta: i64[]) {
+    const srcStart = qMeta[130];
+    const srcLen = qMeta[131];
+    const curOff = qMeta[132];
+    const curLen = qMeta[133];
+    const maxSrc = qMeta[264];
+    let normBuf: u8[1024] = [0; 1024];
+    let i: i64 = 0;
+    while (i < srcLen) {
+        const c = mem[srcStart + i] as i64;
+        if (c == 47 && i + 1 < srcLen) {
+            const c2 = mem[srcStart + i + 1] as i64;
+            if (c2 == 47) {
+                i = i + 2;
+                while (i < srcLen && (mem[srcStart + i] as i64) != 10) { i = i + 1; }
+                continue;
+            }
+            if (c2 == 42) {
+                i = i + 2;
+                while (i + 1 < srcLen && !((mem[srcStart + i] as i64) == 42 && (mem[srcStart + i + 1] as i64) == 47)) { i = i + 1; }
+                i = i + 2;
+                continue;
+            }
+        }
+        if (c == 34 || c == 39) {
+            const q = c;
+            i = i + 1;
+            while (i < srcLen && (mem[srcStart + i] as i64) != q) {
+                if ((mem[srcStart + i] as i64) == 92 && i + 1 < srcLen) { i = i + 2; }
+                else { i = i + 1; }
+            }
+            i = i + 1;
+            continue;
+        }
+        if (c == 96) {
+            i = skipTemplateLiteral(mem, srcStart, srcLen, i);
+            continue;
+        }
+        if (c == 102 && i + 4 < srcLen &&
+            (mem[srcStart + i + 1] as i64) == 114 &&
+            (mem[srcStart + i + 2] as i64) == 111 &&
+            (mem[srcStart + i + 3] as i64) == 109) {
+            let prevOk = true;
+            if (i > 0 && isIdentChar(mem[srcStart + i - 1] as i64)) { prevOk = false; }
+            const nextOk = !isIdentChar(mem[srcStart + i + 4] as i64);
+            if (prevOk && nextOk) {
+                let j = i + 4;
+                while (j < srcLen) {
+                    const wc = mem[srcStart + j] as i64;
+                    if (wc == 32 || wc == 9 || wc == 10 || wc == 13) { j = j + 1; continue; }
+                    if (wc == 47 && j + 1 < srcLen) {
+                        const wc2 = mem[srcStart + j + 1] as i64;
+                        if (wc2 == 47) {
+                            j = j + 2;
+                            while (j < srcLen && (mem[srcStart + j] as i64) != 10) { j = j + 1; }
+                            continue;
+                        }
+                        if (wc2 == 42) {
+                            j = j + 2;
+                            while (j + 1 < srcLen && !((mem[srcStart + j] as i64) == 42 && (mem[srcStart + j + 1] as i64) == 47)) { j = j + 1; }
+                            j = j + 2;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                if (j < srcLen && (mem[srcStart + j] as i64) == 34) {
+                    j = j + 1;
+                    const st = j;
+                    while (j < srcLen && (mem[srcStart + j] as i64) != 34 && (mem[srcStart + j] as i64) != 10) { j = j + 1; }
+                    const rl = j - st;
+                    if (rl > 0 && j < srcLen && (mem[srcStart + j] as i64) == 34 &&
+                        !isBuiltinModulePath(mem, srcStart + st, rl)) {
+                        if (rl >= 1016) {
+                            println("error[E0501]: import path exceeds self-hosted compiler limit");
+                            printSite(mem, maxSrc, srcStart + st - 1);
+                            qMeta[135] = 1;
+                            return;
+                        }
+                        for (let k: i64 = 0; k < curLen && k < 1020; k = k + 1) {
                             normBuf[k] = qBuf[curOff + k];
                         }
                         const nlen = normalizeRelPath(normBuf, mem, curLen, ((srcStart + st) << 20) | rl);
+                        if (nlen < 0 || nlen > 1016) {
+                            println("error[E0501]: import path exceeds self-hosted compiler limit");
+                            printSite(mem, maxSrc, srcStart + st - 1);
+                            qMeta[135] = 1;
+                            return;
+                        }
                         qMeta[134] = nlen;
                         if (nlen < 3 || normBuf[nlen - 3] != 46 || normBuf[nlen - 2] != 108 || normBuf[nlen - 1] != 109) {
-                            if (nlen > 507) { qMeta[135] = 1; return; }
+                            if (nlen > 1016) {
+                                println("error[E0501]: import path exceeds self-hosted compiler limit");
+                                printSite(mem, maxSrc, srcStart + st - 1);
+                                qMeta[135] = 1;
+                                return;
+                            }
                             normBuf[nlen] = 46;
                             normBuf[nlen + 1] = 108;
                             normBuf[nlen + 2] = 109;
                             qMeta[134] = nlen + 3;
                         }
+                        // Bare package imports (`import * as shapes from "shapes"`): fall back to
+                        // `luma_modules/<pkg>/src/main.lm` or `../luma_modules/<pkg>/src/main.lm`.
+                        if ((mem[srcStart + st] as i64) != 46 && (mem[srcStart + st] as i64) != 47 &&
+                            !fs.exists(hostBytesToStr(normBuf, 0, qMeta[134]))) {
+                            let pkgBuf: u8[1024] = [0; 1024];
+                            const p1 = "luma_modules/";
+                            const p2 = "../luma_modules/";
+                            const sfx = "/src/main.lm";
+                            for (let tries: i64 = 0; tries < 2; tries = tries + 1) {
+                                let plen: i64 = 0;
+                                if (tries == 0) {
+                                    for (let k: i64 = 0; k < 13; k = k + 1) { pkgBuf[plen] = p1[k]; plen = plen + 1; }
+                                } else {
+                                    for (let k: i64 = 0; k < 16; k = k + 1) { pkgBuf[plen] = p2[k]; plen = plen + 1; }
+                                }
+                                for (let k: i64 = 0; k < rl && plen < 1000; k = k + 1) { pkgBuf[plen] = mem[srcStart + st + k]; plen = plen + 1; }
+                                for (let k: i64 = 0; k < 12 && plen < 1016; k = k + 1) { pkgBuf[plen] = sfx[k]; plen = plen + 1; }
+                                let cand: u8[1024] = [0; 1024];
+                                for (let k: i64 = 0; k < curLen && k < 1020; k = k + 1) { cand[k] = qBuf[curOff + k]; }
+                                const clen = normalizeRelPath(cand, pkgBuf, curLen, plen);
+                                if (clen > 0 && clen <= 1016 && fs.exists(hostBytesToStr(cand, 0, clen))) {
+                                    for (let k: i64 = 0; k < clen; k = k + 1) { normBuf[k] = cand[k]; }
+                                    qMeta[134] = clen;
+                                    break;
+                                }
+                            }
+                        }
                         const tail = qMeta[129];
                         enqueuePath(qBuf, qMeta, normBuf);
+                        if (qMeta[135] != 0) { return; }
                         if (qMeta[129] > tail) { qMeta[136 + tail] = srcStart + st - 1; }
                     }
                     i = j + 1;
@@ -289,20 +664,37 @@ function scanFileImports(mem: u8[], qBuf: u8[], qMeta: i64[]) {
     }
 }
 
+function hasUtf8Bom(buf: u8[], n: i64): bool {
+    return n >= 3 && (buf[0] as i64) == 0xEF &&
+        (buf[1] as i64) == 0xBB && (buf[2] as i64) == 0xBF;
+}
+
+function stripLeadingBom(buf: u8[], n: i64): i64 {
+    if (!hasUtf8Bom(buf, n)) { return n; }
+    const rem = n - 3;
+    for (let i: i64 = 0; i < rem; i = i + 1) {
+        buf[i] = buf[i + 3];
+    }
+    return rem;
+}
+
 // Pass the length as one machine word so compact 32-bit hosts can append
 // a second source. The caller checks the tier limit before parsing.
 function appendFileToSrc(mem: u8[], scratch: u8[], curLen: i64, path: str): i64 {
     const nread = fs.readBytes(path, scratch) as i64;
     if (nread < 0) { return -1; }
-    if (curLen + nread + 2 > mem.len()) {
+    let skip: i64 = 0;
+    if (hasUtf8Bom(scratch, nread)) { skip = 3; }
+    const copyLen = nread - skip;
+    if (curLen + copyLen + 2 > mem.len()) {
         return -2;
     }
     const dst = MEM_SRC() + curLen;
-    for (let i: i64 = 0; i < nread; i = i + 1) {
-        mem[dst + i] = scratch[i];
+    for (let i: i64 = 0; i < copyLen; i = i + 1) {
+        mem[dst + i] = scratch[skip + i];
     }
-    mem[MEM_SRC() + curLen + nread] = 10;
-    return curLen + nread + 1;
+    mem[MEM_SRC() + curLen + copyLen] = 10;
+    return curLen + copyLen + 1;
 }
 
 // Load entry file + all transitively imported `.lm` modules via BFS
@@ -311,7 +703,7 @@ function loadWithImports(mem: u8[], scratch: u8[], maxAndLarge: i64, entryPath: 
     const maxSrc = maxAndLarge >> 1;
     const isLarge = maxAndLarge & 1;
     if (isLarge == 0) {
-        const nread = fs.readBytes(entryPath, mem) as i64;
+        let nread = fs.readBytes(entryPath, mem) as i64;
         if (nread < 0) {
             print("error: cannot read file '");
             print(entryPath);
@@ -322,17 +714,40 @@ function loadWithImports(mem: u8[], scratch: u8[], maxAndLarge: i64, entryPath: 
             println("error: combined source exceeds 56 KB self-hosted buffer");
             return -1;
         }
+        nread = stripLeadingBom(mem, nread);
+        const impPos = findFirstRelativeImport(mem, 0, nread);
+        if (impPos >= 0) {
+            println("error[E0501]: relative imports are not supported on compact host builds");
+            printSite(mem, maxSrc, impPos);
+            return -1;
+        }
         mem[nread] = 10;
         return nread + 1;
     }
 
     let qBuf: u8[8192] = [0; 8192];
-    let qMeta: i64[264] = [0; 264];
-    let norm0: u8[512] = [0; 512];
+    let qMeta: i64[266] = [0; 266];
+    qMeta[264] = maxSrc;
+    loadCwdIntoQueue(qBuf, qMeta, scratch, maxSrc);
+    let raw0: u8[1024] = [0; 1024];
+    let norm0: u8[1024] = [0; 1024];
     const elen = entryPath.len() as i64;
-    for (let k: i64 = 0; k < elen && k < 510; k = k + 1) { norm0[k] = entryPath[k]; }
-    qMeta[134] = elen;
+    if (elen >= 1020) {
+        print("error[E0501]: file path exceeds self-hosted compiler limit: ");
+        println(entryPath);
+        return -1;
+    }
+    for (let k: i64 = 0; k < elen; k = k + 1) { raw0[k] = entryPath[k]; }
+    const nlen0 = normalizeRelPath(norm0, raw0, 0, elen);
+    if (nlen0 <= 0) {
+        print("error[E0501]: file path exceeds self-hosted compiler limit: ");
+        println(entryPath);
+        return -1;
+    }
+    qMeta[134] = nlen0;
     enqueuePath(qBuf, qMeta, norm0);
+    if (qMeta[135] != 0) { return -1; }
+    mem[maxSrc + 509] = 1;
     let qHead: i64 = 0;
     let totalSrc: i64 = 0;
 
@@ -346,7 +761,7 @@ function loadWithImports(mem: u8[], scratch: u8[], maxAndLarge: i64, entryPath: 
         const fileStart = MEM_SRC() + totalSrc;
         let nextSrc: i64 = 0;
         if (qHead == 0) {
-            const nr = fs.readBytes(pstr, mem) as i64;
+            let nr = fs.readBytes(pstr, mem) as i64;
             if (nr < 0) {
                 print("error: cannot read file '");
                 print(pstr);
@@ -356,6 +771,7 @@ function loadWithImports(mem: u8[], scratch: u8[], maxAndLarge: i64, entryPath: 
             if (nr + 2 >= maxSrc) {
                 return -2;
             }
+            nr = stripLeadingBom(mem, nr);
             mem[nr] = 10;
             nextSrc = nr + 1;
         } else {
@@ -370,7 +786,7 @@ function loadWithImports(mem: u8[], scratch: u8[], maxAndLarge: i64, entryPath: 
         if (nextSrc >= maxSrc) { return -2; }
         if (!rememberFile(mem, maxSrc, nextSrc, pstr)) { return -2; }
         // Each dynamic tier reserves at least 513 bytes between source and rodata.
-        // Store up to 128 exclusive module ends there until parsing finishes.
+        // Store up to 127 exclusive module ends there until parsing finishes.
         for (let j = 0; j < 4; j += 1) {
             mem[maxSrc + 1 + 4 * qHead + j] = (nextSrc >> (8 * j)) as u8;
         }
@@ -400,8 +816,8 @@ function printHelp() {
     println("  luma init                                      Initialize project in current dir");
     println("  luma check [--batch] [file.lm ...]             Type & memory-safety check");
     println("  luma build [--release] [--target T] [file.lm ...] [-o out] Compile to native binary");
+    println("  luma fmt [--check | --stdout] [file.lm ...]    Format source files");
     if (hostDefaultTarget() == TGT_LINUX_X64()) {
-        println("  luma fmt [--check | --stdout] [file.lm ...]    Format source files");
         println("  luma fmt --stdin                               Format standard input");
         println("  luma lsp                                       Start the companion language server");
     }
@@ -421,70 +837,166 @@ function resetCompilerState(ir: i64[]) {
 function loadMultiFiles(mem: u8[], scratch: u8[], fileArgIdx: i64[]): i64 {
     const maxSrc = fileArgIdx[65];
     const fileCnt = fileArgIdx[64];
-    let totalSrc: i64 = 0;
+    if (mem.len() <= 65535) {
+        let totalSrc: i64 = 0;
+        for (let f: i64 = 0; f < fileCnt; f = f + 1) {
+            const fpath = os.argStr(fileArgIdx[f]);
+            const fileStart = MEM_SRC() + totalSrc;
+            const nextSrc = appendFileToSrc(mem, scratch, totalSrc, fpath);
+            if (nextSrc >= maxSrc) { return -2; }
+            if (nextSrc == -1) {
+                print("error: could not read file '");
+                print(fpath);
+                println("'");
+            }
+            if (nextSrc < 0) { return nextSrc; }
+            const impPos = findFirstRelativeImport(mem, fileStart, nextSrc - totalSrc);
+            if (impPos >= 0) {
+                println("error[E0501]: relative imports are not supported on compact host builds");
+                printSite(mem, maxSrc, impPos);
+                return -1;
+            }
+            totalSrc = nextSrc;
+        }
+        return totalSrc;
+    }
+
+    let qBuf: u8[8192] = [0; 8192];
+    let qMeta: i64[266] = [0; 266];
+    let cliArgIdx: i64[64] = [0; 64];
+    qMeta[264] = maxSrc;
+    loadCwdIntoQueue(qBuf, qMeta, scratch, maxSrc);
+    let raw0: u8[1024] = [0; 1024];
+    let norm0: u8[1024] = [0; 1024];
     for (let f: i64 = 0; f < fileCnt; f = f + 1) {
         const fpath = os.argStr(fileArgIdx[f]);
-        totalSrc = appendFileToSrc(mem, scratch, totalSrc, fpath);
-        if (totalSrc >= maxSrc) { return -2; }
-        if (totalSrc == -1) {
-            print("error: could not read file '");
-            print(fpath);
-            println("'");
+        const flen = fpath.len() as i64;
+        if (flen >= 1020) {
+            print("error[E0501]: file path exceeds self-hosted compiler limit: ");
+            println(fpath);
+            return -1;
         }
-        if (totalSrc < 0) { return totalSrc; }
-        if (!rememberFile(mem, maxSrc, totalSrc, fpath)) { return -2; }
+        for (let k: i64 = 0; k < flen; k = k + 1) { raw0[k] = fpath[k]; }
+        const nlen = normalizeRelPath(norm0, raw0, 0, flen);
+        if (nlen <= 0) {
+            print("error[E0501]: file path exceeds self-hosted compiler limit: ");
+            println(fpath);
+            return -1;
+        }
+        qMeta[134] = nlen;
+        const prevTail = qMeta[129];
+        enqueuePath(qBuf, qMeta, norm0);
+        if (qMeta[135] != 0) { return -1; }
+        if (qMeta[129] > prevTail && prevTail < 64) {
+            cliArgIdx[prevTail] = fileArgIdx[f];
+        }
+    }
+    const cliCount = qMeta[129];
+    mem[maxSrc + 509] = cliCount as u8;
+
+    let qHead: i64 = 0;
+    let totalSrc: i64 = 0;
+    while (qHead < qMeta[129]) {
+        const curOff = qMeta[qHead] >> 20;
+        const curLen = qMeta[qHead] & 0xFFFFF;
+        let pstr = "";
+        if (qHead < cliCount) {
+            pstr = os.argStr(cliArgIdx[qHead]);
+        } else {
+            pstr = hostBytesToStr(qBuf, curOff, curLen);
+        }
+        const fileStart = MEM_SRC() + totalSrc;
+        const nextSrc = appendFileToSrc(mem, scratch, totalSrc, pstr);
+        if (nextSrc == -1) {
+            if (qHead < cliCount) {
+                print("error: could not read file '");
+                print(pstr);
+                println("'");
+            } else {
+                println("error[E0305]: cannot find the imported file");
+                printSite(mem, maxSrc, qMeta[136 + qHead]);
+                print("  caused by: could not read "); println(pstr);
+            }
+            return -1;
+        }
+        if (nextSrc < 0) { return nextSrc; }
+        if (nextSrc >= maxSrc) { return -2; }
+        if (!rememberFile(mem, maxSrc, nextSrc, pstr)) { return -2; }
+        for (let j = 0; j < 4; j += 1) {
+            mem[maxSrc + 1 + 4 * qHead + j] = (nextSrc >> (8 * j)) as u8;
+        }
+        mem[maxSrc] = (qHead + 1) as u8;
+        qMeta[130] = fileStart;
+        qMeta[131] = nextSrc - totalSrc;
+        qMeta[132] = curOff;
+        qMeta[133] = curLen;
+        scanFileImports(mem, qBuf, qMeta);
+        if (qMeta[135] != 0) { return -1; }
+        totalSrc = nextSrc;
+        qHead = qHead + 1;
     }
     return totalSrc;
 }
 
 function loadProjectFiles(mem: u8[], scratch: u8[], maxAndLarge: i64, flagsPacked: i64): i64 {
-    const maxSrc = maxAndLarge >> 1;
     let tgt = flagsPacked & 255;
     const mode = (flagsPacked >> 8) & 255;
     const tgtExplicit = ((flagsPacked >> 16) & 1) != 0;
-    if (fs.exists("luma.toml") && !tgtExplicit && mode != 3) {
+    if (fs.exists("luma.toml")) {
         const tn = fs.readBytes("luma.toml", scratch) as i64;
         if (tn > 0) {
-            const tt = parseTomlTarget(scratch, tn);
-            if (tt >= 0) { tgt = tt; }
+            let meta: i64[8] = [0; 8];
+            parseTomlManifest(scratch, tn, meta);
+            if (meta[3] >= 0 && requiresNewer(scratch, meta[3], meta[4])) {
+                const vstr = hostBytesToStr(scratch, meta[3], meta[4]);
+                print("error[E0502]: luma.toml requires a newer Luma compiler");
+                if (vstr.len() > 0) { print(" (>= "); print(vstr); print(")"); }
+                print(", but installed compiler is ");
+                println(compilerVersion());
+                return -1;
+            }
+            if (!tgtExplicit && mode != 3) {
+                if (meta[0] == -2) {
+                    const tstr = hostBytesToStr(scratch, meta[1], meta[2]);
+                    print("error[E0501]: unknown target '");
+                    print(tstr);
+                    println("' in luma.toml");
+                    return -1;
+                }
+                if (meta[0] >= 0) { tgt = meta[0]; }
+            }
         }
     }
     if (!fs.exists("src/main.lm")) {
         println("error: missing input .lm file (and no src/main.lm found)");
         return -1;
     }
-    let totalSrc: i64 = loadWithImports(mem, scratch, maxAndLarge, "src/main.lm");
-    if (totalSrc < 0) { return totalSrc; }
-    if (fs.exists("src/lib.lm")) {
-        totalSrc = appendFileToSrc(mem, scratch, totalSrc, "src/lib.lm");
-        if (totalSrc >= maxSrc) { return -2; }
-        if (totalSrc == -1) { println("error: could not read file 'src/lib.lm'"); }
-        if (totalSrc >= 0 && !rememberFile(mem, maxSrc, totalSrc, "src/lib.lm")) { return -2; }
-    }
+    const totalSrc: i64 = loadWithImports(mem, scratch, maxAndLarge, "src/main.lm");
     if (totalSrc < 0) { return totalSrc; }
     return (totalSrc << 8) | (tgt & 255);
 }
 
-function runBatchCheck(ir: i64[], mem: u8[], tgt: i64) {
+function runBatchCheck(ir: i64[], mem: u8[], scratch: u8[], tgt: i64) {
+    const isLarge = ir[ST_LARGE()];
+    let largeBit: i64 = 0;
+    if (isLarge != 0) { largeBit = 1; }
     while (true) {
         const path = hostReadLine();
         if (path.len() == 0) { break; }
         resetCompilerState(ir);
-        const n = fs.readBytes(path, mem) as i64;
-        if (n < 0 || n >= SRC_MAX(ir)) {
+        initArenaLayout(ir, isLarge);
+        const limit = SRC_MAX(ir);
+        if (isLarge != 0) {
+            mem[limit] = 0;
+            mem[limit + 509] = 0;
+            patchCode32(mem, limit + 513, 0);
+        }
+        const totalSrc = loadWithImports(mem, scratch, (limit << 1) | largeBit, path);
+        if (totalSrc < 0) {
             println("ERR");
         } else {
-            mem[n] = 10;
-            if (ir[ST_LARGE()] != 0) {
-                // Each request reuses the same arenas. Discard the previous
-                // file table before reserving room for this request's path.
-                const limit = SRC_MAX(ir);
-                mem[limit] = 0;
-                patchCode32(mem, limit + 513, 0);
-                if (!rememberFile(mem, limit, n + 1, path)) { println("ERR"); continue; }
-                reserveFiles(ir, mem);
-            }
-            ir[ST_SRC_LEN()] = n + 1;
+            if (isLarge != 0) { reserveFiles(ir, mem); }
+            ir[ST_SRC_LEN()] = totalSrc;
             ir[ST_TARGET()] = tgt;
             const errs = compileFrontend(ir, mem);
             if (errs == 0) { println("OK"); }
@@ -493,9 +1005,89 @@ function runBatchCheck(ir: i64[], mem: u8[], tgt: i64) {
     }
 }
 
-function writeBinaryOutput(out: u8[], outLen: i64, modeAndTgt: i64, outPathIn: str) {
-    const mode = modeAndTgt >> 8;
+function refuseOverwrite(outPath: str) {
+    print("error: refusing to overwrite build input '");
+    print(outPath);
+    println("'");
+    os.exit(1);
+}
+
+function checkBuildOutput(hdr: i64[], mem: u8[], outPath: str) {
+    if (endsWithLm(outPath)) { refuseOverwrite(outPath); }
+    let rawOut: u8[1024] = [0; 1024];
+    let outNorm: u8[1024] = [0; 1024];
+    let olen = outPath.len() as i64;
+    if (olen >= 1020) { olen = 1019; }
+    for (let k: i64 = 0; k < olen; k = k + 1) { rawOut[k] = outPath[k]; }
+    const outNlen = normalizeRelPath(outNorm, rawOut, 0, olen);
+    if (outNlen < 0) { return; }
+    if (bufEqStr(outNorm, 0, outNlen, "luma.toml")) { refuseOverwrite(outPath); }
+    if (hdr[ST_LARGE()] != 0 && mem.len() > 65536) {
+        let inNorm: u8[1024] = [0; 1024];
+        const base = SRC_MAX(hdr) + 513;
+        const end = base + 4 + readCode32(mem, base);
+        let file = base + 4;
+        while (file < end) {
+            const plen = readCode32(mem, file + 4);
+            const inNlen = normalizeRelPath(inNorm, mem, 0, ((file + 8) << 20) | (plen & 0xFFFFF));
+            if (inNlen == outNlen && bufEq0(outNorm, inNorm, 0, outNlen)) {
+                refuseOverwrite(outPath);
+            }
+            file = file + 8 + plen;
+        }
+    }
+}
+
+function resolveProjectOutPath(tgt: i64, isRelease: bool): str {
+    let buf: u8[4096] = [0; 4096];
+    const tn = fs.readBytes("luma.toml", buf) as i64;
+    if (tn <= 0) { return ""; }
+    let meta: i64[8] = [0; 8];
+    parseTomlManifest(buf, tn, meta);
+    if (meta[5] < 0 || meta[6] <= 0 || meta[6] > 240) { return ""; }
+    for (let k: i64 = 0; k < meta[6]; k = k + 1) {
+        const ch = buf[meta[5] + k] as i64;
+        if (ch == 47 || ch == 92) { return ""; }
+    }
+    if ((meta[6] == 1 && (buf[meta[5]] as i64) == 46) ||
+        (meta[6] == 2 && (buf[meta[5]] as i64) == 46 && (buf[meta[5] + 1] as i64) == 46)) {
+        return "";
+    }
+    let pbuf: u8[320] = [0; 320];
+    let p: i64 = 0;
+    if (isRelease) { p = writeStrToBuf(pbuf, p, "build/release/"); }
+    else { p = writeStrToBuf(pbuf, p, "build/debug/"); }
+    for (let k: i64 = 0; k < meta[6]; k = k + 1) {
+        pbuf[p + k] = buf[meta[5] + k];
+    }
+    p = p + meta[6];
+    if (tgt == TGT_MBR()) { p = writeStrToBuf(pbuf, p, ".bin"); }
+    else if (isTargetWin(tgt)) { p = writeStrToBuf(pbuf, p, ".exe"); }
+    const resolved = hostBytesToStr(pbuf, 0, p);
+    if (resolved.len() == 0) { return ""; }
+    if (!fs.exists("build")) { fs.mkdir("build"); }
+    if (!fs.exists("build")) {
+        println("error: cannot create 'build' directory");
+        os.exit(1);
+    }
+    let subDir = "build/debug";
+    if (isRelease) { subDir = "build/release"; }
+    if (!fs.exists(subDir)) { fs.mkdir(subDir); }
+    if (!fs.exists(subDir)) {
+        print("error: cannot create '");
+        print(subDir);
+        println("' directory");
+        os.exit(1);
+    }
+    return resolved;
+}
+
+function writeBinaryOutput(hdr: i64[], mem: u8[], out: u8[], modeAndTgt: i64, outPathIn: str) {
+    const outLen = hdr[ST_OUT_LEN()];
     const tgt = modeAndTgt & 255;
+    const mode = (modeAndTgt >> 8) & 255;
+    const isRelease = ((modeAndTgt >> 16) & 1) != 0;
+    const isProject = ((modeAndTgt >> 17) & 1) != 0;
 
     if (mode == 3) {
         let tmpBin = ".luma_tmp_run";
@@ -516,16 +1108,23 @@ function writeBinaryOutput(out: u8[], outLen: i64, modeAndTgt: i64, outPathIn: s
 
     let outPath = outPathIn;
     if (outPath.len() == 0) {
-        if (tgt == TGT_MBR()) { outPath = "boot.bin"; }
-        else if (isTargetWin(tgt)) { outPath = "a.exe"; }
-        else { outPath = "a.out"; }
+        if (isProject && mem.len() > 65535 && fs.exists("luma.toml")) {
+            outPath = resolveProjectOutPath(tgt, isRelease);
+        }
+        if (outPath.len() == 0) {
+            if (tgt == TGT_MBR()) { outPath = "boot.bin"; }
+            else if (isTargetWin(tgt)) { outPath = "a.exe"; }
+            else { outPath = "a.out"; }
+        }
     }
 
+    checkBuildOutput(hdr, mem, outPath);
+
     let wrote: i64 = 0;
+    fs.remove(outPath);
     if (tgt == TGT_MBR()) {
         wrote = fs.writeBytes(outPath, out, outLen);
     } else {
-        fs.remove(outPath);
         wrote = fs.writeExec(outPath, out, outLen);
     }
     if (wrote != outLen) {
@@ -560,6 +1159,122 @@ function dispatchCodegen(ir: i64[], mem: u8[], tgt: i64, release: bool) {
     } else if (tgt == TGT_MBR()) {
         codegenMBR(ir, mem);
     }
+    if (release && ir[ST_RETRY()] == 0 && ir[ST_ERR_CNT()] == 0 && !hasReleaseOpt(tgt)) {
+        print("note: --release has no effect for ");
+        println(targetNameById(tgt));
+    }
+}
+
+function printFmtUsagePortable() {
+    println("Usage: luma fmt [--check | --stdout] [FILE...]");
+    println("       luma fmt --stdin");
+    println("Format files in place, or src/main.lm in a project with no files specified.");
+    println("--check reports changes. --stdout and --stdin print the formatted source.");
+}
+
+function printLspUsagePortable() {
+    println("Usage: luma lsp");
+    println("Run the sibling full compiler's language server over JSON-RPC stdio.");
+}
+
+function printBytesStdout(buf: u8[], n: i64): i64 {
+    let pos: i64 = 0;
+    while (pos < n) {
+        let chunk = n - pos;
+        if (chunk > 4096) { chunk = 4096; }
+        const s = hostBytesToStr(buf, pos, chunk);
+        if (s.len() == 0) {
+            println("error[E0501]: luma fmt --stdout is not supported on compact host builds");
+            return 1;
+        }
+        print(s);
+        pos = pos + chunk;
+    }
+    return 0;
+}
+
+function formatOnePortable(path: str, out: u8[], src: u8[], maxAndMode: i64): i64 {
+    const maxSrc = maxAndMode >> 2;
+    const fmtMode = maxAndMode & 3;
+    const size = fs.readBytes(path, src) as i64;
+    if (size < 0) {
+        print("error: could not read source file: ");
+        println(path);
+        return 1;
+    }
+    if (size >= maxSrc) {
+        if (maxSrc < 134217000) { return -2; }
+        print("error: source file too large (input must be smaller than 128 MiB): ");
+        println(path);
+        return 1;
+    }
+    const n = formatSource(src, size, out);
+    if (n < 0) {
+        if (maxSrc < 134217000) { return -2; }
+        print("error: formatted output too large for: ");
+        println(path);
+        return 1;
+    }
+    if (fmtMode == 3) { return 0; }
+    if (fmtMode == 2) {
+        return printBytesStdout(out, n);
+    }
+    if (size == n) {
+        let i: i64 = 0;
+        while (i < n && src[i] == out[i]) { i = i + 1; }
+        if (i == n) { return 0; }
+    }
+    if (fmtMode == 1) {
+        print("needs formatting: ");
+        println(path);
+        return 1;
+    }
+    const wrote = fs.writeBytes(path, out, n) as i64;
+    if (wrote != n) {
+        print("error: could not write formatted source: ");
+        println(path);
+        return 1;
+    }
+    return 0;
+}
+
+function runPortableFmt(out: u8[], src: u8[], maxAndMode: i64): i64 {
+    const maxSrc = maxAndMode >> 2;
+    const fmtMode = maxAndMode & 3;
+    const argc = os.argc() as i64;
+    let fileCnt: i64 = 0;
+    for (let i: i64 = 2; i < argc; i = i + 1) {
+        const arg = os.argStr(i);
+        if (arg.len() == 0 || (arg[0] as i64) != 45) { fileCnt = fileCnt + 1; }
+    }
+    if (fileCnt == 0) {
+        if (!fs.exists("luma.toml")) {
+            println("error: no input file provided and no 'luma.toml' found in current directory");
+            return 1;
+        }
+        return formatOnePortable("src/main.lm", out, src, maxAndMode);
+    }
+    // Preflight multi-file formatting in smaller tiers before writing or printing anything.
+    if (fileCnt > 1 && maxSrc < 134217000) {
+        const probeMode = (maxSrc << 2) | 3;
+        for (let i: i64 = 2; i < argc; i = i + 1) {
+            const path = os.argStr(i);
+            if (path.len() == 0 || (path[0] as i64) != 45) {
+                const pr = formatOnePortable(path, out, src, probeMode);
+                if (pr == -2) { return -2; }
+            }
+        }
+    }
+    let rc: i64 = 0;
+    for (let i: i64 = 2; i < argc; i = i + 1) {
+        const path = os.argStr(i);
+        if (path.len() == 0 || (path[0] as i64) != 45) {
+            const r = formatOnePortable(path, out, src, maxAndMode);
+            if (r == -2) { return -2; }
+            if (r != 0) { rc = 1; }
+        }
+    }
+    return rc;
 }
 
 // Handles CLI commands that need zero compiler arenas (--version, --help, init, new).
@@ -567,7 +1282,7 @@ export function runCliFastPath() {
     const argc = os.argc() as i64;
     if (argc < 2) {
         printHelp();
-        os.exit(0);
+        os.exit(2);
     }
     const cmd = os.argStr(1);
     if (cmd == "--version" || cmd == "-V" || cmd == "version") {
@@ -578,9 +1293,49 @@ export function runCliFastPath() {
         println(", native self-hosted)");
         os.exit(0);
     }
+    if (cmd == "-vV") {
+        print("luma ");
+        print(compilerVersion());
+        print(" (");
+        print(hostTargetName());
+        println(", native self-hosted)");
+        println("binary: luma-selfhost");
+        print("release: ");
+        println(compilerVersion());
+        print("edition: ");
+        println(projectEdition());
+        print("host: ");
+        println(hostTargetName());
+        os.exit(0);
+    }
     if (cmd == "--help" || cmd == "-h" || cmd == "help") {
+        if (cmd == "help" && argc >= 3) {
+            const topic = os.argStr(2);
+            if (topic == "fmt") { printFmtUsagePortable(); os.exit(0); }
+            if (topic == "lsp") { printLspUsagePortable(); os.exit(0); }
+        }
         printHelp();
         os.exit(0);
+    }
+    if (cmd == "fmt") {
+        for (let i: i64 = 2; i < argc; i = i + 1) {
+            const arg = os.argStr(i);
+            if (arg == "--help" || arg == "-h") {
+                printFmtUsagePortable();
+                os.exit(0);
+            }
+        }
+    }
+    if (cmd == "lsp") {
+        if (argc >= 3) {
+            const arg = os.argStr(2);
+            if (arg == "--help" || arg == "-h") {
+                printLspUsagePortable();
+                os.exit(0);
+            }
+        }
+        println("error: luma lsp requires Linux x86-64");
+        os.exit(1);
     }
     if (cmd == "init") {
         writeTemplateProject("luma_app");
@@ -593,7 +1348,19 @@ export function runCliFastPath() {
             os.exit(1);
         }
         const pname = os.argStr(2);
+        if (fs.exists(pname)) {
+            print("error: cannot create project directory '");
+            print(pname);
+            println("' (already exists)");
+            os.exit(1);
+        }
         fs.mkdir(pname);
+        if (!fs.exists(pname)) {
+            print("error: cannot create project directory '");
+            print(pname);
+            println("'");
+            os.exit(1);
+        }
         os.chdir(pname);
         writeTemplateProject(pname);
         print("Created Luma project '");
@@ -603,16 +1370,52 @@ export function runCliFastPath() {
     }
 }
 
-// Parse CLI args for dynamic 64-bit driver: fills fileArgIdx[0..cnt-1], fileArgIdx[64]=cnt, fileArgIdx[66]=outArgIdx (-1 if none).
-// Returns flagsPacked = (batchFlag<<24) | (expFlag<<16) | (mode<<8) | (tgt & 255).
-export function parseDriverCli64(fileArgIdx: i64[]): i64 {
+// Shared CLI parser used by both tiered 64-bit and fixed-arena drivers.
+// Fills fileArgIdx[0..cnt-1], fileArgIdx[64]=cnt, fileArgIdx[66]=outArgIdx (-1 if none).
+// Returns flagsPacked = (isProj<<26) | (release<<25) | (batchFlag<<24) | (expFlag<<16) | (mode<<8) | (tgt & 255).
+function parseDriverCli(fileArgIdx: i64[]): i64 {
     const argc = os.argc() as i64;
     const cmd = os.argStr(1);
-    let mode: i64 = 0; // 1 = check, 2 = build, 3 = run
+    let mode: i64 = 0; // 1 = check, 2 = build, 3 = run, 4 = fmt
     let argStart: i64 = 2;
     if (cmd == "check") { mode = 1; }
     else if (cmd == "build") { mode = 2; }
     else if (cmd == "run") { mode = 3; }
+    else if (cmd == "fmt") {
+        let fmtMode: i64 = 0;
+        let hasFiles = false;
+        for (let fi: i64 = 2; fi < argc; fi = fi + 1) {
+            const fa = os.argStr(fi);
+            if (fa.len() == 0 || (fa[0] as i64) != 45) { hasFiles = true; continue; }
+            let flag: i64 = 0;
+            if (fa == "--check") { flag = 1; }
+            else if (fa == "--stdout") { flag = 2; }
+            else if (fa == "--stdin") { flag = 3; }
+            else {
+                print("error: unknown flag '");
+                print(fa);
+                println("'");
+                println("  Run 'luma help fmt' for the list of flags.");
+                os.exit(2);
+            }
+            if (fmtMode != 0 && fmtMode != flag) {
+                println("error: choose only one of --check, --stdout or --stdin");
+                os.exit(2);
+            }
+            fmtMode = flag;
+        }
+        if (fmtMode == 3) {
+            if (hasFiles) {
+                println("error: luma fmt --stdin does not accept file arguments");
+                os.exit(2);
+            }
+            println("error: luma fmt --stdin requires Linux x86-64");
+            os.exit(1);
+        }
+        fileArgIdx[64] = 0;
+        fileArgIdx[66] = -1;
+        return (fmtMode << 24) | (4 << 8) | (hostDefaultTarget() & 255);
+    }
     else if (endsWithLm(cmd)) {
         mode = 3;
         argStart = 1;
@@ -629,10 +1432,27 @@ export function parseDriverCli64(fileArgIdx: i64[]): i64 {
     let release: i64 = 0;
     let outArgIdx: i64 = -1;
     let fileCnt: i64 = 0;
+    let endOfFlags = false;
     let i = argStart;
     while (i < argc) {
         const a = os.argStr(i);
-        if (a == "--target" && i + 1 < argc) {
+        if (!endOfFlags && a == "--") {
+            endOfFlags = true;
+            if (mode == 3) {
+                if (i + 1 < argc) {
+                    println("error[E0501]: passing program arguments with 'run' requires the full compiler");
+                    os.exit(1);
+                }
+                break;
+            }
+            i = i + 1;
+            continue;
+        }
+        if (!endOfFlags && a == "--target") {
+            if (i + 1 >= argc) {
+                println("error: missing value for '--target'");
+                os.exit(2);
+            }
             i = i + 1;
             const parsed = parseTarget(os.argStr(i));
             if (parsed < 0) {
@@ -643,16 +1463,36 @@ export function parseDriverCli64(fileArgIdx: i64[]): i64 {
             }
             tgt = parsed;
             tgtExplicit = 1;
-        } else if (a == "-o" && i + 1 < argc) {
+        } else if (!endOfFlags && a == "-o") {
+            if (i + 1 >= argc) {
+                println("error: missing value for '-o'");
+                os.exit(2);
+            }
             i = i + 1;
             outArgIdx = i;
-        } else if (a == "--batch") {
+        } else if (!endOfFlags && a == "--batch" && mode == 1) {
             batchMode = 1;
-        } else if (a == "--release") {
+        } else if (!endOfFlags && a == "--release") {
             release = 1;
-        } else if (a == "--single-core" || a == "--no-overflow-checks") {
+        } else if (!endOfFlags && (a == "--single-core" || a == "--no-overflow-checks")) {
             // Accepted for CLI compatibility with full pure-ASM compiler
+        } else if (!endOfFlags && (a == "--help" || a == "-h")) {
+            printHelp();
+            os.exit(0);
+        } else if (!endOfFlags && a.len() > 0 && (a[0] as i64) == 45) {
+            if (mode == 3 && fileCnt > 0) {
+                println("error[E0501]: passing program arguments with 'run' requires the full compiler");
+                os.exit(1);
+            }
+            print("error: unknown flag '");
+            print(a);
+            println("'");
+            os.exit(2);
         } else {
+            if (mode == 3 && fileCnt > 0 && !endsWithLm(a)) {
+                println("error[E0501]: passing program arguments with 'run' requires the full compiler");
+                os.exit(1);
+            }
             if (fileCnt >= 64) {
                 println("error[E0501]: the self-hosted compiler supports at most 64 input files");
                 os.exit(1);
@@ -662,14 +1502,38 @@ export function parseDriverCli64(fileArgIdx: i64[]): i64 {
         }
         i = i + 1;
     }
+    if (mode == 3 && tgtExplicit != 0 && tgt != hostDefaultTarget()) {
+        print("error[E0501]: cannot run target '");
+        print(targetNameById(tgt));
+        print("' on host '");
+        print(hostTargetName());
+        println("'");
+        os.exit(1);
+    }
+    if (mode == 1 && batchMode != 0 && fileCnt > 0) {
+        println("error: check --batch reads paths from stdin and does not accept file arguments");
+        os.exit(1);
+    }
+    let isProj: i64 = 0;
+    if (fileCnt == 0) { isProj = 1; }
     fileArgIdx[64] = fileCnt;
     fileArgIdx[66] = outArgIdx;
-    return (release << 25) | (batchMode << 24) | (tgtExplicit << 16) | (mode << 8) | (tgt & 255);
+    return (isProj << 26) | (release << 25) | (batchMode << 24) | (tgtExplicit << 16) | (mode << 8) | (tgt & 255);
+}
+
+// Parse CLI args for dynamic 64-bit driver.
+export function parseDriverCli64(fileArgIdx: i64[]): i64 {
+    return parseDriverCli(fileArgIdx);
 }
 
 // Load sources into mem using caller-provided ephemeral scratch buffer.
 // Returns >=0 packed (totalSrc<<8)|tgt, -1 fatal error, -2 tier overflow.
 export function loadSourcesForTier(mem: u8[], scratch: u8[], fileArgIdx: i64[], flagsPacked: i64, maxSrc: i64): i64 {
+    if (((flagsPacked >> 8) & 255) == 4) {
+        const fmtRc = runPortableFmt(mem, scratch, (maxSrc << 2) | ((flagsPacked >> 24) & 3));
+        if (fmtRc == -2) { return -2; }
+        os.exit(fmtRc);
+    }
     const fileCnt = fileArgIdx[64];
     const maxAndLarge = (maxSrc << 1) | 1;
     if (fileCnt == 1) {
@@ -721,6 +1585,7 @@ export function compileTierBody(tier: i64, ir: i64[], mem: u8[], hdr: i64[], loa
     for (let k: i64 = 0; k < 82; k = k + 1) {
         hdr[k] = ir[k];
     }
+    hdr[14] = (flagsPacked >> 25) & 3;
     return 0;
 }
 
@@ -732,13 +1597,13 @@ export function finishEmitTier(hdr: i64[], mem: u8[], out: u8[], mode: i64, outA
     if (hdr[ST_ERR_CNT()] != 0) { return 1; }
     let outPath = "";
     if (outArgIdx >= 0) { outPath = os.argStr(outArgIdx); }
-    writeBinaryOutput(out, hdr[ST_OUT_LEN()], (mode << 8) | tgt, outPath);
+    writeBinaryOutput(hdr, mem, out, (hdr[14] << 16) | (mode << 8) | (tgt & 255), outPath);
     return 0;
 }
 
-export function runBatchCheckTier(ir: i64[], mem: u8[], tgt: i64) {
+export function runBatchCheckTier(ir: i64[], mem: u8[], scratch: u8[], tgt: i64) {
     initArenaLayout(ir, 3);
-    runBatchCheck(ir, mem, tgt);
+    runBatchCheck(ir, mem, scratch, tgt);
 }
 
 export function runDriverWithArenas(ir: i64[], mem: u8[], out: u8[]) {
@@ -748,67 +1613,29 @@ export function runDriverWithArenas(ir: i64[], mem: u8[], out: u8[]) {
 
     runCliFastPath();
 
-    const argc = os.argc() as i64;
-    const cmd = os.argStr(1);
-
-    let mode: i64 = 0; // 1 = check, 2 = build, 3 = run
-    let argStart: i64 = 2;
-    if (cmd == "check") { mode = 1; }
-    else if (cmd == "build") { mode = 2; }
-    else if (cmd == "run") { mode = 3; }
-    else if (endsWithLm(cmd)) {
-        mode = 3;
-        argStart = 1;
-    } else {
-        print("error: unknown command '");
-        print(cmd);
-        println("' (run 'luma --help')");
-        os.exit(1);
-    }
-
-    let tgt = hostDefaultTarget();
-    let tgtExplicit = false;
-    let batchMode = false;
-    let release = false;
-    let outPath = "";
     let fileArgIdx: i64[68] = [0; 68];
-    let fileCnt: i64 = 0;
-    let i = argStart;
-    while (i < argc) {
-        const a = os.argStr(i);
-        if (a == "--target" && i + 1 < argc) {
-            i = i + 1;
-            const parsed = parseTarget(os.argStr(i));
-            if (parsed < 0) {
-                print("error[E0501]: unknown target '");
-                print(os.argStr(i));
-                println("'");
-                os.exit(1);
-            }
-            tgt = parsed;
-            tgtExplicit = true;
-        } else if (a == "-o" && i + 1 < argc) {
-            i = i + 1;
-            outPath = os.argStr(i);
-        } else if (a == "--batch") {
-            batchMode = true;
-        } else if (a == "--release") {
-            release = true;
-        } else if (a == "--single-core" || a == "--no-overflow-checks") {
-            // Accepted for CLI compatibility with full pure-ASM compiler
-        } else {
-            if (fileCnt >= 64) {
-                println("error[E0501]: the self-hosted compiler supports at most 64 input files");
-                os.exit(1);
-            }
-            fileArgIdx[fileCnt] = i;
-            fileCnt = fileCnt + 1;
+    const flags = parseDriverCli(fileArgIdx);
+    let tgt = flags & 255;
+    const mode = (flags >> 8) & 255;
+    const tgtExplicit = ((flags >> 16) & 1) != 0;
+    const batchMode = ((flags >> 24) & 1) != 0;
+    const release = ((flags >> 25) & 1) != 0;
+    const buildFlags = (flags >> 25) & 3;
+    const fileCnt = fileArgIdx[64];
+    let outPath = "";
+    if (fileArgIdx[66] >= 0) { outPath = os.argStr(fileArgIdx[66]); }
+
+    if (mode == 4) {
+        const fmtRc = runPortableFmt(out, mem, (SRC_MAX(ir) << 2) | ((flags >> 24) & 3));
+        if (fmtRc == -2) {
+            println("error: source file too large for self-hosted formatter buffer");
+            os.exit(1);
         }
-        i = i + 1;
+        os.exit(fmtRc);
     }
 
     if (mode == 1 && batchMode) {
-        runBatchCheck(ir, mem, tgt);
+        runBatchCheck(ir, mem, out, tgt);
         os.exit(0);
     }
 
@@ -870,5 +1697,5 @@ export function runDriverWithArenas(ir: i64[], mem: u8[], out: u8[]) {
     if (ir[ST_ERR_CNT()] != 0) { os.exit(1); }
     emitBinaryFormat(ir, mem, out);
     if (ir[ST_ERR_CNT()] != 0) { os.exit(1); }
-    writeBinaryOutput(out, ir[ST_OUT_LEN()], (mode << 8) | tgt, outPath);
+    writeBinaryOutput(ir, mem, out, (buildFlags << 16) | (mode << 8) | (tgt & 255), outPath);
 }

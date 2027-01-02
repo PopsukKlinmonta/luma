@@ -1,0 +1,25 @@
+// Regression test for #662: checks str.len() for strings whose NUL terminator
+// lands at every offset from 128 bytes before to 128 bytes after a 4096-byte page
+// boundary, across all 8 8-byte start alignments (0..56 mod 64).
+
+function main() {
+    let ok = 1;
+    // Exercise lengths spanning 4096 - 128 through 4096 + 128 at varying arena start alignments.
+    for (const padLen of 0..8) {
+        const pad = "p".repeat(padLen * 8 + 7);
+        if (pad.len() != padLen * 8 + 7) { ok = 0; }
+        for (const delta of 0..257) {
+            const n = 3968 + delta;
+            const s = "m".repeat(n);
+            if (s.len() != n) { ok = 0; }
+            // Also check slices at 0..64 offsets to hit every start alignment mod 64.
+            if (padLen == 0 && (delta == 0 || delta == 128 || delta == 256)) {
+                for (const off of 0..64) {
+                    const sl = s.slice(off, n);
+                    if (sl.len() != n - off) { ok = 0; }
+                }
+            }
+        }
+    }
+    println(ok);
+}

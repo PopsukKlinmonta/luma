@@ -1,0 +1,26 @@
+// Protects parallel loop lowering when a captured local is mutated via addrOf before or after the loop (issue #761).
+function term(i: i64): i64 {
+    let r = 0;
+    for (let j of 0..40) { r = r + (i + j) % 7; }
+    return r;
+}
+
+function runBefore(scale: i64, n: i64): i64 {
+    unsafe { memWrite(addrOf(scale), 3); }
+    let total = 0;
+    for (let i of 0..n) { total = total + term(i) * scale; }
+    return total;
+}
+
+function runAfter(scale: i64, n: i64): i64 {
+    let total = 0;
+    for (let i of 0..n) { total = total + term(i) * scale; }
+    unsafe { memWrite(addrOf(scale), 9); }
+    return total + scale;
+}
+
+function main() {
+    println(runBefore(5, 20000));
+    println(runBefore(6, 30000));
+    println(runAfter(3, 20000));
+}

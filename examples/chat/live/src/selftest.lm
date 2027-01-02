@@ -1,0 +1,236 @@
+// Two-window GTK self-test with bounded waits.
+import * as os from "os";
+import * as ws from "websocket";
+import * as wire from "./messages";
+import * as search from "./search";
+import { listen, releaseRoom } from "./room";
+import { openWindow, releasePage, retry, widget, buffer, blockIncoming } from "./window";
+
+extern "C" function g_main_context_pending(context: ptr): i32;
+extern "C" function g_main_context_iteration(context: ptr, block: i32): i32;
+extern "C" function g_object_get_data(obj: ptr, key: str): ptr;
+extern "C" function g_bytes_unref(bytes: ptr);
+extern "C" function g_get_monotonic_time(): i64;
+extern "C" function gtk_widget_destroy(widget: ptr);
+extern "C" function gtk_widget_activate(widget: ptr): i32;
+extern "C" function gtk_widget_get_sensitive(widget: ptr): i32;
+extern "C" function gtk_label_get_text(label: ptr): str;
+extern "C" function gtk_button_get_label(button: ptr): str;
+extern "C" function gtk_button_clicked(button: ptr);
+extern "C" function gtk_scrolled_window_get_vadjustment(scroll: ptr): ptr;
+extern "C" function gtk_adjustment_get_value(adj: ptr): f64;
+extern "C" function gtk_adjustment_get_upper(adj: ptr): f64;
+extern "C" function gtk_adjustment_get_page_size(adj: ptr): f64;
+extern "C" function gtk_text_buffer_get_line_count(buffer: ptr): i32;
+extern "C" function gtk_text_buffer_get_start_iter(buffer: ptr, it: ptr);
+extern "C" function gtk_text_buffer_get_end_iter(buffer: ptr, it: ptr);
+extern "C" function gtk_text_buffer_get_iter_at_line(buffer: ptr, it: ptr, line: i32);
+extern "C" function gtk_text_buffer_get_text(buffer: ptr, first: ptr, last: ptr, hidden: i32): str;
+extern "C" function gtk_entry_get_text(entry: ptr): str;
+extern "C" function gtk_entry_set_text(entry: ptr, text: str);
+
+unsafe function waitDeadline(): i64 {
+    return g_get_monotonic_time() + 10000000;
+}
+
+unsafe function waitStep(deadline: i64, label: str) {
+    if (g_get_monotonic_time() >= deadline) {
+        println("Timed out waiting for: " + label);
+        panic("test wait timed out: " + label);
+    }
+    if (g_main_context_pending(0) != 0) {
+        g_main_context_iteration(0, 0);
+    } else {
+        os.sleepMs(5);
+    }
+}
+
+unsafe function waitFor(window: ptr, lines: i64) {
+    const deadline = waitDeadline();
+    while (widget(window, "joined") == 0 || gtk_text_buffer_get_line_count(buffer(window)) < lines) {
+        waitStep(deadline, "window joined with " + lines.toString() + " lines");
+    }
+}
+
+unsafe function checkLog(window: ptr) {
+    let a: i64[16] = [0; 16];
+    let b: i64[16] = [0; 16];
+    const log = buffer(window);
+    gtk_text_buffer_get_start_iter(log, addrOf(a));
+    gtk_text_buffer_get_end_iter(log, addrOf(b));
+    const text = gtk_text_buffer_get_text(log, addrOf(a), addrOf(b), 0);
+    assert(text == "Fern    สวัสดี 🌙\nSky    <b>こんにちは</b>\n");
+    wire.freeText(text);
+}
+
+unsafe function waitForReceipt(window: ptr) {
+    const deadline = waitDeadline();
+    while (widget(window, "outbox") != 0) {
+        waitStep(deadline, "message receipt");
+    }
+}
+
+unsafe function lastLine(window: ptr, expected: str): bool {
+    let a: i64[16] = [0; 16];
+    let b: i64[16] = [0; 16];
+    const log = buffer(window);
+    const lines = gtk_text_buffer_get_line_count(log);
+    if (lines < 2) { return false; }
+    gtk_text_buffer_get_iter_at_line(log, addrOf(a), lines - 2);
+    gtk_text_buffer_get_end_iter(log, addrOf(b));
+    const text = gtk_text_buffer_get_text(log, addrOf(a), addrOf(b), 0);
+    const matches = text == expected;
+    wire.freeText(text);
+    return matches;
+}
+
+unsafe function checkPages(reader: ptr, sender: ptr) {
+    const older = widget(reader, "older");
+    const latest = widget(reader, "latest");
+    assert(gtk_widget_get_sensitive(older) != 0);
+    gtk_button_clicked(older);
+    assert(widget(reader, "waiting") != 0);
+    let deadline = waitDeadline();
+    while (widget(reader, "waiting") != 0) { waitStep(deadline, "older page response"); }
+    assert(gtk_text_buffer_get_line_count(buffer(reader)) == 8);
+    assert(gtk_widget_get_sensitive(older) == 0);
+    assert(gtk_widget_get_sensitive(latest) != 0);
+    while (g_main_context_pending(0) != 0) { g_main_context_iteration(0, 0); }
+    const readerAdj = gtk_scrolled_window_get_vadjustment(widget(reader, "scroll"));
+    const pastPos = gtk_adjustment_get_value(readerAdj);
+    const entry = widget(sender, "entry");
+    for (const i of 0..2) {
+        gtk_entry_set_text(entry, "while reading");
+        gtk_widget_activate(entry);
+        waitForReceipt(sender);
+    }
+    deadline = waitDeadline();
+    while (widget(reader, "unread") < 2) { waitStep(deadline, "unread counter reaching 2"); }
+    while (g_main_context_pending(0) != 0) { g_main_context_iteration(0, 0); }
+    assert(gtk_adjustment_get_value(readerAdj) == pastPos);
+    assert(gtk_button_get_label(latest) == "_Latest (2 unread)");
+    assert(gtk_text_buffer_get_line_count(buffer(reader)) == 8);
+    gtk_button_clicked(latest);
+    deadline = waitDeadline();
+    while (widget(reader, "waiting") != 0) { waitStep(deadline, "latest page response"); }
+    deadline = waitDeadline();
+    let latestEnd = gtk_adjustment_get_upper(readerAdj) - gtk_adjustment_get_page_size(readerAdj);
+    let latestVal = gtk_adjustment_get_value(readerAdj);
+    while (!(latestEnd > 0.0 && latestVal >= latestEnd - 0.5 && latestVal <= latestEnd + 0.5)) {
+        waitStep(deadline, "scroll reaching latest message");
+        latestEnd = gtk_adjustment_get_upper(readerAdj) - gtk_adjustment_get_page_size(readerAdj);
+        latestVal = gtk_adjustment_get_value(readerAdj);
+    }
+    assert(gtk_text_buffer_get_line_count(buffer(reader)) == 101);
+    assert(gtk_button_get_label(latest) == "_Latest");
+    assert(gtk_widget_get_sensitive(latest) == 0);
+    assert(gtk_widget_get_sensitive(older) != 0);
+    assert(lastLine(reader, "Fern    while reading\n"));
+    gtk_entry_set_text(entry, "revised 🌙");
+    gtk_button_clicked(widget(sender, "edit"));
+    deadline = waitDeadline();
+    while (widget(sender, "changing") != 0 || !lastLine(reader, "Fern    revised 🌙\n")) {
+        waitStep(deadline, "edited line update");
+    }
+    assert(gtk_entry_get_text(entry) == "");
+    const remove = widget(sender, "delete");
+    gtk_button_clicked(remove);
+    assert(gtk_button_get_label(remove) == "Confirm _delete");
+    gtk_button_clicked(remove);
+    deadline = waitDeadline();
+    while (widget(sender, "changing") != 0 || !lastLine(reader, "Fern    [deleted]\n")) {
+        waitStep(deadline, "deleted line update");
+    }
+    assert(gtk_widget_get_sensitive(remove) == 0);
+    assert(gtk_text_buffer_get_line_count(buffer(reader)) == 101);
+}
+
+export unsafe function testClients(port: i64, url: str, path: str) {
+    const first = openWindow(url);
+    let deadline = waitDeadline();
+    while (widget(first, "pending") != 0) { waitStep(deadline, "initial offline connect failure"); }
+    assert(widget(first, "peer") == 0);
+    const entry = widget(first, "entry");
+    gtk_entry_set_text(entry, "สวัสดี 🌙");
+    gtk_widget_activate(entry);
+    assert(gtk_entry_get_text(entry) == "สวัสดี 🌙");
+    const server = listen(port, path, 0);
+    assert(server != 0);
+    retry(first);
+    waitFor(first, 1);
+    const second = openWindow(url);
+    waitFor(second, 1);
+    gtk_widget_activate(entry);
+    if (path != "") {
+        assert(widget(first, "outbox") != 0);
+        assert(gtk_entry_get_text(entry) == "สวัสดี 🌙");
+        // A second click before the receipt must not create a new ID.
+        gtk_widget_activate(entry);
+        gtk_entry_set_text(entry, "next draft");
+        // Block just the incoming message callback (G_SIGNAL_MATCH_FUNC)
+        // so the server commits and the first window misses the receipt.
+        const peer = widget(first, "peer");
+        assert(blockIncoming(peer) == 1);
+        waitFor(second, 2);
+        ws.closeSocket(peer);
+        deadline = waitDeadline();
+        while (widget(first, "peer") != 0) { waitStep(deadline, "first window disconnect"); }
+        assert(widget(first, "outbox") != 0);
+        retry(first);
+        waitForReceipt(first);
+        assert(gtk_entry_get_text(entry) == "next draft");
+    }
+    waitFor(second, 2);
+    const other = widget(second, "entry");
+    gtk_entry_set_text(other, "<b>こんにちは</b>");
+    gtk_widget_activate(other);
+    waitForReceipt(second);
+    assert(gtk_entry_get_text(other) == "");
+    waitFor(first, 3);
+    waitFor(second, 3);
+    checkLog(first);
+    checkLog(second);
+    search.check(widget(first, "view"), "    ");
+    search.checkKeys(first, "Search this page");
+
+    // Rejoining should show each line exactly once.
+    ws.closeSocket(widget(second, "peer"));
+    deadline = waitDeadline();
+    while (widget(second, "peer") != 0) { waitStep(deadline, "second window disconnect"); }
+    retry(second);
+    waitFor(second, 3);
+    checkLog(second);
+    const query = g_object_get_data(widget(first, "view"), "query");
+    const result = g_object_get_data(query, "result");
+    gtk_entry_set_text(query, "Fern");
+    for (const i of 0..105) {
+        gtk_entry_set_text(entry, "bounded history");
+        gtk_widget_activate(entry);
+        waitForReceipt(first);
+    }
+    waitFor(second, 101);
+    deadline = waitDeadline();
+    while (gtk_text_buffer_get_line_count(buffer(first)) < 101) {
+        waitStep(deadline, "first window bounded history");
+    }
+    assert(gtk_label_get_text(result) == "Press Enter");
+    gtk_entry_set_text(query, "");
+    assert(gtk_text_buffer_get_line_count(buffer(first)) == 101);
+    if (path != "") { checkPages(second, first); }
+    ws.closeSocket(widget(first, "peer"));
+    ws.closeSocket(widget(second, "peer"));
+    deadline = waitDeadline();
+    while (widget(first, "peer") != 0 || widget(second, "peer") != 0) {
+        waitStep(deadline, "final window disconnects");
+    }
+    releaseRoom(server);
+    ws.release(widget(first, "session"));
+    ws.release(widget(second, "session"));
+    g_bytes_unref(widget(first, "url"));
+    g_bytes_unref(widget(second, "url"));
+    releasePage(first);
+    releasePage(second);
+    gtk_widget_destroy(first);
+    gtk_widget_destroy(second);
+    println("Two-window chat test passed");
+}

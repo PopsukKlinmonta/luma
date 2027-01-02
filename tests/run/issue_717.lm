@@ -1,0 +1,27 @@
+// Regression test for issue #717: Map and Set with float keys treat 0.0 and -0.0 as equal.
+function main() {
+    let hits = Map<f64, i64>.new();
+    const zero = 0.0;
+    const key = zero * -1.0;
+    hits.set(zero, 7);
+    println(key == zero);
+    println(hits.has(key));
+    hits.set(key, 9);
+    println(hits.len());
+    println(hits.get(zero) ?? -1);
+    println(hits.remove(key));
+    println(hits.len());
+
+    let s64 = Set<f64>.new();
+    println(s64.add(0.0));
+    println(s64.add(key));
+    println(s64.len());
+
+    let s32 = Set<f32>.new();
+    const z32: f32 = 0.0;
+    const nz32: f32 = z32 * -1.0;
+    println(s32.add(z32));
+    println(s32.add(nz32));
+    println(s32.has(nz32));
+    println(s32.len());
+}

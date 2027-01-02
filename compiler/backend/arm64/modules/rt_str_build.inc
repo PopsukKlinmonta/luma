@@ -3,7 +3,13 @@
 SEC_RODATA
     .p2align 2
 .La64_number_code:
-    # x0=value, x1=text to put in front, x2=its length (0: none, negative: not known) -> x0=new string
+    # x0=value, x1=prefix, x2=plen:
+    #   0           : no prefix, no suffix
+    #   > 0 (b62=0) : known plen, no suffix
+    #   -1          : unknown plen (calls STR_LEN), no suffix
+    #   plen|(1<<62): known plen + suffix (x3=suffix, x4=slen >= 0)
+    #   -2          : unknown plen (calls STR_LEN) + suffix (x3=suffix, x4=slen >= 0)
+    # -> x0=new string
     # i64_to_str:
     .long 0xD37FFC0D    # lsr x13, x0, #63   (1 for a minus sign)
     .long 0xF100001F    # cmp x0, #0
@@ -12,18 +18,32 @@ SEC_RODATA
     .long 0xAA1E03F1    # mov x17, x30
     .long 0xAA0103EC    # mov x12, x1
     .long 0xAA0203EF    # mov x15, x2
-    .long 0xB6F800C2    # tbz x2, #63, 1f
+    .long 0xD2800010    # mov x16, #0        (slen = 0 by default)
+    .long 0xB6F801A2    # tbz x2, #63, chk_sfx
+    .long 0xD280000B    # mov x11, #0
+    .long 0xB100085F    # cmn x2, #2         (x2 == -2 -> unknown plen + suffix)
+    .long 0x54000061    # b.ne do_strlen
+    .long 0xAA0303E7    # mov x7, x3         (save suffix ptr)
+    .long 0xAA0403EB    # mov x11, x4        (save slen across STR_LEN)
+    # do_strlen:
     .long 0xAA0003EE    # mov x14, x0
     .long 0xAA0103E0    # mov x0, x1
-    .long 0x94000000    # bl STR_LEN
+    .long 0x94000000    # bl STR_LEN         (+60)
     .long 0xAA0003EF    # mov x15, x0
     .long 0xAA0E03E0    # mov x0, x14
+    .long 0xAA0B03F0    # mov x16, x11
+    .long 0x14000005    # b 1f
+    # chk_sfx:
+    .long 0xB6F00082    # tbz x2, #62, 1f    (fast path: existing callers)
+    .long 0xAA0303E7    # mov x7, x3         (suffix ptr)
+    .long 0xAA0403F0    # mov x16, x4        (suffix len)
+    .long 0x9240F44F    # and x15, x2, #0x3fffffffffffffff
     .long 0x529C2009    # 1: mov w9, #0xe100
     .long 0x72A0BEA9    # movk w9, #0x5f5, lsl #16   (10^8)
     .long 0xD280000B    # mov x11, #0
     .long 0xEB09001F    # cmp x0, x9
-    .long 0x540005A2    # b.hs 7f
-    .long 0x94000053    # bl digits
+    .long 0x540005E2    # b.hs 7f
+    .long 0x9400006F    # bl digits
     .long 0xB2480064    # orr x4, x3, #1 << 56   (zero still has one digit)
     .long 0xDAC00084    # rbit x4, x4
     .long 0xDAC01084    # clz x4, x4
@@ -31,15 +51,16 @@ SEC_RODATA
     .long 0xB204C463    # orr x3, x3, #0x3030303030303030
     .long 0x9AC42463    # lsr x3, x3, x4   (the digits, then zero bytes)
     .long 0x8B0D01E0    # add x0, x15, x13
+    .long 0x8B100000    # add x0, x0, x16
     .long 0x91002400    # add x0, x0, #9
     .long 0xAA0F03E1    # 2: mov x1, x15
-    .long 0x94000000    # bl STR_ALLOC
+    .long 0x94000000    # bl STR_ALLOC       (+160)
     .long 0xB400024F    # cbz x15, 5f
     .long 0xF10021FF    # cmp x15, #8
     .long 0x540000E2    # b.hs 3f
     .long 0x92402D89    # and x9, x12, #0xfff
     .long 0xF13FE13F    # cmp x9, #0xff8
-    .long 0x540002A8    # b.hi 8f
+    .long 0x540002C8    # b.hi 8f
     .long 0xF9400189    # ldr x9, [x12]   (the number overwrites what is too much)
     .long 0xF9000009    # str x9, [x0]
     .long 0x1400000A    # b 5f
@@ -56,8 +77,9 @@ SEC_RODATA
     .long 0xB400006D    # cbz x13, 6f
     .long 0x528005A6    # mov w6, #'-'
     .long 0x380014A6    # strb w6, [x5], #1
-    .long 0xB50005AB    # 6: cbnz x11, 9f
+    .long 0xB50005EB    # 6: cbnz x11, 9f
     .long 0xF90000A3    # str x3, [x5]
+    .long 0xB5000670    # cbnz x16, copy_sfx8
     .long 0x390020BF    # strb wzr, [x5, #8]
     .long 0xD65F0220    # ret x17
     .long 0xD10005E8    # 8: sub x8, x15, #1   (near the end of a page: one byte at a time)
@@ -66,20 +88,20 @@ SEC_RODATA
     .long 0xD10005EF    # sub x15, x15, #1
     .long 0xB5FFFF8F    # cbnz x15, 8b
     .long 0x8B0101EF    # add x15, x15, x1
-    .long 0x17FFFFF2    # b 5b
+    .long 0x17FFFFF1    # b 5b
     # 9 to 20 digits: 24 digits with zeros in front go to the stack
     .long 0xD10083FF    # 7: sub sp, sp, #32
     .long 0x9AC9080A    # udiv x10, x0, x9
     .long 0x9B098140    # msub x0, x10, x9, x0
-    .long 0x94000024    # bl digits
+    .long 0x9400003E    # bl digits
     .long 0xB204C463    # orr x3, x3, #0x3030303030303030
     .long 0xF9000BE3    # str x3, [sp, #16]
     .long 0x9AC9094B    # udiv x11, x10, x9
     .long 0x9B09A960    # msub x0, x11, x9, x10
-    .long 0x9400001F    # bl digits
+    .long 0x94000039    # bl digits
     .long 0xAA0303EE    # mov x14, x3
     .long 0xAA0B03E0    # mov x0, x11
-    .long 0x9400001C    # bl digits
+    .long 0x94000036    # bl digits
     .long 0xDAC00064    # rbit x4, x3
     .long 0xDAC01084    # clz x4, x4
     .long 0xDAC001C5    # rbit x5, x14
@@ -100,12 +122,40 @@ SEC_RODATA
     .long 0x910083FF    # add sp, sp, #32
     .long 0x8B0D01E0    # add x0, x15, x13
     .long 0x8B0B0000    # add x0, x0, x11
+    .long 0x8B100000    # add x0, x0, x16
     .long 0x91002000    # add x0, x0, #8
-    .long 0x17FFFFBC    # b 2b
+    .long 0x17FFFFBA    # b 2b
     .long 0xA90010A3    # 9: stp x3, x4, [x5]
     .long 0x8B0B00A5    # add x5, x5, x11
     .long 0xF81F80AE    # stur x14, [x5, #-8]
+    .long 0xB50000D0    # cbnz x16, copy_sfx
     .long 0x390000BF    # strb wzr, [x5]
+    .long 0xD65F0220    # ret x17
+    # copy_sfx8: advance x5 by ndigits = 8 - (x4 >> 3)
+    .long 0xD2800109    # mov x9, #8
+    .long 0xCB440D29    # sub x9, x9, x4, lsr #3
+    .long 0x8B0900A5    # add x5, x5, x9
+    # copy_sfx: copy x16 bytes from x7 to x5, append NUL, ret x17
+    .long 0xF100221F    # cmp x16, #8
+    .long 0x54000183    # b.lo sfx_small
+    .long 0xD1002208    # sub x8, x16, #8
+    .long 0xD280000A    # mov x10, #0
+    .long 0xF86A68E9    # sfx_loop8: ldr x9, [x7, x10]
+    .long 0xF82A68A9    # str x9, [x5, x10]
+    .long 0x9100214A    # add x10, x10, #8
+    .long 0xEB08015F    # cmp x10, x8
+    .long 0x54FFFF83    # b.lo sfx_loop8
+    .long 0xF86868E9    # ldr x9, [x7, x8]
+    .long 0xF82868A9    # str x9, [x5, x8]
+    .long 0x383068BF    # strb wzr, [x5, x16]
+    .long 0xD65F0220    # ret x17
+    .long 0xD280000A    # sfx_small: mov x10, #0
+    .long 0x386A68E9    # sfx_loop1: ldrb w9, [x7, x10]
+    .long 0x382A68A9    # strb w9, [x5, x10]
+    .long 0x9100054A    # add x10, x10, #1
+    .long 0xEB10015F    # cmp x10, x16
+    .long 0x54FFFF83    # b.lo sfx_loop1
+    .long 0x383068BF    # strb wzr, [x5, x16]
     .long 0xD65F0220    # ret x17
     # digits:
     .long 0x5282EB26    # mov w6, #0x1759
@@ -210,14 +260,14 @@ a64_emit_number_helpers:
     push rbx
     mov rbx, qword ptr [rip + g_code_len]
     mov qword ptr [rip + g_helper_offs + HELPER_I64_TO_STR * 8], rbx
-    lea rax, [rbx + 488]   # the two words after the table
+    lea rax, [rbx + 648]   # the two words after the table
     mov qword ptr [rip + g_helper_offs + HELPER_U64_TO_STR * 8], rax
     lea rdi, [rip + .La64_number_code]
     mov esi, .La64_number_code_end - .La64_number_code
     call emit_bytes
-    lea edi, [rbx + 36]; mov esi, PATCH_HELPER; mov edx, HELPER_STR_LEN; call patch_add_plain
-    lea edi, [rbx + 108]; mov esi, PATCH_HELPER; mov edx, HELPER_STR_ALLOC; call patch_add_plain
-    WORD_PAIR 0xD280000D, 0x17FFFF88  # mov x13, #0 ; b number
+    lea edi, [rbx + 60];  mov esi, PATCH_HELPER; mov edx, HELPER_STR_LEN;   call patch_add_plain
+    lea edi, [rbx + 160]; mov esi, PATCH_HELPER; mov edx, HELPER_STR_ALLOC; call patch_add_plain
+    WORD_PAIR 0xD280000D, 0x17FFFF60  # mov x13, #0 ; b number
     pop rbx
     ret
 

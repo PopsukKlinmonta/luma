@@ -1,3 +1,4 @@
+// Protects unsigned arithmetic, modulo, XOR, and decimal formatting for u8, u16, u32, and u64.
 function divisibility(a: u8, b: u16, c: u32): i64 {
     let flags = 0;
     if (a % 3 == 0 && b % 5 != 0) { flags += 1; }

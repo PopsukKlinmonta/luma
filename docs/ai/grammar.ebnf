@@ -121,7 +121,7 @@ term           = factor { ( "+" | "-" | "+%" | "-%" | "+|" | "-|" ) factor } ;
 factor         = cast { ( "*" | "/" | "%" | "*%" | "*|" ) cast } ;
 cast           = unary { "as" type_name } ;
 unary          = ( "-" | "!" | "~" ) unary | postfix ;
-postfix        = primary { "." IDENT [ "(" [ arg_list ] ")" ] | "?" } ;
+postfix        = primary { "." IDENT [ "(" [ arg_list ] ")" ] | "[" expr "]" | "?" } ;
 
 lambda_param   = IDENT [ ":" type_name ] ;
 lambda         = "(" [ lambda_param { "," lambda_param } ] ")" [ ":" type_name ] "=>" ( expr | block ) ;
@@ -141,4 +141,4 @@ primary        = INT | FLOAT | STRING | TEMPLATE_STRING | lambda
                | "(" expr ")" ;
 
 field_init     = IDENT ":" expr ;
-arg_list       = expr { "," expr } ;
+arg_list       = expr { "," expr } [ "," ] ;

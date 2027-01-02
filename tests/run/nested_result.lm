@@ -1,6 +1,18 @@
+// Protects nested generic Vec<Result<i64, str>> parsing, storage, ok/err switching, and right-shift disambiguation.
 function main() {
     let answers: Vec<Result<i64, str>> = Vec<Result<i64, str>>.new();
     answers.push(i64.parse("42"));
+    answers.push(i64.parse("bad"));
     println(answers.len());
+    const first = answers[0];
+    switch (first) {
+        case ok(v): { println(v); }
+        case err(e): { println(e); }
+    }
+    const second = answers[1];
+    switch (second) {
+        case ok(v): { println(v); }
+        case err(e): { println(e); }
+    }
     println(16 >> 2);
 }

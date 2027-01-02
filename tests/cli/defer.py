@@ -1,10 +1,22 @@
 """Lexical cleanup on normal and nonlocal exits in the full compiler."""
 
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
 import tempfile
+
+
+def host_targets():
+    mach = platform.machine().lower()
+    if sys.platform == "darwin":
+        return [("macos-arm64" if mach in ("arm64", "aarch64") else "macos-x86_64", [])]
+    if sys.platform == "win32":
+        return [("windows-arm64" if mach in ("arm64", "aarch64") else "windows-x86_64", [])]
+    if mach in ("arm64", "aarch64"):
+        return [("linux-arm64", [])]
+    return [("x86_64", []), ("linux-arm64", ["qemu-aarch64"])]
 
 
 EXPECTED = (
@@ -22,15 +34,18 @@ def main():
     compiler = sys.argv[1]
     source = Path(__file__).with_suffix(".lm")
     with tempfile.TemporaryDirectory() as tmp:
-        for target, runner in [("x86_64", []), ("linux-arm64", ["qemu-aarch64"])]:
+        for target, runner in host_targets():
             if runner and not shutil.which(runner[0]):
+                print(f"SKIP defer {target}: {runner[0]} not found")
                 continue
-            exe = Path(tmp) / target
+            ext = ".exe" if target.startswith("windows") else ""
+            exe = Path(tmp) / f"{target}{ext}"
             for flags in ([], ["--release"]):
                 subprocess.run([compiler, "build", "--target", target, *flags, source, "-o", exe],
                                check=True, timeout=15, stdout=subprocess.DEVNULL)
-                got = subprocess.check_output([*runner, exe], text=True, timeout=10)
+                got = subprocess.check_output([*runner, exe], text=True, timeout=10).replace("\r\n", "\n")
                 assert got == EXPECTED, (target, flags, got)
+            print(f"PASS defer {target}")
 
         invalid = Path(tmp) / "invalid.lm"
         for body, code in [

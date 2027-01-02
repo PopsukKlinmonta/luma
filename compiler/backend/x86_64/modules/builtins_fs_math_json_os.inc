@@ -96,12 +96,15 @@
     mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]; call cg_emit_expr # rax = b
     movabs rdi, 0x4866C16E0F486659; call emit_u64; mov edi, 0xC86E0F; call emit_u24  # pop rcx (a) ; movq xmm0, rcx (a) ; movq xmm1, rax (b)
-    mov edi, 0xC15D0FF2                 # minsd xmm0, xmm1
-    cmp ebx, BUILTIN_MATH_MIN; je 1f
-    mov edi, 0xC15F0FF2                 # maxsd xmm0, xmm1
-1:  cmp dword ptr [r12 + NODE_OFF_TYPE], TY_F32; jne 2f
-    inc edi                             # minss / maxss
-2:  call emit_u32
+    # NaN-propagating, -0.0 < +0.0 min/max matching ARM64 fmin/fmax (#114)
+    cmp dword ptr [r12 + NODE_OFF_TYPE], TY_F32; je 3f
+    cmp ebx, BUILTIN_MATH_MIN; jne 1f
+    lea rdi, [rip + .Lmm_min_f64]; mov esi, .Lmm_min_f64_end - .Lmm_min_f64; jmp 5f
+1:  lea rdi, [rip + .Lmm_max_f64]; mov esi, .Lmm_max_f64_end - .Lmm_max_f64; jmp 5f
+3:  cmp ebx, BUILTIN_MATH_MIN; jne 4f
+    lea rdi, [rip + .Lmm_min_f32]; mov esi, .Lmm_min_f32_end - .Lmm_min_f32; jmp 5f
+4:  lea rdi, [rip + .Lmm_max_f32]; mov esi, .Lmm_max_f32_end - .Lmm_max_f32
+5:  call emit_bytes
     mov edi, 0x7E0F4866; call emit_u32; mov edi, 0xC0; call emit_u8 # movq rax, xmm0
     jmp .Lce_ret
 .Lcc_math_u:
@@ -264,14 +267,23 @@
     mov edi, HELPER_STR_SCOPE
     mov esi, HBIT2_STR_SCOPE
     call emit_call_helper2
-    mov edi, dword ptr [rip + cg_str_cache_off]
-    test edi, edi
-    jz 1f
-    call cg_clear_length_cache
-1:  jmp .Lce_ret
+    call cg_clear_str_cache
+    jmp .Lce_ret
 
 .Lcc_os_str_alloc:
     call cg_expr_a_to_rdi  # mov rdi, rax
+    mov rdi, r12
+    call cg_set_loc
+    # Trap with source location if size < 0 or size > 0x7FFFFFFFFFFFFFF0 (#742)
+    mov edi, 0xB948; call emit_u16          # movabs rcx, 0x7FFFFFFFFFFFFFF0
+    movabs rdi, 0x7FFFFFFFFFFFFFF0; call emit_u64
+    mov edi, 0xCF3948; call emit_u24        # cmp rdi, rcx
+    mov edi, 0x76; mov esi, TRAP_INDEX; call cg_emit_skip_trap # jbe ok; else trap
+    # Map size 0 -> 1 so os.strAlloc(0) returns a valid nonzero pointer (#742)
+    mov edi, 0xFF8548; call emit_u24        # test rdi, rdi
+    mov edi, 0x0575; call emit_u16          # jnz +5
+    mov edi, 0xBF; call emit_u8             # mov edi, 1
+    mov edi, 1; call emit_u32
     mov edi, HELPER_STR_ALLOC
     mov esi, HBIT_STR_ALLOC
     call emit_call_helper

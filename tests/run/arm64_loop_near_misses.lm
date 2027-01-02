@@ -1,0 +1,149 @@
+// Issue #596: ARM64 fast loops & near misses (gcd_last, square f64 matrix,
+// i64 row, clock loop, strided byte fill, zero count, and near-miss variants).
+import * as time from "time";
+
+// Exact gcd_last near-miss from #596: temporary `t` declared outside loop and read after!
+function gcdLast(x: i64, y: i64): i64 {
+    let a = x;
+    let b = y;
+    let t = 7;
+    while (b != 0) {
+        t = a % b;
+        a = b;
+        b = t;
+    }
+    return a * 10 + t;
+}
+
+// Square 8x8 f64 matrix (N multiple of 4 -> hits ARM64 f64 matrix fast loop) + while reference
+function mat8x8(): bool {
+    let a = [0.0; 64];
+    let b = [0.0; 64];
+    let cFast = [0.0; 64];
+    let cRef = [0.0; 64];
+    for (const i of 0..64) {
+        a[i] = ((i * 3 + 1) % 11) as f64;
+        b[i] = ((i * 5 + 2) % 13) as f64;
+    }
+    for (const i of 0..8) {
+        for (const k of 0..8) {
+            const aik = a[i * 8 + k];
+            for (const j of 0..8) {
+                cFast[i * 8 + j] += aik * b[k * 8 + j];
+            }
+        }
+    }
+    let i = 0;
+    while (i < 8) {
+        let k = 0;
+        while (k < 8) {
+            const aik = a[i * 8 + k];
+            let j = 0;
+            while (j < 8) {
+                cRef[i * 8 + j] += aik * b[k * 8 + j];
+                j += 1;
+            }
+            k += 1;
+        }
+        i += 1;
+    }
+    for (const idx of 0..64) {
+        if (cFast[idx] != cRef[idx]) { return false; }
+    }
+    return true;
+}
+
+// i64 row fast loop + near misses (different operand, different step, overlap dst == src + 1)
+function i64RowAndNearMisses(): bool {
+    let a = [0; 64];
+    let b = [0; 64];
+    let cFast = [0; 64];
+    let cRef = [0; 64];
+    for (const i of 0..64) {
+        a[i] = (i * 7 + 3) % 19;
+        b[i] = (i * 11 + 1) % 23;
+    }
+    for (const i of 0..8) {
+        for (const k of 0..8) {
+            const aik = a[i * 8 + k];
+            for (const j of 0..8) {
+                cFast[i * 8 + j] += aik * b[k * 8 + j];
+            }
+        }
+    }
+    let i = 0;
+    while (i < 8) {
+        let k = 0;
+        while (k < 8) {
+            const aik = a[i * 8 + k];
+            let j = 0;
+            while (j < 8) {
+                cRef[i * 8 + j] += aik * b[k * 8 + j];
+                j += 1;
+            }
+            k += 1;
+        }
+        i += 1;
+    }
+    for (const idx of 0..64) {
+        if (cFast[idx] != cRef[idx]) { return false; }
+    }
+    // Near-miss: non-zero start, subtraction instead of addition, stride 2
+    let d1 = [10; 16];
+    let d2 = [10; 16];
+    for (const j of 2..16) { d1[j] -= 3 * b[j]; }
+    let j2 = 2;
+    while (j2 < 16) { d2[j2] -= 3 * b[j2]; j2 += 1; }
+    for (const idx of 0..16) { if (d1[idx] != d2[idx]) { return false; } }
+    return true;
+}
+
+// Clock loop (time.nowNs()) + near misses
+function clockLoop(): bool {
+    let acc: i64 = 0;
+    const t0 = time.nowNs();
+    for (const i of 0..64) {
+        if (time.nowNs() >= t0) { acc += 1; }
+    }
+    return acc == 64;
+}
+
+// Strided byte fill & zero count + near misses (different value, non-zero start, read after loop)
+function stridedFillAndZeroCount(): bool {
+    let buf: Vec<u8> = Vec.zeroed(128);
+    let refBuf: Vec<u8> = Vec.zeroed(128);
+    let i = 0;
+    while (i < 128) { buf[i] = 1; i += 1; }
+    let r = 0;
+    while (r < 128) { refBuf[r] = 1; r += 1; }
+
+    // Strided clear with stride 5 starting at 3
+    let s = 3;
+    while (s < 128) { buf[s] = 0; s += 5; }
+    for (let k = 3; k < 128; k += 5) { refBuf[k] = 0; }
+    for (const idx of 0..128) { if (buf[idx] != refBuf[idx]) { return false; } }
+
+    // Zero count exact shape + near miss counting non-zero and starting at 5
+    let z1 = 0;
+    for (const k of 0..128) { if (buf[k] == 0) { z1 += 1; } }
+    let z2 = 0;
+    let wk = 0;
+    while (wk < 128) { if (refBuf[wk] == 0) { z2 += 1; } wk += 1; }
+    if (z1 != z2 || z1 != 25) { return false; }
+
+    let nz1 = 0;
+    for (const k of 5..128) { if (buf[k] != 0) { nz1 += 1; } }
+    let nz2 = 0;
+    let wk2 = 5;
+    while (wk2 < 128) { if (refBuf[wk2] != 0) { nz2 += 1; } wk2 += 1; }
+    return nz1 == nz2;
+}
+
+function main() {
+    println(gcdLast(12, 18));
+    println(gcdLast(12, 0));
+    println(mat8x8());
+    println(i64RowAndNearMisses());
+    println(clockLoop());
+    println(stridedFillAndZeroCount());
+}

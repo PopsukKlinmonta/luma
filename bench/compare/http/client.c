@@ -164,9 +164,9 @@ int main(int argc, char **argv) {
 
     double elapsed_s = (double)(t1 - t0) / 1e9;
     double rps = (elapsed_s > 0.0) ? ((double)ok / elapsed_s) : 0.0;
-    double p50 = ok > 0 ? valid[(ok * 50) / 100] : 0.0;
-    double p95 = ok > 0 ? valid[(ok * 95) / 100] : 0.0;
-    double p99 = ok > 0 ? valid[(ok * 99) / 100] : 0.0;
+    double p50 = ok > 0 ? valid[((size_t)ok * 50 - 1) / 100] : 0.0;
+    double p95 = ok > 0 ? valid[((size_t)ok * 95 - 1) / 100] : 0.0;
+    double p99 = ok > 0 ? valid[((size_t)ok * 99 - 1) / 100] : 0.0;
 
     printf("ok=%d errs=%d elapsed_ms=%.2f rps=%.1f p50_us=%.1f p95_us=%.1f p99_us=%.1f\n",
            ok, errs, elapsed_s * 1000.0, rps, p50, p95, p99);

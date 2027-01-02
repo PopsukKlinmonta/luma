@@ -30,7 +30,9 @@ println(gcd(84, 36));
 println(greatestCommon(10, 4));
 ```
 
-## Local libraries
+## Dependency sources and local libraries
+
+Luma supports four dependency source forms in `luma.toml`: editable local `path` directories, editable local registry `version` folders, catalog releases (`luma install <name>[@X.Y.Z]`), and pinned `git` repositories.
 
 With the full compiler, `luma install --path ../geometry` in an app records the following entry in its `luma.toml`.
 
@@ -40,6 +42,19 @@ geometry = { path = "../geometry" }
 ```
 
 The path is relative to the declaring manifest. An absolute path also works. The key is the import name and can be an alias. Use ASCII letters, digits, hyphens or underscores. Built-in names are reserved. The library’s `[lib]` table can set `entry = "src/area.lm"`. The default is `src/main.lm`. Import an exported function with `import { area } from "geometry";`.
+
+### Local registry version dependencies
+
+A manifest can also declare a dependency with an exact version string:
+
+```toml
+[dependencies]
+shapes = { version = "1.2.3" }
+```
+
+The compiler resolves `{ version = "X.Y.Z" }` to a local registry directory on disk: `$LUMA_HOME/registry/<name>-<X.Y.Z>`, or `~/.luma/registry/<name>-<X.Y.Z>` when `LUMA_HOME` is unset (on Windows when `HOME` is also unset, `%USERPROFILE%/.luma/registry/<name>-<X.Y.Z>`). Versions must be exact `X.Y.Z` triples without leading zeros; version ranges are not supported.
+
+Because this folder is an editable local directory rather than an immutable remote release, `luma.lock` does not record or verify its contents. `luma install` prints a note (`note: <name> (<X.Y.Z>) is read from the local registry and is not locked`) for each version dependency, and `luma install --locked` stops with `E0305` just as it does for editable `path` dependencies.
 
 Each library resolves its own dependencies. Relative imports in its source stay relative to the importing file. If `geometry.lm` also exists beside the importer, use `"./geometry"` for the file and a different dependency key for the library. Undeclared names retain file lookup. For explicit files and editor buffers, lookup starts at the entry file’s directory and searches parent directories along its path.
 
@@ -85,7 +100,7 @@ Use an HTTPS URL or a local `file:///` URL. Keep credentials out of manifests an
 Commit `luma.toml` and `luma.lock`. Ignore the `.luma/` directory, which holds a checkout for each commit. Use a trusted project directory and review dependencies before running library code. Luma does not run package build scripts or inherit native link flags from a dependency.
 
 - `luma install` resolves the project's dependencies and writes a lockfile with each Git source, commit and selected subdirectory, including transitive dependencies. It never checks the catalog or follows moving Git refs.
-- `luma install --locked` requires a matching lockfile. It restores missing checkouts and rejects editable path dependencies. The lockfile records Git sources in manifest traversal order. After reordering dependencies regenerate it with `luma install`.
+- `luma install --locked` requires a matching lockfile. It restores missing checkouts and rejects editable path and local registry version dependencies (`E0305`). The lockfile records Git sources in manifest traversal order. After reordering dependencies regenerate it with `luma install`.
 - `luma install --locked --offline` verifies an existing project cache without fetching. Git must still be available. Adding a package by name, tag or branch requires a lookup and cannot use `--offline`. A modified checkout fails verification. Move that checkout aside and restore it with `luma install --locked`.
 - Ordinary compilation reads installed sources directly. In CI run `luma install --locked` before building. The lock covers Luma source packages. The application supplies any system libraries separately.
 
@@ -115,28 +130,33 @@ and handles one connection at a time. Use the built-in `net` module for
 direct socket access.
 
 ## Built-in modules and namespace imports
-Namespace imports work for built-in `"math"`, `"fs"`, `"os"`, `"net"`, `"sync"` and `"uefi"` (and `"std/..."` / `"luma/..."` aliases) as well as local modules:
+Namespace imports work for built-in `"math"`, `"fs"`, `"os"`, `"net"`, `"sync"`, `"path"` and `"uefi"` (and `"std/..."` / `"luma/..."` aliases) as well as local modules:
 ```ts
 import * as math from "math";
 import * as fs from "fs";
 import * as os from "os";
 import * as net from "net";
 import * as sync from "sync";
+import * as path from "path";
 // or named imports:
 import { readFile, writeFile, exists, remove, readLine } from "fs";
 import { tcpListen, tcpAccept, tcpConnect, send, recv, recvBytes, waitReadable, close, udpBind, udpSendTo, udpRecv, setNonBlocking, epollCreate, epollAdd, epollMod, epollDel, epollWait } from "net";
 import { spawn, join, atomicNew, atomicAdd, mutexNew, mutexLock, mutexUnlock, chanNew, chanSend, chanRecv, chanClose } from "sync";
+import { join, basename, dirname, ext } from "path";
 ```
-- `"math"` provides `sqrt(x)`, `abs(x)`, `floor(x)`, `ceil(x)`, `round(x)`, `trunc(x)`, `min(a, b)`, `max(a, b)`, `isNaN(x): bool`, `isInf(x): bool`, `fmod(x, y)`, `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan(x)`, `atan2(y, x)`, `exp(x)`, `ln(x)`, `log2(x)`, `log10(x)`, `pow(x, y)`, `pi(): f64`, and `e(): f64` (pure Assembly, zero external APIs on x86_64 and ARM64 across Linux, macOS, and Windows; `sqrt`/`abs` also on RISC-V 64). Precision-preserving functions keep `f32`/`f64`; cast integers explicitly. Named imports and the `std/math` and `luma/math` aliases work.
-- `"fs"`: `readFile(path): Result<str, i64>`, `writeFile(path, data): Result<i64, i64>`, `readBytes(path, buf: u8[]): i64`, `writeBytes(path, buf: readonly u8[], len: i64): i64`, `writeExec(path, buf: readonly u8[], len: i64): i64` (0755 mode on POSIX), `exists(path): bool`, `remove(path): Result<i64, i64>`, `readLine(): str?` (reads one line from stdin stripping CR/LF, returns `null` on EOF), `mkdir(path): Result<i64, i64>`, `rmdir(path): Result<i64, i64>`, `isDir(path): bool`, `isFile(path): bool`, `fileSize(path): Result<i64, i64>`, `rename(from, to): Result<i64, i64>`, `listDir(path): Vec<str>`.
-- `"os"`: `argc(): i64`, `arg(i: i64): str?`, `argStr(i: i64): str` (returns `""` if out of range), `env(name: str): str?`, `nowMs(): i64`, `exit(code: i64): void`, `pid(): i64`, `sleepMs(ms: i64): void`, `cwd(): str`, `chdir(path: str): Result<i64, i64>`, `exec(cmd: str): i64`, `execOutput(cmd: str): Result<str, i64>`.
-- `"net"` (Linux x86_64/ARM64, macOS ARM64/x86_64, Windows x86_64 WinSock2): `tcpListen(port)` / `tcpListen(ip, port)` -> `i64`, `tcpAccept(srvFd)` -> `i64`, `tcpConnect(ip, port)` -> `i64`, `send(fd, data: str)` -> `i64`, `recv(fd, maxBytes)` -> `str`, `recvBytes(fd, buf: u8[])` -> `i64`, `close(fd)` -> `i64`, `udpBind(port)` / `udpBind(ip, port)` -> `i64`, `udpSendTo(fd, ip, port, msg)` -> `i64`, `udpRecv(fd, maxBytes)` -> `str`. On Linux x86_64 and ARM64, also provides non-blocking `epoll` event loop APIs: `setNonBlocking(fd): i64`, `epollCreate(): i64`, `epollAdd(ep, fd, events): i64`, `epollMod(ep, fd, events): i64`, `epollDel(ep, fd): i64`, `epollWait(ep, outFds: i64[], timeoutMs): i64`.
-- `"sync"` (Linux, macOS, and Windows x86_64/ARM64): `spawn(workerFn, arg: i64): i64` (compile-time checked `(i64) -> i64` OS thread), `join(handle: i64): i64`, `atomicNew(init: i64): i64`, `atomicLoad(a): i64`, `atomicStore(a, val)`, `atomicAdd(a, delta): i64`, `atomicCas(a, expected, desired): bool`, `atomicFree(a)`, `mutexNew(): i64`, `mutexLock(m)`, `mutexUnlock(m)`, `mutexFree(m)`, `chanNew(cap: i64): i64`, `chanSend(ch, val): bool`, `chanRecv(ch): i64?`, `chanClose(ch)`, `chanFree(ch)`.
+- `"math"` provides `sqrt(x)`, `abs(x)`, `floor(x)`, `ceil(x)`, `round(x)`, `trunc(x)`, `min(a, b)`, `max(a, b)`, `isNaN(x): bool`, `isInf(x): bool`, `fmod(x, y)`, `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan(x)`, `atan2(y, x)`, `exp(x)`, `ln(x)`, `log2(x)`, `log10(x)`, `pow(x, y)`, `pi(): f64`, and `e(): f64` (pure Assembly, zero external APIs on x86_64 and ARM64 across Linux, macOS, and Windows; `sqrt`/`abs` also on RISC-V 64). Precision-preserving functions keep `f32`/`f64`; cast integers explicitly. For `sin(x)`, `cos(x)`, and `tan(x)`, finite inputs with `|x| <= 1.5e12` use 5-part range reduction and inputs with `|x| > 1.5e12` return `NaN` consistently across x86_64 and ARM64; `sin(-0.0)` and `tan(-0.0)` preserve the `-0.0` sign. Named imports and the `std/math` and `luma/math` aliases work.
+- `"fs"`: `readFile(path): Result<str, i64>`, `writeFile(path, data): Result<i64, i64>`, `readBytes(path, buf: u8[]): i64`, `writeBytes(path, buf: readonly u8[], len: i64): i64`, `writeExec(path, buf: readonly u8[], len: i64): i64` (0755 mode on POSIX), `exists(path): bool`, `remove(path): Result<i64, i64>`, `readLine(): str?` (reads one line from stdin stripping CR/LF, returns `null` on EOF; the returned text ends at the first zero byte, and the rest of that line is dropped), `mkdir(path): Result<i64, i64>`, `rmdir(path): Result<i64, i64>`, `isDir(path): bool`, `isFile(path): bool`, `fileSize(path): Result<i64, i64>`, `rename(from, to): Result<i64, i64>`, `listDir(path): Vec<str>` (returns an empty `Vec<str>` on error such as a missing path, non-directory, or permission failure, which is indistinguishable from an empty directory).
+- `"os"`: `argc(): i64`, `arg(i: i64): str?`, `argStr(i: i64): str` (returns `""` if out of range), `env(name: str): str?`, `nowMs(): i64`, `exit(code: i64): void`, `pid(): i64`, `sleepMs(ms: i64): void`, `cwd(): str` (returns `""` on error, including when the path exceeds platform buffer limits), `chdir(path: str): Result<i64, i64>`, `exec(cmd: str): i64`, `execOutput(cmd: str): Result<str, i64>`.
+- `"net"` (Linux x86_64/ARM64, FreeBSD x86_64/ARM64, macOS ARM64/x86_64, Windows x86_64 WinSock2): `tcpListen(port)` / `tcpListen(ip, port)` -> `i64`, `tcpAccept(srvFd)` -> `i64`, `tcpConnect(ip, port)` -> `i64`, `send(fd, data: str)` -> `i64`, `recv(fd, maxBytes)` -> `str`, `recvBytes(fd, buf: u8[])` -> `i64`, `waitReadable(fd, timeoutMs)` -> `i64`, `close(fd)` -> `i64`, `udpBind(port)` / `udpBind(ip, port)` -> `i64`, `udpSendTo(fd, ip, port, msg)` -> `i64`, `udpRecv(fd, maxBytes)` -> `str`. On Linux (x86_64/ARM64), FreeBSD (via `kqueue`), and macOS (via `kqueue`), also provides non-blocking `epoll*` event loop APIs: `setNonBlocking(fd): i64`, `epollCreate(): i64`, `epollAdd(ep, fd, events): i64`, `epollMod(ep, fd, events): i64`, `epollDel(ep, fd): i64`, `epollWait(ep, outFds: i64[], timeoutMs): i64`.
+- `"sync"` (Linux, FreeBSD, macOS, and Windows x86_64/ARM64): `spawn(workerFn, arg: i64): i64` (compile-time checked `(i64) -> i64` OS thread; returns `0` if thread creation fails; every non-zero handle must be joined with `join(handle)` to reclaim thread resources), `join(handle: i64): i64`, `atomicNew(init: i64): i64`, `atomicLoad(a): i64`, `atomicStore(a, val)`, `atomicAdd(a, delta): i64`, `atomicCas(a, expected, desired): bool`, `atomicFree(a)`, `mutexNew(): i64`, `mutexLock(m)`, `mutexUnlock(m)`, `mutexFree(m)`, `chanNew(cap: i64): i64`, `chanSend(ch, val): bool`, `chanRecv(ch): i64?`, `chanClose(ch)`, `chanFree(ch)`.
+- `"path"`: `join(a: str, b: str): str`, `basename(p: str): str`, `dirname(p: str): str`, `ext(p: str): str`. Operations follow Node `path.posix` semantics: `dirname` strips trailing slashes and returns everything before the last remaining `/` (or `"."` if none, `"/"` for root), preserving internal repeated slashes rather than collapsing them as POSIX `dirname` does (for example, `path.dirname("a//b")` -> `"a/"`, `path.dirname("a///b")` -> `"a//"`, `path.dirname("/usr//lib")` -> `"/usr/"`, `path.dirname("///a")` -> `"//"`). `basename` strips trailing slashes and returns the final component; `ext` returns the suffix from the last `.` in the basename (excluding leading `.` dotfiles and `".."`); `join(a, b)` joins two POSIX segments with `"/"` (returning `b` when `b` starts with `"/"` or `a` is empty, returning `a` when `b` is empty, and stripping redundant trailing slashes from `a`).
 
-On `main`, `os.fork(): i64` creates a child process on Linux and macOS
-for x86_64 and ARM64. The parent gets the child's process ID and the
-child gets zero. A negative result means the call failed and no child
-was created. Fork before starting threads. Other targets report `E0501`.
+On `main`, `os.fork(): i64` creates a child process on Linux, macOS, and
+FreeBSD for x86_64 and ARM64 (targets `x86_64`, `obj`, `linux-arm64`,
+`macos-x86_64`, `macos-arm64`, `freebsd-x86_64`, and `freebsd-arm64`).
+The parent gets the child's process ID and the child gets zero. A negative
+result means the call failed and no child was created. Fork before starting
+threads. Other targets report `E0501`.
 The [HTTP worker example](../../../examples/http_fast/main.lm) opens a
 single listener before forking so the workers can share it.
 
@@ -147,6 +167,16 @@ literal or variable payload. The last send can also end an `if` or `else`
 block when the next statement after the conditional closes the socket.
 This allows Linux to coalesce the output.
 Always check for errors or short writes when delivery matters.
+
+The native Unix runtimes resolve A and AAAA records using up to three
+IPv4 or IPv6 nameservers from the first 4096 bytes of `/etc/resolv.conf`.
+Each lookup rereads the file. An explicit ARM64 `LUMA_DNS_SERVER` IPv4
+address with an optional port takes precedence. A lookup returns an empty
+string if no usable resolver is configured. There is no built-in public
+resolver. Timeouts, SERVFAIL and REFUSED advance to the next server,
+with up to three attempts in total. NXDOMAIN stops the lookup. Literal IP
+addresses and localhost are handled locally. Search suffixes and `ndots`
+are unsupported.
 
 `net.recvBytes(fd, buf)` reads once into a mutable byte array, slice or
 pre-sized `Vec<u8>`. It returns the number of bytes copied, including any
@@ -205,9 +235,9 @@ long-running process, test the actual loop and its memory use. A string
 that escapes a loop can retain storage until the program exits.
 
 The five 32-bit targets support full 64-bit `i64`/`u64` values, `os.sleepMs(ms)`,
-and full-width 64-bit `os.nowMs()` timestamps (`clock_gettime64` on 32-bit Linux
-with 32-bit `clock_gettime` fallback on x86/ARM32, and `GetTickCount64` on
-Windows x86/ARM32).
+and full-width 64-bit `os.nowMs()` Unix timestamps (milliseconds since 1970 on
+every target: `clock_gettime64` on 32-bit Linux with 32-bit `clock_gettime`
+fallback on x86/ARM32, and `GetSystemTimeAsFileTime` on Windows).
 
 ## Files on 32-bit and RISC-V targets
 
@@ -252,12 +282,15 @@ updates. Always check the read result. Separate calls to `fs.fileSize` and
 
 ## File I/O on x86_64
 
-For incremental binary I/O on Linux x86_64, use persistent handles:
+For incremental binary I/O, use persistent handles:
 `fs.openRead(path)`, `fs.openWrite(path)` (create/truncate),
 `fs.openAppend(path)`, `fs.read(fd, buf, offset, count)`,
-`fs.write(fd, buf, offset, count)` and `fs.close(fd)`. These return a
-nonnegative handle/count or negative errno. Read/write advance the file
-position; `offset` indexes the byte buffer. Reads need mutable storage.
+`fs.write(fd, buf, offset, count)` and `fs.close(fd)`. The full compiler
+supports these six built-in `fs` handle functions on `x86_64`, `obj`, and
+`freebsd-x86_64`; the standalone self-hosted compiler also supports them on
+Linux `x86_64`. Other targets report `E0501`. These return a nonnegative
+handle/count or negative errno. Read/write advance the file position;
+`offset` indexes the byte buffer. Reads need mutable storage.
 Invalid ranges return `-22`, and valid empty ranges perform no I/O.
 Close each handle once, including on error paths.
 
@@ -265,8 +298,11 @@ The [streaming module](../../../std/io/README.md) supplies buffered
 `Reader`/`Writer` helpers, `readExact`, `writeAll` and `copy`, using
 caller-owned buffers and `Result` errors. Import its source by relative
 path. The [copy example](../../../examples/scripts/stream_copy.lm) moves
-large files with 16 KiB of reusable storage. This first implementation
-requires the full compiler and the Linux x86_64 target.
+large files with 16 KiB of reusable storage. While both the full compiler
+(on `x86_64`, `obj`, and `freebsd-x86_64`) and the standalone self-hosted
+compiler (on Linux `x86_64`) support the six built-in `fs` handle functions,
+the buffered helpers in `std/io/stream.lm` currently require the full
+compiler.
 
 `readFile` accepts regular files up to 65,280 bytes. Text uses Luma's
 NUL-terminated string representation. For larger files or embedded zero bytes,

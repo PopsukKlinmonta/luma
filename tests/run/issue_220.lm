@@ -1,0 +1,29 @@
+// Protects inclusive (..=) and exclusive (..) range loop tails when bounds cross parity/step edges (issue #220).
+function weight(x: i64): i64 {
+    if (x % 2 == 0) { return 3; }
+    return 5;
+}
+
+function tail(first: i64, last: i64): i64 {
+    let total = 0;
+    for (const i of first..=last) {
+        total += weight(i) * 1;
+    }
+    return total;
+}
+
+function tailOpen(first: i64, last: i64): i64 {
+    let total = 0;
+    for (const i of first..last) {
+        total += weight(i) * 1;
+    }
+    return total;
+}
+
+function main() {
+    println(tail(0, 3));
+    println(tail(i64.MAX - 3, i64.MAX - 1));
+    println(tailOpen(i64.MAX - 3, i64.MAX));
+    println(tail(i64.MAX - 3, i64.MAX));
+    println(tail(i64.MAX - 999, i64.MAX));
+}

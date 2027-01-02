@@ -16,7 +16,9 @@ Each batch fills a vector of alternating negative and positive values, sets the 
 - **Fixed** builds a separate executable for each length and factor. Optimizers can simplify the four-element case down to a loop over the changing first element.
 - **Runtime** builds once and passes the length and factor as command-line arguments. The magnitude at index `i` is `factor ^ (i & 255)`. This keeps the data varied and makes small sums depend on the input.
 
-Compare programs within a row. Times include process startup, allocation, initialization and output. C allocates the array at its final size. Rust and Luma append to a vector. These measurements include the cost of building the input, especially for the 262,144-element case.
+Compare programs within a row. Times include process startup, allocation, initialization and output. Because Luma builds a static executable with no dynamic loader while the default GCC, Clang and Rust builds link shared libraries dynamically, `run.py` also builds a minimal one-line startup program per compiler, times it in the same shuffled rounds as a `startup` row, and records those samples under `results["startup"]` in the JSON output so the fixed startup cost can be compared directly against sub-millisecond gaps between rows. C allocates the array at its final size. Rust and Luma append to a vector. These measurements include the cost of building the input, especially for the 262,144-element case.
+
+Before timing, `run.py` builds and runs both ordered and guarded unit tests for `sum.rs` (`rustc --test`) and `sum.c` (`-DTEST_SUM`) to verify empty/tail handling, wide-value fallback in the second 64-element block, and overflow traps.
 
 Luma uses `--release --single-core`. C uses `-O3 -march=native` and Rust uses optimization level 3, native CPU features, checked arithmetic and one code generation unit. The ordered C and Rust loops check each signed addition. Their guarded variants use AVX2 to sum blocks of 64 when every value fits in 32 signed bits. With at most 2³⁰ values, every prefix of the accepted blocks fits in 64 bits. Starting with the first unproven block, both variants return to checked additions in order. The wide input exercises this fallback immediately.
 
@@ -29,8 +31,15 @@ compare the same source before and after the compiler change. For GCC
 the ordered and guarded implementations. The machine also ran a low-rate
 service test.
 
+Note on process startup: this earlier Ryzen 9 5950X run predates the
+`startup` row in `run.py`, so per-compiler startup medians are shown as
+`n/a` below until re-measured on that host. Running `run.py` today prints
+and records the measured `startup` medians for Luma, GCC, Clang and Rust
+above the fixed and runtime rows.
+
 | Input | Length | Factor | Luma 2f80d52 | Luma 8fff5aa | GCC | Clang | Rust |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| startup | — | — | n/a | n/a | n/a | n/a | n/a |
 | fixed | 4 | 173 | 8.832 | 7.806 | 2.456 | 2.426 | 3.863 |
 | fixed | 1,024 | 173 | 3.266 | 2.266 | 3.094 | 2.736 | 3.053 |
 | fixed | 8,193 | 173 | 3.206 | 2.441 | 3.024 | 2.875 | 3.118 |

@@ -2,6 +2,11 @@
 @singleCore
 
 // Cortex-M3 UART demo for QEMU lm3s6965evb. Do not flash to a Pico.
+// Build, extract the raw 256-byte UF2 block payloads, and boot in QEMU
+// (see docs/ai/parts/baremetal.md for details; stop QEMU with Ctrl+C):
+//   luma build examples/embedded/src/main.lm -o emb.uf2
+//   python3 -c 'import sys; b = sys.stdin.buffer.read(); sys.stdout.buffer.write(b"".join(b[i+32:i+288] for i in range(0, len(b), 512)))' < emb.uf2 > emb.bin
+//   qemu-system-arm -M lm3s6965evb -display none -serial stdio -kernel emb.bin
 unsafe function mmioWrite32(addr: i64, val: i64) {
     memWrite32(addr, val);
 }

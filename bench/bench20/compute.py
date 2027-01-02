@@ -27,19 +27,30 @@ import bench_compute_dev as suite
 import measure
 
 
+def _replace_checked(src, old, new, label):
+    if old not in src:
+        raise ValueError(f"{label} Linux patch failed: missing {old!r}")
+    return src.replace(old, new)
+
+
 def linux_specs(languages, make_bad):
     specs = {s["name"]: s for s in languages}
     # The x86-64 self-host does not implement fs.readFile. Both Luma
     # compilers read the complete fixture into the same fixed-size array.
-    src = specs["Luma"]["src"].replace(
-        suite.rb.HEADER["lm"], 'import * as fs from "fs";\nimport * as os from "os";\n'
+    src = _replace_checked(
+        specs["Luma"]["src"],
+        suite.rb.HEADER["lm"],
+        'import * as fs from "fs";\nimport * as os from "os";\n',
+        "Luma/compute",
     )
     for filename in ("text.dat", "numbers.json", "block.dat"):
         size = Path(filename).stat().st_size
-        src = src.replace(
+        src = _replace_checked(
+            src,
             f'const text = load("{filename}");',
             f'let text: u8[{size}] = [0; {size}]; '
             f'if (fs.readBytes("{filename}", text) != {size}) {{ panic("bad length"); }}',
+            f"Luma/compute/{filename}",
         )
     specs["Luma"]["src"] = src
     specs["Luma-Selfhost"] = dict(specs["Luma"], name="Luma-Selfhost")
@@ -47,9 +58,6 @@ def linux_specs(languages, make_bad):
     specs["Python3"]["src"] = suite.b17.py_src(measure.WARM + measure.SAMPLES)
     for spec in specs.values():
         spec["bad"] = make_bad(spec["src"], spec["kind"])
-    # zig ast-check accepts a type error. Insert a syntax error instead.
-    zig = specs["Zig"]
-    zig["bad"] = zig["src"].replace("return checksum;", "return checksum + ;", 1)
     return specs
 
 

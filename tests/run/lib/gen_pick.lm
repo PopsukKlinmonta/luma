@@ -1,0 +1,8 @@
+// Helper module for generics_cross_file.lm (#332): declares a private pick<T>.
+function pick<T>(a: T, b: T): T {
+    return b;
+}
+
+export function useLib(): i64 {
+    return pick<i64>(1, 2);
+}

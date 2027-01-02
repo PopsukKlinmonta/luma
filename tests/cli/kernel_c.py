@@ -1,14 +1,16 @@
 """Test portable component builds, symbol visibility and failed output handling."""
 import os
 from pathlib import Path
+import shlex
 import subprocess
+import sys
 import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
-LUMA = Path(os.environ.get("LUMA", ROOT / "build/luma")).resolve()
+LUMA = Path(sys.argv[1] if len(sys.argv) > 1 else os.environ.get("LUMA", ROOT / "build/luma")).resolve()
 KERNEL = ("--target", "linux-kernel-c")
-CC = ("cc", "-std=gnu11", "-ffreestanding", "-O2", "-Wall", "-Wextra", "-Werror")
+CC = (*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-ffreestanding", "-O2", "-Wall", "-Wextra", "-Werror")
 
 
 def run(*cmd, error=None):
@@ -103,7 +105,9 @@ export "C" function lm_tmp_div(n: i64): i64 { return 48 / n; }
     ):
         source.write_text(code + "\n")
         for command in ("check", "build"):
-            run(LUMA, command, *KERNEL, source, error="E0501")
+            # The front end diagnoses a void condition before kernel lowering.
+            code_id = "E0401" if "if (memWrite(" in code else "E0501"
+            run(LUMA, command, *KERNEL, source, error=code_id)
             assert output.read_bytes() == saved
 
     for code, error in (

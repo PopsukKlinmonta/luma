@@ -1,0 +1,15 @@
+// Issue #149: Constant range loop with large positive start and large negative end must run 0 times.
+function main() {
+    let a = 0;
+    for (const i of 9223372036854775804..-9223372036854775804) { a = a + 1; }
+    println(a);
+    let b = 0;
+    for (const i of 9223372036854775807..-9223372036854775806) { b = b + 1; }
+    println(b);
+    let c = 0;
+    for (const i of 9223372036854775800..-9223372036854775799) { c = c + 1; }
+    println(c);
+    let d = 0;
+    for (const i of -3..4) { d = d + 1; }
+    println(d);
+}

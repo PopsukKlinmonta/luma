@@ -19,7 +19,7 @@ fmt_emit_byte:
 luma_format_source:
     push rbp
     mov rbp, rsp
-    sub rsp, 352                            # includes 32 interpolation brace counts
+    sub rsp, 704                            # locals + 32 interp counts + 256-byte open_stack
     push rbx
     push r12
     push r13
@@ -31,10 +31,36 @@ luma_format_source:
     mov r13, rdx                            # dst_buf
     xor r14d, r14d                          # out_len
     mov r15, rcx                            # dst_cap
-    mov qword ptr [rbp - 24], 0             # indent (4 spaces per level)
+    mov qword ptr [rbp - 24], 0             # cur_indent (4 spaces per level)
     mov qword ptr [rbp - 32], 0             # in_block_comment
     mov qword ptr [rbp - 40], 0             # prev_blank
     mov qword ptr [rbp - 48], 0             # wrote_any
+    mov qword ptr [rbp - 64], 0             # use_crlf (1 iff pure CRLF input, #579)
+    mov qword ptr [rbp - 96], 0             # open_stack_len (0..255)
+    mov qword ptr [rbp - 104], 0            # line_start_indent (eff_indent of current line)
+    mov qword ptr [rbp - 112], 0            # open_delim_cnt (count of '(' / '[' on stack)
+    mov qword ptr [rbp - 120], 0            # prev_ends_op
+    mov qword ptr [rbp - 128], 0            # case_mask (bit b = active case at indent level b)
+    mov qword ptr [rbp - 136], 0            # line_is_case
+    # Preserve CRLF line endings when every newline in the source is CRLF (#579).
+    # Mixed CRLF/LF inputs and LF-only inputs normalize to LF.
+    xor ecx, ecx                            # scan index
+    xor edx, edx                            # saw_crlf
+.Lfmt_eol_detect:
+    cmp rcx, rsi
+    jae .Lfmt_eol_detect_done
+    cmp byte ptr [rdi + rcx], 10            # '\n'
+    jne 1f
+    test rcx, rcx
+    jz .Lfmt_eol_lf
+    cmp byte ptr [rdi + rcx - 1], 13        # '\r'
+    jne .Lfmt_eol_lf
+    mov edx, 1
+1:  inc rcx
+    jmp .Lfmt_eol_detect
+.Lfmt_eol_detect_done:
+    mov qword ptr [rbp - 64], rdx
+.Lfmt_eol_lf:
     xor ebx, ebx                            # pos in src
 
 .Lfmt_line_loop:
@@ -92,6 +118,7 @@ luma_format_source:
     je .Lfmt_code_line
     mov qword ptr [rbp - 40], 0
     mov qword ptr [rbp - 48], 1
+    mov qword ptr [rbp - 136], 0
     jmp .Lfmt_body_init
 
 .Lfmt_code_line:
@@ -112,32 +139,184 @@ luma_format_source:
     je .Lfmt_next_line
     cmp qword ptr [rbp - 40], 0
     jne .Lfmt_next_line
-    mov eax, 10
-    call fmt_emit_byte
+    call .Lfmt_emit_eol
     mov qword ptr [rbp - 40], 1
     jmp .Lfmt_next_line
 
 .Lfmt_tl_done:
     mov qword ptr [rbp - 40], 0
     mov qword ptr [rbp - 48], 1
+    mov qword ptr [rbp - 136], 0            # line_is_case = 0
 
-    # Count leading '}' characters for dedent
-    xor ecx, ecx
+    # Peek leading '}', ')', ']' against open_stack to compute leading dedent
+    xor ecx, ecx                            # lead_dedent
+    xor r9d, r9d                            # lead_closers_cnt
+    mov r10, qword ptr [rbp - 96]           # simulated stack len
     mov rdx, rbx
 .Lfmt_lead_rb:
     cmp rdx, r12
     jae .Lfmt_lead_done
-    cmp byte ptr [r8 + rdx], 125            # '}'
-    jne .Lfmt_lead_done
-    inc rcx
-    inc rdx
+    movzx eax, byte ptr [r8 + rdx]
+    cmp eax, 125; je 1f                     # '}'
+    cmp eax, 41;  je 1f                     # ')'
+    cmp eax, 93;  jne .Lfmt_lead_done       # ']'
+1:  inc r9
+    test r10, r10
+    jz 2f
+    dec r10
+    movzx eax, byte ptr [rbp + r10 - 688]   # bit 0 = delta (0 or 1), bit 1 = is_delim
+    and eax, 1
+    add rcx, rax
+2:  inc rdx
     jmp .Lfmt_lead_rb
 .Lfmt_lead_done:
+    # eff_indent = max(0, cur_indent - lead_dedent)
     mov rax, qword ptr [rbp - 24]
     sub rax, rcx
     jns 1f
     xor eax, eax
-1:  shl rax, 2                              # line_indent * 4 spaces
+1:  mov r10, rax                            # r10 = eff_indent
+    mov qword ptr [rbp - 104], r10          # line_start_indent
+
+    # Clear case_mask bits strictly above eff_indent
+    cmp r10, 63
+    jae 2f
+    push rcx
+    mov rcx, r10
+    inc rcx
+    mov rdx, 1
+    shl rdx, cl
+    dec rdx
+    and qword ptr [rbp - 128], rdx
+    pop rcx
+2:
+    # Check if trimmed line starts with "case " / "case\t" or "default:" / "default :"
+    mov rdx, r12
+    sub rdx, rbx                            # line_rem
+    cmp rdx, 5
+    jb .Lfmt_chk_lead_cont
+    cmp dword ptr [r8 + rbx], 0x65736163    # "case"
+    jne 3f
+    movzx eax, byte ptr [r8 + rbx + 4]
+    cmp eax, 32
+    je .Lfmt_is_case_lbl
+    cmp eax, 9
+    je .Lfmt_is_case_lbl
+3:  cmp rdx, 8
+    jb .Lfmt_chk_lead_cont
+    cmp dword ptr [r8 + rbx], 0x61666564    # "defa"
+    jne .Lfmt_chk_lead_cont
+    cmp word ptr [r8 + rbx + 4], 0x6C75     # "ul"
+    jne .Lfmt_chk_lead_cont
+    cmp byte ptr [r8 + rbx + 6], 116        # 't'
+    jne .Lfmt_chk_lead_cont
+    lea r11, [rbx + 7]
+4:  cmp r11, r12
+    jae .Lfmt_chk_lead_cont
+    movzx eax, byte ptr [r8 + r11]
+    cmp eax, 32
+    je 5f
+    cmp eax, 9
+    jne 6f
+5:  inc r11
+    jmp 4b
+6:  cmp eax, 58                             # ':'
+    jne .Lfmt_chk_lead_cont
+.Lfmt_is_case_lbl:
+    mov qword ptr [rbp - 136], 1            # line_is_case = 1
+    cmp r10, 64
+    jae .Lfmt_chk_lead_cont
+    push rcx
+    mov rcx, r10
+    mov rdx, 1
+    shl rdx, cl
+    not rdx
+    and qword ptr [rbp - 128], rdx          # clear active case at eff_indent
+    pop rcx
+
+.Lfmt_chk_lead_cont:
+    # Check if trimmed line starts with '.' (not '..') or a binary continuation operator
+    xor r11d, r11d                          # lead_cont = 0
+    movzx eax, byte ptr [r8 + rbx]
+    lea rdx, [rbx + 1]
+    cmp eax, 46                             # '.'
+    jne 20f
+    cmp rdx, r12
+    jae 29f
+    cmp byte ptr [r8 + rdx], 46             # '..' is range, not method chain
+    je 29f
+    mov r11d, 1
+    jmp 29f
+20: cmp eax, 43                             # '+' (not '++')
+    jne 21f
+    cmp rdx, r12
+    jae 28f
+    cmp byte ptr [r8 + rdx], 43
+    je 29f
+    jmp 28f
+21: cmp eax, 45                             # '-' followed by whitespace
+    jne 22f
+    cmp rdx, r12
+    jae 29f
+    movzx edx, byte ptr [r8 + rdx]
+    cmp edx, 32
+    je 28f
+    cmp edx, 9
+    je 28f
+    jmp 29f
+22: cmp eax, 47                             # '/' (not '//' or '/*')
+    jne 23f
+    cmp rdx, r12
+    jae 28f
+    movzx edx, byte ptr [r8 + rdx]
+    cmp edx, 47
+    je 29f
+    cmp edx, 42
+    je 29f
+    jmp 28f
+23: cmp eax, 42; je 28f                     # '*'
+    cmp eax, 37; je 28f                     # '%'
+    cmp eax, 94; je 28f                     # '^'
+    cmp eax, 38; je 28f                     # '&' / '&&'
+    cmp eax, 124; je 28f                    # '|' / '||' / '|>'
+    cmp rdx, r12
+    jae 29f
+    movzx edx, byte ptr [r8 + rdx]
+    cmp eax, 63; jne 24f; cmp edx, 63; je 28f # '??'
+24: cmp eax, 61; jne 25f; cmp edx, 61; je 28f # '=='
+25: cmp eax, 33; jne 26f; cmp edx, 61; je 28f # '!='
+26: cmp eax, 60; jne 27f; cmp edx, 61; je 28f # '<='
+27: cmp eax, 62; jne 29f; cmp edx, 61; je 28f # '>='
+    jmp 29f
+28: mov r11d, 1
+29:
+    # Count set bits in case_mask -> case_extra in rdx
+    mov rax, qword ptr [rbp - 128]
+    xor edx, edx
+31: test rax, rax
+    jz 32f
+    test eax, 1
+    jz 33f
+    inc rdx
+33: shr rax, 1
+    jmp 31b
+32:
+    # total_indent = eff_indent + case_extra
+    mov rax, r10
+    add rax, rdx
+    # Continuation indent: +1 if leading '.'/op, or (open_delim_cnt==0 && prev_ends_op && !lead_closers && !line_is_case)
+    test r11d, r11d
+    jnz 34f
+    cmp qword ptr [rbp - 112], 0
+    jne 35f
+    cmp qword ptr [rbp - 120], 0
+    je 35f
+    test r9, r9
+    jnz 35f
+    cmp qword ptr [rbp - 136], 0
+    jne 35f
+34: inc rax
+35: shl rax, 2                              # line_indent * 4 spaces
     mov rcx, rax
 .Lfmt_emit_ind:
     test rcx, rcx
@@ -148,10 +327,11 @@ luma_format_source:
     jmp .Lfmt_emit_ind
 
 .Lfmt_body_init:
-    mov qword ptr [rbp - 64], 0             # line_lbraces
-    mov qword ptr [rbp - 72], 0             # line_rbraces
     mov qword ptr [rbp - 80], 0             # last_out (char)
     mov qword ptr [rbp - 88], 0             # pending_space (0/1)
+    mov qword ptr [rbp - 144], 0            # line_ends_op
+    mov qword ptr [rbp - 152], 0            # line_has_code
+    mov qword ptr [rbp - 160], 0            # line_last_code_ch
     xor r11d, r11d                          # in_line_comment (0/1)
 
 .Lfmt_char_loop:
@@ -232,9 +412,9 @@ luma_format_source:
     movzx edx, byte ptr [r8 + rcx]
     cmp eax, edx
     jne .Lfmt_op2
-    cmp eax, '<'; je .Lfmt_shift
+    cmp eax, '<'; je .Lfmt_lshift
     cmp eax, '>'; jne .Lfmt_op2
-.Lfmt_shift:
+.Lfmt_rshift:
     inc rcx
     cmp rcx, r12
     jae .Lfmt_ord
@@ -242,9 +422,18 @@ luma_format_source:
     jne .Lfmt_ord
     mov ecx, 3
     jmp .Lfmt_spaced
+.Lfmt_lshift:
+    inc rcx
+    cmp rcx, r12
+    jae .Lfmt_spaced2
+    cmp byte ptr [r8 + rcx], '='
+    jne .Lfmt_spaced2
+    mov ecx, 3
+    jmp .Lfmt_spaced
 .Lfmt_op2:
     cmp eax, 43; jne 30f; cmp edx, 43; je .Lfmt_tight2 # '++'
-30: cmp eax, 45; jne 31f; cmp edx, 45; je .Lfmt_tight2 # '--'
+30: cmp eax, 45; jne 301f; cmp edx, 45; je .Lfmt_tight2 # '--'
+301: cmp eax, 45; jne 31f; cmp edx, 62; je .Lfmt_spaced2 # '->'
 31: cmp edx, 61                             # '?='
     jne 32f
     SWITCH_SMALL eax
@@ -280,8 +469,16 @@ luma_format_source:
 .Lfmt_chk_eq1:
     cmp eax, 61                             # standalone '='
     je .Lfmt_spaced1
-    cmp eax, 43                             # binary '+' (preserve 1e+16)
-    jne .Lfmt_ord
+    cmp eax, 42; je .Lfmt_spaced1           # '*'
+    cmp eax, 47; je .Lfmt_spaced1           # '/'
+    cmp eax, 37; je .Lfmt_spaced1           # '%'
+    cmp eax, 94; je .Lfmt_spaced1           # '^'
+    cmp eax, 124; je .Lfmt_spaced1          # '|'
+    cmp eax, 43; je .Lfmt_chk_bin_op        # binary '+' (preserve 1e+16)
+    cmp eax, 45; je .Lfmt_chk_bin_op        # binary '-' (preserve unary - and 1e-16)
+    cmp eax, 38; je .Lfmt_chk_bin_op        # binary '&' (preserve unary &)
+    jmp .Lfmt_ord
+.Lfmt_chk_bin_op:
     mov rcx, qword ptr [rbp - 80]
     cmp rcx, 41; je .Lfmt_spaced1           # ')'
     cmp rcx, 93; je .Lfmt_spaced1           # ']'
@@ -295,14 +492,59 @@ luma_format_source:
     cmp rcx, 90; jbe .Lfmt_spaced1
     cmp rcx, 95; je .Lfmt_spaced1
     cmp rcx, 97; jb .Lfmt_ord
-    cmp rcx, 122; jbe .Lfmt_spaced1
-    jmp .Lfmt_ord
+    cmp rcx, 122; ja .Lfmt_ord
+    jmp .Lfmt_chk_kw_unary
 .Lfmt_chk_sci:
+    cmp eax, 38                             # '&' is never scientific notation
+    je .Lfmt_chk_kw_unary
+    cmp qword ptr [rbp - 88], 0             # whitespace before +/- -> binary (e.g. 0x1e -1)
+    jne .Lfmt_chk_kw_unary
     cmp r14, 2
-    jb .Lfmt_spaced1
+    jb .Lfmt_chk_kw_unary
     movzx r9d, byte ptr [r13 + r14 - 2]
-    cmp r9d, 48; jb .Lfmt_spaced1
-    cmp r9d, 57; jbe .Lfmt_ord              # digit + 'e' + '+' -> scientific float
+    cmp r9d, 48; jb .Lfmt_chk_kw_unary
+    cmp r9d, 57; jbe .Lfmt_ord              # digit + 'e' + '+'/'-' -> scientific float
+.Lfmt_chk_kw_unary:
+    # Treat '+', '-', '&' as unary after keywords that take an expression
+    mov rcx, r14
+1:  test rcx, rcx
+    jz 2f
+    movzx edx, byte ptr [r13 + rcx - 1]
+    cmp edx, 97; jb 11f
+    cmp edx, 122; jbe 12f
+11: cmp edx, 65; jb 13f
+    cmp edx, 90; jbe 12f
+13: cmp edx, 48; jb 14f
+    cmp edx, 57; jbe 12f
+14: cmp edx, 95; jne 2f
+12: dec rcx
+    jmp 1b
+2:  test rcx, rcx
+    jz 3f
+    cmp byte ptr [r13 + rcx - 1], 46        # field access like obj.case -> binary
+    je .Lfmt_spaced1
+3:  mov rdx, r14
+    sub rdx, rcx                            # word len
+    lea rdi, [r13 + rcx]
+    cmp rdx, 2; jne 4f
+    cmp word ptr [rdi], 0x6E69; je .Lfmt_ord # "in"
+    cmp word ptr [rdi], 0x666F; je .Lfmt_ord # "of"
+    jmp .Lfmt_spaced1
+4:  cmp rdx, 4; jne 5f
+    cmp dword ptr [rdi], 0x65736163; je .Lfmt_ord # "case"
+    cmp dword ptr [rdi], 0x65736C65; je .Lfmt_ord # "else"
+    jmp .Lfmt_spaced1
+5:  cmp rdx, 5; jne 6f
+    cmp dword ptr [rdi], 0x69617761; jne 51f # "awai"
+    cmp byte ptr [rdi + 4], 116; je .Lfmt_ord # "await"
+51: cmp dword ptr [rdi], 0x6F726874; jne 52f # "thro"
+    cmp byte ptr [rdi + 4], 119; je .Lfmt_ord # "throw"
+52: cmp dword ptr [rdi], 0x6C656979; jne .Lfmt_spaced1 # "yiel"
+    cmp byte ptr [rdi + 4], 100; je .Lfmt_ord # "yield"
+    jmp .Lfmt_spaced1
+6:  cmp rdx, 6; jne .Lfmt_spaced1
+    cmp dword ptr [rdi], 0x75746572; jne .Lfmt_spaced1 # "retu"
+    cmp word ptr [rdi + 4], 0x6E72; je .Lfmt_ord # "return"
     jmp .Lfmt_spaced1
 
 .Lfmt_ord:
@@ -313,7 +555,20 @@ luma_format_source:
     call fmt_emit_byte
     mov qword ptr [rbp - 80], rax
     mov qword ptr [rbp - 88], 0
-    inc rbx
+    mov qword ptr [rbp - 152], 1
+    mov qword ptr [rbp - 160], rax
+    # Track single-char binary operators that pass through .Lfmt_ord
+    mov qword ptr [rbp - 144], 0
+    cmp eax, 45; je 1f                      # '-'
+    cmp eax, 42; je 1f                      # '*'
+    cmp eax, 47; je 1f                      # '/'
+    cmp eax, 37; je 1f                      # '%'
+    cmp eax, 38; je 1f                      # '&'
+    cmp eax, 124; je 1f                     # '|'
+    cmp eax, 94; je 1f                      # '^'
+    cmp eax, 60; jne 2f                     # '<'
+1:  mov qword ptr [rbp - 144], 1
+2:  inc rbx
     jmp .Lfmt_char_loop
 
 .Lfmt_ws:
@@ -326,6 +581,9 @@ luma_format_source:
     call .Lfmt_flush_sp
     mov qword ptr [rbp - 80], r10
     mov qword ptr [rbp - 88], 0
+    mov qword ptr [rbp - 152], 1
+    mov qword ptr [rbp - 144], 0
+    mov qword ptr [rbp - 160], r10
     mov r9, qword ptr [rbp - 16]
     lea rdx, [rbx + 1]                      # cursor through untrimmed source
     xor ecx, ecx                            # active interpolations
@@ -347,8 +605,11 @@ luma_format_source:
     xor r10d, r10d                          # return to enclosing expression
     jmp .Lfmt_quote_scan
 2:  cmp r10d, 96
-    jne .Lfmt_quote_scan
-    cmp al, '$'
+    je 20f
+    cmp al, 10                              # newline in double-quoted string -> incomplete
+    je .Lfmt_incomplete
+    jmp .Lfmt_quote_scan
+20: cmp al, '$'
     jne .Lfmt_quote_scan
     cmp rdx, r9
     jae .Lfmt_incomplete
@@ -356,7 +617,7 @@ luma_format_source:
     jne .Lfmt_quote_scan
     cmp ecx, 32                             # cover both lexers (ASM 16, Luma 32)
     jae .Lfmt_incomplete
-    mov qword ptr [rbp + rcx*8 - 352], 1
+    mov qword ptr [rbp + rcx*8 - 432], 1
     inc ecx
     inc rdx
     xor r10d, r10d
@@ -371,11 +632,11 @@ luma_format_source:
     jmp .Lfmt_quote_scan
 2:  cmp al, '{'
     jne 3f
-    inc qword ptr [rbp + rcx*8 - 360]
+    inc qword ptr [rbp + rcx*8 - 440]
     jmp .Lfmt_quote_scan
 3:  cmp al, '}'
     jne 4f
-    dec qword ptr [rbp + rcx*8 - 360]
+    dec qword ptr [rbp + rcx*8 - 440]
     jnz .Lfmt_quote_scan
     dec ecx
     mov r10d, 96
@@ -451,8 +712,21 @@ luma_format_source:
     jmp .Lfmt_char_loop
 
 .Lfmt_lbrace:
-    inc qword ptr [rbp - 64]
-    mov rcx, qword ptr [rbp - 80]
+    # Push '{' (is_delim=0) onto open_stack; add +1 iff cur_indent <= line_start_indent
+    xor ecx, ecx
+    mov rax, qword ptr [rbp - 24]
+    cmp rax, qword ptr [rbp - 104]
+    jg 90f
+    inc rax
+    mov qword ptr [rbp - 24], rax
+    mov ecx, 1
+90: mov rdx, qword ptr [rbp - 96]
+    cmp rdx, 255
+    jae 91f
+    mov byte ptr [rbp + rdx - 688], cl
+    inc rdx
+    mov qword ptr [rbp - 96], rdx
+91: mov rcx, qword ptr [rbp - 80]
     test rcx, rcx
     jz 1f
     cmp rcx, 40; je 1f                      # '('
@@ -463,24 +737,46 @@ luma_format_source:
 1:  mov eax, 123
     call fmt_emit_byte
     mov qword ptr [rbp - 80], 123
-    mov qword ptr [rbp - 88], 0
+    mov qword ptr [rbp - 88], 1
+    mov qword ptr [rbp - 152], 1
+    mov qword ptr [rbp - 144], 0
+    mov qword ptr [rbp - 160], 123
     inc rbx
     jmp .Lfmt_char_loop
 
 .Lfmt_rbrace:
-    inc qword ptr [rbp - 72]
-    cmp qword ptr [rbp - 88], 0
-    je 1f
-    mov rcx, qword ptr [rbp - 80]
+    # Pop top of open_stack
+    mov rdx, qword ptr [rbp - 96]
+    test rdx, rdx
+    jz 92f
+    dec rdx
+    mov qword ptr [rbp - 96], rdx
+    movzx eax, byte ptr [rbp + rdx - 688]
+    test eax, 2
+    jz 91f
+    cmp qword ptr [rbp - 112], 0
+    je 91f
+    dec qword ptr [rbp - 112]
+91: and eax, 1
+    sub qword ptr [rbp - 24], rax
+    jns 92f
+    mov qword ptr [rbp - 24], 0
+92: mov rcx, qword ptr [rbp - 80]
     test rcx, rcx
     jz 1f
     cmp rcx, 123; je 1f                     # '{}'
-    mov eax, 32
+    cmp rcx, 125; jne 93f                   # preserve '}}' unless space was pending
+    cmp qword ptr [rbp - 88], 0
+    je 1f
+93: mov eax, 32
     call fmt_emit_byte
 1:  mov eax, 125
     call fmt_emit_byte
     mov qword ptr [rbp - 80], 125
-    mov qword ptr [rbp - 88], 0
+    mov qword ptr [rbp - 88], 1
+    mov qword ptr [rbp - 152], 1
+    mov qword ptr [rbp - 144], 0
+    mov qword ptr [rbp - 160], 125
     inc rbx
     jmp .Lfmt_char_loop
 
@@ -489,6 +785,9 @@ luma_format_source:
     call fmt_emit_byte
     mov qword ptr [rbp - 80], 44
     mov qword ptr [rbp - 88], 1
+    mov qword ptr [rbp - 152], 1
+    mov qword ptr [rbp - 144], 0
+    mov qword ptr [rbp - 160], 44
     inc rbx
     jmp .Lfmt_char_loop
 
@@ -497,24 +796,51 @@ luma_format_source:
     call fmt_emit_byte
     mov qword ptr [rbp - 80], 59
     mov qword ptr [rbp - 88], 1
+    mov qword ptr [rbp - 152], 1
+    mov qword ptr [rbp - 144], 0
+    mov qword ptr [rbp - 160], 59
     inc rbx
     jmp .Lfmt_char_loop
 
 .Lfmt_nospace_before:
+    push rax
+    mov rdx, qword ptr [rbp - 96]
+    test rdx, rdx
+    jz 92f
+    dec rdx
+    mov qword ptr [rbp - 96], rdx
+    movzx eax, byte ptr [rbp + rdx - 688]
+    test eax, 2
+    jz 91f
+    cmp qword ptr [rbp - 112], 0
+    je 91f
+    dec qword ptr [rbp - 112]
+91: and eax, 1
+    sub qword ptr [rbp - 24], rax
+    jns 92f
+    mov qword ptr [rbp - 24], 0
+92: pop rax
     call fmt_emit_byte
     mov qword ptr [rbp - 80], rax
     mov qword ptr [rbp - 88], 0
+    mov qword ptr [rbp - 152], 1
+    mov qword ptr [rbp - 144], 0
+    mov qword ptr [rbp - 160], rax
     inc rbx
     jmp .Lfmt_char_loop
 
 .Lfmt_dot:
     mov eax, 46
     call fmt_emit_byte
+    mov qword ptr [rbp - 152], 1
+    mov qword ptr [rbp - 144], 1            # single trailing '.' continues
+    mov qword ptr [rbp - 160], 46
     inc rbx
     cmp rbx, r12
     jae 1f
     cmp byte ptr [r8 + rbx], 46             # '..'
     jne 1f
+    mov qword ptr [rbp - 144], 0
     mov eax, 46
     call fmt_emit_byte
     inc rbx
@@ -531,6 +857,22 @@ luma_format_source:
 
 .Lfmt_open_delim:
     push rax
+    # Push '(' or '[' (is_delim=2) onto open_stack; add +1 iff cur_indent <= line_start_indent
+    mov ecx, 2
+    mov rax, qword ptr [rbp - 24]
+    cmp rax, qword ptr [rbp - 104]
+    jg 90f
+    inc rax
+    mov qword ptr [rbp - 24], rax
+    or ecx, 1
+90: mov rdx, qword ptr [rbp - 96]
+    cmp rdx, 255
+    jae 91f
+    mov byte ptr [rbp + rdx - 688], cl
+    inc rdx
+    mov qword ptr [rbp - 96], rdx
+    inc qword ptr [rbp - 112]               # open_delim_cnt++
+91: mov rax, qword ptr [rsp]
     cmp eax, 40                             # '(' -> ensure space after if/for/while/switch/catch
     jne 1f
     cmp qword ptr [rbp - 88], 0
@@ -540,9 +882,16 @@ luma_format_source:
 2:  test rcx, rcx
     jz 3f
     movzx edx, byte ptr [r13 + rcx - 1]
-    cmp edx, 97; jb 3f                      # 'a'..'z'
-    cmp edx, 122; ja 3f
-    dec rcx
+    cmp edx, 95; je 20f                     # '_'
+    cmp edx, 97; jb 21f
+    cmp edx, 122; jbe 20f                   # 'a'..'z'
+    jmp 3f
+21: cmp edx, 65; jb 22f
+    cmp edx, 90; jbe 20f                    # 'A'..'Z'
+    jmp 3f
+22: cmp edx, 48; jb 3f
+    cmp edx, 57; ja 3f                      # '0'..'9'
+20: dec rcx
     jmp 2b
 3:  mov rdx, r14
     sub rdx, rcx                            # word len
@@ -566,6 +915,9 @@ luma_format_source:
     call fmt_emit_byte
     mov qword ptr [rbp - 80], rax
     mov qword ptr [rbp - 88], 0
+    mov qword ptr [rbp - 152], 1
+    mov qword ptr [rbp - 144], 0
+    mov qword ptr [rbp - 160], rax
     inc rbx
     jmp .Lfmt_char_loop
 
@@ -574,6 +926,9 @@ luma_format_source:
     call fmt_emit_byte
     mov qword ptr [rbp - 80], 58
     mov qword ptr [rbp - 88], 1
+    mov qword ptr [rbp - 152], 1
+    mov qword ptr [rbp - 144], 0
+    mov qword ptr [rbp - 160], 58
     inc rbx
     jmp .Lfmt_char_loop
 
@@ -583,6 +938,9 @@ luma_format_source:
     call fmt_emit_byte
     mov qword ptr [rbp - 80], rdx
     mov qword ptr [rbp - 88], 0
+    mov qword ptr [rbp - 152], 1
+    mov qword ptr [rbp - 144], 0
+    mov qword ptr [rbp - 160], rdx
     add rbx, 2
     jmp .Lfmt_char_loop
 
@@ -603,6 +961,9 @@ luma_format_source:
     jnz 1b
     mov qword ptr [rbp - 80], rax
     mov qword ptr [rbp - 88], 1
+    mov qword ptr [rbp - 152], 1
+    mov qword ptr [rbp - 144], 1
+    mov qword ptr [rbp - 160], rax
     jmp .Lfmt_char_loop
 
 # Helper: emit one space if pending_space != 0 and last_out allows it
@@ -619,6 +980,15 @@ luma_format_source:
     call fmt_emit_byte
 9:  ret
 
+# Helper: emit line ending (CRLF when input is pure CRLF, else LF, #579)
+.Lfmt_emit_eol:
+    cmp qword ptr [rbp - 64], 0
+    je 1f
+    mov eax, 13
+    call fmt_emit_byte
+1:  mov eax, 10
+    jmp fmt_emit_byte
+
 .Lfmt_line_done:
     # A full buffer may end in partial indentation. Never trim it into success.
     cmp r14, r15
@@ -631,22 +1001,45 @@ luma_format_source:
     jne 1f
     dec r14
     jmp .Lfmt_strip_sp
-1:  mov eax, 10
-    call fmt_emit_byte
-    # Update indent = max(0, indent + line_lbraces - line_rbraces)
+1:  call .Lfmt_emit_eol
+    # Clear case_mask bits strictly above new cur_indent
     mov rax, qword ptr [rbp - 24]
-    add rax, qword ptr [rbp - 64]
-    sub rax, qword ptr [rbp - 72]
-    jns 2f
-    xor eax, eax
-2:  mov qword ptr [rbp - 24], rax
+    cmp rax, 63
+    jae 4f
+    mov rcx, rax
+    inc rcx
+    mov rdx, 1
+    shl rdx, cl
+    dec rdx
+    and qword ptr [rbp - 128], rdx
+4:  # If this was a case/default line ending with ':', activate case indent at new cur_indent
+    cmp qword ptr [rbp - 136], 0
+    je 5f
+    cmp qword ptr [rbp - 160], 58           # ':'
+    jne 5f
+    cmp rax, 64
+    jae 5f
+    mov rcx, rax
+    mov rdx, 1
+    shl rdx, cl
+    or qword ptr [rbp - 128], rdx
+5:  # Update prev_ends_op if line had non-comment code
+    cmp qword ptr [rbp - 152], 0
+    je 6f
+    mov rax, qword ptr [rbp - 144]
+    mov qword ptr [rbp - 120], rax
+6:
 
 .Lfmt_next_line:
     mov rbx, qword ptr [rbp - 56]
     jmp .Lfmt_line_loop
 
 .Lfmt_eof:
-    # Trim trailing blank lines (leave single trailing '\n' if non-empty)
+    cmp r14, r15
+    jae .Lfmt_ovf
+    # Trim trailing blank lines (leave single trailing EOL if non-empty)
+    cmp qword ptr [rbp - 64], 0
+    jne .Lfmt_trim_eof_crlf
 .Lfmt_trim_eof:
     cmp r14, 2
     jb .Lfmt_ret
@@ -656,6 +1049,19 @@ luma_format_source:
     jne .Lfmt_ret
     dec r14
     jmp .Lfmt_trim_eof
+.Lfmt_trim_eof_crlf:
+    cmp r14, 4
+    jb .Lfmt_ret
+    cmp byte ptr [r13 + r14 - 1], 10
+    jne .Lfmt_ret
+    cmp byte ptr [r13 + r14 - 2], 13
+    jne .Lfmt_ret
+    cmp byte ptr [r13 + r14 - 3], 10
+    jne .Lfmt_ret
+    cmp byte ptr [r13 + r14 - 4], 13
+    jne .Lfmt_ret
+    sub r14, 2
+    jmp .Lfmt_trim_eof_crlf
 
 .Lfmt_ret:
     cmp r14, r15

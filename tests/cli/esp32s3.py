@@ -47,6 +47,10 @@ def check(luma):
         caller.write_text("\n".join(["#include <stdint.h>", *decls, "int main(void) {",
                                      *tests, "return 0; }"]))
         gcc = shutil.which("xtensa-esp32s3-elf-gcc")
+        if not gcc:
+            if "--require-xtensa" in sys.argv[2:]:
+                raise AssertionError("xtensa-esp32s3-elf-gcc not found (--require-xtensa)")
+            print("SKIP esp32s3 CLAMPS assembly check: xtensa-esp32s3-elf-gcc not found")
         for flags in ([], ["--release"]):
             subprocess.run([luma, "build", *flags, "--target", "esp32s3-c", src], cwd=root,
                            check=True, stdout=subprocess.DEVNULL)

@@ -23,19 +23,19 @@ func check(err error) {
 	}
 }
 
-func main() {
-	data := bytes.Repeat([]byte("Luma-Zero-Dependency-Pure-Assembly-Production-Benchmark-2026!! "), 2048)[:65536]
+func runGzip(encLabel, decLabel, encFile, decFile string, data []byte) {
 	var gz bytes.Buffer
 	start := time.Now()
 	for i := 0; i < 128; i++ {
 		gz.Reset()
-		w := gzip.NewWriter(&gz)
-		_, err := w.Write(data)
+		w, err := gzip.NewWriterLevel(&gz, 6)
+		check(err)
+		_, err = w.Write(data)
 		check(err)
 		check(w.Close())
 	}
-	fmt.Println("gz_enc", time.Since(start).Nanoseconds())
-	check(os.WriteFile("encoded.gz", gz.Bytes(), 0600))
+	fmt.Println(encLabel, time.Since(start).Nanoseconds())
+	check(os.WriteFile(encFile, gz.Bytes(), 0600))
 	decoded := make([]byte, len(data)+1)
 	start = time.Now()
 	for i := 0; i < 128; i++ {
@@ -47,10 +47,24 @@ func main() {
 		}
 		check(r.Close())
 	}
-	fmt.Println("gz_dec", time.Since(start).Nanoseconds())
-	check(os.WriteFile("decoded", decoded[:len(data)], 0600))
+	fmt.Println(decLabel, time.Since(start).Nanoseconds())
+	check(os.WriteFile(decFile, decoded[:len(data)], 0600))
+}
+
+func main() {
+	data, err := os.ReadFile("fixture_phrase.bin")
+	check(err)
+	textData, err := os.ReadFile("fixture_text.bin")
+	check(err)
+	randData, err := os.ReadFile("fixture_random.bin")
+	check(err)
+
+	runGzip("gz_enc", "gz_dec", "encoded.gz", "decoded", data)
+	runGzip("gz_text_enc", "gz_text_dec", "encoded_text.gz", "decoded_text", textData)
+	runGzip("gz_rand_enc", "gz_rand_dec", "encoded_rand.gz", "decoded_rand", randData)
+
 	var total uint64
-	start = time.Now()
+	start := time.Now()
 	for i := 0; i < 4096; i++ {
 		total += uint64(crc32.ChecksumIEEE(data))
 	}
@@ -58,13 +72,13 @@ func main() {
 
 	key := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
 	iv := make([]byte, 12)
-	block, err := aes.NewCipher(key)
-	check(err)
-	gcm, err := cipher.NewGCM(block)
-	check(err)
-	out := make([]byte, 0, len(data)+gcm.Overhead())
+	out := make([]byte, 0, len(data)+16)
 	start = time.Now()
 	for i := 0; i < 1024; i++ {
+		block, err := aes.NewCipher(key)
+		check(err)
+		gcm, err := cipher.NewGCM(block)
+		check(err)
 		binary.BigEndian.PutUint16(iv[10:], uint16(i))
 		out = gcm.Seal(out[:0], iv, data, nil)
 	}

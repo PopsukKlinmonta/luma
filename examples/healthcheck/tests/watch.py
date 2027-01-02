@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -73,19 +74,35 @@ def exercise(root, cmd):
             if proc.poll() is None:
                 proc.kill()
 
-    # A deadline cuts a long heartbeat short. A stop during the next
-    # sampling window must cancel it without writing a partial JSON object.
+    # Reject --timeout-ms <= --window-ms for heartbeat configs (#393).
     state.write_text("7")
     update(config, "job heartbeat 1 state")
     stop.unlink()
-    with subprocess.Popen([*run, "--window-ms", "60000", "--timeout-ms", "100"],
-                          stdout=subprocess.PIPE, bufsize=0) as proc:
+    invalid_timing = subprocess.run([*run, "--window-ms", "60000", "--timeout-ms", "100"],
+                                    capture_output=True, text=True, timeout=5)
+    assert invalid_timing.returncode == 2, invalid_timing
+    err_msg = json.loads(invalid_timing.stdout)["error"]
+    assert "--window-ms" in err_msg and "--timeout-ms" in err_msg, err_msg
+
+    # A cycle stalled past its deadline reports deadline_exceeded. A stop
+    # during a long sampling window must cancel it without a partial line.
+    deadline_run = [*cmd, "--json", "--stop-file", stop, "--watch-ms", "1",
+                    "--window-ms", "250", "--timeout-ms", "500", config]
+    with subprocess.Popen(deadline_run, stdout=subprocess.PIPE, bufsize=0) as proc:
         try:
+            assert event(proc)["checks"][0]["status"] == "insufficient_progress"
+            time.sleep(0.08)
+            proc.send_signal(signal.SIGSTOP)
+            try:
+                time.sleep(0.6)
+            finally:
+                proc.send_signal(signal.SIGCONT)
             assert event(proc)["checks"][0]["status"] == "deadline_exceeded"
             stop.touch()
             assert proc.wait(timeout=3) == 0
         finally:
             if proc.poll() is None:
+                proc.send_signal(signal.SIGCONT)
                 proc.kill()
     stop.unlink()
     with subprocess.Popen([*run, "--window-ms", "60000"], stdout=subprocess.PIPE) as proc:

@@ -37,6 +37,8 @@ a32_mark_bytes:   .quad 0
 a32_bool_offset:  .quad 0
 a32_has_sb:       .quad 0
 a32_loop_depth:   .quad 0
+a32_sw_depth:     .quad 0
+a32_sw_lstack:    .space 256
 a32_brk_cnt:      .quad 0
 a32_cnt_cnt:      .quad 0
 a32_brk_offs:     .quad 0
@@ -53,6 +55,10 @@ a32_ensure_bufs:
     jne 1f
     mov rdi, (A32_MAX_JUMPS * 4) * 4 + (A32_MAX_TRAPS * 16)
     call sys_mmap_anon
+    test rax, rax
+    jns 2f
+    jmp fatal_arena_oom
+2:
     mov qword ptr [rip + a32_brk_offs], rax
     add rax, A32_MAX_JUMPS * 4
     mov qword ptr [rip + a32_brk_depths], rax

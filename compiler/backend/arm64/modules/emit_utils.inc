@@ -13,17 +13,99 @@ a64_emit32:
     mov qword ptr [rip + g_code_len], rax
     ret
 
-# a64_add_rodata(rdi=ptr, rsi=len) -> rax (offset in g_rodata_buf, NUL-terminated)
+.equ A64_RO_HT_CAP,         4096
+.equ A64_RO_HT_MASK,        4095
+.equ A64_RO_HT_MAX_LOAD,    3072
+.equ A64_RO_HT_MAX_PROBE,   16
+
+SEC_BSS
+.p2align 3
+a64_ro_ht_cnt:      .quad 0
+a64_ro_ht_off:      .space A64_RO_HT_CAP * 4    # ro_off + 1 (0 = empty)
+a64_ro_ht_len:      .space A64_RO_HT_CAP * 4    # string byte length
+a64_ro_ht_hash:     .space A64_RO_HT_CAP * 4    # FNV-1a 32-bit hash
+SEC_TEXT
+
+# a64_ro_ht_reset(): clear string literal deduplication table at start of each build (#801)
+a64_ro_ht_reset:
+    cmp qword ptr [rip + a64_ro_ht_cnt], 0
+    je 1f
+    mov qword ptr [rip + a64_ro_ht_cnt], 0
+    lea rdi, [rip + a64_ro_ht_off]
+    mov esi, A64_RO_HT_CAP * 4
+    jmp mem_zero
+1:  ret
+
+# a64_add_rodata(rdi=ptr, rsi=len) -> rax (offset in g_rodata_buf, NUL-terminated, deduplicated #801)
 .global a64_add_rodata
 a64_add_rodata:
     push rbx
     push r12
+    push r13
+    push r14
+    push r15
+    mov r13, rdi                            # r13 = ptr
+    mov r12, rsi                            # r12 = len
+
+    # FNV-1a 32-bit hash of ptr[0..len)
+    mov r14d, 2166136261
+    xor ecx, ecx
+.Laro_hash:
+    cmp rcx, r12
+    jae .Laro_probe_init
+    movzx edx, byte ptr [r13 + rcx]
+    xor r14d, edx
+    imul r14d, r14d, 16777619
+    inc rcx
+    jmp .Laro_hash
+
+.Laro_probe_init:
+    mov ebx, r14d
+    and ebx, A64_RO_HT_MASK                 # current slot
+    mov r15d, -1                            # empty slot index (-1 = none)
+    xor ecx, ecx                            # probe count
+.Laro_probe:
+    cmp ecx, A64_RO_HT_MAX_PROBE
+    jae .Laro_miss
+    lea rax, [rip + a64_ro_ht_off]
+    mov edx, dword ptr [rax + rbx * 4]
+    test edx, edx
+    jz .Laro_empty
+    lea rax, [rip + a64_ro_ht_hash]
+    cmp dword ptr [rax + rbx * 4], r14d
+    jne .Laro_next
+    lea rax, [rip + a64_ro_ht_len]
+    cmp dword ptr [rax + rbx * 4], r12d
+    jne .Laro_next
+    # Candidate match: compare bytes with slice_eq
+    dec edx                                 # candidate ro_off
+    push rcx
+    push rdx
+    mov rdi, qword ptr [rip + g_rodata_buf]
+    add rdi, rdx
+    mov rsi, r12
+    mov rdx, r13
+    mov rcx, r12
+    call slice_eq
+    pop rdx
+    pop rcx
+    test eax, eax
+    jz .Laro_next
+    mov eax, edx                            # deduplication hit!
+    jmp .Laro_ret
+.Laro_next:
+    inc ebx
+    and ebx, A64_RO_HT_MASK
+    inc ecx
+    jmp .Laro_probe
+.Laro_empty:
+    mov r15d, ebx
+
+.Laro_miss:
     mov rbx, qword ptr [rip + g_rodata_len]
-    mov r12, rsi
     mov rax, qword ptr [rip + g_rodata_buf]
-    lea rdx, [rax + rbx]
-    mov rsi, rdi
-    mov rdi, rdx
+    lea rdi, [rax + rbx]
+    mov rsi, r13
     mov rdx, r12
     call mem_copy
     mov rax, qword ptr [rip + g_rodata_buf]
@@ -31,9 +113,83 @@ a64_add_rodata:
     mov byte ptr [rax + rcx], 0
     inc rcx
     mov qword ptr [rip + g_rodata_len], rcx
+    cmp r15d, 0
+    jl .Laro_done
+    mov rax, qword ptr [rip + a64_ro_ht_cnt]
+    cmp rax, A64_RO_HT_MAX_LOAD
+    jae .Laro_done
+    lea rcx, [rip + a64_ro_ht_off]
+    lea edx, [rbx + 1]
+    mov dword ptr [rcx + r15 * 4], edx
+    lea rcx, [rip + a64_ro_ht_len]
+    mov dword ptr [rcx + r15 * 4], r12d
+    lea rcx, [rip + a64_ro_ht_hash]
+    mov dword ptr [rcx + r15 * 4], r14d
+    inc rax
+    mov qword ptr [rip + a64_ro_ht_cnt], rax
+.Laro_done:
     mov rax, rbx
+.Laro_ret:
+    pop r15
+    pop r14
+    pop r13
     pop r12
     pop rbx
+    ret
+
+# a64_add_rodata_fn_name(rdi=ptr, rsi=len) -> rax
+# Adds a function name to rodata for --release traps, formatting Struct$method as Struct.method (#697).
+a64_add_rodata_fn_name:
+    xor ecx, ecx
+.Larf_scan:
+    cmp rcx, rsi
+    jae a64_add_rodata
+    cmp byte ptr [rdi + rcx], '$'
+    je .Larf_has_dollar
+    inc rcx
+    jmp .Larf_scan
+.Larf_has_dollar:
+    cmp rsi, 512
+    ja .Larf_direct
+    push rbp
+    mov rbp, rsp
+    sub rsp, 512
+    xor ecx, ecx
+.Larf_copy:
+    cmp rcx, rsi
+    jae .Larf_add
+    mov al, byte ptr [rdi + rcx]
+    cmp al, '$'
+    jne 1f
+    mov al, '.'
+1:  mov byte ptr [rsp + rcx], al
+    inc rcx
+    jmp .Larf_copy
+.Larf_add:
+    mov rdi, rsp
+    call a64_add_rodata
+    leave
+    ret
+.Larf_direct:
+    mov r8, qword ptr [rip + g_rodata_len]
+    mov r9, qword ptr [rip + g_rodata_buf]
+    lea r10, [r9 + r8]
+    xor ecx, ecx
+.Larf_dloop:
+    cmp rcx, rsi
+    jae .Larf_dfin
+    mov al, byte ptr [rdi + rcx]
+    cmp al, '$'
+    jne 2f
+    mov al, '.'
+2:  mov byte ptr [r10 + rcx], al
+    inc rcx
+    jmp .Larf_dloop
+.Larf_dfin:
+    mov byte ptr [r10 + rsi], 0
+    lea rax, [r8 + rsi + 1]
+    mov qword ptr [rip + g_rodata_len], rax
+    mov rax, r8
     ret
 
 # a64_patch_b26(edi=insn_off, esi=target_off): patch B or BL imm26
@@ -143,12 +299,28 @@ a64_emit_cbnz_ph:
     pop rax
     ret
 
-# a64_emit_bl_helper(edi=helper_id, esi=helper_bit)
+# a64_emit_bl_helper(edi=helper_id, esi=optional_mask)
+# Unified helper call emitter for all helper IDs (0..101). Automatically sets the matching bit
+# in g_used_helpers (< 64) or g_used_helpers2 (>= 64), accounting for HBIT2_NET_RECV_BYTES at bit 22
+# between HELPER_NET_WAIT (85) and HELPER_NET_COPY_BYTES (86) (#800).
+# a64_emit_bl_helper2 is retained as an alias for callers in other modules.
 .global a64_emit_bl_helper
 a64_emit_bl_helper:
+a64_emit_bl_helper2:
     mov eax, edi
+    cmp eax, 64
+    jae .Laebh_hi
     bts qword ptr [rip + g_used_helpers], rax
     or qword ptr [rip + g_used_helpers], rsi
+    jmp .Laebh_emit
+.Laebh_hi:
+    cmp eax, HELPER_NET_COPY_BYTES
+    jb 1f
+    inc eax                                 # skip HBIT2_NET_RECV_BYTES (bit 22)
+1:  sub eax, 64
+    bts qword ptr [rip + g_used_helpers2], rax
+    or qword ptr [rip + g_used_helpers2], rsi
+.Laebh_emit:
     push rdi
     mov r8, qword ptr [rip + g_code_len]
     mov edi, 0x94000000
@@ -157,21 +329,6 @@ a64_emit_bl_helper:
     mov edi, r8d
     mov esi, PATCH_HELPER
     call patch_add_plain
-    ret
-
-# a64_emit_bl_helper2(edi=helper_id >= 64, esi=HBIT2_*)
-a64_emit_bl_helper2:
-    or qword ptr [rip + g_used_helpers2], rsi
-    push rbx
-    push rdi
-    mov rbx, qword ptr [rip + g_code_len]
-    mov edi, 0x94000000
-    call a64_emit32
-    pop rdx
-    mov edi, ebx
-    mov esi, PATCH_HELPER
-    call patch_add_plain
-    pop rbx
     ret
 
 # a64_emit_adr_rodata(edi=rd, esi=ro_off): emits `adrp x<rd>, page; add x<rd>, x<rd>, #lo12` (±4 GiB range)
@@ -258,15 +415,72 @@ a64_mov_imm64:
     inc rax
     jmp .Lam_hc_lp
 .Lam_no_hc:
-    # Check if negative with upper 48 bits all 1s -> single movn
+    # Count 0x0000 and 0xFFFF 16-bit chunks (#472)
     mov rax, r12
-    not rax
-    cmp rax, 0xFFFF
-    ja .Lam_chunks
+    xor r8d, r8d                            # zero_cnt
+    xor r9d, r9d                            # ffff_cnt
+    mov ecx, 4
+.Lam_cnt:
+    mov edx, eax
+    and edx, 0xFFFF
+    jnz 1f
+    inc r8d
+    jmp 2f
+1:  cmp edx, 0xFFFF
+    jne 2f
+    inc r9d
+2:  shr rax, 16
+    dec ecx
+    jnz .Lam_cnt
+
+    cmp r9d, r8d
+    jbe .Lam_chunks                         # movz + movk path (preserves positive constants)
+
+    # More 0xFFFF chunks than 0x0000 chunks: start with movn for first non-0xFFFF chunk, then movk
+    xor r13d, r13d                          # emitted_first = 0
+    xor ecx, ecx                            # hw = 0..3
+.Lam_nloop:
+    mov rax, r12
+    mov edx, ecx
+    shl edx, 4
+    push rcx
+    mov cl, dl
+    shr rax, cl
+    pop rcx
+    and eax, 0xFFFF
+    cmp eax, 0xFFFF
+    je .Lam_nnext
+    test r13d, r13d
+    jnz .Lam_nmovk
+    xor eax, 0xFFFF                         # ~chunk & 0xFFFF
     shl eax, 5
-    or eax, 0x92800000                      # movn xd, #(~val)
+    mov edx, ecx
+    shl edx, 21
+    or eax, edx
     or eax, ebx
+    or eax, 0x92800000                      # movn xd, #(~chunk), lsl #(hw*16)
+    mov r13d, 1
+    jmp .Lam_nemit
+.Lam_nmovk:
+    shl eax, 5
+    mov edx, ecx
+    shl edx, 21
+    or eax, edx
+    or eax, ebx
+    or eax, 0xF2800000                      # movk xd, #chunk, lsl #(hw*16)
+.Lam_nemit:
+    push rcx
     mov edi, eax
+    call a64_emit32
+    pop rcx
+.Lam_nnext:
+    inc ecx
+    cmp ecx, 4
+    jb .Lam_nloop
+    test r13d, r13d
+    jnz .Lam_ret
+    mov edi, 0x92800000                     # all 4 chunks 0xFFFF (-1): movn xd, #0
+    or edi, ebx
     call a64_emit32
     jmp .Lam_ret
 
@@ -319,6 +533,8 @@ a64_emit_syscall:
     je .Laes_mac
     cmp qword ptr [rip + g_target], TARGET_FREEBSD_ARM64
     je .Laes_fbsd
+    cmp qword ptr [rip + g_target], TARGET_LINUX_ARM64
+    jne .Laes_unsupported
     # Linux ARM64: movz x8, #linux_num; svc #0
     mov ebx, edi
     shl ebx, 5
@@ -327,6 +543,13 @@ a64_emit_syscall:
     call a64_emit32
     mov edi, 0xD4000001                     # svc #0
     call a64_emit32
+    pop rbx
+    ret
+.Laes_unsupported:
+    mov edi, STDERR_FD
+    lea rsi, [rip + .La64_hlp_err]
+    call write_cstr
+    inc qword ptr [rip + g_err_count]
     pop rbx
     ret
 .Laes_fbsd:
@@ -757,7 +980,7 @@ a64_flush_traps:
     call a64_set_loc_tok
     mov rdi, qword ptr [r14 + FN_OFF_NAME_PTR]
     mov esi, dword ptr [r14 + FN_OFF_NAME_LEN]
-    call a64_add_rodata
+    call a64_add_rodata_fn_name
     mov r15d, eax
 .Laft_location:
     mov esi, dword ptr [r13 + 4]

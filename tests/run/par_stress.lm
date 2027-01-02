@@ -14,10 +14,14 @@ function modNegOdd(): i64 {
     return t;
 }
 
+function posTerm(i: i64): i64 {
+    return i * 3;
+}
+
 function modNegInit(): i64 {
     let t = -5;
     for (const i of 0..5000) {
-        t = (t + i * 3) % 1000;
+        t = (t + posTerm(i)) % 1000;
     }
     return t;
 }
@@ -48,6 +52,18 @@ function isSorted(xs: readonly i64[]): bool {
     return true;
 }
 
+function sumWrap(xs: readonly i64[]): i64 {
+    let s = 0;
+    for (const v of xs) { s = s +% v; }
+    return s;
+}
+
+function xorAll(xs: readonly i64[]): i64 {
+    let x = 0;
+    for (const v of xs) { x = x ^ v; }
+    return x;
+}
+
 function main() {
     println(modNegOdd());
     println(modNegInit());
@@ -61,18 +77,24 @@ function main() {
             seed = (seed *% 1103515245 +% 12345) & 0x7FFFFFFF;
             arr[i] = seed % 10000 - 5000;
         }
+        const sum0 = sumWrap(arr);
+        const xor0 = xorAll(arr);
         quickSort(arr, 0, arr.len() - 1);
-        if (!isSorted(arr)) { ok = false; }
+        if (!isSorted(arr) || sumWrap(arr) != sum0 || xorAll(arr) != xor0) { ok = false; }
     }
     println(ok);
 
     // All-equal and reverse-sorted parallel slice cases
     let dup = [99; 2500];
+    const dupSum = sumWrap(dup);
+    const dupXor = xorAll(dup);
     quickSort(dup, 0, dup.len() - 1);
-    println(isSorted(dup) && dup[0] == 99 && dup[2499] == 99);
+    println(isSorted(dup) && dup[0] == 99 && dup[2499] == 99 && sumWrap(dup) == dupSum && xorAll(dup) == dupXor);
 
     let rev = [0; 2500];
     for (const i of 0..rev.len()) { rev[i] = 2500 - i; }
+    const revSum = sumWrap(rev);
+    const revXor = xorAll(rev);
     quickSort(rev, 0, rev.len() - 1);
-    println(isSorted(rev) && rev[0] == 1 && rev[2499] == 2500);
+    println(isSorted(rev) && rev[0] == 1 && rev[2499] == 2500 && sumWrap(rev) == revSum && xorAll(rev) == revXor);
 }

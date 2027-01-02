@@ -27,7 +27,6 @@
 .equ W_NAMED,    44             # service given by name
 .equ W_NADDR,    48
 .equ W_NKIND,    52
-.equ W_KINDS,    56             # up to 3 x (socktype, protocol)
 .equ W_NSERV,    80
 .equ W_NDOTS,    84
 .equ W_TIMEOUT,  88             # seconds
@@ -47,6 +46,7 @@
 .equ W_SERVERS,  224            # 3 x (length, sockaddr_in6 in 28 bytes)
 .equ W_SCOPE,    320
 .equ W_DEADLINE, 328
+.equ W_KINDS,    336            # up to 4 x (socktype, protocol), before W_NAME
 .equ W_NAME,     384            # name being queried
 .equ W_EXPECT,   640
 .equ W_TMP,      896
@@ -428,7 +428,7 @@ LCFN decimal
 LCFN service
     push rbx; push r12; push r13; push r14
     mov rbx, qword ptr [rbp + W_SERVICE]
-    mov r14d, 3                 # bit 0 TCP, bit 1 UDP available
+    mov r14d, 7                 # bit 0 TCP, bit 1 UDP, bit 2 SCTP
     test rbx, rbx
     jz 10f
     cmp dword ptr [rbp + W_TYPE], 3         # raw sockets have no services
@@ -496,7 +496,15 @@ LCFN service
     je 61f
     mov edx, 2
     cmp eax, 0x7064752F         # "/udp"
+    je 61f
+    cmp r11, 6
+    jb 7f
+    cmp eax, 0x70746373         # "sctp"
     jne 7f
+    cmp byte ptr [r10 + r11 - 5], '/'
+    jne 7f
+    dec r11                     # skip the extra protocol character
+    mov edx, 4
 61: push rdi; push rdx
     mov rdi, r10
     lea rsi, [r11 - 4]
@@ -535,6 +543,8 @@ LCFN service
 12: mov ecx, dword ptr [rbp + W_PROTO]
     cmp eax, 3
     je 13f
+    cmp edx, 132                 # IPPROTO_SCTP
+    je 122f
     test ecx, ecx
     jz 121f
     cmp ecx, edx
@@ -543,9 +553,39 @@ LCFN service
     bt r14d, ecx
     jnc 15f
     jmp 14f
+122: test r14d, 4
+    jz 15f
+    test ecx, ecx
+    jz 123f
+    cmp ecx, edx
+    jne 15f
+    # With only a protocol hint libc selects the first matching type.
+    cmp dword ptr [rbp + W_TYPE], 0
+    jne 14f
+    cmp eax, 1
+    jne 15f
+    jmp 14f
+123: cmp eax, 5
+    jne 124f
+    cmp dword ptr [rbp + W_TYPE], 5
+    je 14f
+124: # Unspecified hints include both SCTP types only for a named service.
+    cmp dword ptr [rbp + W_TYPE], 0
+    jne 15f
+    cmp dword ptr [rbp + W_NAMED], 0
+    je 15f
+    jmp 14f
 13: cmp dword ptr [rbp + W_NAMED], 0
     jne 15f
-    mov edx, ecx                # raw sockets take any protocol
+    cmp dword ptr [rbp + W_TYPE], 0
+    jne 131f
+    cmp ecx, 6
+    je 15f
+    cmp ecx, 17
+    je 15f
+    cmp ecx, 132
+    je 15f
+131: mov edx, ecx                # raw sockets take any protocol
 14: mov dword ptr [rdi], eax
     mov dword ptr [rdi + 4], edx
     add rdi, 8
@@ -558,7 +598,15 @@ LCFN service
     test r8d, r8d
     jnz 93f
     mov ecx, dword ptr [rbp + W_TYPE]
-    cmp ecx, 3
+    cmp ecx, 5
+    jne 151f
+    mov ecx, dword ptr [rbp + W_PROTO]
+    test ecx, ecx
+    jz 91f
+    cmp ecx, 132
+    je 91f
+    jmp 16f
+151: cmp ecx, 3
     ja 16f
     test ecx, ecx
     jz 91f
@@ -572,7 +620,7 @@ LCFN service
 93: pop r14; pop r13; pop r12; pop rbx
     ret
     .p2align 2
-97: .long 1, 6, 2, 17, 3, 0, 0
+97: .long 1, 6, 2, 17, 3, 0, 1, 132, 5, 132, 0
 98: .ascii "domain 53/tcp\ndomain 53/udp\nhttp 80/tcp\nhttps 443/tcp\nhttps 443/udp\n"
     .asciz "ssh 22/tcp\nsmtp 25/tcp\nntp 123/udp\n"
 99: .asciz "/etc/services"

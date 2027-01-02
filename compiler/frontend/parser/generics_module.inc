@@ -33,21 +33,35 @@ parser_begin:
     mov qword ptr [rip + g_trait_impls_dirty], 0
 1:  ret
 
-# expect_gt(): consumes `>`, or splits `>>` (TOK_SHR) into two `>` tokens (C++11/Rust/TS style)
+# expect_gt(): consumes `>`, or splits `>>` / `>=` / `>>=` into `>` plus the remaining token
 expect_gt:
     call peek_kind
     cmp eax, TOK_GT
     jne 1f
     jmp advance
 1:  cmp eax, TOK_SHR
-    jne 2f
+    jne 11f
     # Mutate current TOK_SHR in-place to TOK_GT (second `>` stays at p_pos for outer generic)
-    mov rax, qword ptr [rip + p_pos]
+    mov edx, TOK_GT
+    mov r8d, 1
+    jmp 13f
+11: cmp eax, TOK_GE
+    jne 12f
+    # Split `>=` into consumed `>` and remaining `=`
+    mov edx, TOK_ASSIGN
+    mov r8d, 1
+    jmp 13f
+12: cmp eax, TOK_SHREQ
+    jne 2f
+    # Split `>>=` into consumed `>` and remaining `>=` (split again by outer generic)
+    mov edx, TOK_GE
+    mov r8d, 2
+13: mov rax, qword ptr [rip + p_pos]
     mov rcx, rax
     shl rcx, TOK_SHIFT
     add rcx, qword ptr [rip + g_toks]
-    mov dword ptr [rcx + TOK_OFF_KIND], TOK_GT
-    mov dword ptr [rcx + TOK_OFF_LEN], 1
+    mov dword ptr [rcx + TOK_OFF_KIND], edx
+    mov dword ptr [rcx + TOK_OFF_LEN], r8d
     inc qword ptr [rcx + TOK_OFF_PTR]
     inc dword ptr [rcx + TOK_OFF_COL]
     ret
@@ -84,35 +98,67 @@ p_tparam_find:
     pop rbx
     ret
 
-# trait_find(rdi=ptr, rsi=len) -> eax (0..63 or -1)
-trait_find:
+# p_table_find(rdi=base, rsi=stride, rdx=count, rcx=ptr, r8d=len, r9=mod_off_or_neg1) -> eax (index or -1)
+# Linear search over entries with { name_ptr at +0, name_len(u32) at +8 }.
+# When r9 >= 0, also requires dword [entry + r9] == p_mod.
+p_table_find:
+    push rbp
+    mov rbp, rsp
     push rbx
     push r12
     push r13
-    mov r12, rdi
-    mov r13d, esi
+    push r14
+    push r15
+    sub rsp, 24                             # [rsp+0]=count, [rsp+8]=mod_off, [rsp+16]=pad
+    mov r14, rdi                            # cur entry ptr
+    mov r15, rsi                            # stride
+    mov qword ptr [rsp + 0], rdx            # count
+    mov r12, rcx                            # target ptr
+    mov r13d, r8d                           # target len
+    mov qword ptr [rsp + 8], r9             # mod_off (-1 = no module filter)
     xor ebx, ebx
-1:  cmp rbx, qword ptr [rip + g_trait_count]
+1:  cmp rbx, qword ptr [rsp + 0]
     jae 2f
-    mov rax, rbx
-    shl rax, 5
-    lea rcx, [rip + g_traits]
-    mov rdi, qword ptr [rcx + rax + 0]
-    mov esi, dword ptr [rcx + rax + 8]
+    mov rax, qword ptr [rsp + 8]
+    test rax, rax
+    js 5f
+    add rax, r14
+    mov ecx, dword ptr [rip + p_mod]
+    cmp dword ptr [rax], ecx
+    jne 10f
+5:  mov esi, dword ptr [r14 + 8]
+    cmp esi, r13d
+    jne 10f
+    mov rdi, qword ptr [r14 + 0]
     mov rdx, r12
     mov ecx, r13d
     call slice_eq
     test eax, eax
     jnz 3f
+10: add r14, r15
     inc rbx
     jmp 1b
 2:  mov eax, -1
     jmp 4f
 3:  mov eax, ebx
-4:  pop r13
+4:  add rsp, 24
+    pop r15
+    pop r14
+    pop r13
     pop r12
     pop rbx
+    leave
     ret
+
+# trait_find(rdi=ptr, rsi=len) -> eax (0..63 or -1)
+trait_find:
+    mov rcx, rdi
+    mov r8d, esi
+    lea rdi, [rip + g_traits]
+    mov esi, 32
+    mov rdx, qword ptr [rip + g_trait_count]
+    mov r9, -1
+    jmp p_table_find
 
 # p_parse_tparams() -> eax (count 1..4 or -1 on error): consumes `<T[: Trait1 + Trait2], U, ...>` into p_tparam_*
 p_parse_tparams:
@@ -122,6 +168,7 @@ p_parse_tparams:
     lea rsi, [rip + .Lerr_exp_lt]
     call expect
     cmp eax, -1; je .Lptp_err
+    mov qword ptr [rip + p_tparam_cnt], 0
     lea r8, [rip + p_tparam_bounds]
     mov qword ptr [r8 + 0], 0
     mov qword ptr [r8 + 8], 0
@@ -133,10 +180,30 @@ p_parse_tparams:
     lea rsi, [rip + .Lerr_exp_ident]
     call expect
     cmp eax, -1; je .Lptp_err
+    mov r12, rax
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
-    mov rcx, qword ptr [rax + TOK_OFF_PTR]
-    mov edx, dword ptr [rax + TOK_OFF_LEN]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    push rdi
+    push rsi
+    mov qword ptr [rip + p_tparam_cnt], rbx
+    call p_tparam_find
+    pop rdx
+    pop rcx
+    cmp eax, -1
+    je .Lptp_uniq
+    push rcx
+    push rdx
+    mov rdi, r12
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_dup_tparam]
+    lea rcx, [rip + .Lerr_dup_tparam_cause]
+    lea r8, [rip + .Lerr_dup_tparam_help]
+    call diag_report
+    pop rdx
+    pop rcx
+.Lptp_uniq:
     lea r8, [rip + p_tparam_ptrs]
     mov qword ptr [r8 + rbx * 8], rcx
     lea r8, [rip + p_tparam_lens]
@@ -198,36 +265,16 @@ p_parse_tparams:
     pop rbx
     ret
 
-# gstruct_find(rdi=ptr, rsi=len) -> eax (gsid 0..15 or -1)
+# gstruct_find(rdi=ptr, rsi=len) -> eax (gsid in current module p_mod, or -1)
 gstruct_find:
-    push rbx
-    push r12
-    push r13
-    mov r12, rdi
-    mov r13d, esi
-    xor ebx, ebx
-1:  cmp rbx, qword ptr [rip + g_gstruct_count]
-    jae 2f
-    mov rax, rbx
-    shl rax, GSTRUCT_SHIFT
-    lea r8, [rip + g_gstructs]
-    add r8, rax
-    mov rdi, qword ptr [r8 + 0]
-    mov esi, dword ptr [r8 + 8]
-    mov rdx, r12
-    mov ecx, r13d
-    call slice_eq
-    test eax, eax
-    jnz 3f
-    inc rbx
-    jmp 1b
-2:  mov eax, -1
-    jmp 4f
-3:  mov eax, ebx
-4:  pop r13
-    pop r12
-    pop rbx
-    ret
+    mov rcx, rdi
+    mov r8d, esi
+    lea rdi, [rip + g_gstructs]
+    mov esi, 1
+    shl esi, GSTRUCT_SHIFT
+    mov rdx, qword ptr [rip + g_gstruct_count]
+    mov r9d, 28
+    jmp p_table_find
 
 # ty_subst_raw(edi=ty, rsi=targs_ptr) -> eax=concrete type
 .global ty_subst_raw
@@ -314,6 +361,86 @@ gstruct_instantiate:
     mov qword ptr [rsp + 40], rax
     cmp edx, dword ptr [rax + 16]
     jne .Lgsi_err
+    # Enforce trait bounds `<T: Trait1 + Trait2>` recorded on the generic struct template (#612)
+    mov r12, rax                            # r12 = &g_gstructs[gsid]
+    mov r13d, edx                           # r13d = ntargs
+    xor ebx, ebx                            # ebx = param index k (0..ntargs-1)
+.Lgsi_bparam:
+    cmp ebx, r13d
+    jae .Lgsi_bdone
+    mov r14, qword ptr [r12 + 992 + rbx * 8]
+    test r14, r14
+    jz .Lgsi_bp_next
+    mov rax, qword ptr [rsp + 8]
+    mov r15d, dword ptr [rax + rbx * 4]
+    # Bit 30 is part of length in a concrete fixed array; treat fixed arrays as concrete types
+    cmp r15b, TY_ARRAY_BASE
+    jb 10f
+    cmp r15b, TY_ARRAY_BASE + 16
+    jb .Lgsi_bconc
+10: test r15d, TY_TPARAM_FLAG
+    jz .Lgsi_bconc
+    # Type parameter from an enclosing generic scope: check its declared trait bounds
+    mov eax, r15d
+    shr eax, 8
+    and eax, 15
+    jnz .Lgsi_bfail_once
+    mov eax, r15d
+    and eax, 3
+    lea rcx, [rip + p_tparam_bounds]
+    mov rax, qword ptr [rcx + rax * 8]
+    not rax
+    test r14, rax
+    jz .Lgsi_bp_next
+    jmp .Lgsi_bfail_once
+.Lgsi_bconc:
+    xor ecx, ecx                            # trait_id 0..63
+.Lgsi_bbit:
+    test r14, r14
+    jz .Lgsi_bp_next
+    test r14, 1
+    jz .Lgsi_bbit_sh
+    cmp r15d, 256
+    jae .Lgsi_bfail
+    mov rax, rcx
+    shl rax, 8
+    add rax, r15
+    lea rdx, [rip + g_trait_impls]
+    cmp byte ptr [rdx + rax], 0
+    jne .Lgsi_bbit_sh
+.Lgsi_bfail:
+    push rcx
+    mov rdi, qword ptr [rip + p_pos]
+    test rdi, rdi
+    jz 11f
+    dec rdi
+11: lea rsi, [rip + .Lerr_trait_code]
+    lea rdx, [rip + .Lerr_tbound_title]
+    lea rcx, [rip + .Lerr_tbound_cause]
+    lea r8, [rip + .Lerr_tbound_help]
+    call diag_report
+    pop rcx
+.Lgsi_bbit_sh:
+    shr r14, 1
+    inc ecx
+    jmp .Lgsi_bbit
+.Lgsi_bfail_once:
+    mov rdi, qword ptr [rip + p_pos]
+    test rdi, rdi
+    jz 12f
+    dec rdi
+12: lea rsi, [rip + .Lerr_trait_code]
+    lea rdx, [rip + .Lerr_tbound_title]
+    lea rcx, [rip + .Lerr_tbound_cause]
+    lea r8, [rip + .Lerr_tbound_help]
+    call diag_report
+.Lgsi_bp_next:
+    inc ebx
+    jmp .Lgsi_bparam
+.Lgsi_bdone:
+    mov edi, dword ptr [rsp + 0]
+    mov rsi, qword ptr [rsp + 8]
+    mov edx, r13d
     xor ebx, ebx
 .Lgsi_cache:
     cmp rbx, qword ptr [rip + g_gstruct_inst_cnt]
@@ -533,13 +660,54 @@ p_is_generic_call:
     jz 7f
     js 9f
     jmp 8f
-3:  cmp eax, TOK_IDENT; je 8f
+3:  cmp eax, TOK_LPAREN
+    jne 31f
+    test edx, edx
+    jz 9f
+    mov r8d, 1
+30: inc rcx
+    cmp rcx, qword ptr [rip + g_tok_count]
+    jae 9f
+    mov rax, rcx
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov eax, dword ptr [rax + TOK_OFF_KIND]
+    cmp eax, TOK_LPAREN
+    jne 32f
+    inc r8d
+    jmp 30b
+32: cmp eax, TOK_RPAREN
+    jne 30b
+    dec r8d
+    jnz 30b
+    lea r9, [rcx + 1]
+    cmp r9, qword ptr [rip + g_tok_count]
+    jae 9f
+    shl r9, TOK_SHIFT
+    add r9, qword ptr [rip + g_toks]
+    mov eax, dword ptr [r9 + TOK_OFF_KIND]
+    cmp eax, TOK_FAT_ARROW; je 8f
+    cmp eax, TOK_QUESTION; je 8f
+    jmp 9f
+31: cmp eax, TOK_IDENT; je 8f
     cmp eax, TOK_READONLY; je 8f
     cmp eax, TOK_COMMA; je 8f
     cmp eax, TOK_LBRACKET; je 8f
     cmp eax, TOK_RBRACKET; je 8f
     cmp eax, TOK_INT; je 8f
-    cmp eax, TOK_QUESTION; je 8f
+    cmp eax, TOK_FAT_ARROW; je 8f
+    cmp eax, TOK_QUESTION
+    jne 9f
+    # `?` at top level of type_args (e.g. `i64?`, `((i64) => i64)?`) can only precede `,`, `>`, or `>>`
+    lea r9, [rcx + 1]
+    cmp r9, qword ptr [rip + g_tok_count]
+    jae 9f
+    shl r9, TOK_SHIFT
+    add r9, qword ptr [rip + g_toks]
+    mov eax, dword ptr [r9 + TOK_OFF_KIND]
+    cmp eax, TOK_COMMA; je 8f
+    cmp eax, TOK_GT; je 8f
+    cmp eax, TOK_SHR; je 8f
     jmp 9f
 7:  inc rcx
     cmp rcx, qword ptr [rip + g_tok_count]
@@ -740,7 +908,7 @@ parser_module:
     call advance            # consume 'export'
     mov qword ptr [rip + p_method_flags], FLAG_EXPORT
 3:  mov edi, FLAG_STRUCT_PACKED
-    call parse_struct
+    call p_parse_struct_with_bounds
     mov qword ptr [rip + p_method_flags], 0
     test eax, eax
     jz .Ltop_splice_extra
@@ -748,7 +916,11 @@ parser_module:
 
 .Ltop_export_enum:
     call advance            # consume 'export'
+    mov edi, 1
+    jmp .Ltop_enum_go
 .Ltop_enum:
+    xor edi, edi
+.Ltop_enum_go:
     call parse_enum
     test eax, eax
     jz .Ltop_loop
@@ -762,7 +934,7 @@ parser_module:
     mov qword ptr [rip + p_method_flags], 0
 .Ltop_struct_go:
     xor edi, edi
-    call parse_struct
+    call p_parse_struct_with_bounds
     mov qword ptr [rip + p_method_flags], 0
     test eax, eax
     jz .Ltop_splice_extra
@@ -987,6 +1159,45 @@ parser_finish:
     pop rbx
     leave
     ret
+
+# p_parse_struct_with_bounds(edi=flags) -> eax (0 ok, -1 on error)
+# Runs parse_struct(edi) and, when a new generic struct template is registered,
+# saves its 4 trait bound bitmasks from p_tparam_bounds into g_gstructs[gsid]+992..1023 (#612).
+p_parse_struct_with_bounds:
+    push rbx
+    mov rbx, qword ptr [rip + g_gstruct_count]
+    cmp rbx, GSTRUCT_MAX
+    jae 0f
+    mov rcx, rbx
+    shl rcx, GSTRUCT_SHIFT
+    lea rdx, [rip + g_gstructs]
+    add rcx, rdx
+    mov qword ptr [rcx + 992], 0
+    mov qword ptr [rcx + 1000], 0
+    mov qword ptr [rcx + 1008], 0
+    mov qword ptr [rcx + 1016], 0
+0:  call parse_struct
+    cmp rbx, qword ptr [rip + g_gstruct_count]
+    jae 1f
+    shl rbx, GSTRUCT_SHIFT
+    lea rcx, [rip + g_gstructs]
+    add rcx, rbx
+    lea rdx, [rip + p_tparam_bounds]
+    mov r8, qword ptr [rdx + 0];  mov qword ptr [rcx + 992],  r8
+    mov r8, qword ptr [rdx + 8];  mov qword ptr [rcx + 1000], r8
+    mov r8, qword ptr [rdx + 16]; mov qword ptr [rcx + 1008], r8
+    mov r8, qword ptr [rdx + 24]; mov qword ptr [rcx + 1016], r8
+1:  pop rbx
+    ret
+
+SEC_RODATA
+.Lerr_dup_tparam:       .asciz "duplicate generic type parameter name"
+.Lerr_dup_tparam_cause: .asciz "this generic parameter list already declares a type parameter with the same name"
+.Lerr_dup_tparam_help:  .asciz "use distinct names for each generic type parameter, e.g. '<T, U>'"
+.Lerr_tbound_title:     .asciz "type does not satisfy required trait bound"
+.Lerr_tbound_cause:     .asciz "a generic type argument must implement every trait listed in its bound"
+.Lerr_tbound_help:      .asciz "add 'impl TraitName for TypeName { ... }' for this type"
+SEC_TEXT
 
 # parse_import() -> eax (0 ok, -1 on error):
 #   import { a, b as c } from "./path";

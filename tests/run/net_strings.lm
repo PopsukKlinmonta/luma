@@ -1,4 +1,9 @@
+// Protects TCP send/recv string handling, NUL termination, discarded reads, and vector boundaries.
 import * as net from "net";
+
+function check(name: str, ok: bool) {
+    if (!ok) { panic(name); }
+}
 
 function forward(fd: i64, message: str): i64 {
     return net.send(fd, message);
@@ -18,29 +23,29 @@ function keepPayload(fd: i64, limit: i64): i64 {
 
 function main() {
     const srv = net.tcpListen("127.0.0.1", 18926);
-    if (srv < 0) { return; }
+    check("tcpListen 18926", srv >= 0);
     const client = net.tcpConnect("127.0.0.1", 18926);
-    if (client < 0) { return; }
+    check("tcpConnect 18926", client >= 0);
     const peer = net.tcpAccept(srv);
-    if (peer < 0) { return; }
+    check("tcpAccept 18926", peer >= 0);
     const first = "0123456789abcdef";
     const withNul = "abc\0unused";
     assert(first.len() == 16 && withNul.len() == 3);
     assert("λ\0ignored".len() == 2);
     println(net.send(client, ""));
-    if (net.send(client, first) != 16) { return; }
+    check("send first 16", net.send(client, first) == 16);
     const a = net.recv(peer, 16);
     let text = "short";
     assert(text.len() == 5);
     text = first + "!";
     assert(text.len() == 17);
-    if (net.send(client, text) != 17) { return; }
+    check("send text 17", net.send(client, text) == 17);
     const b = net.recv(peer, 32);
     println(strEq(a, first));
     println(strEq(b, text));
-    if (net.send(peer, "abc\0unused") != 3) { return; }
+    check("send embedded nul", net.send(peer, "abc\0unused") == 3);
     println(strEq(net.recv(client, 8), "abc"));
-    if (forward(peer, "z") != 1) { return; }
+    check("forward z", forward(peer, "z") == 1);
     println(strEq(net.recv(client, 1), "z"));
     assert(forward(peer, "") == 0);
     assert(forward(peer, "ab\0tail") == 2);
@@ -50,18 +55,18 @@ function main() {
     assert(strEq(net.recv(client, 32), payload));
     // Discarded reads must consume exactly the supplied limit when
     // that much data is queued, and leave earlier strings intact.
-    if (net.send(client, "xyz") != 3) { return; }
+    check("send xyz", net.send(client, "xyz") == 3);
     const unused = net.recv(peer, 1);
     net.recv(peer, 1);
-    if (!strEq(net.recv(peer, 1), "z") || !strEq(a, first)) { return; }
-    if (net.send(client, "abc") != 3) { return; }
-    if (receiveLength(peer, 2) != 2 || receiveLength(peer, 4095) != 1) { return; }
+    check("discarded recv leaves z and a intact", strEq(net.recv(peer, 1), "z") && strEq(a, first));
+    check("send abc", net.send(client, "abc") == 3);
+    check("receiveLength 2 then 4095", receiveLength(peer, 2) == 2 && receiveLength(peer, 4095) == 1);
     // Include room for the terminator on exact vector boundaries.
-    if (net.send(client, first) != 16 || receiveLength(peer, 16) != 16) { return; }
-    if (net.send(client, first) != 16 || receiveLength(peer, 15) != 15) { return; }
-    if (receiveLength(peer, 16) != 1 || receiveLength(-1, 16) != 0) { return; }
-    if (net.send(client, "q") != 1 || keepPayload(peer, 10) != 114) { return; }
-    if (net.send(client, "k") != 1 || receiveLength(peer, 4096) != 1) { return; }
+    check("boundary recv 16", net.send(client, first) == 16 && receiveLength(peer, 16) == 16);
+    check("boundary recv 15", net.send(client, first) == 16 && receiveLength(peer, 15) == 15);
+    check("boundary tail and invalid fd", receiveLength(peer, 16) == 1 && receiveLength(-1, 16) == 0);
+    check("keepPayload q", net.send(client, "q") == 1 && keepPayload(peer, 10) == 114);
+    check("receiveLength 4096", net.send(client, "k") == 1 && receiveLength(peer, 4096) == 1);
     const sent = net.send(peer, "done");
     net.close(peer);
     println(sent == 4 && strEq(net.recv(client, 4), "done"));

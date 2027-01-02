@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {
-    ST_CODE_LEN, ST_PATCH_CNT, ST_USED_HELPERS, ST_TARGET, TGT_LINUX_A64,
+    ST_CODE_LEN, ST_PATCH_CNT, ST_USED_HELPERS, ST_TARGET, TGT_LINUX_A64, TGT_MACOS_A64, TGT_WIN_A64,
     ST_TOK_POS, IR_BASE, IR_MAX, TOK_BASE, PAT_BASE, PAT_INDEX, PAT_HELPER, PAT_RO,
     HLP_OVERFLOW, HLP_INDEX_DETAIL, HLP_PANIC, emit8, emit32, addPatch, addRodataStr
 } from "./defs.lm";
@@ -21,8 +21,8 @@ function errorArg(ir: i64[], mem: u8[], dst: i64, src: i64) {
     if (src < 0) {
         emit8(ir, mem, 0xB8 + dst); emit32(ir, mem, -1 - src);
     } else {
-        emit8(ir, mem, 0x48 | ((src >> 3) << 2)); emit8(ir, mem, 0x89);
-        emit8(ir, mem, 0xC0 | ((src & 7) << 3) | dst);
+        emit8(ir, mem, 0x48 | ((src >> 3) << 2) | (dst >> 3)); emit8(ir, mem, 0x89);
+        emit8(ir, mem, 0xC0 | ((src & 7) << 3) | (dst & 7));
     }
 }
 
@@ -41,7 +41,8 @@ export function emitTrapStubs(ir: i64[], mem: u8[], handler: i64) {
     let lastKind: i64[128] = [0; 128];
     let lastSuffix: i64[128] = [0; 128];
     let offsets: i64[128] = [0; 128];
-    const arm = ir[ST_TARGET()] == TGT_LINUX_A64();
+    const tgt = ir[ST_TARGET()];
+    const arm = tgt == TGT_LINUX_A64() || tgt == TGT_MACOS_A64() || tgt == TGT_WIN_A64();
     const count = ir[ST_PATCH_CNT()];
     let fallback = -1;
     for (let i = 0; i < count; i += 1) {
@@ -49,18 +50,11 @@ export function emitTrapStubs(ir: i64[], mem: u8[], handler: i64) {
         let kind = ir[p + 2];
         let index = 1;
         let length = 2;
-        if (ir[p + 1] == PAT_HELPER() && kind == HLP_PANIC()) {
-            // The caller already passed a dynamic message in the suffix
-            // register. A panic does not have a source location.
-            ir[p + 1] = PAT_INDEX();
-            ir[p + 2] = handler;
-            continue;
-        }
         if (ir[p + 1] == PAT_INDEX()) {
             index = ir[p + 2];
             length = ir[p + 3];
             kind = HLP_INDEX_DETAIL();
-        } else if (ir[p + 1] != PAT_HELPER() || kind < HLP_OVERFLOW() || kind > HLP_INDEX_DETAIL()) {
+        } else if (ir[p + 1] != PAT_HELPER() || kind < HLP_OVERFLOW() || kind > HLP_PANIC()) {
             continue;
         }
         let suffix = ir[TOK_BASE() + IR_MAX(ir) + i];
@@ -81,6 +75,8 @@ export function emitTrapStubs(ir: i64[], mem: u8[], handler: i64) {
                     armArg(ir, mem, 30, index);
                     armArg(ir, mem, 29, length);
                 }
+                // Preserve the dynamic panic text before loading its location.
+                if (kind == HLP_PANIC()) { armArg(ir, mem, 15, 16); }
                 addPatch(ir, ir[ST_CODE_LEN()], PAT_RO(), suffix, 1);
                 emit32(ir, mem, 0x90000010); // adrp x16, suffix
                 emit32(ir, mem, 0x91000210); // add x16, x16, #off
@@ -91,6 +87,7 @@ export function emitTrapStubs(ir: i64[], mem: u8[], handler: i64) {
                     errorArg(ir, mem, 1, index);
                     errorArg(ir, mem, 2, length);
                 }
+                if (kind == HLP_PANIC()) { errorArg(ir, mem, 8, 9); }
                 emit8(ir, mem, 0x4C); emit8(ir, mem, 0x8D); emit8(ir, mem, 0x0D); // lea r9, [rip+suffix]
                 addPatch(ir, ir[ST_CODE_LEN()], PAT_RO(), suffix, 0);
                 emit32(ir, mem, 0);

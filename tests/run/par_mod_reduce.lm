@@ -1,4 +1,4 @@
-// Parallel `(acc + x) % C` reduction with negative terms.
+// Parallel `(acc + x) % C` reduction: negative-term fallback AND nonnegative parallel merge (#255).
 function g(i: i64): i64 {
     if (i % 2 == 0) { return i * 5; }
     return 0 - i * 7;
@@ -12,6 +12,20 @@ function f(): i64 {
     return t;
 }
 
+function term(i: i64): i64 {
+    if (i % 3 == 0) { return i * 2; }
+    return i * 11 + 4;
+}
+
+function total(n: i64): i64 {
+    let t = 0;
+    for (const i of 0..n) {
+        t = (t + term(i)) % 997;
+    }
+    return t;
+}
+
 function main() {
     println(f());
+    println(total(5003));
 }

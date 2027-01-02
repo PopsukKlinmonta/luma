@@ -44,10 +44,17 @@ map_alloc:
     mov [rdi], rax
     ret
 map_error:
+    mov edi, 2
+    lea rsi, [rip + .Loom_msg]
+    mov edx, 21
+    mov eax, 1
+    syscall
     mov edi, 101
-    mov eax, 60
+    mov eax, 231
     syscall
     ud2
+.Loom_msg:
+    .ascii "error: out of memory\n"
 map_free:
     cmp qword ptr [rdi], 0
     je map_empty

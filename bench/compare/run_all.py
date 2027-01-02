@@ -20,64 +20,143 @@ REPO = ROOT.parent.parent
 LUMA = (REPO / "build" / "luma").resolve()
 TMP = REPO / "build" / "compare_tmp"
 
-
 TIME_BIN = shutil.which("time") or "/usr/bin/time"
+COMPILE_TIMEOUT = 120.0
+RUN_TIMEOUT = 120.0
+_WARNED_NO_GNU_TIME = False
+
+EXPECTED_MATH_OUTPUT = "\n".join([
+    "primes(200000): 17984",
+    "fib(34): 5702887",
+    "collatz(200000): 22938602",
+    "gcd_sum(600): 1494648",
+    "mod_pow(300000): 307009950",
+    "checksum: 337164071",
+])
+
+EXPECTED_SORT_OUTPUT = "\n".join([
+    "edge_cases_ok: true",
+    "all_sorted_ok: true",
+    "checksum: 89674",
+])
+
+EXPECTED_ALGO_OUTPUT = "\n".join([
+    "sieve(20x60k): 121140",
+    "bsearch(400k): 1078418349",
+    "splitmix(4M): 587457395",
+    "matmul(6x64x64): 2146920550",
+    "checksum: 1665433786",
+])
 
 
-def measure_rss_kib(cmd: list[str]) -> int:
-    """Measure true child Peak RSS (KiB) via external `time -f %M` (avoids Python fork RSS inheritance)."""
+def available_cpus() -> int:
+    """Return the number of CPUs in the current affinity mask, or os.cpu_count()."""
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            return len(os.sched_getaffinity(0))
+        except OSError:
+            pass
+    return os.cpu_count() or 1
+
+
+def pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def fmt_rss(rss_kib: int | None, width: int = 9) -> str:
+    if rss_kib is None:
+        return f"{'n/a':>{width}}"
+    return f"{rss_kib:{width - 3},d} KB"
+
+
+def _warn_gnu_time() -> None:
+    global _WARNED_NO_GNU_TIME
+    if not _WARNED_NO_GNU_TIME:
+        _WARNED_NO_GNU_TIME = True
+        print(
+            "Warning: GNU time (`-f %M`) is not available; Peak RSS will be reported as n/a.",
+            file=sys.stderr,
+        )
+
+
+def measure_rss_kib(cmd: list[str], timeout: float = RUN_TIMEOUT) -> int | None:
+    """Measure true child Peak RSS (KiB) via GNU `time -f %M`, or None if unavailable."""
     if not Path(TIME_BIN).exists():
-        return 0
+        _warn_gnu_time()
+        return None
     with tempfile.NamedTemporaryFile(delete=False) as tf:
         tpath = tf.name
     try:
-        subprocess.run(
+        proc = subprocess.run(
             [TIME_BIN, "-o", tpath, "-f", "%M", *cmd],
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
             check=False,
+            timeout=timeout,
         )
         txt = Path(tpath).read_bytes().strip()
         for line in reversed(txt.splitlines()):
             if line.strip().isdigit():
                 return int(line.strip())
+        if proc.returncode != 0 or not txt:
+            _warn_gnu_time()
+    except subprocess.TimeoutExpired:
+        sys.exit(f"TIMEOUT ({timeout:.1f}s) measuring RSS for: {' '.join(cmd)}")
     except OSError:
-        pass
+        _warn_gnu_time()
     finally:
         try:
             os.unlink(tpath)
         except OSError:
             pass
-    return 0
+    return None
 
 
-def run_measured(cmd: list[str], env: dict[str, str] | None = None) -> tuple[float, int, str, str]:
+def run_measured(
+    cmd: list[str],
+    env: dict[str, str] | None = None,
+    timeout: float = RUN_TIMEOUT,
+) -> tuple[float, int, str, str]:
     """Run cmd and return (elapsed_s, returncode, stdout, stderr)."""
     t0 = time.perf_counter()
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        proc = subprocess.run(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, timeout=timeout
+        )
+    except subprocess.TimeoutExpired:
+        sys.exit(f"TIMEOUT ({timeout:.1f}s) running: {' '.join(cmd)}")
     elapsed = time.perf_counter() - t0
     rc = proc.returncode if proc.returncode >= 0 else 128 + (-proc.returncode)
     return elapsed, rc, proc.stdout, proc.stderr
 
 
-def compile_cmd(cmd: list[str]) -> float:
+def compile_cmd(cmd: list[str], timeout: float = COMPILE_TIMEOUT) -> float:
     t0 = time.perf_counter()
-    subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        proc = subprocess.run(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout
+        )
+    except subprocess.TimeoutExpired:
+        sys.exit(f"TIMEOUT ({timeout:.1f}s) compiling: {' '.join(cmd)}")
+    if proc.returncode != 0:
+        details = (proc.stderr or proc.stdout or "").strip()
+        sys.exit(f"Build failed (rc={proc.returncode}): {' '.join(cmd)}\n{details}")
     return time.perf_counter() - t0
 
 
-def read_vmhwm_kib(pid: int) -> int:
+def read_vmhwm_kib(pid: int) -> int | None:
+    """Read Linux /proc/<pid>/status peak RSS (VmHWM) in KiB, or None if unavailable."""
     try:
         text = Path(f"/proc/{pid}/status").read_bytes()
         m = re.search(rb"^VmHWM:\s+(\d+)\s+kB", text, re.M)
         if m:
             return int(m.group(1))
-        m = re.search(rb"^VmRSS:\s+(\d+)\s+kB", text, re.M)
-        if m:
-            return int(m.group(1))
     except OSError:
         pass
-    return 0
+    return None
 
 
 def wait_for_port(port: int, timeout: float = 5.0) -> bool:
@@ -97,7 +176,51 @@ def section(title: str) -> None:
     print("=" * 106)
 
 
-def run_math_bench(runs: int) -> dict[str, dict]:
+def measure_builds(
+    builds: dict[str, tuple[list[str], float | None, int, str]],
+    runs: int,
+    expected_output: str,
+    mismatch_label: str,
+) -> dict[str, dict]:
+    """Run every build, verify every timed run against expected_output, and measure Peak RSS."""
+    results: dict[str, dict] = {}
+    for name, (cmd, ct, sz, note) in builds.items():
+        n_iters = min(runs, 3) if "Python" in name else runs
+        times: list[float] = []
+        for _ in range(n_iters):
+            el, rc, out, err = run_measured(cmd)
+            if rc != 0:
+                sys.exit(f"FAILED {name}: rc={rc} stderr={err}")
+            out_s = out.strip()
+            if out_s != expected_output:
+                sys.exit(
+                    f"{mismatch_label} in {name}!\n"
+                    f"Expected:\n{expected_output}\n"
+                    f"Got:\n{out_s}"
+                )
+            times.append(el * 1000.0)
+        rss = measure_rss_kib(cmd)
+        results[name] = {
+            "min_ms": min(times),
+            "med_ms": statistics.median(times),
+            "compile_ms": (ct * 1000.0) if ct is not None else None,
+            "size": sz,
+            "rss_kib": rss,
+            "note": note,
+        }
+    return results
+
+
+def _print_bench_table(results: dict[str, dict], names: list[str], width: int = 24) -> None:
+    print(f"{'Target':<{width}} | {'Median ms':>9} | {'Min ms':>8} | {'Compile ms':>10} | {'Size (B)':>10} | {'Peak RSS':>9} | Notes")
+    print("-" * 106)
+    for name in names:
+        r = results[name]
+        ct_s = f"{r['compile_ms']:10.2f}" if r["compile_ms"] is not None else f"{'—':>10}"
+        print(f"{name:<{width}} | {r['med_ms']:9.2f} | {r['min_ms']:8.2f} | {ct_s} | {r['size']:10,d} | {fmt_rss(r['rss_kib'])} | {r['note']}")
+
+
+def run_math_bench(runs: int) -> None:
     section("1. INTEGER MATH BENCHMARK — SINGLE-CORE & MULTI-CORE (primes, fib, collatz, gcd, mod_pow)")
     mdir = ROOT / "math"
     bdir = TMP / "math"
@@ -167,39 +290,14 @@ def run_math_bench(runs: int) -> dict[str, dict]:
 
     bins["Python 3 (multiproc)"] = ([sys.executable, str(mdir / "math_mt.py")], None, (mdir / "math_mt.py").stat().st_size, "manual fork Pool")
 
-    ref_out = None
-    results: dict[str, dict] = {}
-    for name, (cmd, ct, sz, note) in bins.items():
-        n_iters = min(runs, 3) if "Python" in name else runs
-        times: list[float] = []
-        for _ in range(n_iters):
-            el, rc, out, err = run_measured(cmd)
-            if rc != 0:
-                sys.exit(f"FAILED {name}: rc={rc} stderr={err}")
-            out_s = out.strip()
-            if ref_out is None:
-                ref_out = out_s
-            elif out_s != ref_out:
-                sys.exit(f"CHECKSUM MISMATCH in {name}!\nExpected:\n{ref_out}\nGot:\n{out_s}")
-            times.append(el * 1000.0)
-        rss = measure_rss_kib(cmd)
-        results[name] = {
-            "min_ms": min(times),
-            "med_ms": statistics.median(times),
-            "compile_ms": (ct * 1000.0) if ct is not None else None,
-            "size": sz,
-            "rss_kib": rss,
-            "note": note,
-        }
+    results = measure_builds(bins, runs, EXPECTED_MATH_OUTPUT, "CHECKSUM MISMATCH")
 
     print(f"Verified identical output across all {len(bins)} builds:")
-    for line in (ref_out or "").splitlines():
+    for line in EXPECTED_MATH_OUTPUT.splitlines():
         print(f"  {line}")
 
     print("\n--- Single-Core (1 thread) ---")
-    print(f"{'Target':<24} | {'Median ms':>9} | {'Min ms':>8} | {'Compile ms':>10} | {'Size (B)':>10} | {'Peak RSS':>9} | Notes")
-    print("-" * 106)
-    for name in [
+    _print_bench_table(results, [
         "Luma 1C (ovf OFF)",
         "Luma 1C (ovf ON)",
         "C (gcc -O3)",
@@ -210,30 +308,20 @@ def run_math_bench(runs: int) -> dict[str, dict]:
         "C (gcc -O0)",
         "Rust (debug)",
         "Python 3 (1T)",
-    ]:
-        r = results[name]
-        ct_s = f"{r['compile_ms']:10.2f}" if r["compile_ms"] is not None else f"{'—':>10}"
-        print(f"{name:<24} | {r['med_ms']:9.2f} | {r['min_ms']:8.2f} | {ct_s} | {r['size']:10,d} | {r['rss_kib']:6,d} KB | {r['note']}")
+    ], width=24)
 
-    print("\n--- Multi-Core / Multi-Threaded (all 32 HW threads available) ---")
-    print(f"{'Target':<24} | {'Median ms':>9} | {'Min ms':>8} | {'Compile ms':>10} | {'Size (B)':>10} | {'Peak RSS':>9} | Notes")
-    print("-" * 106)
-    for name in [
+    print(f"\n--- Multi-Core / Multi-Threaded (all {available_cpus()} HW threads available) ---")
+    _print_bench_table(results, [
         "Luma MC (ovf OFF)",
         "Luma MC (ovf ON)",
         "Go (goroutines)",
         "C (gcc -O3 pthreads)",
         "Rust (-O3 threads)",
         "Python 3 (multiproc)",
-    ]:
-        r = results[name]
-        ct_s = f"{r['compile_ms']:10.2f}" if r["compile_ms"] is not None else f"{'—':>10}"
-        print(f"{name:<24} | {r['med_ms']:9.2f} | {r['min_ms']:8.2f} | {ct_s} | {r['size']:10,d} | {r['rss_kib']:6,d} KB | {r['note']}")
-
-    return results
+    ], width=24)
 
 
-def run_sort_bench(runs: int) -> dict[str, dict]:
+def run_sort_bench(runs: int) -> None:
     section("2. SORTING CORRECTNESS & SPEED (5 edge cases + 40 x 10,000 Hoare Quicksort + multiset checks)")
     sdir = ROOT / "sort"
     bdir = TMP / "sort"
@@ -271,164 +359,59 @@ def run_sort_bench(runs: int) -> dict[str, dict]:
 
     bins["Python 3"] = ([sys.executable, str(sdir / "sort.py")], None, (sdir / "sort.py").stat().st_size, "bounds checks ON")
 
-    ref_out = None
-    results: dict[str, dict] = {}
-    for name, (cmd, ct, sz, note) in bins.items():
-        n_iters = min(runs, 3) if "Python" in name else runs
-        times: list[float] = []
-        for _ in range(n_iters):
-            el, rc, out, err = run_measured(cmd)
-            if rc != 0:
-                sys.exit(f"FAILED {name}: rc={rc} stderr={err}")
-            out_s = out.strip()
-            if ref_out is None:
-                ref_out = out_s
-            elif out_s != ref_out:
-                sys.exit(f"SORT MISMATCH in {name}!\nExpected:\n{ref_out}\nGot:\n{out_s}")
-            times.append(el * 1000.0)
-        rss = measure_rss_kib(cmd)
-        results[name] = {
-            "min_ms": min(times),
-            "med_ms": statistics.median(times),
-            "compile_ms": (ct * 1000.0) if ct is not None else None,
-            "size": sz,
-            "rss_kib": rss,
-            "note": note,
-        }
+    results = measure_builds(bins, runs, EXPECTED_SORT_OUTPUT, "SORT MISMATCH")
 
     print("Verified identical sorting & checksum output across all languages:")
-    for line in (ref_out or "").splitlines():
+    for line in EXPECTED_SORT_OUTPUT.splitlines():
         print(f"  {line}")
     print()
-    print(f"{'Target':<22} | {'Median ms':>9} | {'Min ms':>8} | {'Compile ms':>10} | {'Size (B)':>10} | {'Peak RSS':>9} | Notes")
-    print("-" * 106)
-    for name, r in results.items():
-        ct_s = f"{r['compile_ms']:10.2f}" if r["compile_ms"] is not None else f"{'—':>10}"
-        print(f"{name:<22} | {r['med_ms']:9.2f} | {r['min_ms']:8.2f} | {ct_s} | {r['size']:10,d} | {r['rss_kib']:6,d} KB | {r['note']}")
-
-    return results
+    _print_bench_table(results, list(results), width=22)
 
 
-def probe_compile_run(src: Path, compile_args: list[str] | None, run_args: list[str]) -> tuple[str, str]:
+def probe_compile_run(
+    compile_args: list[str] | None,
+    run_args: list[str],
+    timeout: float = COMPILE_TIMEOUT,
+) -> tuple[str, str]:
     if compile_args is not None:
-        cp = subprocess.run(compile_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            cp = subprocess.run(
+                compile_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout
+            )
+        except subprocess.TimeoutExpired:
+            sys.exit(f"TIMEOUT ({timeout:.1f}s) compiling safety probe: {' '.join(compile_args)}")
         if cp.returncode != 0:
             first = (cp.stderr or cp.stdout).strip().splitlines()[0] if (cp.stderr or cp.stdout).strip() else "compile error"
             return "COMPILE_ERR", first[:80]
-    _, rc, out, err = run_measured(run_args)
+    _, rc, out, err = run_measured(run_args, timeout=timeout)
     if rc == 0:
         return "SILENT_OK", (out.strip().splitlines()[0] if out.strip() else "exit 0")[:60]
     first = (err.strip() or out.strip() or f"exit {rc}").splitlines()[0]
     return f"TRAP({rc})", first[:70]
 
 
-def run_safety_and_mem_audit() -> tuple[list[tuple], dict[str, dict]]:
+def _fmt_safety_cell(res: tuple[str, str]) -> str:
+    kind, detail = res
+    if kind == "SILENT_OK" and detail and detail != "exit 0":
+        return f"SILENT_OK({detail})"
+    return kind
+
+
+def _matches_expected(actual: str, expected: str) -> bool:
+    if expected == "TRAP":
+        return actual.startswith("TRAP(")
+    return actual == expected
+
+
+def run_safety_and_mem_audit() -> None:
     section("3. MEMORY SAFETY, OVERFLOW, DIV0, SHIFT & MEMORY MANAGEMENT AUDIT")
     sdir = TMP / "safety"
     if sdir.exists():
         shutil.rmtree(sdir)
     sdir.mkdir(parents=True)
 
-    # Probe 1: Signed i64 overflow (runtime dynamic)
-    probes = []
-
-    def add_case(label: str, lm: str, c: str, rs: str, go: str, py: str) -> None:
-        d = sdir / re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
-        d.mkdir(parents=True, exist_ok=True)
-        flm, fc, frs, fgo, fpy = d / "p.lm", d / "p.c", d / "p.rs", d / "p.go", d / "p.py"
-        flm.write_text(lm)
-        fc.write_text(c)
-        frs.write_text(rs)
-        fgo.write_text(go)
-        fpy.write_text(py)
-
-        lm_dbg = probe_compile_run(flm, [str(LUMA), "build", str(flm), "-o", str(d / "lm_dbg")], [str(d / "lm_dbg")])
-        lm_rel = probe_compile_run(flm, [str(LUMA), "build", "--release", str(flm), "-o", str(d / "lm_rel")], [str(d / "lm_rel")])
-        lm_no = probe_compile_run(flm, [str(LUMA), "build", "--release", "--no-overflow-checks", str(flm), "-o", str(d / "lm_no")], [str(d / "lm_no")])
-        c_o3 = probe_compile_run(fc, ["gcc", "-O3", "-o", str(d / "c_o3"), str(fc)], [str(d / "c_o3")])
-        rs_dbg = probe_compile_run(frs, ["rustc", "-o", str(d / "rs_dbg"), str(frs)], [str(d / "rs_dbg")])
-        rs_o3 = probe_compile_run(frs, ["rustc", "-C", "opt-level=3", "-o", str(d / "rs_o3"), str(frs)], [str(d / "rs_o3")])
-        go_res = probe_compile_run(fgo, ["go", "build", "-o", str(d / "go_bin"), str(fgo)], [str(d / "go_bin")])
-        py_res = probe_compile_run(fpy, None, [sys.executable, str(fpy)])
-        probes.append((label, lm_dbg, lm_rel, lm_no, c_o3, rs_dbg, rs_o3, go_res, py_res))
-
-    # 1. Signed i64 overflow
-    add_case(
-        "Signed overflow (i64.MAX+1)",
-        "function add1(x: i64): i64 { return x + 1; }\nfunction main() { println(add1(i64.MAX)); }\n",
-        "#include <stdio.h>\n#include <stdint.h>\n#include <limits.h>\n__attribute__((noinline)) int64_t add1(int64_t x){return x+1;}\nint main(void){printf(\"%lld\\n\",(long long)add1(INT64_MAX));}\n",
-        "#[inline(never)] fn add1(x: i64) -> i64 { x + 1 }\nfn main() { println!(\"{}\", add1(i64::MAX)); }\n",
-        "package main\nimport (\"fmt\"; \"math\")\n//go:noinline\nfunc add1(x int64) int64 { return x + 1 }\nfunc main(){ fmt.Println(add1(math.MaxInt64)) }\n",
-        "x = (1 << 63) - 1\nprint(x + 1)\n",
-    )
-
-    # 2. Unsigned u8 overflow (200 + 100)
-    add_case(
-        "Unsigned overflow (u8 200+100)",
-        "function addU8(a: u8, b: u8): u8 { return a + b; }\nfunction main() { println(addU8(200, 100)); }\n",
-        "#include <stdio.h>\n#include <stdint.h>\n__attribute__((noinline)) uint8_t add_u8(uint8_t a, uint8_t b){return (uint8_t)(a+b);}\nint main(void){printf(\"%u\\n\", add_u8(200, 100));}\n",
-        "#[inline(never)] fn add_u8(a: u8, b: u8) -> u8 { a + b }\nfn main() { println!(\"{}\", add_u8(200, 100)); }\n",
-        "package main\nimport \"fmt\"\n//go:noinline\nfunc addU8(a, b uint8) uint8 { return a + b }\nfunc main(){ fmt.Println(addU8(200, 100)) }\n",
-        "print(200 + 100)\n",
-    )
-
-    # 3. Runtime out-of-bounds array read
-    add_case(
-        "Runtime OOB index a[4]/len 4",
-        "function pick(xs: readonly i64[], idx: i64): i64 { return xs[idx]; }\nfunction main() { const a = [10, 20, 30, 40]; println(pick(a, 4)); }\n",
-        "#include <stdio.h>\n#include <stdint.h>\n__attribute__((noinline)) int64_t pick(const int64_t *a, int i){return a[i];}\nint main(void){int64_t a[4]={10,20,30,40}; printf(\"%lld\\n\",(long long)pick(a,4));}\n",
-        "#[inline(never)] fn pick(a: &[i64], i: usize) -> i64 { a[i] }\nfn main() { let a = [10i64, 20, 30, 40]; println!(\"{}\", pick(&a, 4)); }\n",
-        "package main\nimport \"fmt\"\n//go:noinline\nfunc pick(a []int64, i int) int64 { return a[i] }\nfunc main(){ a := []int64{10,20,30,40}; fmt.Println(pick(a, 4)) }\n",
-        "a = [10, 20, 30, 40]\nprint(a[4])\n",
-    )
-
-    # 4. Compile-time constant OOB index
-    add_case(
-        "Compile-time OOB a[10]/len 4",
-        "const a = [10, 20, 30, 40];\nprintln(a[10]);\n",
-        "#include <stdio.h>\nint main(void){int a[4]={10,20,30,40}; printf(\"%d\\n\",a[10]);}\n",
-        "fn main() { let a = [10, 20, 30, 40]; println!(\"{}\", a[10]); }\n",
-        "package main\nimport \"fmt\"\nfunc main(){ a := [4]int{10,20,30,40}; fmt.Println(a[10]) }\n",
-        "a = [10, 20, 30, 40]\nprint(a[10])\n",
-    )
-
-    # 5. Division by zero
-    add_case(
-        "Division by zero (10 / 0)",
-        "function div(a: i64, b: i64): i64 { return a / b; }\nfunction main() { println(div(10, 0)); }\n",
-        "#include <stdio.h>\n#include <stdint.h>\n__attribute__((noinline)) int64_t dv(int64_t a, int64_t b){return a/b;}\nint main(void){printf(\"%lld\\n\",(long long)dv(10,0));}\n",
-        "#[inline(never)] fn dv(a: i64, b: i64) -> i64 { a / b }\nfn main() { println!(\"{}\", dv(10, 0)); }\n",
-        "package main\nimport \"fmt\"\n//go:noinline\nfunc dv(a, b int64) int64 { return a / b }\nfunc main(){ fmt.Println(dv(10, 0)) }\n",
-        "def dv(a, b): return a // b\nprint(dv(10, 0))\n",
-    )
-
-    # 6. Oversized shift (1 << 64)
-    add_case(
-        "Oversized shift (1 << 64)",
-        "function sh(a: i64, b: i64): i64 { return a << b; }\nfunction main() { println(sh(1, 64)); }\n",
-        "#include <stdio.h>\n#include <stdint.h>\n__attribute__((noinline)) int64_t sh(int64_t a, int b){return a << b;}\nint main(void){printf(\"%lld\\n\",(long long)sh(1,64));}\n",
-        "#[inline(never)] fn sh(a: i64, b: u32) -> i64 { a << b }\nfn main() { println!(\"{}\", sh(1, 64)); }\n",
-        "package main\nimport \"fmt\"\n//go:noinline\nfunc sh(a int64, b uint) int64 { return a << b }\nfunc main(){ fmt.Println(sh(1, 64)) }\n",
-        "print(1 << 64)\n",
-    )
-
-    # 7. Immutable reassignment
-    add_case(
-        "Mutating immutable binding",
-        "const x = 1;\nx = 2;\nprintln(x);\n",
-        "#include <stdio.h>\nint main(void){const int x = 1; x = 2; printf(\"%d\\n\", x);}\n",
-        "fn main() { let x = 1; x = 2; println!(\"{}\", x); }\n",
-        "package main\nimport \"fmt\"\nfunc main(){ const x = 1; x = 2; fmt.Println(x) }\n",
-        "x = 1\nx = 2\nprint(x)\n",
-    )
-
-    print(f"{'Check':<31} | {'Luma def':<11} | {'Luma -noovf':<11} | {'C (-O3)':<11} | {'Rust dbg':<11} | {'Rust -O3':<11} | {'Go':<11} | {'Python'}")
-    print("-" * 118)
-    for label, ld, lr, lno, co, rd, ro, go, py in probes:
-        assert ld[0] == lr[0], f"Luma debug vs release mismatch on {label}: {ld} vs {lr}"
-        print(f"{label:<31} | {lr[0]:<11} | {lno[0]:<11} | {co[0]:<11} | {rd[0]:<11} | {ro[0]:<11} | {go[0]:<11} | {py[0]}")
-
-    # Also measure minimal Hello World binary size + Peak RSS across all 5 languages
+    # Preflight: build one valid program with every compiler so a broken tool fails fast
+    # instead of masquerading as intentional COMPILE_ERR rows in the safety table.
     hdir = TMP / "hello"
     hdir.mkdir(parents=True, exist_ok=True)
     (hdir / "h.lm").write_text('println("hello");\n')
@@ -442,6 +425,130 @@ def run_safety_and_mem_audit() -> tuple[list[tuple], dict[str, dict]]:
     compile_cmd(["rustc", "-C", "opt-level=3", "-o", str(hdir / "h_rs"), str(hdir / "h.rs")])
     compile_cmd(["go", "build", "-o", str(hdir / "h_go"), str(hdir / "h.go")])
 
+    probes = []
+
+    def add_case(
+        label: str,
+        lm: str,
+        c: str,
+        rs: str,
+        go: str,
+        py: str,
+        expected_luma: str,
+    ) -> None:
+        d = sdir / re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
+        d.mkdir(parents=True, exist_ok=True)
+        flm, fc, frs, fgo, fpy = d / "p.lm", d / "p.c", d / "p.rs", d / "p.go", d / "p.py"
+        flm.write_text(lm)
+        fc.write_text(c)
+        frs.write_text(rs)
+        fgo.write_text(go)
+        fpy.write_text(py)
+
+        lm_dbg = probe_compile_run([str(LUMA), "build", str(flm), "-o", str(d / "lm_dbg")], [str(d / "lm_dbg")])
+        lm_rel = probe_compile_run([str(LUMA), "build", "--release", str(flm), "-o", str(d / "lm_rel")], [str(d / "lm_rel")])
+        lm_no = probe_compile_run([str(LUMA), "build", "--release", "--no-overflow-checks", str(flm), "-o", str(d / "lm_no")], [str(d / "lm_no")])
+        c_o3 = probe_compile_run(["gcc", "-O3", "-o", str(d / "c_o3"), str(fc)], [str(d / "c_o3")])
+        rs_dbg = probe_compile_run(["rustc", "-o", str(d / "rs_dbg"), str(frs)], [str(d / "rs_dbg")])
+        rs_o3 = probe_compile_run(["rustc", "-C", "opt-level=3", "-o", str(d / "rs_o3"), str(frs)], [str(d / "rs_o3")])
+        go_res = probe_compile_run(["go", "build", "-o", str(d / "go_bin"), str(fgo)], [str(d / "go_bin")])
+        py_res = probe_compile_run(None, [sys.executable, str(fpy)])
+        probes.append((label, expected_luma, lm_dbg, lm_rel, lm_no, c_o3, rs_dbg, rs_o3, go_res, py_res))
+
+    # 1. Signed i64 overflow
+    add_case(
+        "Signed overflow (i64.MAX+1)",
+        "function add1(x: i64): i64 { return x + 1; }\nfunction main() { println(add1(i64.MAX)); }\n",
+        "#include <stdio.h>\n#include <stdint.h>\n#include <limits.h>\n__attribute__((noinline)) int64_t add1(int64_t x){return x+1;}\nint main(void){printf(\"%lld\\n\",(long long)add1(INT64_MAX));}\n",
+        "#[inline(never)] fn add1(x: i64) -> i64 { x + 1 }\nfn main() { println!(\"{}\", add1(i64::MAX)); }\n",
+        "package main\nimport (\"fmt\"; \"math\")\n//go:noinline\nfunc add1(x int64) int64 { return x + 1 }\nfunc main(){ fmt.Println(add1(math.MaxInt64)) }\n",
+        "x = (1 << 63) - 1\nprint(x + 1)\n",
+        expected_luma="TRAP",
+    )
+
+    # 2. Unsigned u8 overflow (200 + 100)
+    add_case(
+        "Unsigned overflow (u8 200+100)",
+        "function addU8(a: u8, b: u8): u8 { return a + b; }\nfunction main() { println(addU8(200, 100)); }\n",
+        "#include <stdio.h>\n#include <stdint.h>\n__attribute__((noinline)) uint8_t add_u8(uint8_t a, uint8_t b){return (uint8_t)(a+b);}\nint main(void){printf(\"%u\\n\", add_u8(200, 100));}\n",
+        "#[inline(never)] fn add_u8(a: u8, b: u8) -> u8 { a + b }\nfn main() { println!(\"{}\", add_u8(200, 100)); }\n",
+        "package main\nimport \"fmt\"\n//go:noinline\nfunc addU8(a, b uint8) uint8 { return a + b }\nfunc main(){ fmt.Println(addU8(200, 100)) }\n",
+        "print(200 + 100)\n",
+        expected_luma="TRAP",
+    )
+
+    # 3. Runtime out-of-bounds array read
+    add_case(
+        "Runtime OOB index a[4]/len 4",
+        "function pick(xs: readonly i64[], idx: i64): i64 { return xs[idx]; }\nfunction main() { const a = [10, 20, 30, 40]; println(pick(a, 4)); }\n",
+        "#include <stdio.h>\n#include <stdint.h>\n__attribute__((noinline)) int64_t pick(const int64_t *a, int i){return a[i];}\nint main(void){int64_t a[4]={10,20,30,40}; printf(\"%lld\\n\",(long long)pick(a,4));}\n",
+        "#[inline(never)] fn pick(a: &[i64], i: usize) -> i64 { a[i] }\nfn main() { let a = [10i64, 20, 30, 40]; println!(\"{}\", pick(&a, 4)); }\n",
+        "package main\nimport \"fmt\"\n//go:noinline\nfunc pick(a []int64, i int) int64 { return a[i] }\nfunc main(){ a := []int64{10,20,30,40}; fmt.Println(pick(a, 4)) }\n",
+        "a = [10, 20, 30, 40]\nprint(a[4])\n",
+        expected_luma="TRAP",
+    )
+
+    # 4. Compile-time constant OOB index
+    add_case(
+        "Compile-time OOB a[10]/len 4",
+        "const a = [10, 20, 30, 40];\nprintln(a[10]);\n",
+        "#include <stdio.h>\nint main(void){int a[4]={10,20,30,40}; printf(\"%d\\n\",a[10]);}\n",
+        "fn main() { let a = [10, 20, 30, 40]; println!(\"{}\", a[10]); }\n",
+        "package main\nimport \"fmt\"\nfunc main(){ a := [4]int{10,20,30,40}; fmt.Println(a[10]) }\n",
+        "a = [10, 20, 30, 40]\nprint(a[10])\n",
+        expected_luma="COMPILE_ERR",
+    )
+
+    # 5. Division by zero
+    add_case(
+        "Division by zero (10 / 0)",
+        "function div(a: i64, b: i64): i64 { return a / b; }\nfunction main() { println(div(10, 0)); }\n",
+        "#include <stdio.h>\n#include <stdint.h>\n__attribute__((noinline)) int64_t dv(int64_t a, int64_t b){return a/b;}\nint main(void){printf(\"%lld\\n\",(long long)dv(10,0));}\n",
+        "#[inline(never)] fn dv(a: i64, b: i64) -> i64 { a / b }\nfn main() { println!(\"{}\", dv(10, 0)); }\n",
+        "package main\nimport \"fmt\"\n//go:noinline\nfunc dv(a, b int64) int64 { return a / b }\nfunc main(){ fmt.Println(dv(10, 0)) }\n",
+        "def dv(a, b): return a // b\nprint(dv(10, 0))\n",
+        expected_luma="TRAP",
+    )
+
+    # 6. Oversized shift (1 << 64)
+    add_case(
+        "Oversized shift (1 << 64)",
+        "function sh(a: i64, b: i64): i64 { return a << b; }\nfunction main() { println(sh(1, 64)); }\n",
+        "#include <stdio.h>\n#include <stdint.h>\n__attribute__((noinline)) int64_t sh(int64_t a, int b){return a << b;}\nint main(void){printf(\"%lld\\n\",(long long)sh(1,64));}\n",
+        "#[inline(never)] fn sh(a: i64, b: u32) -> i64 { a << b }\nfn main() { println!(\"{}\", sh(1, 64)); }\n",
+        "package main\nimport \"fmt\"\n//go:noinline\nfunc sh(a int64, b uint) int64 { return a << b }\nfunc main(){ fmt.Println(sh(1, 64)) }\n",
+        "print(1 << 64)\n",
+        expected_luma="TRAP",
+    )
+
+    # 7. Immutable reassignment
+    add_case(
+        "Mutating immutable binding",
+        "const x = 1;\nx = 2;\nprintln(x);\n",
+        "#include <stdio.h>\nint main(void){const int x = 1; x = 2; printf(\"%d\\n\", x);}\n",
+        "fn main() { let x = 1; x = 2; println!(\"{}\", x); }\n",
+        "package main\nimport \"fmt\"\nfunc main(){ const x = 1; x = 2; fmt.Println(x) }\n",
+        "x = 1\nx = 2\nprint(x)\n",
+        expected_luma="COMPILE_ERR",
+    )
+
+    print(f"{'Check':<31} | {'Luma def':<14} | {'Luma -noovf':<14} | {'C (-O3)':<14} | {'Rust dbg':<14} | {'Rust -O3':<14} | {'Go':<14} | {'Python'}")
+    print("-" * 138)
+    failures = []
+    for label, expected_luma, ld, lr, lno, co, rd, ro, go, py in probes:
+        print(
+            f"{label:<31} | {_fmt_safety_cell(lr):<14} | {_fmt_safety_cell(lno):<14} | "
+            f"{_fmt_safety_cell(co):<14} | {_fmt_safety_cell(rd):<14} | {_fmt_safety_cell(ro):<14} | "
+            f"{_fmt_safety_cell(go):<14} | {_fmt_safety_cell(py)}"
+        )
+        if ld[0] != lr[0]:
+            failures.append(f"Luma debug vs release mismatch on {label}: {ld} vs {lr}")
+        if not _matches_expected(lr[0], expected_luma):
+            failures.append(f"Safety expectation failed on {label}: expected {expected_luma}, got {lr[0]} ({lr[1]})")
+    if failures:
+        sys.exit("SAFETY AUDIT FAILED:\n  " + "\n  ".join(failures))
+
+    # Measure minimal Hello World binary size + Peak RSS across all 5 languages
     hello_stats: dict[str, dict] = {}
     print("\n--- Minimal Binary Size & Peak RSS (Hello World) ---")
     print(f"{'Language':<16} | {'Binary Size':>12} | {'Peak RSS':>10} | {'Memory Model'}")
@@ -454,12 +561,10 @@ def run_safety_and_mem_audit() -> tuple[list[tuple], dict[str, dict]]:
         ("Python 3", [sys.executable, str(hdir / "h.py")], (hdir / "h.py").stat().st_size, "CPython VM + refcount + cyclic GC"),
     ]
     for name, cmd, sz, model in models:
-        rss_vals = [measure_rss_kib(cmd) for _ in range(3)]
-        med_rss = int(statistics.median(rss_vals))
+        rss_vals = [v for v in (measure_rss_kib(cmd) for _ in range(3)) if v is not None]
+        med_rss = int(statistics.median(rss_vals)) if rss_vals else None
         hello_stats[name] = {"size": sz, "rss_kib": med_rss, "model": model}
-        print(f"{name:<16} | {sz:10,d} B | {med_rss:7,d} KB | {model}")
-
-    return probes, hello_stats
+        print(f"{name:<16} | {sz:10,d} B | {fmt_rss(med_rss, width=10)} | {model}")
 
 
 def parse_client_line(line: str) -> dict[str, float]:
@@ -471,7 +576,7 @@ def parse_client_line(line: str) -> dict[str, float]:
 
 
 def run_http_bench(reqs_seq: int, reqs_conc: int, runs: int, *, matched=False,
-                   report=None, directory=TMP) -> dict[str, dict]:
+                   report=None, directory=TMP) -> None:
     section(f"4. HTTP/1.1 & TCP/UDP NETWORK BENCHMARK (median of {runs} rounds, {reqs_seq} reqs @ 1 conn, {reqs_conc} reqs @ 8 conns)")
     hdir = ROOT / "http"
     bdir = directory / "http"
@@ -508,26 +613,26 @@ def run_http_bench(reqs_seq: int, reqs_conc: int, runs: int, *, matched=False,
 
     workers = min(8, len(os.sched_getaffinity(0)))
     servers = [
-        ("Luma (auto-MT net)", [str(luma_srv)], 18951, ct_lm, luma_srv.stat().st_size, f"auto-MT {workers}W zero-libc POSIX"),
-        ("Luma (1C net)", [str(luma_srv_1c)], 18951, ct_lm_1c, luma_srv_1c.stat().st_size, "1-worker zero-libc POSIX"),
-        (f"C ({workers}W pool)", [str(c_srv), "18952", str(workers)], 18952, ct_c, c_srv.stat().st_size, f"{workers}-worker POSIX sockets"),
-        (f"Rust ({workers}W pool)", [str(rs_srv), "18953", str(workers)], 18953, ct_rs, rs_srv.stat().st_size, f"{workers}-worker std::net"),
-        ("C (1-worker)", [str(c_srv), "18952"], 18952, ct_c, c_srv.stat().st_size, "1-worker POSIX sockets"),
-        ("C (1-worker MSG_MORE)", [str(c_final), "18952"], 18952, ct_final,
+        ("Luma (auto-MT net)", lambda p: [str(luma_srv), str(p)], ct_lm, luma_srv.stat().st_size, f"auto-MT {workers}W zero-libc POSIX"),
+        ("Luma (1C net)", lambda p: [str(luma_srv_1c), str(p)], ct_lm_1c, luma_srv_1c.stat().st_size, "1-worker zero-libc POSIX"),
+        (f"C ({workers}W pool)", lambda p: [str(c_srv), str(p), str(workers)], ct_c, c_srv.stat().st_size, f"{workers}-worker POSIX sockets"),
+        (f"Rust ({workers}W pool)", lambda p: [str(rs_srv), str(p), str(workers)], ct_rs, rs_srv.stat().st_size, f"{workers}-worker std::net"),
+        ("C (1-worker)", lambda p: [str(c_srv), str(p)], ct_c, c_srv.stat().st_size, "1-worker POSIX sockets"),
+        ("C (1-worker MSG_MORE)", lambda p: [str(c_final), str(p)], ct_final,
          c_final.stat().st_size, "1-worker, coalesce final send with FIN"),
-        ("Rust (1-worker)", [str(rs_srv), "18953"], 18953, ct_rs, rs_srv.stat().st_size, "1-worker std::net"),
-        ("Rust (1-worker MSG_MORE)", [str(rs_final), "18953"], 18953, ct_rs_final,
+        ("Rust (1-worker)", lambda p: [str(rs_srv), str(p)], ct_rs, rs_srv.stat().st_size, "1-worker std::net"),
+        ("Rust (1-worker MSG_MORE)", lambda p: [str(rs_final), str(p)], ct_rs_final,
          rs_final.stat().st_size, "1-worker, coalesce final send with FIN"),
-        (f"C ({workers}W MSG_MORE)", [str(c_final), "18952", str(workers)], 18952,
+        (f"C ({workers}W MSG_MORE)", lambda p: [str(c_final), str(p), str(workers)],
          ct_final, c_final.stat().st_size, "shared listener with MSG_MORE"),
-        (f"Rust ({workers}W MSG_MORE)", [str(rs_final), "18953", str(workers)], 18953,
+        (f"Rust ({workers}W MSG_MORE)", lambda p: [str(rs_final), str(p), str(workers)],
          ct_rs_final, rs_final.stat().st_size, "shared listener with MSG_MORE"),
     ]
     if not matched:
         servers.extend([
-            ("Go (1-worker)", [str(go_srv), "18954"], 18954, ct_go, go_srv.stat().st_size, "1-worker net.Listen"),
-            ("Go (goroutines)", [str(go_srv), "18955", "--concurrent"], 18955, ct_go, go_srv.stat().st_size, "goroutine-per-conn"),
-            ("Python 3 (socket)", [sys.executable, str(hdir / "server.py"), "18956"], 18956, None, (hdir / "server.py").stat().st_size, "1-worker socket"),
+            ("Go (1-worker)", lambda p: [str(go_srv), str(p)], ct_go, go_srv.stat().st_size, "1-worker net.Listen"),
+            ("Go (goroutines)", lambda p: [str(go_srv), str(p), "--concurrent"], ct_go, go_srv.stat().st_size, "goroutine-per-conn"),
+            ("Python 3 (socket)", lambda p: [sys.executable, str(hdir / "server.py"), str(p)], None, (hdir / "server.py").stat().st_size, "1-worker socket"),
         ])
 
     def measure(port, requests, connections):
@@ -545,7 +650,9 @@ def run_http_bench(reqs_seq: int, reqs_conc: int, runs: int, *, matched=False,
     samples = {s[0]: [] for s in servers}
     for i in range(runs):
         offset = i % len(servers)
-        for name, cmd, port, ct, size, note in servers[offset:] + servers[:offset]:
+        for name, make_cmd, ct, size, note in servers[offset:] + servers[:offset]:
+            port = pick_free_port()
+            cmd = make_cmd(port)
             proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL)
             try:
                 if not wait_for_port(port) or proc.poll() is not None:
@@ -574,11 +681,16 @@ def run_http_bench(reqs_seq: int, reqs_conc: int, runs: int, *, matched=False,
                     proc.wait()
 
     results = {}
-    for name, _, _, ct, size, note in servers:
+    for name, _, ct, size, note in servers:
         rows = samples[name]
-        entry = {k: statistics.median(row[k] for row in rows) for k in rows[0]}
-        entry.update(size=size, compile_ms=ct * 1000.0 if ct is not None else None, note=note,
-                     rss_kib=int(entry["rss_kib"]))
+        entry = {}
+        for k in rows[0]:
+            if k == "rss_kib":
+                rss_vals = [row[k] for row in rows if row[k] is not None]
+                entry[k] = int(statistics.median(rss_vals)) if rss_vals else None
+            else:
+                entry[k] = statistics.median(row[k] for row in rows)
+        entry.update(size=size, compile_ms=ct * 1000.0 if ct is not None else None, note=note)
         results[name] = entry
 
     print()
@@ -587,7 +699,7 @@ def run_http_bench(reqs_seq: int, reqs_conc: int, runs: int, *, matched=False,
     for name, r in results.items():
         print(
             f"{name:<22} | {r['seq_rps']:12,.0f} | {r['seq_p50']:7.1f} | {r['c8_rps']:12,.0f} | {r['c8_p99']:7.1f} | "
-            f"{r['rss_kib']:6,d} KB | {r['size']:10,d} | {r['note']}"
+            f"{fmt_rss(r['rss_kib'])} | {r['size']:10,d} | {r['note']}"
         )
 
     if report:
@@ -595,13 +707,12 @@ def run_http_bench(reqs_seq: int, reqs_conc: int, runs: int, *, matched=False,
                                           cpus=sorted(os.sched_getaffinity(0)),
                                           requests=[reqs_seq, reqs_conc], samples=samples,
                                           medians=results), indent=2) + "\n")
-    return results
 
 
-def run_algo_bench(runs: int) -> dict[str, dict]:
+def run_algo_bench(runs: int) -> None:
     section("2b. SYSTEMS ALGORITHMS (Sieve 20x60k, Binary Search 400k, SplitMix64 4M, 64x64 Matmul)")
     adir = ROOT / "algorithms"
-    builds = [
+    specs = [
         ("Luma (ovf ON)", [str(LUMA), "build", "--release", str(adir / "algo.lm"), "-o", str(TMP / "algo_luma_ovf")], [str(TMP / "algo_luma_ovf")], TMP / "algo_luma_ovf", "bounds + overflow ON (default)"),
         ("Luma (ovf OFF)", [str(LUMA), "build", "--release", "--no-overflow-checks", str(adir / "algo.lm"), "-o", str(TMP / "algo_luma_noovf")], [str(TMP / "algo_luma_noovf")], TMP / "algo_luma_noovf", "bounds ON, --no-overflow-checks"),
         ("C (gcc -O3)", ["gcc", "-O3", str(adir / "algo.c"), "-o", str(TMP / "algo_c")], [str(TMP / "algo_c")], TMP / "algo_c", "no bounds/overflow checks"),
@@ -610,51 +721,35 @@ def run_algo_bench(runs: int) -> dict[str, dict]:
         ("Go", ["go", "build", "-o", str(TMP / "algo_go"), str(adir / "algo.go")], [str(TMP / "algo_go")], TMP / "algo_go", "bounds ON, wraps on overflow"),
         ("Python 3", None, [sys.executable, str(adir / "algo.py")], adir / "algo.py", "interpreted"),
     ]
-    results = {}
-    ref_out = None
-    for name, ccmd, rcmd, bin_path, note in builds:
-        ctime = compile_cmd(ccmd) * 1000.0 if ccmd else 0.0
-        n_runs = min(runs, 3) if "Python" in name else runs
-        times = []
-        out = ""
-        for _ in range(n_runs):
-            sec, rc, stdout, stderr = run_measured(rcmd)
-            if rc != 0:
-                sys.exit(f"{name} failed (rc={rc}): {stderr}")
-            times.append(sec * 1000.0)
-            out = stdout
-        if ref_out is None:
-            ref_out = out
-        elif out != ref_out:
-            sys.exit(f"ALGORITHM OUTPUT MISMATCH for {name}!\nExpected:\n{ref_out}\nGot:\n{out}")
-        rss = measure_rss_kib(rcmd)
-        results[name] = {
-            "median": statistics.median(times),
-            "min": min(times),
-            "compile_ms": ctime,
-            "size": bin_path.stat().st_size,
-            "rss_kib": rss,
-            "note": note,
-        }
+    bins: dict[str, tuple[list[str], float | None, int, str]] = {}
+    for name, ccmd, rcmd, bin_path, note in specs:
+        ct = compile_cmd(ccmd) if ccmd is not None else None
+        bins[name] = (rcmd, ct, bin_path.stat().st_size, note)
+
+    results = measure_builds(bins, runs, EXPECTED_ALGO_OUTPUT, "ALGORITHM OUTPUT MISMATCH")
+
     print(f"Verified identical algorithm checksum across all {len(results)} builds:")
-    for line in (ref_out or "").splitlines():
+    for line in EXPECTED_ALGO_OUTPUT.splitlines():
         print(f"  {line}")
-    fastest = min(r["median"] for r in results.values())
+    fastest = min(r["med_ms"] for r in results.values())
     print(f"{'Target':<18} | {'Median ms':>9} | {'Min ms':>8} | {'vs Fast':>7} | {'Compile ms':>10} | {'Size (B)':>10} | {'Peak RSS':>9} | Notes")
     print("-" * 108)
-    for name, r in sorted(results.items(), key=lambda kv: kv[1]["median"]):
-        cstr = f"{r['compile_ms']:10.2f}" if r["compile_ms"] > 0 else f"{'—':>10}"
+    for name, r in sorted(results.items(), key=lambda kv: kv[1]["med_ms"]):
+        cstr = f"{r['compile_ms']:10.2f}" if r["compile_ms"] is not None else f"{'—':>10}"
         print(
-            f"{name:<18} | {r['median']:9.2f} | {r['min']:8.2f} | {r['median']/fastest:6.2f}x | "
-            f"{cstr} | {r['size']:10,d} | {r['rss_kib']:6,d} KB | {r['note']}"
+            f"{name:<18} | {r['med_ms']:9.2f} | {r['min_ms']:8.2f} | {r['med_ms']/fastest:6.2f}x | "
+            f"{cstr} | {r['size']:10,d} | {fmt_rss(r['rss_kib'])} | {r['note']}"
         )
-    return results
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run full Luma cross-language benchmark & safety suite")
+    global TMP, RUN_TIMEOUT, COMPILE_TIMEOUT
+    parser = argparse.ArgumentParser(
+        description="Run full Luma cross-language benchmark & safety suite (HTTP and matched suites require Linux)"
+    )
     parser.add_argument("-n", "--runs", type=int, default=5, help="Timed runs per benchmark (default: 5)")
     parser.add_argument("--http-reqs", type=int, default=5000, help="HTTP requests per mode (default: 5000)")
+    parser.add_argument("--timeout", type=float, default=120.0, help="Per-command timeout in seconds (default: 120)")
     parser.add_argument("--results", type=Path, help="save raw --only matched samples here")
     parser.add_argument("--seed", type=int, default=173, help="16-bit seed for --only matched")
     parser.add_argument("--clang", help="also test Clang for matched loops and radix sort")
@@ -662,8 +757,16 @@ def main() -> None:
     parser.add_argument("--pgo", action="store_true", help="also train profiles for loops and sort")
     parser.add_argument("--only", choices=["all", "matched", "math", "sort", "algo", "safety", "logs", "files", "processing", "http"], default="all")
     args = parser.parse_args()
-    if args.runs < 1 or args.http_reqs < 1:
-        parser.error("runs and HTTP request counts must be positive")
+    if args.runs < 1 or args.http_reqs < 1 or args.timeout <= 0:
+        parser.error("runs, HTTP request counts, and timeout must be positive")
+    RUN_TIMEOUT = args.timeout
+    COMPILE_TIMEOUT = args.timeout
+
+    if args.only in ("all", "matched", "http") and sys.platform != "linux":
+        parser.error(
+            f"--only {args.only} includes the HTTP benchmark which requires Linux "
+            "(uses MSG_MORE, /proc, and CPU affinity); on other platforms select a specific section such as --only math or --only sort"
+        )
 
     if not LUMA.exists():
         sys.exit(f"Luma compiler not found at {LUMA}. Run `make` first.")
@@ -682,42 +785,45 @@ def main() -> None:
         for name, script in (("loops", "loops/run.py"), ("radix", "sort/radix.py")):
             output = ["--json", args.results / (name + ".json")] if args.results else []
             subprocess.run([sys.executable, ROOT / script, *flags, *output], check=True)
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(prefix="luma_compare_matched_") as temp:
             run_http_bench(args.http_reqs, args.http_reqs, args.runs, matched=True,
                            report=args.results / "http.json" if args.results else None,
                            directory=Path(temp))
         return
     if args.results or args.pgo or args.tuned or args.clang or args.seed != 173:
         parser.error("the additional build, seed and results options require --only matched")
-    TMP.mkdir(parents=True, exist_ok=True)
 
-    if args.only in ("all", "math"):
-        run_math_bench(args.runs)
-    if args.only in ("all", "sort"):
-        run_sort_bench(args.runs)
-    if args.only in ("all", "algo"):
-        run_algo_bench(args.runs)
-    if args.only in ("all", "safety"):
-        run_safety_and_mem_audit()
-    if args.only in ("all", "logs"):
-        section("CSV LOG SUMMARY (startup, file I/O and parsing)")
-        sys.stdout.flush()
-        subprocess.run([sys.executable, str(ROOT / "logs" / "run.py"),
-                        "--luma", str(LUMA), "-n", str(args.runs)], check=True)
-    if args.only in ("all", "files"):
-        section("FILE I/O (warm reads, overwrites and new files)")
-        sys.stdout.flush()
-        subprocess.run([sys.executable, str(ROOT / "files" / "run.py"),
-                        "--luma", str(LUMA), "--rounds", str(args.runs)], check=True)
-    if args.only in ("all", "processing"):
-        section("VECTORS, JSON INTEGERS AND ASCII FOLDING (single-core)")
-        sys.stdout.flush()
-        subprocess.run([sys.executable, str(ROOT / "processing" / "run.py"),
-                        "--luma", str(LUMA), "--rounds", str(args.runs)], check=True)
-    if args.only in ("all", "http"):
-        run_http_bench(args.http_reqs, args.http_reqs, args.runs)
-
-    shutil.rmtree(TMP, ignore_errors=True)
+    prev_tmp = TMP
+    with tempfile.TemporaryDirectory(prefix="luma_compare_") as temp:
+        TMP = Path(temp)
+        try:
+            if args.only in ("all", "math"):
+                run_math_bench(args.runs)
+            if args.only in ("all", "sort"):
+                run_sort_bench(args.runs)
+            if args.only in ("all", "algo"):
+                run_algo_bench(args.runs)
+            if args.only in ("all", "safety"):
+                run_safety_and_mem_audit()
+            if args.only in ("all", "logs"):
+                section("CSV LOG SUMMARY (startup, file I/O and parsing)")
+                sys.stdout.flush()
+                subprocess.run([sys.executable, str(ROOT / "logs" / "run.py"),
+                                "--luma", str(LUMA), "-n", str(args.runs)], check=True)
+            if args.only in ("all", "files"):
+                section("FILE I/O (warm reads, overwrites and new files)")
+                sys.stdout.flush()
+                subprocess.run([sys.executable, str(ROOT / "files" / "run.py"),
+                                "--luma", str(LUMA), "--rounds", str(args.runs)], check=True)
+            if args.only in ("all", "processing"):
+                section("VECTORS, JSON INTEGERS AND ASCII FOLDING (single-core)")
+                sys.stdout.flush()
+                subprocess.run([sys.executable, str(ROOT / "processing" / "run.py"),
+                                "--luma", str(LUMA), "--rounds", str(args.runs)], check=True)
+            if args.only in ("all", "http"):
+                run_http_bench(args.http_reqs, args.http_reqs, args.runs, directory=TMP)
+        finally:
+            TMP = prev_tmp
 
 
 if __name__ == "__main__":

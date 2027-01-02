@@ -1,7 +1,7 @@
 Usage: luma fmt [--check | --stdout] [FILE...]
        luma fmt --stdin
 
-Format files in place using 4-space indentation and preserving comments.
+Format files in place using 4-space indentation and LF line endings, preserving comments.
 With no files, format src/main.lm in the current project.
 The mode flag applies to all files, regardless of its position.
 

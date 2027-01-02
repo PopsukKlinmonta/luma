@@ -33,6 +33,8 @@
     b.eq .Lreplace
     cmp x3, #11
     b.eq .Lsplit
+    cmp x3, #15
+    b.eq .Lbasename
     // slice(start, end)
     bl .Llen
     cmp x21, x0
@@ -111,6 +113,19 @@
 .Loriginal:
     mov x0, x19
     b .Ldone
+.Lbasename:
+    bl .LpathLength
+    mov x2, x24
+1:  cbz x2, 2f
+    sub x1, x2, #1
+    ldrb w3, [x19, x1]
+    cmp w3, #'/'
+    b.eq 2f
+    mov x2, x1
+    b 1b
+2:  add x19, x19, x2
+    sub x24, x24, x2
+    b .Lsubstring
 .Ldirname:
     bl .LpathLength
 1:  cbz x24, 2f
@@ -241,10 +256,20 @@
     cbnz w1, 1f
     ldrb w1, [x19]
     cbz w1, 3f
-    mov x24, #1
-    ldrb w1, [x19, #1]
+    // Empty separator splits on UTF-8 units, capped by remaining bytes.
+    mov x2, #1
+    cmp w1, #0xc0
+    cinc x2, x2, hs
+    cmp w1, #0xe0
+    cinc x2, x2, hs
+    cmp w1, #0xf0
+    cinc x2, x2, hs
+5:  add x24, x24, #1
+    ldrb w1, [x19, x24]
     cbz w1, 3f
-    add x1, x19, #1
+    cmp x24, x2
+    b.lo 5b
+    add x1, x19, x24
     b 4f
 1:  ldrb w1, [x19, x24]
     cbz w1, 3f

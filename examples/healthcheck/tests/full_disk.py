@@ -3,6 +3,7 @@
 import errno
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -49,14 +50,36 @@ def exercise(writer, mount):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 2:
+    args = sys.argv[1:]
+    require = False
+    if "--require" in args:
+        require = True
+        args = [arg for arg in args if arg != "--require"]
+    if len(args) == 1:
+        if not shutil.which("unshare"):
+            msg = "SKIP full disk: unshare command not found"
+            if require:
+                raise SystemExit(msg)
+            print(msg)
+            raise SystemExit(0)
+        probe = subprocess.run(
+            ["unshare", "--user", "--map-root-user", "--mount", "true"],
+            capture_output=True, text=True,
+        )
+        if probe.returncode != 0:
+            reason = (probe.stderr or probe.stdout).strip() or f"exit {probe.returncode}"
+            msg = f"SKIP full disk: user/mount namespaces unavailable ({reason})"
+            if require:
+                raise SystemExit(msg)
+            print(msg)
+            raise SystemExit(0)
         with tempfile.TemporaryDirectory() as tmp:
             # Only mount inside a disposable, unprivileged namespace.
             subprocess.run(["unshare", "--user", "--map-root-user", "--mount",
                             "--propagation", "private", "sh", "-ec",
                             'mount -t tmpfs -o size=64k tmpfs "$1" && exec "$2" "$3" "$4" "$1"',
-                            "test", tmp, sys.executable, __file__, sys.argv[1]], check=True)
-    elif len(sys.argv) == 3:
-        exercise(sys.argv[1], Path(sys.argv[2]))
+                            "test", tmp, sys.executable, __file__, args[0]], check=True)
+    elif len(args) == 2 and not require:
+        exercise(args[0], Path(args[1]))
     else:
-        raise SystemExit("usage: full_disk.py PATH_TO_HEALTH_HISTORY")
+        raise SystemExit("usage: full_disk.py [--require] PATH_TO_HEALTH_HISTORY")

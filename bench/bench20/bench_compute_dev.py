@@ -1,37 +1,45 @@
 #!/usr/bin/env python3
 """
-20-Language + Luma-Selfhost Maximally-Optimized Benchmark Suite (Compute, Build, Check, Bug-Fix Loop, Startup).
-Includes Blood (https://github.com/anomalyco/blood), LuaJIT, Nim, OCaml, and Luma's pure-Luma native ARM64 selfhost compiler!
+20-Language + Luma-Selfhost Benchmark Suite (Compute, Build, Check, Bug-Fix Loop, Startup).
+Includes Blood (https://github.com/anomalyco/blood), LuaJIT, Nim, OCaml, and Luma's pure-Luma native ARM64 selfhost compiler.
+Note: compiler safety flags and sort-array element widths vary across languages.
 """
 
+import argparse
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import json
 import os
+import platform
+import select
+import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "bench"))
 sys.path.insert(0, str(ROOT / "bench/race"))
 sys.path.insert(0, str(ROOT / "bench/bench17"))
+import bench_tools
 import build as rb
 import kernels
 import run_bench17 as b17
 
 LUMA = str(ROOT / "build/luma")
 SELFHOST = str(ROOT / "build/dist/luma-macos-arm64")
-BLOOD = "/Users/popsuk/.blood/bin/blood"
-NIM = "/opt/homebrew/bin/nim"
-OCAMLOPT = "/opt/homebrew/bin/ocamlopt"
-LUAJIT = "/opt/homebrew/bin/luajit"
+BLOOD = bench_tools.tool_name("blood")
+NIM = bench_tools.tool_name("nim")
+OCAMLOPT = bench_tools.tool_name("ocamlopt")
+OCAMLC = bench_tools.tool_name("ocamlc")
+LUAJIT = bench_tools.tool_name("luajit")
 KERNEL_NAMES = [fn.__name__ for fn in kernels.TESTS]
 
 # ---------------------------------------------------------------------------
-# New maximally-optimized sources: Blood, Nim, OCaml, LuaJIT, Selfhost subset
+# Additional language sources: Blood, Nim, OCaml, LuaJIT
 # ---------------------------------------------------------------------------
 
 BLOOD_SRC = r"""namespace race
@@ -856,62 +864,32 @@ for _, fn in ipairs(fns) do
 end
 """
 
-# Selfhost compiler subset (pure integer/loop/recursion/array kernels supported by compiler_selfhost)
-SELFHOST_RACE_SRC = r"""function fib(n: i64): i64 {
-    if (n < 2) { return n; }
-    return fib(n - 1) + fib(n - 2);
-}
-
-function nest(seed: i64): i64 {
-    let s = seed;
-    for (let i: i64 = 0; i < 1024; i = i + 1) {
-        for (let j: i64 = 0; j < 1024; j = j + 1) {
-            s = (s * 33 + (i ^ j)) & 16777215;
-        }
-    }
-    return s;
-}
-
-function recursion(seed: i64): i64 {
-    return fib(29 + (seed & 1));
-}
-
-function primes(seed: i64): i64 {
-    let s: i64 = 0;
-    let lim = 60000 + seed;
-    for (let x: i64 = 2; x < lim; x = x + 1) {
-        let d: i64 = 2;
-        while (d * d <= x) {
-            if (x % d == 0) { break; }
-            d = d + 1;
-        }
-        if (d * d > x) { s = s + x; }
-    }
-    return s;
-}
-
-function arithmetic(seed: i64): i64 {
-    let s = seed;
-    for (let i: i64 = 0; i < 650000; i = i + 1) {
-        s = (s * 197 + i) % 1000003;
-        s = s ^ (s >> 6);
-    }
-    return s;
-}
-
-function main() {
-    let off = os.argc() - 1;
-    println(0);
-    for (let s: i64 = 1; s <= 14; s = s + 1) { println(nest(s + off)); }
-    for (let s: i64 = 1; s <= 14; s = s + 1) { println(recursion(s + off)); }
-    for (let s: i64 = 1; s <= 14; s = s + 1) { println(primes(s + off)); }
-    for (let s: i64 = 1; s <= 14; s = s + 1) { println(arithmetic(s + off)); }
-}
-"""
+def _read_batch_status(proc, expected, timeout=15.0):
+    deadline = time.monotonic() + timeout
+    while True:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise TimeoutError(f"selfhost batch check timed out waiting for {expected}")
+        ready, _, _ = select.select([proc.stdout], [], [], rem)
+        if not ready:
+            raise TimeoutError(f"selfhost batch check timed out waiting for {expected}")
+        line = proc.stdout.readline()
+        if line == "":
+            rc = proc.wait(timeout=5)
+            raise RuntimeError(
+                f"selfhost batch check exited early with code {rc} while waiting for {expected}"
+            )
+        stripped = line.strip()
+        if stripped == expected:
+            return
+        if stripped in ("OK", "ERR"):
+            raise RuntimeError(
+                f"selfhost batch check returned {stripped!r}, expected {expected!r}"
+            )
 
 
 def run_selfhost_bench(tdp, ref_vals):
-    """Benchmark native ARM64 compiler_selfhost on Build, Cold Check, Batch Check, Startup, and ALL 11 Compute Kernels."""
+    """Benchmark native ARM64 compiler_selfhost on Build, Check (9 reps, 2 warm), Batch Check, Startup (9 reps, 2 warm), and ALL 11 Compute Kernels."""
     sdir = tdp / "LumaSelfhost"
     sdir.mkdir(exist_ok=True)
     src = sdir / "RaceSH.lm"
@@ -930,46 +908,78 @@ def run_selfhost_bench(tdp, ref_vals):
     startup_ms = b17.measure_cmd([str(tbin_p)], reps=9, warm=2)
     check_ms = b17.measure_cmd([SELFHOST, "check", str(src)], reps=9, warm=2)
 
-    # Cold CLI bug-fix loop
+    # CLI bug-fix loop (1 warmup + 10 timed cycles)
     cyc = []
     for i in range(11):
         t0 = time.perf_counter()
-        subprocess.run([SELFHOST, "check", str(bad)], capture_output=True)
-        pg = subprocess.run([SELFHOST, "check", str(src)], capture_output=True)
-        assert pg.returncode == 0
+        pb = subprocess.run([SELFHOST, "check", str(bad)], capture_output=True, text=True)
+        if pb.returncode == 0:
+            raise RuntimeError("selfhost checker accepted bad edit")
+        pg = subprocess.run([SELFHOST, "check", str(src)], capture_output=True, text=True)
+        if pg.returncode != 0:
+            raise RuntimeError(f"selfhost fix check failed: {pg.stderr[:200]}")
         if i >= 1:
             cyc.append((time.perf_counter() - t0) * 1000.0)
     fix_cycle_ms = statistics.median(cyc)
 
-    # Batch check bug-fix loop
-    bp = subprocess.Popen([SELFHOST, "check", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    # Batch check bug-fix loop (5 warmup + 20 timed cycles)
+    bp = subprocess.Popen(
+        [SELFHOST, "check", "--batch"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
     b_cyc = []
-    for i in range(25):
-        t0 = time.perf_counter()
-        bp.stdin.write(f"{bad}\n"); bp.stdin.flush()
-        while bp.stdout.readline().strip() != "ERR":
-            pass
-        bp.stdin.write(f"{src}\n"); bp.stdin.flush()
-        assert bp.stdout.readline().strip() == "OK"
-        if i >= 5:
-            b_cyc.append((time.perf_counter() - t0) * 1000.0)
-    bp.stdin.close(); bp.wait(timeout=5)
+    try:
+        for i in range(25):
+            t0 = time.perf_counter()
+            try:
+                bp.stdin.write(f"{bad}\n")
+                bp.stdin.flush()
+            except BrokenPipeError as exc:
+                rc = bp.wait(timeout=5)
+                raise RuntimeError(
+                    f"selfhost batch check exited early with code {rc} before bad check"
+                ) from exc
+            _read_batch_status(bp, "ERR")
+            try:
+                bp.stdin.write(f"{src}\n")
+                bp.stdin.flush()
+            except BrokenPipeError as exc:
+                rc = bp.wait(timeout=5)
+                raise RuntimeError(
+                    f"selfhost batch check exited early with code {rc} before ok check"
+                ) from exc
+            _read_batch_status(bp, "OK")
+            if i >= 5:
+                b_cyc.append((time.perf_counter() - t0) * 1000.0)
+        bp.stdin.close()
+        if bp.wait(timeout=5) != 0:
+            raise RuntimeError(f"selfhost batch check exited with code {bp.returncode}")
+    finally:
+        if bp.poll() is None:
+            bp.kill()
+            bp.wait(timeout=5)
     batch_fix_ms = statistics.median(b_cyc)
 
-    # Run ALL 11 compiled compute kernels and verify bit-for-bit against C reference!
+    # Run ALL 11 compiled compute kernels and verify bit-for-bit against reference!
     t_map, v_map, r_err = b17.run_race_stream([str(bin_p)], cwd=tdp, warm=5, samples=9, timeout_total=30)
+    if r_err is not None:
+        print(f"  SELFHOST RUN ERR: {r_err}", flush=True)
     k_times = {}
-    ok = (r_err is None)
+    ok = (r_err is None) and bool(v_map) and bool(ref_vals)
     for k in KERNEL_NAMES:
         if t_map and k in t_map:
             k_times[k] = round(t_map[k], 4)
-            if ref_vals and k in ref_vals and v_map.get(k) != ref_vals[k]:
+            if not ref_vals or k not in ref_vals or not v_map or k not in v_map or v_map[k] != ref_vals[k]:
                 ok = False
-                print(f"  SELFHOST MISMATCH {k}: {v_map.get(k)[:2]} != {ref_vals[k][:2]}")
+                if ref_vals and k in ref_vals and v_map and k in v_map:
+                    print(f"  SELFHOST MISMATCH {k}: {v_map.get(k)[:2]} != {ref_vals[k][:2]}")
         else:
             ok = False
             k_times[k] = None
-    return {
+    out = {
         "name": "Luma-Selfhost",
         "compiled": True,
         "build_ms": round(build_ms, 2),
@@ -981,11 +991,15 @@ def run_selfhost_bench(tdp, ref_vals):
         "kernels": k_times,
         "verified": ok,
     }
+    if r_err is not None:
+        out["error"] = f"run: {r_err}"
+    return out
 
 
 @contextmanager
 def compute_cases():
     """Create shared inputs and language commands for the benchmark runners."""
+    native_cpu = "-march=native" if platform.machine().lower() in ("x86_64", "amd64", "i686") else "-mcpu=native"
     with tempfile.TemporaryDirectory(prefix="luma_bench20_") as td:
         tdp = Path(td)
         cwd0 = os.getcwd()
@@ -1008,7 +1022,7 @@ def compute_cases():
             if kind == "rs":
                 return src.replace("return checksum;", "let _bad: i64 = \"err\"; return checksum;", 1)
             if kind == "zig":
-                return src.replace("return checksum;", "const _bad: i64 = \"err\"; _ = _bad; return checksum;", 1)
+                return src.replace("return checksum;", "return checksum + ;", 1)
             if kind == "nim":
                 return src.replace("  checksum\n", "  let _bad: int64 = \"err\"\n  checksum\n", 1)
             if kind == "ml":
@@ -1031,9 +1045,11 @@ def compute_cases():
                 return src.replace("return checksum", "return checksum +", 1)
             if kind == "pl":
                 return src.replace("return $checksum;", "return $checksum + ;", 1)
+            if kind == "tcl":
+                return src.replace("return $checksum", "return $checksum {", 1)
             return src + "\nSYNTAX_ERR(\n"
 
-        # 20 distinct languages (every single one maximally optimized!)
+        # 20 distinct languages (safety flags and sort-array element widths vary by language)
         langs = [
             {
                 "name": "Luma", "ext": "lm", "kind": "lm", "compiled": True,
@@ -1054,7 +1070,7 @@ def compute_cases():
             {
                 "name": "C", "ext": "c", "kind": "c", "compiled": True,
                 "src": rb.source("c"), "tiny": rb.source("c", tiny=True),
-                "build": lambda d, s, o: ["clang", "-O3", "-mcpu=native", "-flto", str(s), "-o", str(o), "-lm"],
+                "build": lambda d, s, o: ["clang", "-O3", native_cpu, "-flto", str(s), "-o", str(o), "-lm"],
                 "run":   lambda d, s, o: [str(o)],
                 "check": lambda d, s: ["clang", "-fsyntax-only", str(s)],
                 "warm": 5, "samples": 9,
@@ -1062,7 +1078,7 @@ def compute_cases():
             {
                 "name": "C++", "ext": "cpp", "kind": "cpp", "compiled": True,
                 "src": b17.CPP_SRC, "tiny": '#include <cstdio>\nint main(){ std::printf("42\\n"); return 0; }\n',
-                "build": lambda d, s, o: ["clang++", "-O3", "-mcpu=native", "-flto", "-std=c++20", str(s), "-o", str(o)],
+                "build": lambda d, s, o: ["clang++", "-O3", native_cpu, "-flto", "-std=c++20", str(s), "-o", str(o)],
                 "run":   lambda d, s, o: [str(o)],
                 "check": lambda d, s: ["clang++", "-std=c++20", "-fsyntax-only", str(s)],
                 "warm": 5, "samples": 9,
@@ -1086,7 +1102,7 @@ def compute_cases():
             {
                 "name": "Nim", "ext": "nim", "kind": "nim", "compiled": True,
                 "src": NIM_SRC, "tiny": "echo 42\n",
-                "build": lambda d, s, o: [NIM, "c", "-d:release", "--opt:speed", "--hints:off", "--warnings:off", "--passC:-O3 -mcpu=native -flto", "--passL:-flto", f"--nimcache:{d/'nc'}", f"-o:{o}", str(s)],
+                "build": lambda d, s, o: [NIM, "c", "-d:release", "--opt:speed", "--hints:off", "--warnings:off", f"--passC:-O3 {native_cpu} -flto", "--passL:-flto", f"--nimcache:{d/'nc'}", f"-o:{o}", str(s)],
                 "run":   lambda d, s, o: [str(o)],
                 "check": lambda d, s: [NIM, "check", "--hints:off", "--warnings:off", str(s)],
                 "warm": 5, "samples": 9,
@@ -1096,7 +1112,7 @@ def compute_cases():
                 "src": OCAML_SRC, "tiny": 'let () = Printf.printf "42\\n"\n',
                 "build": lambda d, s, o: [OCAMLOPT, "-O3", "-o", str(o), str(s)],
                 "run":   lambda d, s, o: [str(o)],
-                "check": lambda d, s: ["/opt/homebrew/bin/ocamlc", "-c", str(s)],
+                "check": lambda d, s: [OCAMLC, "-c", str(s)],
                 "warm": 5, "samples": 9,
             },
             {
@@ -1191,23 +1207,110 @@ def compute_cases():
                 "name": "Perl", "ext": "pl", "kind": "pl", "compiled": False,
                 "src": b17.PERL_SRC, "tiny": 'print "42\\n";\n',
                 "build": None,
-                "run":   lambda d, s, o: [b17.PERL, str(s), "3"],
+                "run":   lambda d, s, o: [b17.PERL, str(s), "4"],
                 "check": lambda d, s: [b17.PERL, "-c", str(s)],
-                "warm": 1, "samples": 2,
+                "warm": 1, "samples": 3,
             },
         ]
 
         yield tdp, langs, make_bad
 
 
-def main():
+VALID_LANGS = [
+    "Luma", "Blood", "C", "C++", "Rust", "Zig", "Nim", "OCaml", "Go", "Swift",
+    "Java", "Bun", "Node.js", "Deno", "LuaJIT", "PHP", "Lua", "Ruby", "Python3",
+    "Perl", "Luma-Selfhost",
+]
+
+
+def _git_revision():
+    if (ROOT / ".git").exists() and shutil.which("git"):
+        r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True)
+        if r.returncode == 0:
+            return r.stdout.strip()
+    return "unknown"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--only", help="comma-separated language names to benchmark")
+    parser.add_argument("--output", type=Path, required=True, help="new JSON output file")
+    args = parser.parse_args(argv)
+
+    out_path = args.output.resolve()
+    if out_path.exists():
+        parser.error(f"output file already exists: {out_path}")
+
+    if args.only is not None:
+        selected = [s.strip() for s in args.only.split(",")]
+        unknown = [n for n in selected if n not in VALID_LANGS]
+        if unknown or not selected:
+            parser.error(
+                f"unknown language(s): {', '.join(unknown)}; valid: {', '.join(VALID_LANGS)}"
+            )
+        if len(set(selected)) != len(selected):
+            parser.error("duplicate language in --only")
+        selected_set = set(selected)
+    else:
+        selected_set = set(VALID_LANGS)
+
+    failed = False
     with compute_cases() as (tdp, langs, make_bad):
         results = {}
         ref_vals = None
+        cwd0 = os.getcwd()
+        try:
+            os.chdir(tdp)
+            py_ref_vals = {
+                fn.__name__: [str(fn(s)) for s in range(1, 15)]
+                for fn in kernels.TESTS
+            }
+        finally:
+            os.chdir(cwd0)
+
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        report = {
+            "revision": _git_revision(),
+            "platform": platform.platform(),
+            "date": datetime.now(timezone.utc).isoformat(),
+            "results": results,
+        }
+
+        def save_results():
+            out_path.write_text(json.dumps(report, indent=2) + "\n")
+
+        selected_langs = [spec for spec in langs if spec["name"] in selected_set]
+
+        # Report missing tools up front before measurements begin.
+        missing_tools = {}
+        for spec in selected_langs:
+            dummy = tdp / "_probe"
+            primary_cmd = (
+                spec["build"](dummy, dummy / f"Race.{spec['ext']}", dummy / "app")
+                if spec["build"]
+                else spec["run"](dummy, dummy / f"Race.{spec['ext']}", dummy / "app")
+            )
+            if not bench_tools.tool_available(primary_cmd[0]):
+                missing_tools[spec["name"]] = primary_cmd[0]
+        if missing_tools:
+            for lname, tool in missing_tools.items():
+                print(f"[SKIP    ] {lname}: missing tool `{tool}`", flush=True)
+
         print("=== 20-Language + Blood + Luma-Selfhost Benchmark (Compute, Build, Check, Fix Loop) ===", flush=True)
 
-        for spec in langs:
+        for spec in selected_langs:
             name = spec["name"]
+            if name in missing_tools:
+                results[name] = {
+                    "name": name,
+                    "compiled": spec["compiled"],
+                    "kernels": {},
+                    "verified": False,
+                    "skipped": f"missing {missing_tools[name]}",
+                }
+                failed = True
+                save_results()
+                continue
             ldir = tdp / name.replace("+", "p").replace(".", "_")
             ldir.mkdir(parents=True, exist_ok=True)
             (ldir / "chk").mkdir(exist_ok=True)
@@ -1246,8 +1349,7 @@ def main():
                         for bi in range(2):
                             nc = ldir / "nc"
                             if nc.exists():
-                                import shutil as sh
-                                sh.rmtree(nc)
+                                shutil.rmtree(nc)
                             t0 = time.perf_counter()
                             subprocess.run(spec["build"](ldir, src, bin_path), check=True, capture_output=True, timeout=120)
                             b_ts.append((time.perf_counter() - t0) * 1000.0)
@@ -1266,6 +1368,8 @@ def main():
                     print(f"  BUILD ERR {name}: {e}", flush=True)
                     entry["error"] = f"build: {e}"
                     results[name] = entry
+                    failed = True
+                    save_results()
                     continue
             else:
                 entry["build_ms"] = None
@@ -1280,8 +1384,10 @@ def main():
                 else:
                     t_cmd = [c.replace(str(src), str(tiny_src)) for c in spec["run"](ldir, src, bin_path) if c not in ("4", "3", "2")]
                 entry["startup_ms"] = round(b17.measure_cmd(t_cmd, reps=9, warm=2, timeout=15), 2)
-            except Exception:
+            except Exception as e:
+                print(f"  STARTUP ERR {name}: {e}", flush=True)
                 entry["startup_ms"] = None
+                failed = True
 
             # 3. Check & Bug-Fix Loop
             try:
@@ -1296,10 +1402,12 @@ def main():
                 for c_i in range(cycles + 1):
                     t0 = time.perf_counter()
                     src.write_text(bad_text)
-                    subprocess.run(chk_cmd, capture_output=True, text=True, cwd=ccwd, timeout=45, env=env)
+                    pb = subprocess.run(chk_cmd, capture_output=True, text=True, cwd=ccwd, timeout=45, env=env)
                     src.write_text(good_text)
                     pg = subprocess.run(chk_cmd, capture_output=True, text=True, cwd=ccwd, timeout=45, env=env)
                     dt = (time.perf_counter() - t0) * 1000.0
+                    if pb.returncode == 0:
+                        raise RuntimeError(f"bad edit was accepted by checker for {name}")
                     if pg.returncode != 0:
                         raise RuntimeError(f"fix check failed: {pg.stderr[:200]}")
                     if c_i >= 1:
@@ -1309,6 +1417,7 @@ def main():
                 print(f"  CHECK ERR {name}: {e}", flush=True)
                 entry["check_ms"] = None
                 entry["fix_cycle_ms"] = None
+                failed = True
                 src.write_text(spec["src"])
 
             if name == "Luma":
@@ -1317,58 +1426,106 @@ def main():
                     entry["lsp_fix_cycle_ms"] = round(lsp_med, 3)
                 except Exception as e:
                     print(f"  LSP ERR: {e}", flush=True)
+                    failed = True
 
             # 4. Runtime 11 kernels
             t_map, v_map, r_err = b17.run_race_stream(
                 spec["run"](ldir, src, bin_path), cwd=tdp, warm=spec["warm"], samples=spec["samples"],
                 timeout_total=90 if not spec["compiled"] else 45,
             )
-            if r_err and not t_map:
+            if r_err:
                 print(f"  RUN ERR {name}: {r_err}", flush=True)
                 entry["error"] = f"run: {r_err}"
-                results[name] = entry
-                continue
-            if name == "C":
+                failed = True
+                if not t_map:
+                    results[name] = entry
+                    save_results()
+                    continue
+            if name == "C" and r_err is None and v_map and len(v_map) == len(KERNEL_NAMES):
                 ref_vals = v_map
 
-            all_ok = True
+            expected_reps = spec["warm"] + spec["samples"]
+            active_ref = py_ref_vals
+            all_ok = (r_err is None) and bool(v_map)
             for k in KERNEL_NAMES:
                 if t_map and k in t_map:
                     entry["kernels"][k] = round(t_map[k], 4)
-                    if ref_vals and k in ref_vals:
+                    if not v_map or k not in v_map or k not in active_ref or len(v_map[k]) < expected_reps:
+                        all_ok = False
+                    elif v_map[k][:expected_reps] != active_ref[k][:expected_reps]:
+                        all_ok = False
+                        print(f"  MISMATCH {name}/{k}: {v_map[k][:2]} != {active_ref[k][:2]}", flush=True)
+                    elif ref_vals and k in ref_vals:
                         n_cmp = min(len(v_map[k]), len(ref_vals[k]))
                         if v_map[k][:n_cmp] != ref_vals[k][:n_cmp]:
                             all_ok = False
-                            print(f"  MISMATCH {name}/{k}: {v_map[k][:2]} != {ref_vals[k][:2]}", flush=True)
+                            print(f"  C-REF MISMATCH {name}/{k}: {v_map[k][:2]} != {ref_vals[k][:2]}", flush=True)
                 else:
                     all_ok = False
                     entry["kernels"][k] = None
             entry["verified"] = all_ok
+            if not all_ok:
+                failed = True
             tot = sum(v for v in entry["kernels"].values() if v is not None)
             print(f"  -> sum11={tot:8.2f}ms  build={entry['build_ms']}ms  check={entry['check_ms']}ms  fix={entry['fix_cycle_ms']}ms  ok={all_ok}", flush=True)
             results[name] = entry
+            save_results()
 
-        # Verify Luma & Blood against C ref_vals (since they ran before C)
+        # Cross-check Luma & Blood against C ref_vals when both succeeded (already verified vs Python ref)
         for pre in ("Luma", "Blood"):
-            if ref_vals and pre in results and not results[pre].get("error"):
+            if ref_vals and pre in results and not results[pre].get("error") and not results[pre].get("skipped"):
                 bpath = tdp / pre / "app"
-                _, pv, _ = b17.run_race_stream([str(bpath)], cwd=tdp, warm=5, samples=9, timeout_total=30)
-                results[pre]["verified"] = all(pv[k] == ref_vals[k] for k in KERNEL_NAMES)
-                if not results[pre]["verified"]:
-                    for k in KERNEL_NAMES:
-                        if pv[k] != ref_vals[k]:
-                            print(f"  POST-VERIFY MISMATCH {pre}/{k}: {pv[k][:2]} != {ref_vals[k][:2]}")
+                if bpath.is_file():
+                    _, pv, perr = b17.run_race_stream([str(bpath)], cwd=tdp, warm=5, samples=9, timeout_total=30)
+                    if perr is not None or not pv:
+                        results[pre]["verified"] = False
+                        if perr is not None:
+                            print(f"  POST-VERIFY ERR {pre}: {perr}", flush=True)
+                            results[pre]["error"] = f"post-verify: {perr}"
+                        failed = True
+                    else:
+                        results[pre]["verified"] = results[pre]["verified"] and all(
+                            k in pv and k in ref_vals and pv[k] == ref_vals[k] for k in KERNEL_NAMES
+                        )
+                        if not results[pre]["verified"]:
+                            failed = True
+                            for k in KERNEL_NAMES:
+                                if k not in pv or pv[k] != ref_vals[k]:
+                                    print(f"  POST-VERIFY MISMATCH {pre}/{k}: {pv.get(k, [])[:2]} != {ref_vals[k][:2]}")
 
         # Benchmark Luma Selfhost Native ARM64 Compiler (ALL 11 kernels!)
-        print("[Luma-SH ] running native ARM64 selfhost compiler benchmark (11 kernels)...", flush=True)
-        sh_res = run_selfhost_bench(tdp, ref_vals)
-        results["Luma-Selfhost"] = sh_res
-        sh_tot = sum(v for v in sh_res["kernels"].values() if v is not None)
-        print(f"  -> selfhost build={sh_res['build_ms']}ms  check={sh_res['check_ms']}ms  fix={sh_res['fix_cycle_ms']}ms  batch_fix={sh_res['batch_fix_cycle_ms']}ms  sum11={sh_tot:.2f}ms  ok={sh_res['verified']}", flush=True)
+        if "Luma-Selfhost" in selected_set:
+            print("[Luma-SH ] running native ARM64 selfhost compiler benchmark (11 kernels)...", flush=True)
+            if not bench_tools.tool_available(SELFHOST):
+                print(f"[SKIP    ] Luma-Selfhost: missing tool `{SELFHOST}`", flush=True)
+                results["Luma-Selfhost"] = {
+                    "name": "Luma-Selfhost",
+                    "compiled": True,
+                    "kernels": {},
+                    "verified": False,
+                    "skipped": f"missing {SELFHOST}",
+                }
+                failed = True
+            else:
+                try:
+                    sh_res = run_selfhost_bench(tdp, py_ref_vals)
+                    results["Luma-Selfhost"] = sh_res
+                    if not sh_res.get("verified"):
+                        failed = True
+                    sh_tot = sum(v for v in sh_res["kernels"].values() if v is not None)
+                    print(f"  -> selfhost build={sh_res['build_ms']}ms  check={sh_res['check_ms']}ms  fix={sh_res['fix_cycle_ms']}ms  batch_fix={sh_res['batch_fix_cycle_ms']}ms  sum11={sh_tot:.2f}ms  ok={sh_res['verified']}", flush=True)
+                except Exception as e:
+                    print(f"  SELFHOST ERR: {e}", flush=True)
+                    results["Luma-Selfhost"] = {
+                        "name": "Luma-Selfhost",
+                        "compiled": True,
+                        "kernels": {},
+                        "verified": False,
+                        "error": str(e),
+                    }
+                    failed = True
 
-        out_path = ROOT / "bench/bench20/results_compute_dev.json"
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(results, indent=2))
+        save_results()
         print(f"\nSaved compute+dev results to {out_path}")
 
         # Print ranked summary (including Luma-Selfhost across all 11 kernels!)
@@ -1382,6 +1539,8 @@ def main():
             tot = sum(v for v in r["kernels"].values() if v is not None)
             print(f"{idx:2d}. {r['name']:<14}  total={tot:9.3f} ms  build={str(r.get('build_ms')):>8} ms  check={str(r.get('check_ms')):>7} ms  fix={str(r.get('fix_cycle_ms')):>7} ms  ok={r['verified']}")
 
+    return 1 if failed else 0
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

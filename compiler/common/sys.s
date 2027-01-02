@@ -104,11 +104,16 @@ sys_close:
     syscall
     ret
 
-# sys_fstat(rdi=fd, rsi=stat_buf) -> rax
-.global sys_fstat
-sys_fstat:
-    mov eax, SYS_FSTAT
+# sys_sleep_ns(rdi=ns) -> sleeps for rdi nanoseconds (< 1e9) (#599)
+.global sys_sleep_ns
+sys_sleep_ns:
+    push rdi
+    push 0
+    mov rdi, rsp
+    xor esi, esi
+    mov eax, SYS_NANOSLEEP
     syscall
+    add rsp, 16
     ret
 
 # sys_mmap_anon(rdi=size) -> rax (ptr or negative)
@@ -129,7 +134,7 @@ sys_mmap_anon:
 # time so the total may exceed the signed 32-bit displacement limit.
 .global arena_init
 arena_init:
-    .equ ARENA_FRONT, SRC_BUF_CAP + TOK_BUF_CAP + NODE_BUF_CAP + FN_BUF_CAP + VAR_BUF_CAP
+    .equ ARENA_FRONT, SRC_BUF_CAP + TOK_BUF_CAP + NODE_BUF_CAP + FN_BUF_CAP + 65536 + VAR_BUF_CAP
     .equ ARENA_BACK, CODE_BUF_CAP + RODATA_BUF_CAP + OUT_BUF_CAP + STR_POOL_CAP + PATCH_BUF_CAP
     mov rdi, ARENA_FRONT + ARENA_BACK + VMETA_CAP * 2
     call sys_mmap_anon
@@ -140,8 +145,9 @@ arena_init:
     add rax, TOK_BUF_CAP
     mov qword ptr [rip + g_nodes], rax
     add rax, NODE_BUF_CAP
+    mov qword ptr [rip + g_fns_raw], rax
     mov qword ptr [rip + g_fns], rax
-    add rax, FN_BUF_CAP
+    add rax, FN_BUF_CAP + 65536
     mov qword ptr [rip + g_vars], rax
     add rax, VAR_BUF_CAP
     mov qword ptr [rip + g_code_buf], rax
@@ -200,175 +206,13 @@ sys_exit:
     syscall
     ud2
 
-# write_cstr(rdi=fd, rsi=cstr) -> rax
-.global write_cstr
-write_cstr:
-    push rbx
-    push r12
-    mov rbx, rdi
-    mov r12, rsi
-    mov rdi, rsi
-    call cstr_len
-    mov rdi, rbx
-    mov rsi, r12
-    mov rdx, rax
-    call sys_write
-    pop r12
-    pop rbx
-    ret
-
-# write_u64(rdi=fd, rsi=value) -> writes decimal representation to fd
-.global write_u64
-write_u64:
-    push rbp
-    mov rbp, rsp
-    sub rsp, 48
-    mov r8, rdi             # fd
-    mov rax, rsi            # value
-    lea rcx, [rbp - 1]
-    mov byte ptr [rcx], 0
-    test rax, rax
-    jnz .Lwu_loop
-    dec rcx
-    mov byte ptr [rcx], '0'
-    jmp .Lwu_emit
-.Lwu_loop:
-    xor edx, edx
-    mov r9, 10
-    div r9
-    add dl, '0'
-    dec rcx
-    mov byte ptr [rcx], dl
-    test rax, rax
-    jnz .Lwu_loop
-.Lwu_emit:
-    lea rdx, [rbp - 1]
-    sub rdx, rcx
-    mov rdi, r8
-    mov rsi, rcx
-    call sys_write
-    leave
-    ret
-
-# read_entire_file(rdi=path, rsi=dst_buf, rdx=max_cap) -> rax (bytes read or -1)
-.global read_entire_file
-read_entire_file:
-    push rbp
-    mov rbp, rsp
-    sub rsp, 192            # stat_buf(144) + locals
-    push rbx
-    push r12
-    push r13
-    push r14
-
-    mov r12, rsi            # dst_buf
-    mov r13, rdx            # max_cap
-
-    xor esi, esi            # O_RDONLY
-    xor edx, edx
-    call sys_open
-    test rax, rax
-    js .Lref_err
-    mov rbx, rax            # fd
-
-    mov rdi, rbx
-    lea rsi, [rbp - 160]    # struct stat
-    call sys_fstat
-    test rax, rax
-    js .Lref_close_err
-
-    mov r14, qword ptr [rbp - 160 + 48]  # st_size
-    cmp r14, r13
-    jae .Lref_close_err     # too large (keep 1 byte for NUL)
-
-    xor r13d, r13d          # total read
-.Lref_loop:
-    cmp r13, r14
-    jae .Lref_done
-    mov rdi, rbx
-    lea rsi, [r12 + r13]
-    mov rdx, r14
-    sub rdx, r13
-    call sys_read
-    test rax, rax
-    jle .Lref_close_err     # file ended before the size reported by fstat
-    add r13, rax
-    jmp .Lref_loop
-
-.Lref_done:
-    mov byte ptr [r12 + r13], 0
-    mov rdi, rbx
-    call sys_close
-    mov rax, r13
-    jmp .Lref_ret
-
-.Lref_close_err:
-    mov rdi, rbx
-    call sys_close
-.Lref_err:
-    mov rax, -1
-.Lref_ret:
-    pop r14
-    pop r13
-    pop r12
-    pop rbx
-    leave
-    ret
-
-# write_entire_file(rdi=path, rsi=buf, rdx=len, rcx=mode) -> rax (0 ok, negative error)
-.global write_entire_file
-write_entire_file:
-    push rbx
-    push r12
-    push r13
-    mov r12, rsi            # buf
-    mov r13, rdx            # len
-    mov rdx, rcx            # mode
-    mov esi, O_WCT
-    call sys_open
-    test rax, rax
-    js .Lwef_ret             # preserve -errno for the build command
-    mov rbx, rax            # fd
-
-    xor r10d, r10d          # offset
-.Lwef_loop:
-    cmp r10, r13
-    jae .Lwef_done
-    push r10
-    mov rdi, rbx
-    lea rsi, [r12 + r10]
-    mov rdx, r13
-    sub rdx, r10
-    call sys_write
-    pop r10
-    test rax, rax
-    jle .Lwef_close_err
-    add r10, rax
-    jmp .Lwef_loop
-
-.Lwef_done:
-    mov rdi, rbx
-    call sys_close
-    xor eax, eax
-    jmp .Lwef_ret
-
-.Lwef_close_err:
-    mov rdi, rbx
-    call sys_close
-    mov rax, -1
-.Lwef_ret:
-    pop r13
-    pop r12
-    pop rbx
-    ret
-
 # run_elf_in_memory(rdi=elf_buf, rsi=elf_len) -> rax (child exit code or -1)
-# Uses memfd_create + fork + execveat (zero temp files on disk)
+# Uses memfd_create + fork + prctl(PR_SET_PDEATHSIG) + execveat (#97, #298).
 .global run_elf_in_memory
 run_elf_in_memory:
     push rbp
     mov rbp, rsp
-    sub rsp, 64             # status(4), argv[2](16), path_empty(8)
+    sub rsp, 64             # status(4), argv[2](16), parent_pid(8)
     push rbx
     push r12
     push r13
@@ -377,11 +221,17 @@ run_elf_in_memory:
     mov r13, rsi            # elf_len
 
     lea rdi, [rip + .Lmemfd_name]
-    xor esi, esi            # flags = 0
+    mov esi, MFD_CLOEXEC | MFD_EXEC     # close on exec & allow execution (#570)
     mov eax, SYS_MEMFD_CREATE
     syscall
-    test rax, rax
-    js .Lrem_err
+    cmp rax, -22                        # -EINVAL on kernels < 6.3 without MFD_EXEC
+    jne 1f
+    lea rdi, [rip + .Lmemfd_name]
+    mov esi, MFD_CLOEXEC
+    mov eax, SYS_MEMFD_CREATE
+    syscall
+1:  test rax, rax
+    js .Lrem_memfd_err
     mov rbx, rax            # memfd
 
     # Write entire ELF into memfd
@@ -396,34 +246,73 @@ run_elf_in_memory:
     sub rdx, r10
     call sys_write
     pop r10
+    cmp rax, -4
+    je .Lrem_wloop
     test rax, rax
-    jle .Lrem_close_err
+    jle .Lrem_write_err
     add r10, rax
     jmp .Lrem_wloop
 
 .Lrem_wdone:
+    call sys_getpid
+    mov qword ptr [rbp - 40], rax   # parent pid before fork
+
     mov eax, SYS_FORK
     syscall
     test rax, rax
-    js .Lrem_close_err
+    js .Lrem_fork_err
     jnz .Lrem_parent
 
     # --- Child process ---
-    lea rdi, [rip + .Lmemfd_name]
+    # End child automatically if luma parent dies from SIGTERM/SIGINT/SIGHUP (#97)
+    mov edi, 1              # PR_SET_PDEATHSIG
+    mov esi, 15             # SIGTERM
+    xor edx, edx
+    xor r10d, r10d
+    xor r8d, r8d
+    mov eax, SYS_PRCTL
+    syscall
+    mov eax, SYS_GETPPID
+    syscall
+    cmp rax, qword ptr [rbp - 40]
+    je 0f
+    mov edi, 143
+    call sys_exit
+0:  lea rdi, [rip + .Lmemfd_name]
     mov qword ptr [rbp - 32], rdi
     mov qword ptr [rbp - 24], 0
 
+    mov r12, qword ptr [rip + g_run_argv]
+    test r12, r12; jnz 1f
+    lea r12, [rbp - 32]     # isolated test runner
+1:
     mov rdi, rbx            # dirfd = memfd
     lea rsi, [rip + .Lempty_str]
-    mov rdx, qword ptr [rip + g_run_argv]
-    test rdx, rdx; jnz 1f
-    lea rdx, [rbp - 32]     # isolated test runner
-1:
+    mov rdx, r12
     mov r10, qword ptr [rip + g_envp]
     mov r8d, AT_EMPTY_PATH
     mov eax, SYS_EXECVEAT
     syscall
-    # If execveat failed, exit 127
+    cmp rax, -2             # -ENOENT under QEMU/Rosetta with FD_CLOEXEC (#570)
+    jne 2f
+    mov rdi, rbx
+    mov esi, 2              # F_SETFD
+    xor edx, edx            # clear FD_CLOEXEC
+    mov eax, SYS_FCNTL
+    syscall
+    mov rdi, rbx
+    lea rsi, [rip + .Lempty_str]
+    mov rdx, r12
+    mov r10, qword ptr [rip + g_envp]
+    mov r8d, AT_EMPTY_PATH
+    mov eax, SYS_EXECVEAT
+    syscall
+2:  # Report execveat failure before exiting 127 (#298)
+    neg rax
+    mov r12, rax
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_start1]; call write_cstr
+    mov edi, STDERR_FD; mov rsi, r12; call write_u64
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_paren_nl]; call write_cstr
     mov edi, 127
     call sys_exit
 
@@ -433,47 +322,25 @@ run_elf_in_memory:
     call sys_close
 
     mov dword ptr [rbp - 8], 0
+.Lrem_wait:
     mov rdi, r12            # pid
     lea rsi, [rbp - 8]      # &status
     xor edx, edx            # options
     xor r10d, r10d          # rusage
     mov eax, SYS_WAIT4
     syscall
+    cmp rax, -4             # EINTR
+    je .Lrem_wait
     test rax, rax
-    js .Lrem_err
+    js .Lrem_wait_err
 
     mov eax, dword ptr [rbp - 8]
     mov ecx, eax
     and ecx, 0x7F
     jz .Lrem_exited
 
-    # Child was killed by a signal: report it and return 128 + signal (shell convention)
-    mov r12d, ecx
-    mov edi, STDERR_FD
-    lea rsi, [rip + .Lsig_msg]
-    call write_cstr
-    mov edi, STDERR_FD
-    mov esi, r12d
-    call write_u64
-    lea rsi, [rip + .Lsig_other]
-    cmp r12d, 4
-    jne 1f
-    lea rsi, [rip + .Lsig_ill]
-1:  cmp r12d, 6
-    jne 2f
-    lea rsi, [rip + .Lsig_abrt]
-2:  cmp r12d, 7
-    jne 3f
-    lea rsi, [rip + .Lsig_bus]
-3:  cmp r12d, 8
-    jne 4f
-    lea rsi, [rip + .Lsig_fpe]
-4:  cmp r12d, 11
-    jne 5f
-    lea rsi, [rip + .Lsig_segv]
-5:  mov edi, STDERR_FD
-    call write_cstr
-    lea eax, [r12d + 128]
+    mov edi, ecx
+    call report_child_signal
     jmp .Lrem_ret
 
 .Lrem_exited:
@@ -481,6 +348,30 @@ run_elf_in_memory:
     and eax, 0xFF
     jmp .Lrem_ret
 
+.Lrem_memfd_err:
+    neg rax
+    mov r12, rax
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_memfd]; call write_cstr
+    mov edi, STDERR_FD; mov rsi, r12; call write_u64
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_paren_nl]; call write_cstr
+    jmp .Lrem_err
+.Lrem_write_err:
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_memfd_wr]; call write_cstr
+    jmp .Lrem_close_err
+.Lrem_fork_err:
+    neg rax
+    mov r12, rax
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_fork]; call write_cstr
+    mov edi, STDERR_FD; mov rsi, r12; call write_u64
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_paren_nl]; call write_cstr
+    jmp .Lrem_close_err
+.Lrem_wait_err:
+    neg rax
+    mov r12, rax
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_wait]; call write_cstr
+    mov edi, STDERR_FD; mov rsi, r12; call write_u64
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_paren_nl]; call write_cstr
+    jmp .Lrem_err
 .Lrem_close_err:
     mov rdi, rbx
     call sys_close
@@ -494,12 +385,17 @@ run_elf_in_memory:
     ret
 
 # Spawn one of the fixed host tools without a shell.
-.global sys_spawn_tar
-sys_spawn_tar:
+# sys_spawn_git strips ambient Git hook env vars (#160) and forces files ref format (#165).
 .global sys_spawn_git
 sys_spawn_git:
+    mov eax, 1
+    jmp .Lscc_common
+.global sys_spawn_tar
+sys_spawn_tar:
 .global sys_spawn_cc
 sys_spawn_cc:
+    xor eax, eax
+.Lscc_common:
     push rbp
     mov rbp, rsp
     sub rsp, 544                        # [rbp-528]: path buf (512B), [rbp-536]: status
@@ -507,6 +403,7 @@ sys_spawn_cc:
     push r12
     push r13
     mov r12, rdi                        # argv
+    mov ebx, eax                        # 1 for git, 0 for tar/cc
 
     mov eax, SYS_FORK
     syscall
@@ -514,8 +411,67 @@ sys_spawn_cc:
     js .Lscc_err
     jnz .Lscc_parent
 
-    # Child: scan g_envp for "PATH="
+    # Child: sanitize environment and scan envp for "PATH="
     mov r13, qword ptr [rip + g_envp]
+    test ebx, ebx
+    jz .Lscc_not_git
+    # Build a filtered child envp with ambient Git repo overrides removed (#160)
+    # and GIT_DEFAULT_REF_FORMAT=files appended (#165).
+    xor ecx, ecx
+    test r13, r13
+    jz .Lscc_git_alloc
+.Lscc_git_cnt:
+    cmp qword ptr [r13 + rcx * 8], 0
+    je .Lscc_git_alloc
+    inc rcx
+    jmp .Lscc_git_cnt
+.Lscc_git_alloc:
+    lea rdi, [rcx * 8 + 16]             # space for kept entries + GIT_DEFAULT_REF_FORMAT=files + NULL
+    call sys_mmap_anon
+    test rax, rax
+    js .Lscc_missing
+    mov r10, rax                        # new envp base
+    mov r9, rax                         # write cursor
+    test r13, r13
+    jz .Lscc_git_append
+    mov r8, r13                         # read cursor
+.Lscc_git_loop:
+    mov rax, qword ptr [r8]
+    add r8, 8
+    test rax, rax
+    jz .Lscc_git_append
+    lea rdi, [rip + .Lgit_strip_env]
+.Lscc_git_chk_pref:
+    cmp byte ptr [rdi], 0
+    je .Lscc_git_keep
+    mov rsi, rax
+.Lscc_git_cmp_ch:
+    mov dl, byte ptr [rdi]
+    test dl, dl
+    jz .Lscc_git_loop                   # matched a stripped prefix -> skip entry
+    cmp dl, byte ptr [rsi]
+    jne .Lscc_git_skip_pref
+    inc rdi
+    inc rsi
+    jmp .Lscc_git_cmp_ch
+.Lscc_git_skip_pref:
+    inc rdi
+    cmp byte ptr [rdi - 1], 0
+    jne .Lscc_git_skip_pref
+    jmp .Lscc_git_chk_pref
+.Lscc_git_keep:
+    mov qword ptr [r9], rax
+    add r9, 8
+    jmp .Lscc_git_loop
+.Lscc_git_append:
+    lea rax, [rip + .Lgit_ref_files]
+    mov qword ptr [r9], rax
+    mov qword ptr [r9 + 8], 0
+    mov qword ptr [rip + g_envp], r10
+    mov r13, r10
+    jmp .Lscc_env_loop
+
+.Lscc_not_git:
     test r13, r13
     jz .Lscc_fallbacks
     mov rax, qword ptr [r12]
@@ -663,27 +619,50 @@ sys_spawn_path:
     push rbx
     push r12
     mov r12, rdi
+    call sys_getpid
+    mov qword ptr [rbp - 16], rax   # parent pid before fork
     mov eax, SYS_FORK
     syscall
     test rax, rax
     js .Lsp_err
     jnz .Lsp_parent
-    mov rdi, r12
+    mov edi, 1              # PR_SET_PDEATHSIG
+    mov esi, 15             # SIGTERM
+    xor edx, edx
+    xor r10d, r10d
+    xor r8d, r8d
+    mov eax, SYS_PRCTL
+    syscall
+    mov eax, SYS_GETPPID
+    syscall
+    cmp rax, qword ptr [rbp - 16]
+    je 1f
+    mov edi, 143
+    call sys_exit
+1:  mov rdi, r12
     mov rsi, qword ptr [rip + g_run_argv]
     mov rdx, qword ptr [rip + g_envp]
     mov eax, SYS_EXECVE
     syscall
+    neg rax
+    mov r12, rax
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_start1]; call write_cstr
+    mov edi, STDERR_FD; mov rsi, r12; call write_u64
+    mov edi, STDERR_FD; lea rsi, [rip + .Lerr_paren_nl]; call write_cstr
     mov edi, 127
     call sys_exit
 .Lsp_parent:
     mov rbx, rax
     mov dword ptr [rbp - 8], 0
+.Lsp_wait:
     mov rdi, rbx
     lea rsi, [rbp - 8]
     xor edx, edx
     xor r10d, r10d
     mov eax, SYS_WAIT4
     syscall
+    cmp rax, -4             # EINTR
+    je .Lsp_wait
     test rax, rax
     js .Lsp_err
     mov eax, dword ptr [rbp - 8]
@@ -706,6 +685,15 @@ sys_spawn_path:
 
 SEC_RODATA
 .Ltar_options: .asciz "TAR_OPTIONS="
+.Lgit_strip_env:
+    .asciz "GIT_INDEX_FILE="
+    .asciz "GIT_OBJECT_DIRECTORY="
+    .asciz "GIT_ALTERNATE_OBJECT_DIRECTORIES="
+    .asciz "GIT_COMMON_DIR="
+    .asciz "GIT_DEFAULT_REF_FORMAT="
+    .byte 0
+.Lgit_ref_files:
+    .asciz "GIT_DEFAULT_REF_FORMAT=files"
 .Lcc_fb1:
     .asciz "/usr/bin/cc"
 .Lcc_fb2:
@@ -714,19 +702,17 @@ SEC_RODATA
     .asciz "luma_run"
 .Lempty_str:
     .asciz ""
-.Lsig_msg:
-    .asciz "error: program terminated by signal "
-.Lsig_ill:
-    .asciz " (SIGILL: illegal instruction)\n"
-.Lsig_abrt:
-    .asciz " (SIGABRT: aborted)\n"
-.Lsig_bus:
-    .asciz " (SIGBUS: bus error)\n"
-.Lsig_fpe:
-    .asciz " (SIGFPE: integer division by zero or overflow)\n"
-.Lsig_segv:
-    .asciz " (SIGSEGV: invalid memory access or stack overflow)\n"
-.Lsig_other:
-    .asciz "\n"
+.Lerr_memfd:
+    .asciz "error: failed to create in-memory executable (memfd_create errno "
+.Lerr_memfd_wr:
+    .asciz "error: failed to write in-memory executable\n"
+.Lerr_fork:
+    .asciz "error: failed to fork process (errno "
+.Lerr_wait:
+    .asciz "error: failed waiting for program (errno "
+.Lerr_start1:
+    .asciz "error: could not start the program (errno "
+.Lerr_paren_nl:
+    .asciz ")\n"
 
 .include "compiler/common/sha256_x64.inc"

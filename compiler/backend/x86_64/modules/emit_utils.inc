@@ -58,15 +58,106 @@ emit_bytes:
     pop rbx
     ret
 
+.equ X64_RO_HT_CAP,         4096
+.equ X64_RO_HT_MASK,        4095
+.equ X64_RO_HT_MAX_LOAD,    3072
+.equ X64_RO_HT_MAX_PROBE,   16
+
+SEC_BSS
+.p2align 3
+x64_ro_ht_cnt:      .quad 0
+x64_ro_ht_off:      .space X64_RO_HT_CAP * 4    # ro_off + 1 (0 = empty)
+x64_ro_ht_len:      .space X64_RO_HT_CAP * 4    # string byte length
+x64_ro_ht_hash:     .space X64_RO_HT_CAP * 4    # FNV-1a 32-bit hash
+SEC_TEXT
+
+# x64_ro_ht_reset(): clear string literal deduplication table at start of each build (#801)
+x64_ro_ht_reset:
+    cmp qword ptr [rip + x64_ro_ht_cnt], 0
+    je 1f
+    mov qword ptr [rip + x64_ro_ht_cnt], 0
+    lea rdi, [rip + x64_ro_ht_off]
+    mov esi, X64_RO_HT_CAP * 4
+    jmp mem_zero
+1:  ret
+
+# add_rodata_cstr(rdi=ptr, rsi=len) -> rax (offset in g_rodata_buf, NUL-terminated, deduplicated #801)
 add_rodata_cstr:
     push rbx
     push r12
+    push r13
+    push r14
+    push r15
+    mov r13, rdi                            # r13 = ptr
+    mov r12, rsi                            # r12 = len
+
+    # Auto-reset if g_rodata_len was cleared for a new build without calling x64_ro_ht_reset
+    cmp qword ptr [rip + g_rodata_len], 0
+    jne .Lxro_hash_init
+    cmp qword ptr [rip + x64_ro_ht_cnt], 0
+    je .Lxro_hash_init
+    call x64_ro_ht_reset
+
+.Lxro_hash_init:
+    # FNV-1a 32-bit hash of ptr[0..len)
+    mov r14d, 2166136261
+    xor ecx, ecx
+.Lxro_hash:
+    cmp rcx, r12
+    jae .Lxro_probe_init
+    movzx edx, byte ptr [r13 + rcx]
+    xor r14d, edx
+    imul r14d, r14d, 16777619
+    inc rcx
+    jmp .Lxro_hash
+
+.Lxro_probe_init:
+    mov ebx, r14d
+    and ebx, X64_RO_HT_MASK                 # current slot
+    mov r15d, -1                            # empty slot index (-1 = none)
+    xor ecx, ecx                            # probe count
+.Lxro_probe:
+    cmp ecx, X64_RO_HT_MAX_PROBE
+    jae .Lxro_miss
+    lea rax, [rip + x64_ro_ht_off]
+    mov edx, dword ptr [rax + rbx * 4]
+    test edx, edx
+    jz .Lxro_empty
+    lea rax, [rip + x64_ro_ht_hash]
+    cmp dword ptr [rax + rbx * 4], r14d
+    jne .Lxro_next
+    lea rax, [rip + x64_ro_ht_len]
+    cmp dword ptr [rax + rbx * 4], r12d
+    jne .Lxro_next
+    # Candidate match: compare bytes with slice_eq
+    dec edx                                 # candidate ro_off
+    push rcx
+    push rdx
+    mov rdi, qword ptr [rip + g_rodata_buf]
+    add rdi, rdx
+    mov rsi, r12
+    mov rdx, r13
+    mov rcx, r12
+    call slice_eq
+    pop rdx
+    pop rcx
+    test eax, eax
+    jz .Lxro_next
+    mov eax, edx                            # deduplication hit!
+    jmp .Lxro_ret
+.Lxro_next:
+    inc ebx
+    and ebx, X64_RO_HT_MASK
+    inc ecx
+    jmp .Lxro_probe
+.Lxro_empty:
+    mov r15d, ebx
+
+.Lxro_miss:
     mov rbx, qword ptr [rip + g_rodata_len]
-    mov r12, rsi
     mov rax, qword ptr [rip + g_rodata_buf]
-    lea rdx, [rax + rbx]
-    mov rsi, rdi
-    mov rdi, rdx
+    lea rdi, [rax + rbx]
+    mov rsi, r13
     mov rdx, r12
     call mem_copy
     mov rax, qword ptr [rip + g_rodata_buf]
@@ -74,7 +165,95 @@ add_rodata_cstr:
     mov byte ptr [rax + rcx], 0
     inc rcx
     mov qword ptr [rip + g_rodata_len], rcx
+    cmp r15d, 0
+    jl .Lxro_done
+    mov rax, qword ptr [rip + x64_ro_ht_cnt]
+    cmp rax, X64_RO_HT_MAX_LOAD
+    jae .Lxro_done
+    lea rcx, [rip + x64_ro_ht_off]
+    lea edx, [rbx + 1]
+    mov dword ptr [rcx + r15 * 4], edx
+    lea rcx, [rip + x64_ro_ht_len]
+    mov dword ptr [rcx + r15 * 4], r12d
+    lea rcx, [rip + x64_ro_ht_hash]
+    mov dword ptr [rcx + r15 * 4], r14d
+    inc rax
+    mov qword ptr [rip + x64_ro_ht_cnt], rax
+.Lxro_done:
     mov rax, rbx
+.Lxro_ret:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# add_rodata_fn_name(rdi=ptr, rsi=len) -> rax
+# Adds a function name to rodata for --release traps, formatting Struct$method as Struct.method (#697).
+add_rodata_fn_name:
+    xor ecx, ecx
+.Lxrf_scan:
+    cmp rcx, rsi
+    jae add_rodata_cstr
+    cmp byte ptr [rdi + rcx], '$'
+    je .Lxrf_has_dollar
+    inc rcx
+    jmp .Lxrf_scan
+.Lxrf_has_dollar:
+    cmp rsi, 512
+    ja .Lxrf_direct
+    push rbp
+    mov rbp, rsp
+    sub rsp, 512
+    xor ecx, ecx
+.Lxrf_copy:
+    cmp rcx, rsi
+    jae .Lxrf_add
+    mov al, byte ptr [rdi + rcx]
+    cmp al, '$'
+    jne 1f
+    mov al, '.'
+1:  mov byte ptr [rsp + rcx], al
+    inc rcx
+    jmp .Lxrf_copy
+.Lxrf_add:
+    mov rdi, rsp
+    call add_rodata_cstr
+    leave
+    ret
+.Lxrf_direct:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12, rsi
+    cmp qword ptr [rip + g_rodata_len], 0
+    jne .Lxrf_dwrite
+    cmp qword ptr [rip + x64_ro_ht_cnt], 0
+    je .Lxrf_dwrite
+    call x64_ro_ht_reset
+.Lxrf_dwrite:
+    mov r8, qword ptr [rip + g_rodata_len]
+    mov r9, qword ptr [rip + g_rodata_buf]
+    lea r10, [r9 + r8]
+    xor ecx, ecx
+.Lxrf_dloop:
+    cmp rcx, r12
+    jae .Lxrf_dfin
+    mov al, byte ptr [rbx + rcx]
+    cmp al, '$'
+    jne 2f
+    mov al, '.'
+2:  mov byte ptr [r10 + rcx], al
+    inc rcx
+    jmp .Lxrf_dloop
+.Lxrf_dfin:
+    mov byte ptr [r10 + r12], 0
+    lea rax, [r8 + r12 + 1]
+    mov qword ptr [rip + g_rodata_len], rax
+    mov rax, r8
+    pop r13
     pop r12
     pop rbx
     ret
@@ -138,61 +317,50 @@ emit_rex_op_rm:
     pop rbx
     ret
 
-# emit_mov_rr(edi=dst_reg_id, esi=src_reg_id) -> mov dst, src
-emit_mov_rr:
+# emit_op_rr(edi=opcode, esi=dst_reg_id, edx=src_reg_id) -> op dst, src (r/m64=dst, r64=src)
+emit_op_rr:
     push rbx
     push r12
+    push r13
     mov ebx, edi
     mov r12d, esi
+    mov r13d, edx
     lea rcx, [rip + .Lreg_hi]
-    movzx eax, byte ptr [rcx + r12]     # hi_src -> REX.R (bit 2)
+    movzx eax, byte ptr [rcx + r13]     # hi_src -> REX.R (bit 2)
     shl eax, 2
-    movzx edx, byte ptr [rcx + rbx]     # hi_dst -> REX.B (bit 0)
+    movzx edx, byte ptr [rcx + r12]     # hi_dst -> REX.B (bit 0)
     or eax, edx
     or eax, 0x48
     mov edi, eax
     call emit_u8
-    mov edi, 0x89
+    mov edi, ebx
     call emit_u8
     lea rcx, [rip + .Lreg_r3]
-    movzx eax, byte ptr [rcx + r12]     # r3_src -> reg field
+    movzx eax, byte ptr [rcx + r13]     # r3_src -> reg field
     shl eax, 3
-    movzx edx, byte ptr [rcx + rbx]     # r3_dst -> rm field
+    movzx edx, byte ptr [rcx + r12]     # r3_dst -> rm field
     or eax, edx
     or eax, 0xC0
     mov edi, eax
     call emit_u8
+    pop r13
     pop r12
     pop rbx
     ret
 
+# emit_mov_rr(edi=dst_reg_id, esi=src_reg_id) -> mov dst, src
+emit_mov_rr:
+    mov edx, esi
+    mov esi, edi
+    mov edi, 0x89
+    jmp emit_op_rr
+
 # emit_cmp_rr(edi=lhs_reg_id, esi=rhs_reg_id) -> cmp lhs, rhs (39 /r: cmp r/m, r)
 emit_cmp_rr:
-    push rbx
-    push r12
-    mov ebx, edi
-    mov r12d, esi
-    lea rcx, [rip + .Lreg_hi]
-    movzx eax, byte ptr [rcx + r12]
-    shl eax, 2
-    movzx edx, byte ptr [rcx + rbx]
-    or eax, edx
-    or eax, 0x48
-    mov edi, eax
-    call emit_u8
+    mov edx, esi
+    mov esi, edi
     mov edi, 0x39
-    call emit_u8
-    lea rcx, [rip + .Lreg_r3]
-    movzx eax, byte ptr [rcx + r12]
-    shl eax, 3
-    movzx edx, byte ptr [rcx + rbx]
-    or eax, edx
-    or eax, 0xC0
-    mov edi, eax
-    call emit_u8
-    pop r12
-    pop rbx
-    ret
+    jmp emit_op_rr
 
 # emit_push_reg(edi=reg_id) / emit_pop_reg(edi=reg_id)
 emit_push_reg:
@@ -212,20 +380,10 @@ emit_push_reg:
     ret
 
 emit_pop_reg:
-    push rbx
-    mov ebx, edi
-    lea rcx, [rip + .Lreg_hi]
-    cmp byte ptr [rcx + rbx], 0
-    je .Lepop_op
-    mov edi, 0x41
-    call emit_u8
-.Lepop_op:
-    lea rcx, [rip + .Lreg_r3]
-    movzx edi, byte ptr [rcx + rbx]
-    or edi, 0x58
-    call emit_u8
-    pop rbx
-    ret
+    mov edi, edi
+    lea rax, [rip + .Lreg_hw]
+    movzx edi, byte ptr [rax + rdi]
+    jmp emit_pop_hw
 
 # emit_mov_reg_imm64(edi=reg_id, rsi=val)
 emit_mov_reg_imm64:
@@ -595,6 +753,14 @@ cg_rax_push:
 # emit_add_reg_imm(edi=reg_id, rsi=imm64) / emit_sub_reg_imm(edi=reg_id, rsi=imm64)
 # Only call when imm fits in signed 32-bit
 emit_add_reg_imm:
+    xor edx, edx            # /0 = add
+    jmp .Lemit_alu_reg_imm
+
+emit_sub_reg_imm:
+    mov edx, 5              # /5 = sub
+
+# .Lemit_alu_reg_imm(edi=reg_id, rsi=imm64, edx=modrm_reg_ext)
+.Lemit_alu_reg_imm:
     push rbx
     push r12
     mov ebx, edi
@@ -604,7 +770,6 @@ emit_add_reg_imm:
     jne .Leari_32
     mov edi, 0x83
     mov esi, ebx
-    xor edx, edx            # /0 = add
     call emit_rex_op_rm
     mov edi, r12d
     call emit_u8
@@ -612,38 +777,10 @@ emit_add_reg_imm:
 .Leari_32:
     mov edi, 0x81
     mov esi, ebx
-    xor edx, edx
     call emit_rex_op_rm
     mov edi, r12d
     call emit_u32
 .Leari_ret:
-    pop r12
-    pop rbx
-    ret
-
-emit_sub_reg_imm:
-    push rbx
-    push r12
-    mov ebx, edi
-    mov r12, rsi
-    movsx rax, r12b
-    cmp rax, r12
-    jne .Lesri_32
-    mov edi, 0x83
-    mov esi, ebx
-    mov edx, 5              # /5 = sub
-    call emit_rex_op_rm
-    mov edi, r12d
-    call emit_u8
-    jmp .Lesri_ret
-.Lesri_32:
-    mov edi, 0x81
-    mov esi, ebx
-    mov edx, 5
-    call emit_rex_op_rm
-    mov edi, r12d
-    call emit_u32
-.Lesri_ret:
     pop r12
     pop rbx
     ret
@@ -1394,7 +1531,7 @@ cg_flush_traps:
     add rax, qword ptr [rip + g_fns]
     mov rdi, qword ptr [rax + FN_OFF_NAME_PTR]
     mov esi, dword ptr [rax + FN_OFF_NAME_LEN]
-    call add_rodata_cstr
+    call add_rodata_fn_name
     mov edi, r14d
     mov esi, PATCH_RODATA
     mov edx, eax

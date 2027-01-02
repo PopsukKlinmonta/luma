@@ -62,6 +62,45 @@ curl --http2-prior-knowledge http://127.0.0.1:8080/json
 curl --http2-prior-knowledge http://127.0.0.1:8080/id/42069
 ```
 
+## Real-world API example (`http_realworld`)
+
+The [API server example](../../examples/http_realworld/main.lm) uses the shared
+router in [api.lm](api.lm) over HTTP/1.1 and cleartext HTTP/2 (`h2c`), plus an
+experimental cleartext UDP packet handler on the same port. It accepts `[port]`
+and `[workers]` (defaulting to `8080` and `1`, up to `64` workers):
+
+```sh
+./build/luma build --release examples/http_realworld/main.lm -o /tmp/http_realworld
+/tmp/http_realworld 8080 1
+```
+
+Routes:
+
+- `GET /health` — returns `{"status":"ok","service":"api","version":1}`.
+- `GET /api/users/:id` (optional `?role=...` query parameter) — returns a JSON
+  user record (`400` if `:id` is not a non-negative integer).
+- `POST /api/orders` — parses a JSON body with `userId`, `qty` and `price` and
+  returns `{"ok":true,"userId":...,"qty":...,"total":...}` (`400` on invalid
+  input).
+
+```sh
+curl http://127.0.0.1:8080/health
+curl 'http://127.0.0.1:8080/api/users/42?role=admin'
+curl -X POST -H 'Content-Type: application/json' \
+  --data '{"userId":42,"qty":3,"price":25}' \
+  http://127.0.0.1:8080/api/orders
+```
+
+Limits:
+
+- Each connection carries at most `2048` bytes of an unfinished request or
+  partial HTTP/2 frame across reads (up to `512` concurrent descriptors;
+  pooled HTTP/2 streams allow up to `32` pending streams with `256`-byte paths
+  and `32768`-byte bodies).
+- Its UDP packet handler (`processH3ApiAt`) is a cleartext experiment that
+  reuses QUIC/QPACK framing without a QUIC handshake, TLS, or packet
+  encryption. A standard HTTP/3 client cannot connect to the UDP port.
+
 ## Scope
 
 - Both examples support HTTP/1.1 GETs with no body. They reuse static replies

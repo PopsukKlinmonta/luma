@@ -1,19 +1,22 @@
 """Compare static HTTP/1.1 GETs on Luma and Elysia with the same loopback client."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
 import platform
-import socket
 import statistics
 import subprocess
+import sys
 import tempfile
-import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE.parents[1]))
+from persistent import pinned, require_linux, reserve_ports, run_server
+from profiles import c_compiler, compiler_version
 BUN = HERE / "node_modules/@oven/bun-linux-x64/bin/bun"
 PATTERNS = ["same", "vary", "routes", "fields"]
 
@@ -32,6 +35,7 @@ def options():
     parser.add_argument("--json", type=Path)
     parser.add_argument("--luma", type=Path, default=ROOT / "build/luma")
     args = parser.parse_args()
+    require_linux(parser, "elysia/run.py")
     cpus = args.server_cpus + args.client_cpus
     if len(set(cpus)) != len(cpus) or not set(cpus) <= os.sched_getaffinity(0):
         parser.error("choose distinct, available CPUs")
@@ -50,41 +54,19 @@ def options():
 
 @contextmanager
 def servers(name, binary, cpus, example):
-    processes, ports = [], []
-    try:
-        for cpu in cpus:
-            with socket.socket() as probe:
-                probe.bind(("127.0.0.1", 0))
-                address = probe.getsockname()
-            port = str(address[1])
+    ports = [str(p) for p in reserve_ports(len(cpus))]
+    with ExitStack() as stack:
+        processes = []
+        for cpu, port in zip(cpus, ports):
             if name == "luma":
                 cmd = [binary, port, "--pipeline" if example == "http_epoll" else "1"]
             else:
                 cmd = [BUN, HERE / "server.ts", port, example]
-            proc = subprocess.Popen(["taskset", "-c", str(cpu), *cmd], stdout=subprocess.DEVNULL)
+            proc = stack.enter_context(run_server([*pinned(cmd[0], cpu), *cmd[1:]], port))
             processes.append(proc)
-            ports.append(port)
-            deadline = time.monotonic() + 10
-            while True:
-                if proc.poll() is not None or time.monotonic() > deadline:
-                    raise RuntimeError(f"{name} failed to start on port {port}")
-                try:
-                    with socket.create_connection(address, timeout=1):
-                        break
-                except ConnectionRefusedError:
-                    time.sleep(0.01)
         yield ports
         if any(p.poll() is not None for p in processes):
             raise RuntimeError(f"{name} exited during the sample")
-    finally:
-        for p in processes:
-            p.terminate()
-        for p in processes:
-            try:
-                p.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                p.wait()
 
 
 def measure(args, tmp, name, depth, headers):
@@ -102,12 +84,12 @@ def measure(args, tmp, name, depth, headers):
 
 def main():
     args = options()
-    cc = os.environ.get("CC", "cc")
+    cc = c_compiler(os.environ.get("CC", "cc"), "CC")
     versions = {
         "luma": subprocess.check_output([args.luma, "-V"], text=True).strip(),
         "bun": subprocess.check_output([BUN, "--version"], text=True).strip(),
         "elysia": json.loads((HERE / "node_modules/elysia/package.json").read_text())["version"],
-        "cc": subprocess.check_output([cc, "--version"], text=True).splitlines()[0],
+        "cc": compiler_version(cc),
         "system": platform.platform(),
         "cpu": next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
                     if line.startswith("model name")),
@@ -119,7 +101,7 @@ def main():
         subprocess.run([args.luma, "build", "--release", "--single-core",
                         ROOT / "examples" / args.example / "main.lm", "-o", tmp / "server"], check=True)
         flags = ["-DHTTP_FAST"] if args.example == "http_fast" else []
-        subprocess.run([cc, *flags, "-O3", "-Wall", "-Wextra", "-Werror", "-pthread",
+        subprocess.run([*cc, *flags, "-O3", "-Wall", "-Wextra", "-Werror", "-pthread",
                         HERE / "load.c", "-o", tmp / "load"], check=True)
         modes = PATTERNS if args.headers == "all" else [args.headers]
         if args.example == "http_fast":

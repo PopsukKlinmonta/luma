@@ -50,12 +50,16 @@ or JavaScript runtime does not add another language.
 
 ## Production workloads
 
-Each program processes the same repeating 64 KiB text fixture. The tests
-use synthetic inputs and public test vectors. No production keys are needed.
+Each program reads three deterministic 64 KiB fixture files verified by SHA-256
+before the first run: the repeated 63-byte phrase (`fixture_phrase.bin`),
+synthetic mixed log/JSON text from a fixed seed (`fixture_text.bin`, zlib
+level 6 compression ratio ~2.7:1), and pseudo-random bytes (`fixture_random.bin`,
+incompressible). CRC32, ciphers and SHA-384 use `fixture_phrase.bin` and public
+test vectors. No production keys are needed.
 
 | Operation | Repetitions | Check outside timing |
 | --- | ---: | --- |
-| Gzip encode and decode | 128 each | Python decodes each final stream. Both decoded buffers must match all 65,536 original bytes. |
+| Gzip encode and decode (`phrase`, `text`, `random`) | 128 each | Python decodes each final stream for all three fixtures. Both decoded buffers must match all 65,536 original bytes. |
 | IEEE CRC32 | 4,096 | Sum against Python zlib |
 | AES-128-GCM | 1,024 | Digest of the final ciphertext and tag |
 | ChaCha20-Poly1305 | 512 | Digest of the final ciphertext and tag |
@@ -64,9 +68,18 @@ use synthetic inputs and public test vectors. No production keys are needed.
 
 Encryption uses a counter in the last two nonce bytes. The ciphertext
 checksums were cross-checked with OpenSSL and Node. Luma runs ChaCha in
-its own process so a failure cannot invalidate the other six measurements.
-The report records each compressor's output size in `gzip_bytes`. Different
-compression defaults produce different input streams for decoding.
+its own process so a failure cannot invalidate the other measurements.
+The report records each compressor's output sizes for all three fixtures in
+`gzip_bytes` (`phrase`, `text`, `random`).
+
+To keep all production drivers comparable:
+- Every gzip driver whose library supports compression levels explicitly
+  passes level 6 (Python, Node/Bun/Deno, Go, and the shared C/C++/Rust zlib
+  binding); Luma uses fixed Huffman with no configurable level.
+- All drivers perform zero untimed calls before each timed loop; the runner
+  performs a full warmup round before the measured rounds.
+- All drivers that measure AES-128-GCM set the key on every timed call
+  (matching Luma's stateless `crypto.aes128GcmEncrypt` API).
 
 Go uses the standard library and omits ChaCha. The JavaScript drivers omit
 X25519, and Bun also omits ChaCha because the tested runtime lacks that

@@ -1,0 +1,83 @@
+// Regression test for issue #638: scaled index, negative, and unaligned offsets
+// for memRead/memWrite across all four widths (8, 16, 32, 64).
+
+unsafe function test64(p: i64, n: i64): i64 {
+    for (const i of 0..n) {
+        memWrite(p +% i *% 8, i *% 10 +% 1);
+    }
+    let s1: i64 = 0;
+    let s2: i64 = 0;
+    let s3: i64 = 0;
+    for (const i of 0..n) {
+        s1 = s1 +% memRead(p +% i *% 8);
+        s2 = s2 +% memRead(p +% (i << 3));
+        s3 = s3 +% memRead(i *% 8 +% p);
+    }
+    assert(s1 == s2 && s2 == s3);
+    const mid = p +% 16;
+    assert(memRead(mid +% -8) == 11);
+    assert(memRead(mid -% 8) == 11);
+    assert(memRead(mid +% 16) == 41);
+    memWrite(mid +% -8, 777);
+    assert(memRead(p +% 8) == 777);
+    return s1;
+}
+
+unsafe function test32(p: i64, n: i64): i64 {
+    for (const i of 0..n) {
+        memWrite32(p +% i *% 4, i *% 5 +% 3);
+    }
+    let s: i64 = 0;
+    for (const i of 0..n) {
+        const a = memRead32(p +% i *% 4) as i64;
+        const b = memRead32(p +% (i << 2)) as i64;
+        assert(a == b);
+        s = s +% a;
+    }
+    assert((memRead32((p +% 8) +% -4) as i64) == 8);
+    memWrite32(p +% 3, 0x12345678);
+    assert((memRead32(p +% 3) as i64) == 0x12345678);
+    return s;
+}
+
+unsafe function test16(p: i64, n: i64): i64 {
+    for (const i of 0..n) {
+        memWrite16(p +% i *% 2, i *% 3 +% 7);
+    }
+    let s: i64 = 0;
+    for (const i of 0..n) {
+        const a = memRead16(p +% i *% 2) as i64;
+        const b = memRead16(p +% (i << 1)) as i64;
+        assert(a == b);
+        s = s +% a;
+    }
+    assert((memRead16((p +% 6) +% -2) as i64) == 13);
+    memWrite16(p +% 5, 0x4321);
+    assert((memRead16(p +% 5) as i64) == 0x4321);
+    return s;
+}
+
+unsafe function test8(p: i64, n: i64): i64 {
+    for (const i of 0..n) {
+        memWrite8(p +% i, (i *% 7 +% 2) & 255);
+    }
+    let s: i64 = 0;
+    for (const i of 0..n) {
+        s = s +% (memRead8(p +% i) as i64);
+    }
+    assert((memRead8((p +% 5) +% -2) as i64) == 23);
+    memWrite8((p +% 5) +% -1, 99);
+    assert((memRead8(p +% 4) as i64) == 99);
+    return s;
+}
+
+function main() {
+    let buf = [0; 16];
+    unsafe {
+        const p = addrOf(buf[0]);
+        println(test64(p, 8));
+        println(test32(p, 8));
+        println(test16(p, 8));
+        println(test8(p, 8));
+    }
+}

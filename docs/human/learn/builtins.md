@@ -57,9 +57,25 @@ function main() {
 The first line is `job-12, job-37`. The second is `job finished, job waiting`.
 Pass the pattern first. Write `\\d` in a Luma string to send `\d` to
 the pattern matcher. For a single match, `find` returns optional text
-and `findIndex` returns an optional byte offset. See the
+and `findIndex` returns an optional byte offset. In `regex.split`, a
+zero-width match at the start of the current segment advances past one
+UTF-8 codepoint without emitting a leading empty part, and a zero-width
+match at the end of the text ends the split without adding a trailing
+empty part (for example, `regex.split("x*", "abc")` produces 3 parts
+`a`, `b`, `c`, and `regex.split("$", "abc")` produces 1 part `abc`,
+whereas a non-empty trailing delimiter such as `regex.split(",", "a,b,")`
+still produces a trailing empty part). See the
 [pattern examples](../../../tests/run/regex_full.lm) for anchors,
 character classes, alternatives and `split`.
+
+Supported syntax: literals, `.`, `^`, `$`, `\b`, `\B`, character classes
+`[a-z]`, `[^...]`, predefined classes `\d`/`\D`/`\w`/`\W`/`\s`/`\S`,
+groups `(...)` and `(?:...)`, inline flags `(?i)`/`(?m)`/`(?s)`,
+alternation `|`, greedy and lazy quantifiers `*`, `+`, `?`, `{n}`,
+`{n,}`, `{n,m}`, `*?`, `+?`, `??`, `{n,m}?`. Engine limits: up to 127
+compiled NFA states, 64 alternation branches per group, 16 distinct
+character classes (identical classes are deduplicated), and `{n,m}`
+bounds up to 120. Invalid literal patterns are rejected at compile time.
 
 String positions count bytes. A call to `charAt` can split a multibyte
 UTF-8 character. Use it for ASCII fields. Outside the string, `charAt`
@@ -88,7 +104,9 @@ function main() {
 
 This prints `20, 45, 120`, `true`, `185` and `120, 45`. The call to
 `sort()` changes the original vector. It supports `i64`, `u64` and
-`f64`. Like `sort()`, `reverse()` and `fill(value)` need a mutable
+`f64`. For `Vec<f64>`, `sort()` canonicalizes NaN values so both `+NaN`
+and `-NaN` consistently sort last across all architectures. Like
+`sort()`, `reverse()` and `fill(value)` need a mutable
 vector. Here `toReversed()` makes a copy so the original stays sorted.
 The end of `slice(0, 2)` is exclusive.
 

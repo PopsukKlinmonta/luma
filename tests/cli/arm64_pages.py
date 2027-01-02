@@ -5,6 +5,12 @@ For the boot test add --busybox /path/to/static-arm64-busybox and
 --kernels Image-4k Image-16k Image-64k. It needs cpio and qemu-system-aarch64.
 Add --hosts /path/to/arm64-luma /path/to/arm64-luma-selfhost to check
 that each ARM64 compiler can also build and run hello on every kernel.
+
+Kernel images are standard Linux arm64 defconfig builds compiled with
+CONFIG_ARM64_4K_PAGES, CONFIG_ARM64_16K_PAGES, and CONFIG_ARM64_64K_PAGES
+respectively (plus CONFIG_BLK_DEV_INITRD and CONFIG_SERIAL_AMBA_PL011), and
+busybox is a statically linked linux-arm64 binary (e.g. from Debian/Ubuntu
+busybox-static:arm64 or upstream busybox defconfig + CONFIG_STATIC=y).
 """
 import argparse
 from pathlib import Path
@@ -125,10 +131,18 @@ def main():
     if bool(args.kernels) != bool(args.busybox) or (args.hosts and not args.kernels):
         parser.error("boot tests require --kernels and --busybox together")
     args.luma = args.luma.resolve()
+    args.selfhost = args.selfhost.resolve()
+    if args.kernels:
+        args.kernels = [k.resolve() for k in args.kernels]
+        args.busybox = args.busybox.resolve()
+    if args.hosts:
+        args.hosts = [h.resolve() for h in args.hosts]
     with tempfile.TemporaryDirectory() as tmp:
         build(args, Path(tmp))
         if args.kernels:
             boot(args, Path(tmp))
+        else:
+            print("SKIP ARM64 4/16/64 KiB kernel boot test (pass --kernels and --busybox to run)")
 
 
 if __name__ == "__main__":

@@ -15,8 +15,10 @@ import * as os from "os";
 
 function main() {
     let port = 0;
+    let udpPort = 0;
     try {
         port = i64.parse(os.argStr(1))?;
+        udpPort = i64.parse(os.argStr(2))?;
     } catch (e) {
         os.exit(3);
     }
@@ -43,6 +45,27 @@ function main() {
     assert(net.epollWait(ep, events, 0) == 0);
     assert(net.epollDel(-1, udp) < 0);
     net.close(udp);
+
+    // Readable + writable UDP socket: switch LT <-> ET <-> LT (#216) and
+    // verify mask 5 (EPOLLIN | EPOLLOUT) returns the fd only once (#527).
+    const rw = net.udpBind("127.0.0.1", udpPort);
+    assert(rw >= 0);
+    net.setNonBlocking(rw);
+    assert(net.udpSendTo(rw, "127.0.0.1", udpPort, "ping") == 4);
+    assert(net.epollAdd(ep, rw, 1) == 0);
+    assert(net.epollWait(ep, events, 500) == 1 && events[0] == rw);
+    assert(net.epollWait(ep, events, 500) == 1 && events[0] == rw);
+    assert(net.epollMod(ep, rw, 2147483649) == 0);
+    assert(net.epollWait(ep, events, 500) == 1 && events[0] == rw);
+    assert(net.epollWait(ep, events, 0) == 0);
+    assert(net.epollMod(ep, rw, 1) == 0);
+    assert(net.epollWait(ep, events, 500) == 1 && events[0] == rw);
+    assert(net.epollMod(ep, rw, 5) == 0);
+    assert(net.epollWait(ep, events, 500) == 1 && events[0] == rw);
+    const gotUdp = net.udpRecv(rw, 64);
+    assert(gotUdp == "ping");
+    assert(net.epollDel(ep, rw) == 0);
+    net.close(rw);
 
     net.epollAdd(ep, srv, 1);
     let served = 0;
@@ -85,6 +108,12 @@ function main() {
 
 def find_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def find_free_udp_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
 
@@ -135,7 +164,8 @@ def main() -> None:
         build_cmd += [str(src), "-o", str(exe)]
         subprocess.run(build_cmd, check=True, stdout=subprocess.DEVNULL)
         port = find_free_port()
-        run_cmd = ([runner] if runner else []) + [str(exe), str(port)]
+        udp_port = find_free_udp_port()
+        run_cmd = ([runner] if runner else []) + [str(exe), str(port), str(udp_port)]
         proc = subprocess.Popen(run_cmd,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:

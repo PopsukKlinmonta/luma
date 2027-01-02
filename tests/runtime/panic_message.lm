@@ -1,5 +1,5 @@
-// expect-error: error: panic: stopped
-// expect-release: error: panic: stopped
+// expect-error: error: panic: stopped at panic_message.lm:4:5
+// expect-release: error: panic: stopped in function 'fail' (defined at panic_message.lm:3)
 function fail(message: str) {
     panic(message);
 }

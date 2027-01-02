@@ -31,27 +31,37 @@ DATA = b"A" * io.IO_SIZE
 CHURN = f"{mem.EXPECTED_CHURN_TOTAL}\n{mem.EXPECTED_CHURN_LAST}\n".encode()
 MODES = {'io': ('read', 'write'), 'net': ('tcp', 'http'), 'memory': ('min', 'churn')}
 SOURCES = {'io': io.IO_SOURCES, 'net': io.NET_SOURCES}
-ARM64 = platform.machine() in ('aarch64', 'arm64')
 
-# x86-64 selfhost currently supports the string API for sockets.
-STRING_SERVER = r"""
-    const tcp = mode == "tcp";
-    const response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: keep-alive\r\n\r\nHello Luma\n";
-    let n = 35;
-    if (tcp) { n = 4; }
-    for (let i: i64 = 0; i < count; i = i + 1) {
-        let request = net.recv(fd, n);
-        while (request.len() < n) {
-            const rest = net.recv(fd, n - request.len());
-            if (rest.len() == 0) { os.exit(2); }
-            request = request + rest;
-        }
-        if (tcp) { net.send(fd, request); } else { net.send(fd, response); }
-    }
-    net.recv(fd, 1);
-    net.close(fd);
+# Darwin and Linux differ in open flags, libc module, and sockaddr_in layout.
+LINUX_PATCHES = {
+    ('Zig', 'io'): [
+        ('0x601', hex(os.O_WRONLY | os.O_CREAT | os.O_TRUNC)),
+    ],
+    ('LuaJIT', 'io'): [
+        ('0x601', hex(os.O_WRONLY | os.O_CREAT | os.O_TRUNC)),
+    ],
+    ('Zig', 'net'): [
+        ('0xFFFF, 4,', '1, 2,'),
+        ('sa[0] = 16; sa[1] = 2', 'sa[0] = 2; sa[1] = 0'),
+        ('_ = bind(srv, &sa, 16);', 'if (bind(srv, &sa, 16) != 0) return 1;'),
+    ],
+    ('LuaJIT', 'net'): [
+        ('0xFFFF, 4,', '1, 2,'),
+        ('sa[0] = 16; sa[1] = 2', 'sa[0] = 2; sa[1] = 0'),
+        ('C.bind(srv, sa, 16)', 'assert(C.bind(srv, sa, 16) == 0)'),
+    ],
+    ('Swift', 'io'): [
+        ('import Darwin', 'import Glibc'),
+    ],
+    ('Swift', 'net'): [
+        ('import Darwin', 'import Glibc'),
+        ('sa.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)', ''),
+        ('SOCK_STREAM, 0', 'Int32(SOCK_STREAM.rawValue), 0'),
+        ('fd, IPPROTO_TCP,', 'fd, Int32(IPPROTO_TCP),'),
+        ('withUnsafePointer(to: &sa)', 'let bound = withUnsafePointer(to: &sa)'),
+        ('listen(srv, 128)', 'if bound != 0 || listen(srv, 128) != 0 { exit(1) }'),
+    ],
 }
-"""
 
 
 @contextmanager
@@ -62,11 +72,11 @@ def process(command, cwd):
         try:
             yield child
         finally:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
             if child.poll() is None:
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
                 child.wait()
 
 
@@ -88,32 +98,21 @@ def measure(cmd, root, phase, expected=None, cwd=None):
     return {phase + '_ms': float(ms), phase + '_rss_kib': int(rss)}
 
 
+def apply_patches(src, patches, label):
+    for old, new in patches:
+        if old not in src:
+            raise ValueError(f"{label} Linux patch failed: missing {old!r}")
+        src = src.replace(old, new)
+    return src
+
+
 def linux_source(name, kind):
     if kind in ('min', 'churn'):
-        if ARM64 and kind == 'churn' and name in ('Luma', 'Luma-Selfhost'):
-            # ARM64 selfhost lacks integer.toString(). Give both compilers the
-            # original StringBuilder port with a mutable local for the offset.
-            src = mem.SOURCES['Luma-Selfhost']['churn_src']
-            return src.replace('pos: i64', 'start: i64', 1).replace(
-                '    if (v == 0)', '    let pos = start;\n    if (v == 0)', 1)
         return mem.SOURCES['Luma' if name == 'Luma-Selfhost' else name][kind + '_src']
     src = SOURCES[kind]['Python3' if name == 'Python' else name]
-    if name == 'Luma-Selfhost' and platform.machine() == 'x86_64' and kind == 'net':
-        return src[:src.index('    let rx4:')] + STRING_SERVER
-    if name in ('LuaJIT', 'Zig'):
-        # Darwin and Linux differ in open flags and sockaddr_in layout.
-        src = src.replace('0x601', hex(os.O_WRONLY | os.O_CREAT | os.O_TRUNC))
-        src = src.replace('0xFFFF, 4,', '1, 2,')
-        src = src.replace('sa[0] = 16; sa[1] = 2', 'sa[0] = 2; sa[1] = 0')
-        src = src.replace('_ = bind(srv, &sa, 16);', 'if (bind(srv, &sa, 16) != 0) return 1;')
-        src = src.replace('C.bind(srv, sa, 16)', 'assert(C.bind(srv, sa, 16) == 0)')
-    if name == 'Swift':
-        src = src.replace('import Darwin', 'import Glibc')
-        src = src.replace('sa.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)', '')
-        src = src.replace('SOCK_STREAM, 0', 'Int32(SOCK_STREAM.rawValue), 0')
-        src = src.replace('fd, IPPROTO_TCP,', 'fd, Int32(IPPROTO_TCP),')
-        src = src.replace('withUnsafePointer(to: &sa)', 'let bound = withUnsafePointer(to: &sa)')
-        src = src.replace('listen(srv, 128)', 'if bound != 0 || listen(srv, 128) != 0 { exit(1) }')
+    patches = LINUX_PATCHES.get((name, kind))
+    if patches:
+        src = apply_patches(src, patches, f"{name}/{kind}")
     return src
 
 
@@ -180,10 +179,13 @@ def tool_info(name, args):
     flags = {'Go': ['version'], 'Zig': ['version'], 'Luma': ['-V'], 'Luma-Selfhost': ['-V'],
              'Perl': ['-e', 'print $^V'], 'Tcl': [], 'OCaml': ['-version'],
              'Lua': ['-v'], 'LuaJIT': ['-v']}.get(name, ['--version'])
-    result = subprocess.run([tool, *flags], input=b'puts [info patchlevel]\n' if name == 'Tcl' else b'',
-                            capture_output=True, timeout=10)
-    text = (result.stdout or result.stderr).decode(errors='replace').strip()
-    return text.splitlines()[0] if text and not result.returncode else 'unknown version'
+    with process([tool, *flags], None) as p:
+        out, err = p.communicate(
+            input=b'puts [info patchlevel]\n' if name == 'Tcl' else b'',
+            timeout=10,
+        )
+    text = (out or err).decode(errors='replace').strip()
+    return text.splitlines()[0] if text and not p.returncode else 'unknown version'
 
 
 def readline(p):
@@ -242,15 +244,19 @@ def benchmark(root, args, report):
     if 'io' in args.suites:
         (root / 'in.dat').write_bytes(DATA)
     if 'net' in args.suites:
-        # Verify every response. The older macOS client only checked the first.
-        client = io.C_CLIENT_SRC.replace('i == 0 && memcmp', 'memcmp')
-        (root / 'client.c').write_text(client)
+        (root / 'client.c').write_text(io.C_CLIENT_SRC)
         run([args.cc, '-O3', 'client.c', '-o', 'client'], root)
     tasks = {}
     rng = random.Random(args.seed)
     for name in args.only:
         row = report['results'][name] = {'samples': {}, 'errors': {}, 'skipped': {}, 'commands': {}}
-        row['version'] = tool_info(name, args)
+        try:
+            row['version'] = tool_info(name, args)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            row['version'] = None
+            row['errors']['version'] = str(error).replace(str(root), '$WORK')
+            print(f'  {name} version: {error}', flush=True)
+            continue
         if row['version'] is None:
             row['skipped']['all'] = 'toolchain unavailable'
             print(f'Skipping {name} (toolchain unavailable)', flush=True)
@@ -322,7 +328,6 @@ def main():
         p.error('choose a new output file')
     report = dict(system=platform.system(), arch=platform.machine(), kernel=platform.release(),
                   affinity=sorted(os.sched_getaffinity(0)), page_bytes=os.sysconf('SC_PAGE_SIZE'),
-                  luma_churn='StringBuilder' if ARM64 else 'string concatenation',
                   args={k: v for k, v in vars(args).items() if not isinstance(v, Path)}, results={})
     if (mem.ROOT / '.git').exists() and shutil.which('git'):
         report['revision'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'],

@@ -129,8 +129,18 @@ expressions and socket operations. They exercise a subset of the language.
 For example, generic declarations and closures support at most three
 type parameters and three arguments respectively. Generic callback
 inference currently handles unary signatures of the form `(T) => U`.
-Passing the output checks does not establish equivalent diagnostics,
-memory usage or support on other targets.
+On Linux x86-64 and Linux ARM64, `Map<K, V>` and `Set<K>` accept `str`,
+`bool`, and all integer types (`i8`..`i64`, `u8`..`u64`) as keys, and
+`Map<K, V>` additionally accepts `f32` and `f64` as values; `Map.get(k)`
+returns an optional `V?` that can be stored, compared with `null`, or
+unwrapped with `??`. Struct fields of type `str?` (8 bytes, nullable
+pointer), `Struct?` (16 bytes, flag plus pointer to a boxed payload),
+and closure fields such as `(i64) => i64` (8 bytes, single pointer) have
+a different size and layout than in the full compiler (16 bytes for
+`str?` and closures, and `8 + Struct.SIZE` bytes inline for `Struct?`),
+which is visible through `StructName.SIZE` and `addrOf`. Passing the
+output checks does not establish equivalent diagnostics, memory usage or
+support on other targets.
 
 Relative and absolute file imports accept paths with or without the `.lm` suffix. The loader
 keeps track of module boundaries so different files can use a private
@@ -166,14 +176,16 @@ On Linux and macOS x86-64, `StringBuilder` supports `append`, `appendInt`,
 include expressions and nested templates. ASCII case
 conversion preserves non-ASCII bytes. The runtime generally retains allocated
 snapshots, boxed values and converted strings for the process lifetime.
-On Linux x86-64, release builds can reuse temporary storage in straight-line
-loops when each iteration replaces its string values before reading them.
-The final iteration stays live. Selected `while` loops can also reclaim
-temporary strings across calls and branches when all references stay
-local to the iteration. For example, Healthcheck can run repeated probes
-and keep the status file up to date without retaining every earlier
-report. Calls with mutable slice arguments or callbacks exclude this
-optimization. Other allocation patterns can still grow over time.
+On Linux x86-64, macOS x86-64, and Linux ARM64, both debug and release builds
+can reclaim temporary strings and non-escaping closure environments per loop
+iteration in `for` and `while` loops when all heap references stay local to
+the iteration (including loops with ASCII case conversion or scalar-argument
+helper calls). The final iteration stays live on x86-64. For example,
+Healthcheck can run repeated probes and keep the status file up to date
+without retaining every earlier report. Escaping strings or closures (stored
+in outer variables, returned, or pushed to containers), calls with mutable
+slice arguments or callbacks, and Windows / 32-bit / RISC-V / macOS ARM64
+targets do not reclaim per iteration and can grow over time.
 
 Integer vectors support mutable parameters, including nested pushes that
 grow the backing buffer. Word-vector sums check each addition in source
@@ -187,9 +199,10 @@ The standalone x86-64 compiler embeds selected runtime routines from
 the assembled code has no relocations. Normal bootstrap builds use the
 checked-in source and need no runtime code generator.
 
-The x86-64 production routines have a separate generator.
-Run `python3 tools/compress_blobs.py --x86-prod` after editing the assembly
-in `compiler/backend/x86_64/prod_ext/`.
+After editing assembly in the x86-64 or ARM64 `prod_ext` directory, run
+`python3 tools/compress_blobs.py --x86-prod --arm-prod` to regenerate the
+self-hosted runtimes. Run `python3 tools/build_ext_blobs.py` to update
+the full compiler’s runtime sections.
 
 The ARM64 and cross-platform host runtime generators are
 `python3 tools/selfhost_arm64.py` and `python3 tools/selfhost_hosts.py`.
@@ -215,8 +228,9 @@ Run the same test on Windows with the images from Linux to exercise the
 local architecture. The x64 and ARM64 tests also rebuild the compiler
 twice and compare each generation with the cross-built image.
 
-Compact images use smaller, fixed buffers. Build them with the Luma seed
-for `check --batch`. The assembly seed lacks the required line reader on
+Compact images use smaller, fixed buffers. They do not load relative file
+imports and report `E0501` instead of ignoring them. Build them with the Luma
+seed for `check --batch`. The assembly seed lacks the required line reader on
 these targets, so those images diagnose the unsupported command.
 Building a host image does not establish that it can rebuild itself or
 run the complete language suite.
@@ -251,14 +265,16 @@ run the complete language suite.
   program, randomizes the order within each round and reports medians
   after two warmups.
 
-On x86-64, `--release` keeps up to eight locals in registers in functions
-without calls and in functions that call others only at the end. The
-compiler saves live values before a call and can reuse the current frame
-for direct tail recursion. Small recursive procedures can pass locals
-directly in registers when argument moves preserve every input. Slice
-reads and writes still check bounds. Consecutive stores to a slice can
-share a single range check, and a later access can reuse a previous
-check until the index or length changes or control flow joins.
+Direct self tail calls in functions with scalar parameters and return types
+(and no local vectors or `try` blocks) reuse the current frame in both debug
+and release builds across all targets. On x86-64, `--release` keeps up to
+eight locals in registers in functions without calls and in functions that
+call others only at the end. The compiler saves live values before a call and
+can reuse the current frame for direct tail recursion. Small recursive
+procedures can pass locals directly in registers when argument moves preserve
+every input. Slice reads and writes still check bounds. Consecutive stores to
+a slice can share a single range check, and a later access can reuse a
+previous check until the index or length changes or control flow joins.
 
 The compiler can substitute a constant final argument when every caller
 agrees, the function leaves that argument unchanged and no code takes
@@ -308,6 +324,22 @@ After changing those routines, run `make`, then regenerate the x86-64 and
 ARM64 helpers with `python3 tools/selfhost_numeric.py` and
 `python3 tools/selfhost_arm64.py`. The latter uses the freshly built full
 compiler to emit the ARM64 Linux synchronization helper.
+
+### Async functions and 32-bit integer limits
+
+- **Async functions**: On Linux x86-64 and Linux ARM64, calling an `async`
+  function with zero or one scalar argument and a scalar or `void` return
+  type spawns an OS thread via `sync.spawn` and waits for it on `await`
+  via `sync.join`. Direct `await fn(...)` runs inline on all targets.
+  Detached or stored async tasks on macOS, Windows, 32-bit, or RISC-V
+  targets (or with multiple arguments or aggregate return types) report
+  `E0501` instead of executing sequentially or deadlocking.
+- **32-bit targets (`linux-x86`, `linux-arm32`, `riscv32`, `windows-x86`,
+  `windows-arm32`)**: Machine words are 32 bits wide. The self-hosted
+  compiler rejects `u64` and implicit `u32` to `i64` widening with `E0501`,
+  and traps on signed 32-bit overflow in non-wrapping `i64` arithmetic
+  rather than silently wrapping. `u32` division, remainder, right shift,
+  comparisons, and `print`/`println` use unsigned 32-bit operations.
 
 ### macOS and Windows host checks
 

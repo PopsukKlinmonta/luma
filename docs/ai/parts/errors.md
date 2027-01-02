@@ -40,14 +40,17 @@ error: integer overflow at main.lm:12:15
 error: division by zero at main.lm:4:14
 error: shift amount out of range at main.lm:7:20
 error: index out of bounds (index 5, length 3) at main.lm:9:13
-error: panic: <message>
+error: panic: assertion failed at main.lm:15:5
+error: panic: <message> at main.lm:16:5
 ```
 
-With `--release` the checks stay on, but each function shares one error path, so the message names the function instead of the exact line:
+With `--release` the checks stay on, but each function shares one error path, so the message names the function and its definition line instead of the exact call/expression line (including for failed `assert` and `panic`):
 
 ```
 error: integer overflow in function 'grow' (defined at main.lm:3)
 error: index out of bounds (index 5, length 3) in function 'get' (defined at main.lm:8)
+error: panic: assertion failed in function 'check' (defined at main.lm:14)
+error: panic: <message> in function 'fail' (defined at main.lm:19)
 ```
 
 Use `+%` / `-%` / `*%` for intentional wrapping and `+|` / `-|` / `*|` for saturating arithmetic.

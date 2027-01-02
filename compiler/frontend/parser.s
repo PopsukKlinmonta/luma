@@ -31,12 +31,15 @@ g_trait_meth_cnt: .quad 0
 g_trait_impls_dirty: .quad 0            # 1 once any impl is recorded (skip zeroing fresh BSS!)
 g_gfn_bound_cnt:  .quad 0
 .global g_gstruct_count, g_call_targs, g_call_targ_cnt
+.global g_enum_exported, g_struct_exported
 g_gstruct_count:    .quad 0
 g_gstruct_inst_cnt: .quad 0
 g_call_targ_cnt:    .quad 0
+g_enum_exported:    .space ENUM_MAX
+g_struct_exported:  .space STRUCT_MAX
 
 g_traits:         .space TRAIT_MAX * 32        # { name_ptr(8), name_len(4), tok(4), mstart(4), mcnt(4), pad(8) }
-g_trait_meths:    .space TRAIT_METH_MAX * 24       # { name_ptr(8), name_len(4), nparams(4), ret_ty(4), pad(4) }
+g_trait_meths:    .space TRAIT_METH_MAX * 64   # { name_ptr(8), name_len(4), nparams(4), ret_ty(4), mut_mask(4), has_self(4), pad(4), ptypes[8](32) }
 g_trait_impls:    .space 64 * 256       # byte[trait_id * 256 + type_id] = 1 if implemented
 g_gfn_bounds:     .space GFN_BOUND_MAX * 40       # { fn_node_idx(8), bounds[4](32) }
 # Generic struct templates + concrete instantiation cache (up to 64)
