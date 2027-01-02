@@ -1131,6 +1131,13 @@ a64_icsel_rhs_ok:
     shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]
     cmp dword ptr [r9 + NODE_OFF_KIND], NODE_BINARY; jne 3f
     cmp dword ptr [r9 + NODE_OFF_EXTRA], TOK_STAR; jne 3f
+    # The speculative product uses signed overflow and attributes a
+    # trap to '*'. For u64 the final +1 can overflow independently.
+    cmp qword ptr [rip + g_no_ovf_checks], 0
+    jne .Liro_product
+    cmp dword ptr [rax + NODE_OFF_AUX], TY_I64; jne .Liro_no
+    cmp dword ptr [r9 + NODE_OFF_AUX], TY_I64; jne .Liro_no
+.Liro_product:
     # Either (3 * reg) or (reg * 3)
     # The left operand is a product. If this special form fails, it
     # cannot be a register in the ordinary binary matcher below.

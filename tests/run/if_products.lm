@@ -14,7 +14,26 @@ function selectProduct(x: i64, y: i64, xs: readonly i64[]): i64 {
     return a + b + c + d + e;
 }
 
+function unsignedProduct(x: u64, c: u64): u64 {
+    let v = x;
+    if (c > 2) { v = x * 3 + 1; }
+    return v;
+}
+
+function reverseProduct(x: u64, c: u64): u64 {
+    let v = x;
+    if (c > 2) { v = 3 * x + 1; } else { v = c + 1; }
+    return v;
+}
+
 function main() {
+    println(reverseProduct(3074457345618258603, 5));
+    println(reverseProduct(6148914691236517204, 5));
+    println(reverseProduct(u64.MAX, 1));
+    println(unsignedProduct(3074457345618258602, 5));
+    println(unsignedProduct(3074457345618258603, 5));
+    println(unsignedProduct(6148914691236517204, 5));
+    println(unsignedProduct(6148914691236517205, 1));
     const xs = [6, 7];
     for (const i of 0..6) { println(selectProduct(i + 10, i, xs)); }
 }
