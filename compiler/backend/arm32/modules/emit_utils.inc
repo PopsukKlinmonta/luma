@@ -4,16 +4,25 @@
 
 a32_emit32:
     mov rax, qword ptr [rip + g_code_len]
+    cmp rax, CODE_BUF_CAP - 4
+    ja .La32_code_full
     mov rcx, qword ptr [rip + g_code_buf]
     mov dword ptr [rcx + rax], edi
     add rax, 4
     mov qword ptr [rip + g_code_len], rax
     ret
 
+.La32_code_full:
+    call fatal_code_too_large
+
 a32_add_rodata:
     push rbx; push r12; push r13
     mov r13, rdi; mov r12, rsi
     mov rbx, qword ptr [rip + g_rodata_len]
+    mov rcx, RODATA_BUF_CAP
+    sub rcx, rbx
+    cmp r12, rcx
+    jae .La32_rodata_full
     mov rax, qword ptr [rip + g_rodata_buf]
     lea rdi, [rax + rbx]
     mov rsi, r13; mov rdx, r12
@@ -26,6 +35,9 @@ a32_add_rodata:
     mov rax, rbx
     pop r13; pop r12; pop rbx
     ret
+
+.La32_rodata_full:
+    call fatal_rodata_too_large
 
 # a32_movw(edi=rd, esi=imm16)
 a32_movw:

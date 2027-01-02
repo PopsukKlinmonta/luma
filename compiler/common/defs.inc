@@ -129,6 +129,7 @@
 .equ STR_POOL_CAP,          0x8000000  # 128 MiB decoded string pool
 .equ PATCH_BUF_CAP,         0x8000000  # 128 MiB = 8,388,608 patches
 .equ VMETA_CAP,             0x800000   # 8 MiB   = 2,097,152 per-variable type entries
+.equ ARENA_GUARD,           0x10000    # 64 KiB inaccessible guard region after each arena buffer
 .equ TOK_MAX,               TOK_BUF_CAP / 32
 .equ NODE_MAX,              NODE_BUF_CAP / 64
 .equ FN_MAX,                FN_BUF_CAP / 64

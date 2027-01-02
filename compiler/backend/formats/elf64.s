@@ -29,6 +29,8 @@ elf64_emit:
     # Total file size = hdr_total + code_len + rodata_len
     lea rbx, [r13 + r14]
     add rbx, r15
+    cmp rbx, OUT_BUF_CAP
+    ja .Lelf64_out_full
     mov qword ptr [rip + g_out_len], rbx
 
     # Zero header area (120 or 176 bytes)
@@ -139,3 +141,6 @@ elf64_emit:
     pop r12
     pop rbx
     ret
+
+.Lelf64_out_full:
+    call fatal_out_too_large

@@ -93,6 +93,8 @@ a64_add_rodata_f64:
 3:  inc rdx
     jmp 1b
 2:  mov rax, qword ptr [rip + g_rodata_len]
+    cmp rax, RODATA_BUF_CAP - 8
+    ja .La64_rodata_full
     mov r10, qword ptr [rip + g_rodata_buf]
     mov qword ptr [r10 + rax], rdi
     lea r11, [rax + 8]

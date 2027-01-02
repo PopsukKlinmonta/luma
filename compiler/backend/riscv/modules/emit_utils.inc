@@ -7,11 +7,16 @@
 riscv_emit32:
 rv_emit32:
     mov rax, qword ptr [rip + g_code_len]
+    cmp rax, CODE_BUF_CAP - 4
+    ja .Lrv_code_full
     mov rcx, qword ptr [rip + g_code_buf]
     mov dword ptr [rcx + rax], edi
     add rax, 4
     mov qword ptr [rip + g_code_len], rax
     ret
+
+.Lrv_code_full:
+    call fatal_code_too_large
 
 # rv_add_rodata(rdi=ptr, rsi=len) -> rax (offset in g_rodata_buf, NUL-terminated)
 rv_add_rodata:
@@ -21,6 +26,10 @@ rv_add_rodata:
     mov r13, rdi
     mov r12, rsi
     mov rbx, qword ptr [rip + g_rodata_len]
+    mov rcx, RODATA_BUF_CAP
+    sub rcx, rbx
+    cmp r12, rcx
+    jae .Lrv_rodata_full
     mov rax, qword ptr [rip + g_rodata_buf]
     lea rdi, [rax + rbx]
     mov rsi, r13
@@ -36,6 +45,9 @@ rv_add_rodata:
     pop r12
     pop rbx
     ret
+
+.Lrv_rodata_full:
+    call fatal_rodata_too_large
 
 # rv_r(edi=op, esi=f3, edx=f7, ecx=rd, r8d=rs1, r9d=rs2)
 rv_r:

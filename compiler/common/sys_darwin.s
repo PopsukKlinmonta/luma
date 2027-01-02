@@ -175,6 +175,17 @@ sys_mmap_anon:
     leave
     ret
 
+# sys_mprotect_none(rdi=addr, rsi=len) -> rax
+.global sys_mprotect_none
+sys_mprotect_none:
+    push rbp
+    mov rbp, rsp
+    and rsp, -16
+    xor edx, edx                        # PROT_NONE
+    call _mprotect
+    leave
+    ret
+
 # sys_release_mem(rdi=ptr, rsi=len)
 .global sys_release_mem
 sys_release_mem:

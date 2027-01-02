@@ -14,6 +14,7 @@
 .equ FBSD_SYS_CHMOD,        15
 .equ FBSD_SYS_GETPID,       20
 .equ FBSD_SYS_EXECVE,       59
+.equ FBSD_SYS_MPROTECT,     74
 .equ FBSD_SYS_MADVISE,      75
 .equ FBSD_SYS_RENAME,       128
 .equ FBSD_SYS_MKDIR,        136
@@ -176,6 +177,16 @@ sys_mmap_anon:
     mov r8, -1
     xor r9d, r9d
     mov eax, FBSD_SYS_MMAP
+    syscall
+    jnc 1f
+    neg rax
+1:  ret
+
+# sys_mprotect_none(rdi=addr, rsi=len) -> rax
+.global sys_mprotect_none
+sys_mprotect_none:
+    xor edx, edx                        # PROT_NONE
+    mov eax, FBSD_SYS_MPROTECT
     syscall
     jnc 1f
     neg rax

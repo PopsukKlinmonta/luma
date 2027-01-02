@@ -68,6 +68,8 @@ pe32plus_emit:
     #   .reloc at 0x200 + text_raw + 0x200
     #   total  =  0x200 + text_raw + 0x400
     lea r11, [r15 + PE_HDR_SIZE + PE_DATA_RAW_SIZE + PE_RELOC_RAW_SIZE]
+    cmp r11, OUT_BUF_CAP
+    ja .Lpe_out_full
     mov qword ptr [rip + g_out_len], r11
 
     # Zero entire output buffer (headers + padding + zero-initialized .data/.reloc)
@@ -593,11 +595,8 @@ pe32plus_win64_emit:
     leave
     ret
 .Lpw_too_large:
-    mov edi, STDERR_FD
-    lea rsi, [rip + .Lpe_too_large]
-    call write_cstr
-    mov rax, -1
-    jmp .Lpw_ret
+.Lpe_out_full:
+    call fatal_out_too_large
 
 # pe64_emit_imports(rdi=zeroed .idata, esi=RVA) -> eax (bytes used)
 # Layout: contiguous IAT, matching ILT, descriptors, DLL names and hint/names.
@@ -708,7 +707,6 @@ SEC_RODATA
 .Lpe_missing_dll: .asciz "missing DLL name for Windows extern"
 .Lpe_missing_cause: .asciz "only built-in kernel32 imports can omit the DLL name"
 .Lpe_missing_help: .asciz "name the DLL, e.g. extern \"kernel32.dll\" function GetCurrentThreadId(): u32;"
-.Lpe_too_large: .asciz "error: Windows executable exceeds the output buffer size\n"
 .Lpe_k32_dll:   .asciz "kernel32.dll"
 .Lpe_fn_0:      .asciz "ExitProcess"
 .Lpe_fn_1:      .asciz "GetStdHandle"

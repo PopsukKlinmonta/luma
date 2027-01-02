@@ -278,6 +278,20 @@ sys_mmap_anon:
     mov rax, -1
 1:  leave; ret
 
+# sys_mprotect_none(rdi=addr, rsi=len) -> rax
+.global sys_mprotect_none
+sys_mprotect_none:
+    push rbp; mov rbp, rsp
+    sub rsp, 48; and rsp, -16
+    mov rcx, rdi                            # lpAddress
+    mov rdx, rsi                            # dwSize
+    mov r8d, 1                              # PAGE_NOACCESS
+    lea r9, [rbp - 8]                       # lpflOldProtect
+    call VirtualProtect
+    test eax, eax; jnz 1f
+    mov rax, -1; leave; ret
+1:  xor eax, eax; leave; ret
+
 # sys_release_mem(rdi=ptr, rsi=len) -> no-op on Windows
 .global sys_release_mem
 sys_release_mem:

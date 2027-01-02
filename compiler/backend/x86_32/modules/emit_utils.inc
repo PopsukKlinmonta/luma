@@ -4,6 +4,8 @@
 
 x32_u8:
     mov rax, qword ptr [rip + g_code_len]
+    cmp rax, CODE_BUF_CAP
+    jae .Lx32_code_full
     mov rcx, qword ptr [rip + g_code_buf]
     mov byte ptr [rcx + rax], dil
     inc rax
@@ -12,6 +14,8 @@ x32_u8:
 
 x32_u16:
     mov rax, qword ptr [rip + g_code_len]
+    cmp rax, CODE_BUF_CAP - 2
+    ja .Lx32_code_full
     mov rcx, qword ptr [rip + g_code_buf]
     mov word ptr [rcx + rax], di
     add rax, 2
@@ -21,6 +25,8 @@ x32_u16:
 # The fourth byte is written too; the next instruction replaces it.
 x32_u24:
     mov rax, qword ptr [rip + g_code_len]
+    cmp rax, CODE_BUF_CAP - 4
+    ja .Lx32_code_full
     mov rcx, qword ptr [rip + g_code_buf]
     mov dword ptr [rcx + rax], edi
     add rax, 3
@@ -29,16 +35,39 @@ x32_u24:
 
 x32_u32:
     mov rax, qword ptr [rip + g_code_len]
+    cmp rax, CODE_BUF_CAP - 4
+    ja .Lx32_code_full
     mov rcx, qword ptr [rip + g_code_buf]
     mov dword ptr [rcx + rax], edi
     add rax, 4
     mov qword ptr [rip + g_code_len], rax
     ret
 
+# x32_emit_bytes(rsi=src, rcx=len)
+x32_emit_bytes:
+    mov rax, qword ptr [rip + g_code_len]
+    mov rdx, CODE_BUF_CAP
+    sub rdx, rax
+    cmp rcx, rdx
+    ja .Lx32_code_full
+    mov rdi, qword ptr [rip + g_code_buf]
+    add rdi, rax
+    add rax, rcx
+    mov qword ptr [rip + g_code_len], rax
+    rep movsb
+    ret
+
+.Lx32_code_full:
+    call fatal_code_too_large
+
 x32_add_rodata:
     push rbx; push r12; push r13
     mov r13, rdi; mov r12, rsi
     mov rbx, qword ptr [rip + g_rodata_len]
+    mov rcx, RODATA_BUF_CAP
+    sub rcx, rbx
+    cmp r12, rcx
+    jae .Lx32_rodata_full
     mov rax, qword ptr [rip + g_rodata_buf]
     lea rdi, [rax + rbx]
     mov rsi, r13; mov rdx, r12
@@ -51,6 +80,9 @@ x32_add_rodata:
     mov rax, rbx
     pop r13; pop r12; pop rbx
     ret
+
+.Lx32_rodata_full:
+    call fatal_rodata_too_large
 
 # x32_emit_jmp_ph() -> rax (offset of 4-byte disp32 to patch)
 x32_emit_jmp_ph:

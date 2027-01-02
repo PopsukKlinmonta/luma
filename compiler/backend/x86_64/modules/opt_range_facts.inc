@@ -1762,6 +1762,8 @@ cg_guard_take:
     jne 8f
     cmp rcx, 8
     ja 8f
+    cmp rdi, CODE_BUF_CAP - 8
+    ja 8f
     mov qword ptr [rip + cg_guard_len], rcx
     mov rax, qword ptr [rsi]
     mov qword ptr [rip + cg_guard_buf], rax

@@ -37,6 +37,7 @@
 .equ L64_CLONE,          220
 .equ L64_EXECVE,         221
 .equ L64_MMAP,           222
+.equ L64_MPROTECT,       226
 .equ L64_WAIT4,          260
 .equ L64_MEMFD_CREATE,   279
 .equ L64_EXECVEAT,       281
@@ -199,6 +200,15 @@ sys_mmap_anon:
     mov x4, #-1
     mov x5, #0
     mov x8, #L64_MMAP
+    svc #0
+    ret
+
+.global sys_mprotect_none
+sys_mprotect_none:
+    mov x0, x1
+    mov x1, x2
+    mov x2, #0
+    mov x8, #L64_MPROTECT
     svc #0
     ret
 

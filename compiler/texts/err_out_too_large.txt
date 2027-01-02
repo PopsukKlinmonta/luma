@@ -1,0 +1,3 @@
+error: this program is too large for one build: output binary exceeds the 384 MiB limit
+  caused by: the output file buffer (384 MiB) is full
+  help / what you can do: split the program into smaller executables or libraries
