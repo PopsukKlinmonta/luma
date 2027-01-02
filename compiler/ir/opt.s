@@ -142,6 +142,7 @@ opt_run:
 .Lo1_loop:
     cmp r12, qword ptr [rip + g_fn_count]
     jae .Lo1_done
+    mov qword ptr [rip + opt_cur_fn], r12
     mov rax, r12
     shl rax, FN_SHIFT
     add rax, qword ptr [rip + g_fns]
@@ -254,6 +255,7 @@ opt_run:
     shl rax, NODE_SHIFT
     add rax, qword ptr [rip + g_nodes]
     mov rdi, qword ptr [rax + NODE_OFF_B]
+    mov qword ptr [rip + opt_cur_fn], r12
     call opt_fold_prop
 
 .Lo2_fn_next:
@@ -428,6 +430,13 @@ opt_fold_prop:
 .Lofp_let:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call opt_fold_prop
+    # addrOf can expose even an immutable binding to writes through an alias.
+    # Use the same conservative function boundary as parameter propagation.
+    mov rax, qword ptr [rip + opt_cur_fn]
+    shl rax, FN_SHIFT
+    add rax, qword ptr [rip + g_fns]
+    test dword ptr [rax + FN_OFF_FLAGS], FLAG_FN_ADDR_TAKEN
+    jnz .Lofp_ret
     # If immutable & safe & init is NODE_INT -> record constant for propagation
     test dword ptr [r12 + NODE_OFF_FLAGS], FLAG_MUT | FLAG_UNSAFE
     jnz .Lofp_ret

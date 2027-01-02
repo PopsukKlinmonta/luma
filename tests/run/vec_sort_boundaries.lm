@@ -1,0 +1,87 @@
+// A fixed sequence with duplicate small keys and a controlled upper bound.
+// On the three-pass ARM64 path the fourth key of the last complete group
+// used to replace the remaining pass count.
+function signedKeys(n: i64, mask: i64, last: i64) {
+    let v = Vec<i64>.new();
+    let seed = 1234567;
+    let sum = 0;
+    let bits = 0;
+    for (const i of 0..n) {
+        seed = (seed * 1103515245 + 12345) % 2147483647;
+        let key = (seed * 7) & mask;
+        if (i % 3 == 0) { key = key & 7; }
+        if (i == 0) { key = 0; }
+        if (i == 1) { key = mask; }
+        if (i == 8999) { key = last; }
+        let x = key - 1234;
+        if (mask == i64.MAX) {
+            if (i == 0) { x = i64.MIN; }
+            if (i == 1) { x = i64.MAX; }
+        }
+        v.push(x);
+        sum += x & 65535;
+        bits = bits ^ x;
+    }
+    v.sort();
+    assert(v.len() == n);
+    for (const i of 0..n) {
+        const x = v[i];
+        if (i > 0) { assert(v[i - 1] <= x); }
+        sum -= x & 65535;
+        bits = bits ^ x;
+    }
+    assert(sum == 0 && bits == 0);
+}
+
+function unsignedAndFloat(n: i64) {
+    let u = Vec<u64>.new();
+    let f = Vec<f64>.new();
+    let seed = 891;
+    let sum = 0;
+    let bits: u64 = 0;
+    let total = 0.0;
+    for (const i of 0..n) {
+        seed = (seed * 1103515245 + 12345) % 2147483647;
+        let x = seed as u64;
+        if (i % 2 == 0) { x = x << 33; }
+        const y = ((seed % 100000) - 50000) as f64 * 0.5;
+        u.push(x);
+        f.push(y);
+        bits = bits ^ x;
+        sum += (x as i64) & 65535;
+        total += y;
+    }
+    u.sort();
+    f.sort();
+    assert(u.len() == n && f.len() == n);
+    for (const i of 0..n) {
+        if (i > 0) {
+            assert(u[i - 1] <= u[i]);
+            assert(f[i - 1] <= f[i]);
+        }
+        bits = bits ^ u[i];
+        sum -= (u[i] as i64) & 65535;
+        total -= f[i];
+    }
+    assert(bits == 0 && sum == 0 && total == 0.0);
+}
+
+function main() {
+    signedKeys(9000, 33554431, 1);
+    signedKeys(9000, 33554431, 2);
+    signedKeys(9003, 33554431, 1);
+    signedKeys(9003, 33554431, 2);
+    signedKeys(47, 255, 1);
+    signedKeys(48, 65535, 1);
+    signedKeys(49, 16777215, 1);
+    signedKeys(8192, 33554431, 1);
+    signedKeys(8193, 65535, 1);
+    signedKeys(8196, 16777215, 1);
+    signedKeys(8196, i64.MAX, 1);
+    signedKeys(65535, 4294967295, 1);
+    signedKeys(65536, i64.MAX, 1);
+    signedKeys(65537, 8589934591, 1);
+    unsignedAndFloat(8196);
+    unsignedAndFloat(65536);
+    println("sorted");
+}

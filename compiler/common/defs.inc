@@ -94,6 +94,7 @@
 .equ SYS_MKDIR,             83
 .equ SYS_RMDIR,             84
 .equ SYS_UNLINK,            87
+.equ SYS_READLINK,          89
 .equ SYS_CHMOD,             90
 .equ SYS_GETPPID,           110
 .equ SYS_PRCTL,             157
@@ -990,6 +991,7 @@
 .equ BUILTIN_ASM,           0x100045
 .equ BUILTIN_FS_READ_BYTES, 0x100046
 .equ BUILTIN_FS_WRITE_BYTES,0x100047
+.equ BUILTIN_FS_REPLACE_BYTES, 0x100181
 .equ BUILTIN_FS_WRITE_EXEC, 0x100048
 .equ BUILTIN_OS_ARG_STR,    0x100049
 .equ BUILTIN_UEFI_ARCH,     0x10004A

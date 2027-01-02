@@ -591,6 +591,12 @@
     jmp .Lae_ret
 .endm
 
+# Network writers keep the offset in x2 and the buffer length in x1.
+# Move them to the diagnostic ABI only on the failing path.
+.macro A64_NET_WRITE_TRAP
+    mov edi, eax; mov esi, 2; mov edx, 1; xor ecx, ecx; call a64_record_trap_idx
+.endm
+
 .macro A64_NET_WRITE_LE subs_insn, str_reg_insn, str_x2_insn, bits
     mov r13, qword ptr [r12 + NODE_OFF_A]   # buf node
     A64_NEXT_ARG r14, r13                   # off node
@@ -624,9 +630,9 @@
     mov rdi, r13; call .Lac_load_u8buf_x0_x1
     mov rdi, r12; call a64_set_loc
     mov edi, \subs_insn; call a64_word_b_lo # subs x9, x1, #width ; b.lo trap_index (#734)
-    mov edi, eax; mov esi, TRAP_INDEX; call a64_record_trap
+    A64_NET_WRITE_TRAP
     mov edi, 0xEB09005F; call a64_word_b_hi # cmp x2, x9 ; b.hi trap_index (#734)
-    mov edi, eax; mov esi, TRAP_INDEX; call a64_record_trap
+    A64_NET_WRITE_TRAP
     mov edi, \str_x2_insn; call a64_emit32  # str r3, [x0, x2]
     jmp .Lae_ret
 .Lnet_wl_dyn_\@:
@@ -643,9 +649,9 @@
     mov rdi, r13; call .Lac_load_u8buf_x0_x1
     mov rdi, r12; call a64_set_loc
     mov edi, \subs_insn; call a64_word_b_lo # subs x9, x1, #width ; b.lo trap_index (#734)
-    mov edi, eax; mov esi, TRAP_INDEX; call a64_record_trap
+    A64_NET_WRITE_TRAP
     mov edi, 0xEB09005F; call a64_word_b_hi # cmp x2, x9 ; b.hi trap_index (#734)
-    mov edi, eax; mov esi, TRAP_INDEX; call a64_record_trap
+    A64_NET_WRITE_TRAP
     mov edi, \str_x2_insn; call a64_emit32  # str r3, [x0, x2]
     jmp .Lae_ret
 .endm
@@ -687,9 +693,9 @@
     mov rdi, r13; call .Lac_load_u8buf_x0_x1
     mov rdi, r12; call a64_set_loc
     mov edi, \subs_insn; call a64_word_b_lo # subs x9, x1, #width ; b.lo trap_index (#734)
-    mov edi, eax; mov esi, TRAP_INDEX; call a64_record_trap
+    A64_NET_WRITE_TRAP
     mov edi, 0xEB09005F; call a64_word_b_hi # cmp x2, x9 ; b.hi trap_index (#734)
-    mov edi, eax; mov esi, TRAP_INDEX; call a64_record_trap
+    A64_NET_WRITE_TRAP
     mov edi, \str_x2_insn; call a64_emit32  # str r3, [x0, x2]
     jmp .Lae_ret
 .Lnet_wb_dyn_\@:
@@ -706,9 +712,9 @@
     mov rdi, r13; call .Lac_load_u8buf_x0_x1
     mov rdi, r12; call a64_set_loc
     mov edi, \subs_insn; call a64_word_b_lo # subs x9, x1, #width ; b.lo trap_index (#734)
-    mov edi, eax; mov esi, TRAP_INDEX; call a64_record_trap
+    A64_NET_WRITE_TRAP
     mov edi, 0xEB09005F; call a64_word_b_hi # cmp x2, x9 ; b.hi trap_index (#734)
-    mov edi, eax; mov esi, TRAP_INDEX; call a64_record_trap
+    A64_NET_WRITE_TRAP
     WORD_PAIR \rev_x3_insn, \str_x2_insn    # rev r3, r3 ; str r3, [x0, x2]
     jmp .Lae_ret
 .endm

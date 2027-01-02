@@ -11,6 +11,7 @@ make -j4 HOST_ARCH=aarch64 AS="clang -c --target=aarch64-linux-gnu" LD=ld.lld
 compiler=(qemu-aarch64 ./build/luma)
 python3 "$root/tests/cli/arm64_runtime.py" ./build/luma
 python3 "$root/tests/cli/busy_output.py" "${compiler[@]}"
+python3 "$root/tests/cli/format_write.py" "${compiler[@]}"
 printf 'sample file' > sample
 cat > read.lm <<'LM'
 import * as fs from "fs";

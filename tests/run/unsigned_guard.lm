@@ -1,0 +1,39 @@
+// A call after each early return makes the prologue guard eligible.
+function large(): i64 { println("large"); return 2; }
+function le(n: u64): i64 { if (n <= 5) { return 1; } return large(); }
+function lt(n: u64): i64 { if (n < 5) { return 1; } return large(); }
+function eq(n: u64): i64 { if (n == 5) { return 1; } return large(); }
+function le32(n: u32): i64 { if (n <= 5) { return 1; } return large(); }
+function lt32(n: u32): i64 { if (n < 5) { return 1; } return large(); }
+function eq32(n: u32): i64 { if (n == 5) { return 1; } return large(); }
+function signedLe(n: i64): i64 { if (n <= 5) { return 1; } return large(); }
+function signedLt(n: i64): i64 { if (n < 5) { return 1; } return large(); }
+function signedEq(n: i64): i64 { if (n == 5) { return 1; } return large(); }
+
+function clampLow(n: u64): u64 {
+    if (n < 10) { return n; }
+    return 10 + clampLow(n / 2);
+}
+
+function leaves(n: u64): i64 {
+    if (n < 2) { return 1; }
+    return leaves(n *% 4) + leaves(0);
+}
+
+function main() {
+    const big: u64 = 9223372036854775808;
+    const xs: u64[5] = [4, 5, 9223372036854775807, 9223372036854775808, u64.MAX];
+    for (const i of 0..5) {
+        println(le(xs[i]));
+        println(lt(xs[i]));
+        println(eq(xs[i]));
+    }
+    println(le32(u32.MAX));
+    println(lt32(u32.MAX));
+    println(eq32(5));
+    println(signedLe(-4));
+    println(signedLt(-4));
+    println(signedEq(5));
+    println(clampLow(big) < 1000);
+    println(leaves(6917529027641081856));
+}

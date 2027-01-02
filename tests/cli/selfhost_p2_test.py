@@ -719,6 +719,18 @@ def test_316_lambda_return_and_defer(compiler):
     print("[PASS] #316 Lambda explicit return types work; defer reports E0501 naming defer")
 
 
+def test_windows_stack_pages(compiler):
+    # A frame of exactly one page must enter the probe loop before subtracting
+    # any remainder. These array lengths include the two reserved frame slots.
+    with tempfile.TemporaryDirectory() as td:
+        for target, count in (("windows-x86", 1020), ("windows-x86_64", 510)):
+            src = f"function main() {{ let a = [0; {count}]; println(a[0]); }}"
+            result, exe = build_one(compiler, src, td, target=target)
+            assert result.returncode == 0, (target, result.stderr)
+            # mov eax,4096 / cmp eax,4096 / jb remainder
+            assert bytes.fromhex("b8 00 10 00 00 3d 00 10 00 00 72") in exe.read_bytes(), target
+
+
 def test_335_pe_aslr_reloc(compiler):
     with tempfile.TemporaryDirectory() as td:
         for tgt in ("windows-x86_64", "windows-arm64"):
@@ -882,6 +894,7 @@ def main():
     test_286_batch_and_multifile(compiler)
     test_315_top_level_decls(compiler)
     test_316_lambda_return_and_defer(compiler)
+    test_windows_stack_pages(compiler)
     test_335_pe_aslr_reloc(compiler)
     test_337_long_paths(compiler)
     test_407_408_imports_main_and_cycles(compiler)

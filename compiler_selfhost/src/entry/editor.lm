@@ -80,32 +80,7 @@ function formatFile(path: str, mode: i64, src: u8[], out: u8[]): i64 {
     if (n >= src.len()) {
         return fileError("error: formatted source too large to write (must be smaller than 256 MiB): ", path);
     }
-    let tmp = path + ".luma-fmt-" + os.pid().toString();
-    let seq = 0;
-    while (fs.exists(tmp) && seq < 1000) {
-        seq += 1;
-        tmp = path + ".luma-fmt-" + os.pid().toString() + "-" + seq.toString();
-    }
-    if (fs.exists(tmp)) {
-        return fileError("error: could not write formatted source: ", path);
-    }
-    const wfd = fs.openWrite(tmp);
-    if (wfd < 0) {
-        return fileError("error: could not write formatted source: ", path);
-    }
-    const wrote = writeFully(wfd, out, n);
-    const closed = fs.close(wfd);
-    if (!wrote || closed < 0) {
-        fs.remove(tmp);
-        return fileError("error: could not write formatted source: ", path);
-    }
-    let renamed = false;
-    switch (fs.rename(tmp, path)) {
-        case ok(_): { renamed = true; }
-        case err(_): { renamed = false; }
-    }
-    if (!renamed) {
-        fs.remove(tmp);
+    if (fs.replaceBytes(path, out, n) != n) {
         return fileError("error: could not write formatted source: ", path);
     }
     return 0;

@@ -105,21 +105,26 @@
 .Lsbx_prod_ext:
     mov eax, ebx
     sub eax, BUILTIN_PROD_BASE
-    # Ops 25..46 & 96 (DNS, IPv6, TLS/DTLS, udpSendToBytes6) require net;
+    # DNS/IPv6 and udpSendToBytes6 need POSIX. TLS/DTLS need networking.
     # ops 47..48 (uuid.v4/v7) require a hosted OS (#569); all others require alloc.
     cmp eax, 96
     je 15f
     cmp eax, 25
     jb 1f
-    cmp eax, 46
+    cmp eax, BUILTIN_NET_UDP_RECV6 - BUILTIN_PROD_BASE
     jbe 15f
+    cmp eax, 46
+    jbe 16f
     cmp eax, 48
     ja 1f
     call .Lsbf_check_hosted
     jmp 2f
-15: call .Lsbf_check_net
+16: call .Lsbf_check_net
     jmp 2f
-1:  call .Lsbf_check_alloc
+15: call .Lsbf_check_posix
+    jmp 2f
+1:  mov edi, TMASK_FULL64_ALLOC & ~(1<<TARGET_WINDOWS_ARM64)
+    call .Lsbf_check_mask
 2:  mov eax, ebx
     sub eax, BUILTIN_PROD_BASE
     lea r15, [rip + .Lprod_sema_tab]

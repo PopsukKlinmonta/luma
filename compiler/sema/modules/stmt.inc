@@ -981,7 +981,7 @@ sema_stmt:
     mov dword ptr [r12 + NODE_OFF_AUX], eax
     mov ecx, dword ptr [rbx + VAR_OFF_ID]
     mov dword ptr [r12 + NODE_OFF_SYM], ecx
-    movzx ecx, al
+    call sema_index_kind
     cmp ecx, TY_ARRAY_BASE + 16
     jae .Lss_ia_notidx
     cmp ecx, TY_ARRAY_BASE
@@ -1156,7 +1156,7 @@ sema_stmt:
     jne .Lss_fe_bad
     call sema_expr_a
     mov r13d, eax
-    movzx ecx, al
+    call sema_index_kind
     cmp ecx, TY_VEC_BASE + 1
     jb .Lss_fe_bad
     cmp ecx, TY_MAP

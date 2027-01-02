@@ -320,6 +320,9 @@ sema_check_buf_mut_arg:
 
 # fs.writeBytes(path: str, buf: readonly u8[], len: i64): i64
 # fs.writeExec(path: str, buf: readonly u8[], len: i64): i64
+.Lsbf_replace_bytes:
+    mov edi, 1 << TARGET_X86_64
+    call .Lsbf_check_mask
 .Lsbf_write_bytes:
     call .Lsbf_check_basic_hosted
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64

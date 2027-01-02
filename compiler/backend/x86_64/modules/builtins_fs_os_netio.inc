@@ -136,7 +136,7 @@
 # Receive into the caller's mutable buffer. No trailing NUL or ring slot.
 .Lcc_net_recv_bytes:
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
-    je 1f
+    je .Lcc_win_socket_bytes
     lea rdi, [rip + .Llin_rvb]
     mov esi, .Llin_rvb_end - .Llin_rvb
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
@@ -150,13 +150,19 @@
     mov esi, .Lmac_rvb_end - .Lmac_rvb
 2:  call emit_bytes
     jmp .Lce_ret
-1:  or qword ptr [rip + g_used_helpers2], HBIT2_NET_RECV_BYTES
+# WinSock send and recv share the buffer, length and flags ABI.
+.Lcc_win_socket_bytes:
+    or qword ptr [rip + g_used_helpers2], HBIT2_NET_RECV_BYTES
     mov r13, qword ptr [rip + g_code_len]
     lea rdi, [rip + .Lwin_rvb]
     mov esi, .Lwin_rvb_end - .Lwin_rvb
     call emit_bytes
     lea edi, [r13 + .Lwin_rvb_recv - .Lwin_rvb - 4]
-    mov esi, PATCH_IAT; mov edx, WIN_IAT_RECV; call patch_add_plain
+    mov edx, WIN_IAT_RECV
+    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_NET_SEND_BYTES
+    jne 1f
+    mov edx, WIN_IAT_SEND
+1:  mov esi, PATCH_IAT; call patch_add_plain
     jmp .Lce_ret
 
 .Lcc_fs_write_bytes:
@@ -168,7 +174,15 @@
     mov rdi, r13; call .Lcc_push_u8buf
     call .Lcc_next_arg_r13
     mov rdi, r13; call cg_emit_expr
-    movabs rdi, 0x5AC0310279C08548; call emit_u64
+    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_FS_REPLACE_BYTES
+    jne 1f
+    mov edi, 0x58C28948; call emit_u32  # mov rdx, rax (count); pop rax (capacity)
+    mov edi, 0x5F5E; call emit_u16      # pop rsi (buffer); pop rdi (path)
+    lea rdi, [rip + .Lstream_replace]
+    mov esi, .Lstream_replace_end - .Lstream_replace
+    call emit_bytes
+    jmp .Lce_ret
+1:  movabs rdi, 0x5AC0310279C08548; call emit_u64
     movabs rdi, 0x5ED0420F48D03948; call emit_u64
     mov edi, 7; call emit_pop_hw
     cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_NET_SEND_BYTES
@@ -178,6 +192,8 @@
     jmp .Lce_ret
 
 .Lcc_net_send_bytes:
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcc_win_socket_bytes
     lea rdi, [rip + .Llin_snb]
     mov esi, .Llin_snb_end - .Llin_snb
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64

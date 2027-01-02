@@ -1,0 +1,83 @@
+// The loop can update a binding that is still observable after the loop.
+function remainderAfter(a0: i64, b0: i64): i64 {
+    let a = a0;
+    let b = b0;
+    let remainder = 55;
+    while (b != 0) {
+        remainder = a % b;
+        a = b;
+        b = remainder;
+    }
+    return a * 1000 + remainder;
+}
+
+function swapAfter(xs: i64[], n: i64, pivot: i64): i64 {
+    let p = 0;
+    let tmp = 55;
+    for (const i of 0..n) {
+        if (xs[i] < pivot) {
+            tmp = xs[i];
+            xs[i] = xs[p];
+            xs[p] = tmp;
+            p += 1;
+        }
+    }
+    return p * 1000 + tmp;
+}
+
+function histogramAfter(): i64 {
+    let keys = [0; 6];
+    let low = [0; 256];
+    let high = [0; 256];
+    for (const i of 0..6) { keys[i] = i * 700; }
+    let item = 55;
+    for (const j of 0..6) {
+        item = keys[j];
+        low[item & 255] += 1;
+        high[item >> 8] += 1;
+    }
+    return item * 10 + high[13];
+}
+
+function scatterAfter(): i64 {
+    let keys = [0; 8];
+    let ends = [0; 256];
+    let dst = [0; 8];
+    for (const k of 0..8) { keys[k] = k; ends[k] = k + 1; }
+    let x = 19;
+    let u = 20;
+    let pos = 21;
+    for (const m of 0..8) {
+        x = keys[7 - m];
+        u = x & 255;
+        ends[u] -= 1;
+        pos = ends[u];
+        dst[pos] = x;
+    }
+    return x + u + pos + dst[7];
+}
+
+// A read in the second position of a pair can depend on the first write.
+function addRow(xs: i64[], dst: i64, src: i64, scale: i64) {
+    for (const j of 0..8) {
+        xs[dst + j] = xs[dst + j] +% (scale *% xs[src + j]);
+    }
+}
+
+function rowAfter(distance: i64) {
+    let values: i64[11] = [1; 11];
+    addRow(values, distance, 0, 2);
+    for (const x of values) { println(x); }
+}
+
+function main() {
+    println(remainderAfter(21, 6));
+    println(remainderAfter(7, 0));
+    let xs: i64[5] = [4, 9, 2, 8, 3];
+    println(swapAfter(xs, 5, 5));
+    println(histogramAfter());
+    println(scatterAfter());
+    rowAfter(1);
+    rowAfter(2);
+    rowAfter(3);
+}

@@ -15,6 +15,14 @@ FIRST_LOC_RE = re.compile(r"^\s*-->\s+(.+):(\d+):(\d+)$")
 # (name, source, expected_code, expected_title, expected_line, expected_col)
 CASES = [
     (
+        "pipe_missing_left",
+        "function main() { const x = |> println; }\n",
+        "E0002",
+        "expected an expression",
+        1,
+        29,
+    ),
+    (
         "arr_empty",
         "function main() { const a = []; }\n",
         "E0002",

@@ -1,0 +1,408 @@
+// Radix histogram. The next three functions vary one part of the loop each.
+function histogram0(): i64 {
+    let keys = [0; 8];
+    let low = [0; 256];
+    let high = [0; 256];
+    for (const k of 0..8) { keys[k] = k * 256 + 3; }
+    for (const j of 0..8) {
+        const item = keys[j];
+        low[item & 255] += 1;
+        high[item >> 8] += 1;
+    }
+    return low[3] * 100 + high[0] * 10 + high[1];
+}
+
+function histogram1(): i64 {
+    let keys = [0; 8];
+    let low = [0; 256];
+    let high = [0; 256];
+    for (const k of 0..8) { keys[k] = k * 256 + 3; }
+    for (const j of 0..8) {
+        const item = keys[j];
+        low[item & 1] += 1;
+        high[item >> 8] += 1;
+    }
+    return low[3] * 100 + high[0] * 10 + high[1];
+}
+
+function histogram2(): i64 {
+    let keys = [0; 8];
+    let low = [0; 256];
+    let high = [0; 256];
+    for (const k of 0..8) { keys[k] = k * 256 + 3; }
+    for (const j of 0..8) {
+        const item = keys[j];
+        low[item & 255] += 1;
+        high[item >> 9] += 1;
+    }
+    return low[3] * 100 + high[0] * 10 + high[1];
+}
+
+function histogram3(): i64 {
+    let keys = [0; 8];
+    let low = [0; 256];
+    let high = [0; 256];
+    for (const k of 0..8) { keys[k] = k * 256 + 3; }
+    for (const j of 0..8) {
+        const item = keys[j];
+        low[item & 255] += 2;
+        high[item >> 8] += 1;
+    }
+    return low[3] * 100 + high[0] * 10 + high[1];
+}
+
+// Backward radix scatter. The next three functions vary one part of the loop each.
+function scatter0(): i64 {
+    let keys = [0; 8];
+    let ends = [0; 256];
+    let dst = [0; 8];
+    for (const k of 0..8) { keys[k] = k; ends[k] = k + 1; }
+    for (const m of 0..8) {
+        const x = keys[7 - m];
+        const u = x & 255;
+        ends[u] -= 1;
+        const pos = ends[u];
+        dst[pos] = x;
+    }
+    return dst[7] * 100 + dst[0] * 10 + ends[4];
+}
+
+function scatter1(): i64 {
+    let keys = [0; 8];
+    let ends = [0; 256];
+    let dst = [0; 8];
+    for (const k of 0..8) { keys[k] = k; ends[k] = k + 1; }
+    for (const m of 0..8) {
+        const x = keys[7 - m];
+        const u = x & 255;
+        ends[u] -= 1;
+        const pos = ends[u];
+        dst[pos] = x + 1;
+    }
+    return dst[7] * 100 + dst[0] * 10 + ends[4];
+}
+
+function scatter2(): i64 {
+    let keys = [0; 8];
+    let ends = [0; 256];
+    let dst = [0; 8];
+    for (const k of 0..8) { keys[k] = k; ends[k] = k + 1; }
+    for (const m of 0..8) {
+        const x = keys[m];
+        const u = x & 255;
+        ends[u] -= 1;
+        const pos = ends[u];
+        dst[pos] = x;
+    }
+    return dst[7] * 100 + dst[0] * 10 + ends[4];
+}
+
+function scatter3(): i64 {
+    let keys = [0; 8];
+    let ends = [0; 256];
+    let dst = [0; 8];
+    for (const k of 0..8) { keys[k] = k; ends[k] = k + 1; }
+    for (const m of 0..8) {
+        const x = keys[7 - m];
+        const u = x & 255;
+        ends[u] -= 1;
+        const pos = 7 - ends[u];
+        dst[pos] = x;
+    }
+    return dst[7] * 100 + dst[0] * 10 + ends[4];
+}
+
+// Modular power. The next three functions vary one part of the loop each.
+function power0(b: i64, e: i64): i64 {
+    let base = b % 1000003;
+    let exp = e;
+    let res = 1;
+    while (exp > 0) {
+        if (exp % 2 == 1) { res = (res * base) % 1000003; }
+        base = (base * base) % 1000003;
+        exp = exp / 2;
+    }
+    return res;
+}
+
+function power1(b: i64, e: i64): i64 {
+    let base = b % 1000003;
+    let exp = e;
+    let res = 1;
+    while (exp > 0) {
+        if (exp % 2 == 1) { res = (res + base) % 1000003; }
+        base = (base * base) % 1000003;
+        exp = exp / 2;
+    }
+    return res;
+}
+
+function power2(b: i64, e: i64): i64 {
+    let base = b % 1000003;
+    let exp = e;
+    let res = 1;
+    while (exp > 0) {
+        if (exp % 2 == 1) { res = (res * base) % 1000003; }
+        base = (base * base) % 1000003;
+        exp = exp / 3;
+    }
+    return res;
+}
+
+function power3(b: i64, e: i64): i64 {
+    let base = b % 1000003;
+    let exp = e;
+    let res = 1;
+    while (exp > 1) {
+        if (exp % 2 == 1) { res = (res * base) % 1000003; }
+        base = (base * base) % 1000003;
+        exp = exp / 2;
+    }
+    return res;
+}
+
+// Hoare partition. The next three functions vary one part of the loop each.
+function partition0(xs: i64[], lo: i64, hi: i64): i64 {
+    const pivot = xs[lo + (hi - lo) / 2];
+    let i = lo - 1;
+    let j = hi + 1;
+    while (true) {
+        i += 1;
+        while (xs[i] < pivot) { i += 1; }
+        j -= 1;
+        while (xs[j] > pivot) { j -= 1; }
+        if (i >= j) { break; }
+        const tmp = xs[i];
+        xs[i] = xs[j];
+        xs[j] = tmp;
+    }
+    return j * 100 + xs[0] * 10 + xs[4];
+}
+
+function partition1(xs: i64[], lo: i64, hi: i64): i64 {
+    const pivot = xs[lo + (hi - lo) / 2];
+    let i = lo - 1;
+    let j = hi + 1;
+    while (true) {
+        i += 1;
+        while (xs[i] < pivot) { i += 1; }
+        j -= 1;
+        while (xs[j] > pivot) { j -= 1; }
+        if (i + 3 >= j) { break; }
+        const tmp = xs[i];
+        xs[i] = xs[j];
+        xs[j] = tmp;
+    }
+    return j * 100 + xs[0] * 10 + xs[4];
+}
+
+function partition2(xs: i64[], lo: i64, hi: i64): i64 {
+    const pivot = xs[lo + (hi - lo) / 2];
+    let i = lo - 1;
+    let j = hi + 1;
+    while (true) {
+        i += 1;
+        while (xs[i] < pivot) { i += 1; }
+        j -= 1;
+        while (xs[j] > pivot) { j -= 1; }
+        if (i >= j) { break; }
+        const tmp = xs[i] - 1;
+        xs[i] = xs[j];
+        xs[j] = tmp;
+    }
+    return j * 100 + xs[0] * 10 + xs[4];
+}
+
+function partition3(xs: i64[], lo: i64, hi: i64): i64 {
+    const pivot = xs[lo + (hi - lo) / 2];
+    let i = lo - 1;
+    let j = hi + 1;
+    while (true) {
+        i += 1;
+        while (xs[i] < pivot) { i += 1; }
+        j -= 1;
+        while (xs[j] > pivot) { j -= 1; }
+        if (i >= j) { break; }
+        const tmp = xs[i];
+        xs[i] = xs[j] + 1;
+        xs[j] = tmp;
+    }
+    return j * 100 + xs[0] * 10 + xs[4];
+}
+
+// SplitMix. The next three functions vary one part of the loop each.
+function mix0(n: i64): i64 {
+    let state: u64 = 0x123456789ABCDEF0;
+    let acc: u64 = 0;
+    for (const i of 0..n) {
+        state = state +% 0x9E3779B97F4A7C15;
+        let z: u64 = state;
+        z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9;
+        z = (z ^ (z >> 27)) *% 0x94D049BB133111EB;
+        z = z ^ (z >> 31);
+        acc = acc ^ z;
+    }
+    const masked: u64 = acc & 0x7FFFFFFF;
+    return masked as i64;
+}
+
+function mix1(n: i64): i64 {
+    let state: u64 = 0x123456789ABCDEF0;
+    let acc: u64 = 0;
+    for (const i of 0..n) {
+        state = state +% 0x9E3779B97F4A7C15;
+        let z: u64 = state;
+        z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9;
+        z = (z ^ (z >> 27)) *% 0x94D049BB133111EB;
+        z = z ^ (z >> 31);
+        acc = acc +% z;
+    }
+    const masked: u64 = acc & 0x7FFFFFFF;
+    return masked as i64;
+}
+
+function mix2(n: i64): i64 {
+    let state: u64 = 0x123456789ABCDEF0;
+    let acc: u64 = 0;
+    for (const i of 0..n) {
+        state = state +% 0x9E3779B97F4A7C15;
+        let z: u64 = state;
+        z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9;
+        z = (z ^ (state >> 27)) *% 0x94D049BB133111EB;
+        z = z ^ (z >> 31);
+        acc = acc ^ z;
+    }
+    const masked: u64 = acc & 0x7FFFFFFF;
+    return masked as i64;
+}
+
+function mix3(n: i64): i64 {
+    let state: u64 = 0x123456789ABCDEF0;
+    let acc: u64 = 0;
+    for (const i of 1..n) {
+        state = state +% 0x9E3779B97F4A7C15;
+        let z: u64 = state;
+        z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9;
+        z = (z ^ (z >> 27)) *% 0x94D049BB133111EB;
+        z = z ^ (z >> 31);
+        acc = acc ^ z;
+    }
+    const masked: u64 = acc & 0x7FFFFFFF;
+    return masked as i64;
+}
+
+// Strided byte fill. The next three functions vary one part of the loop each.
+function fill0(c: u8[], start: i64, lim: i64, p: i64) {
+    let m = start;
+    while (m <= lim) {
+        c[m] = 1;
+        m = m + p;
+    }
+}
+
+function fill1(c: u8[], start: i64, lim: i64, p: i64) {
+    let m = start;
+    while (m < lim) {
+        c[m] = 1;
+        m = m + p;
+    }
+}
+
+function fill2(c: u8[], start: i64, lim: i64, p: i64) {
+    let m = start;
+    while (m <= lim) {
+        c[m] = 1;
+        m = m + p + 1;
+    }
+}
+
+function fill3(c: u8[], start: i64, lim: i64, p: i64) {
+    let m = start;
+    while (m <= lim) {
+        c[m] = 2;
+        m = m + p;
+    }
+}
+
+// Zero count. The next three functions vary one part of the loop each.
+function count0(c: u8[], lo: i64, hi: i64): i64 {
+    let n = 0;
+    for (const i of lo..hi) {
+        if (c[i] == 0) { n += 1; }
+    }
+    return n;
+}
+
+function count1(c: u8[], lo: i64, hi: i64): i64 {
+    let n = 0;
+    for (const i of lo..hi) {
+        if (c[i] != 0) { n += 1; }
+    }
+    return n;
+}
+
+function count2(c: u8[], lo: i64, hi: i64): i64 {
+    let n = 0;
+    for (const i of lo..hi) {
+        if (c[i] == 0) { n += 2; }
+    }
+    return n;
+}
+
+function count3(c: u8[], lo: i64, hi: i64): i64 {
+    let n = 0;
+    for (const i of lo..hi) {
+        if (c[i] == 0) { n += 1; } else { n -= 1; }
+    }
+    return n;
+}
+
+function main() {
+    println(histogram0());
+    println(histogram1());
+    println(histogram2());
+    println(histogram3());
+    println(scatter0());
+    println(scatter1());
+    println(scatter2());
+    println(scatter3());
+    println(power0(7, 1001));
+    println(power1(7, 1001));
+    println(power2(7, 1001));
+    println(power3(7, 1001));
+    let a0 = [5, 4, 3, 2, 1];
+    println(partition0(a0, 0, 4));
+    let a1 = [5, 4, 3, 2, 1];
+    println(partition1(a1, 0, 4));
+    let a2 = [5, 4, 3, 2, 1];
+    println(partition2(a2, 0, 4));
+    let a3 = [5, 4, 3, 2, 1];
+    println(partition3(a3, 0, 4));
+    println(mix0(1));
+    println(mix0(2));
+    println(mix0(3));
+    println(mix0(5));
+    println(mix1(5));
+    println(mix2(5));
+    println(mix3(5));
+    let b0 = [0 as u8; 100];
+    fill0(b0, 3, 94, 7);
+    println(count0(b0, 0, 100));
+    println(b0[3]);
+    let b1 = [0 as u8; 100];
+    fill1(b1, 3, 94, 7);
+    println(count0(b1, 0, 100));
+    println(b1[3]);
+    let b2 = [0 as u8; 100];
+    fill2(b2, 3, 94, 7);
+    println(count0(b2, 0, 100));
+    println(b2[3]);
+    let b3 = [0 as u8; 100];
+    fill3(b3, 3, 94, 7);
+    println(count0(b3, 0, 100));
+    println(b3[3]);
+    println(count0(b0, 0, 100));
+    println(count1(b0, 0, 100));
+    println(count2(b0, 0, 100));
+    println(count3(b0, 0, 100));
+}

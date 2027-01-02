@@ -43,6 +43,8 @@ def main():
                 assert result.returncode == 1 and "error[E0501]" in log and area in log, (area, result)
                 assert output.read_bytes() == b"unchanged", (area, mode)
 
+        for init in ("Vec<i64>.new()", "StringBuilder.new()"):
+            reject("owned vectors in scope", "".join(f"let v{i} = {init};" for i in range(15)))
         if large:
             reject("tokens", "let n = 0;" + "n+=1;" * 2000100 + "println(n);")
         else:

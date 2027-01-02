@@ -32,7 +32,7 @@ import {
     emit8, emit16, emit32, patchCode32, readCode32, addPatch, addRodataStr, alignUp, getHelperOff, calcBssRelCode, compilerLimit
 } from "../../common/defs.lm";
 import { emitBoundsLinuxX64, emitFilesLinuxX64, emitExecLinuxX64, emitWriteFileLinuxX64, emitWinByteIOX64, emitSimdX64, emitParseIntX64, emitJsonX64, emitRegexX64, emitSyncX64, emitMapX64, emitSocketX64, emitTextX64, emitMathX64, emitPrintFloatX64, emitRandX64 } from "./numeric_blob.lm";
-import { emitStream } from "./streams.lm";
+import { emitStream, emitReplace } from "./streams.lm";
 import { emitProdExtX64 } from "./prod_ext_blob.lm";
 
 import { hasTraps, emitTrapStubs, trapSite } from "../../common/traps.lm";
@@ -1779,7 +1779,7 @@ function x64EmitFuncPrologue(ir: i64[], mem: u8[], i: i64, n: i64, tgt: i64, rel
         emit8(ir, mem, 0xB8); emit32(ir, mem, frame);
         const prTop = ir[ST_CODE_LEN()];
         emit8(ir, mem, 0x3D); emit32(ir, mem, 4096);
-        const jDone = ir[ST_CODE_LEN()]; emit8(ir, mem, 0x76); emit8(ir, mem, 0);
+        const jDone = ir[ST_CODE_LEN()]; emit8(ir, mem, 0x72); emit8(ir, mem, 0); // jb: touch every full page
         emit8(ir, mem, 0x48); emit8(ir, mem, 0x81); emit8(ir, mem, 0xEC); emit32(ir, mem, 4096);
         emit8(ir, mem, 0x48); emit8(ir, mem, 0x83); emit8(ir, mem, 0x0C); emit8(ir, mem, 0x24); emit8(ir, mem, 0);
         emit8(ir, mem, 0x2D); emit32(ir, mem, 4096);
@@ -2073,6 +2073,11 @@ function x64EmitIoAndSystem(ir: i64[], mem: u8[], tgt: i64, release: bool, p: i6
     }
     if (op == OP_FS_WRITE()) {
         emit8(ir, mem, 0x5A); emit8(ir, mem, 0x58); emit8(ir, mem, 0x5E); emit8(ir, mem, 0x5F);
+        if (a == 2) {
+            emitReplace(ir, mem);
+            emit8(ir, mem, 0x50);
+            return true;
+        }
         x86WriteLength(ir, mem, true);
         emit8(ir, mem, 0xB9);
         if (a != 0) { emit32(ir, mem, 493); } else { emit32(ir, mem, 420); }  // 0755 / 0644
@@ -2829,7 +2834,7 @@ export function codegenX32(ir: i64[], mem: u8[]) {
                 emit8(ir, mem, 0xB8); emit32(ir, mem, frame);
                 const prTop = ir[ST_CODE_LEN()];
                 emit8(ir, mem, 0x3D); emit32(ir, mem, 4096);
-                const jDone = ir[ST_CODE_LEN()]; emit8(ir, mem, 0x76); emit8(ir, mem, 0);
+                const jDone = ir[ST_CODE_LEN()]; emit8(ir, mem, 0x72); emit8(ir, mem, 0); // jb: touch every full page
                 emit8(ir, mem, 0x81); emit8(ir, mem, 0xEC); emit32(ir, mem, 4096);
                 emit8(ir, mem, 0x83); emit8(ir, mem, 0x0C); emit8(ir, mem, 0x24); emit8(ir, mem, 0);
                 emit8(ir, mem, 0x2D); emit32(ir, mem, 4096);

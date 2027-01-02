@@ -89,6 +89,17 @@ def variants(compiler, work, full=False):
                 actual = actual[0]
             assert actual == code, (mode, source, code, actual)
 
+    for marker in ("@test ", "@test\n"):
+        check(marker + "function testOnly() {} function main() { testOnly(); }")
+        for signature in ("bad(n: u32)", "bad<T>()"):
+            check(marker + "function " + signature + " {} function main() {}", "E0104")
+    if not full:
+        abi = 'export "C" function f(): i64 { return 7; }'
+        for program in (abi, abi + " function main() {}", "function main() {} " + abi):
+            check(program, "E0501")
+        check("export function f(): i64 { return 7; } function main() { println(f()); }",
+              output=b"7\n")
+
     # A one-trip move reaches the exit but never another iteration. Empty
     # ranges leave the source live. Test both compilers, including builds.
     for bounds, trips in (("0..0", 0), ("3..2", 0), ("2..=1", 0),

@@ -459,6 +459,16 @@ else
 fi
 
 # 7. Cargo-style workflow: luma new, luma build, luma build --release, luma run, luma check
+if python3 -B "$ROOT/tests/cli/output_failure.py" "$LUMA"; then
+    ok "Failed builds preserve existing files and remove incomplete output"
+else
+    fail "Build output cleanup"
+fi
+if python3 -B "$ROOT/tests/cli/arm64_overflow.py" "$LUMA"; then
+    ok "ARM64 loop overflow and wrapping behavior"
+else
+    fail "ARM64 loop overflow or wrapping behavior"
+fi
 if python3 "$ROOT/tests/cli/build_safety.py" "$LUMA"; then
     ok "build and new preserve existing projects, source files and output aliases"
 else
@@ -2130,6 +2140,11 @@ else
 fi
 
 # 17. Built-in "net" module (TCP/UDP/HTTP, `import * as net`, `import { ... } from "net"`, `strEq`)
+if python3 -B "$ROOT/tests/net/windows_targets.py" "$LUMA"; then
+    ok "Windows API diagnostics, WinSock imports and ARM64 helper calls"
+else
+    fail "Windows API diagnostics, WinSock imports and ARM64 helper calls"
+fi
 if python3 "$ROOT/tests/net/native_link.py" "$LUMA"; then
     ok "Hosted Linux socket calls with native dependencies and direct object linking"
 else
@@ -2289,12 +2304,16 @@ if command -v qemu-aarch64 >/dev/null 2>&1; then
         fail "--no-overflow-checks arm64 mismatch: out=[$NO_OVF_A64_OUT] dw_rc=$DW_A64_RC"
     fi
 
-    "$LUMA" build --target linux-arm64 "$ROOT/tests/run/floats.lm" -o "$TMP/floats_a64" >/dev/null
-    if run_eq "$(cat "$ROOT/tests/run/floats.out")" qemu-aarch64 "$TMP/floats_a64"; then
-        ok "f64/f32 floating-point suite matches expected output on qemu-aarch64"
-    else
-        fail "f64/f32 floating-point suite mismatch on qemu-aarch64"
-    fi
+    for fixture in run/floats regressions/float_across_calls; do
+        for profile in "" "--release"; do
+            if "$LUMA" build $profile --target linux-arm64 "$ROOT/tests/$fixture.lm" -o "$TMP/floats_a64" >/dev/null &&
+                run_eq "$(cat "$ROOT/tests/$fixture.out")" qemu-aarch64 "$TMP/floats_a64"; then
+                ok "$fixture (${profile:-debug}) matches expected output on qemu-aarch64"
+            else
+                fail "$fixture (${profile:-debug}) mismatch on qemu-aarch64"
+            fi
+        done
+    done
 
     "$LUMA" build --target linux-arm64 "$ROOT/tests/run/enums_switch.lm" -o "$TMP/enums_a64" >/dev/null
     if run_eq "$(cat "$ROOT/tests/run/enums_switch.out")" qemu-aarch64 "$TMP/enums_a64"; then
@@ -3069,6 +3088,18 @@ if echo "$UT_PASS_OUT" | grep -q "test result: ok. 2 passed; 0 failed" \
 else
     fail "luma test mismatch: pass=[$UT_PASS_OUT] fail_rc=$UT_FAIL_RC fail=[$UT_FAIL_OUT]"
 fi
+
+# An empty directory is valid. An incomplete file list must never look empty.
+python3 - "$LUMA" "$TMP" <<'PY' && ok "luma test reports oversized file lists" || fail "luma test directory enumeration"
+import pathlib, subprocess, sys, tempfile
+with tempfile.TemporaryDirectory(dir=sys.argv[2]) as root:
+    cmd = [sys.argv[1], "test", root]
+    assert subprocess.run(cmd, capture_output=True).returncode == 0
+    for i in range(320):
+        (pathlib.Path(root) / (str(i) + "x" * 205 + ".lm")).touch()
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    assert result.returncode == 1 and "cannot enumerate test files" in result.stderr, result
+PY
 
 # Issue #128: luma test must run files with >256 tests without silently skipping later tests
 python3 - "$LUMA" "$TMP" <<'PY' && ok "luma test runs more than 256 tests without silent truncation (257 failing + 1000 passing)" || fail "luma test >256 tests check failed"
@@ -4298,12 +4329,10 @@ for suite in selfhost_builtins selfhost_limits; do
         fail "Bootstrap compiler: $suite"
     fi
 done
-if [ -f "$ROOT/tests/cli/selfhost_p2_test.py" ]; then
-    if python3 -B "$ROOT/tests/cli/selfhost_p2_test.py" "$BOOTSTRAP" --full "$LUMA"; then
-        ok "Bootstrap compiler: selfhost_p2_test"
-    else
-        fail "Bootstrap compiler: selfhost_p2_test"
-    fi
+if python3 -B "$ROOT/tests/cli/selfhost_p2_test.py" "$BOOTSTRAP" --full "$LUMA"; then
+    ok "Bootstrap compiler: selfhost_p2_test"
+else
+    fail "Bootstrap compiler: selfhost_p2_test"
 fi
 SH_SLICE_ARGS=()
 if command -v qemu-aarch64 >/dev/null 2>&1; then
@@ -4323,6 +4352,17 @@ if python3 -B "$ROOT/tests/cli/selfhost_runtime.py" "$TMP/rebuilt" --full "$LUMA
     ok "Self-hosted runtime traps match the full compiler"
 else
     fail "Self-hosted runtime traps"
+fi
+if python3 -B "$ROOT/tests/cli/format_write.py" "$LUMA" &&
+        python3 -B "$ROOT/tests/cli/format_write.py" "$TMP/rebuilt"; then
+    ok "Both formatters preserve the original on failed writes and follow symlinks"
+else
+    fail "Formatter write-back"
+fi
+if python3 -B "$ROOT/tests/cli/build_safety.py" --selfhost "$TMP/rebuilt"; then
+    ok "Self-hosted new, init and run preserve existing files"
+else
+    fail "Self-hosted new, init and run preserve existing files"
 fi
 if python3 -B "$ROOT/tests/cli/selfhost_diagnostics.py" "$TMP/rebuilt" --full "$LUMA"; then
     ok "Self-hosted diagnostic and safety error codes match the full compiler"
@@ -4606,12 +4646,10 @@ else
     fail "arm64_loop_shapes"
 fi
 
-if [ -f "$ROOT/tests/cli/frontend_p2_test.py" ]; then
-    if timeout 60s python3 -B "$ROOT/tests/cli/frontend_p2_test.py" "$LUMA"; then
-        ok "Frontend, sema and diagnostic P2 regressions (frontend_p2_test)"
-    else
-        fail "frontend_p2_test"
-    fi
+if timeout 60s python3 -B "$ROOT/tests/cli/frontend_p2_test.py" "$LUMA"; then
+    ok "Frontend, sema and diagnostic P2 regressions (frontend_p2_test)"
+else
+    fail "frontend_p2_test"
 fi
 
 # Issue #250: Fail if any tests/cli/*.py script is not referenced by a test runner or CI workflow.

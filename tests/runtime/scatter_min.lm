@@ -1,0 +1,17 @@
+function main() {
+    let from = [0; 4];
+    let to = [0; 4];
+    let ends = [0; 256];
+    for (const k of 0..4) { from[k] = k; ends[k] = k + 1; }
+    ends[1] = i64.MIN;
+    for (const m of 0..4) {
+        const key = from[3 - m];
+        const b = key & 255;
+        ends[b] -= 1;
+        const at = ends[b];
+        to[at] = key;
+    }
+    println(to[0]);
+}
+// expect-error: integer overflow at scatter_min.lm:10:9
+// expect-release: integer overflow in function 'main' (defined at scatter_min.lm:1)

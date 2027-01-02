@@ -1,0 +1,21 @@
+function onceSigned(v: i64): i64 {
+    print("signed ");
+    return v;
+}
+
+function onceUnsigned(v: u64): u64 {
+    print("unsigned ");
+    return v;
+}
+
+function main() {
+    println(onceSigned(3) *% 9223372036854775807);
+    let r: i64 = onceSigned(3) *% 9223372036854775807;
+    println(r);
+    println(onceSigned(1) *% 4611686018427387903);
+    println(onceSigned(1) *% 4611686018427387905);
+    println(onceUnsigned(3) *% 9223372036854775807);
+    let u: u64 = onceUnsigned(3) *% 9223372036854775807;
+    println(u);
+    println(onceUnsigned(2) *% 9223372036854775809);
+}

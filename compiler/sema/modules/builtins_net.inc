@@ -232,7 +232,7 @@ sema_check_ro_buf:
 
 # net.udpRecvFrom(fd: i64, buf: u8[], peer: u8[]): i64
 .Lsbn_udp_recv_from:
-    call .Lsbf_check_net
+    call .Lsbf_check_posix
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
     cmp r13d, 3; jne .Lse_arity_err_bi
     call sema_r14_want_i64
@@ -250,7 +250,7 @@ sema_check_ro_buf:
 
 # net.udpSendToBytes(fd: i64, buf: readonly u8[], len: i64, peer: readonly u8[]): i64
 .Lsbn_udp_send_bytes:
-    call .Lsbf_check_net
+    call .Lsbf_check_posix
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
     cmp r13d, 4; jne .Lse_arity_err_bi
     call sema_r14_want_i64
@@ -280,7 +280,7 @@ sema_check_ro_buf:
 
 # net.udpRecvBatch(fd: i64, bufs: u8[], peers: u8[], lens: i64[], stride: i64): i64
 .Lsbn_udp_recv_batch:
-    call .Lsbf_check_net
+    call .Lsbf_check_posix
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
     cmp r13d, 5; jne .Lse_arity_err_bi
     call sema_r14_want_i64
@@ -306,7 +306,7 @@ sema_check_ro_buf:
 
 # net.udpSendBatch(fd: i64, bufs: readonly u8[], peers: readonly u8[], lens: readonly i64[], count: i64, stride: i64): i64
 .Lsbn_udp_send_batch:
-    call .Lsbf_check_net
+    call .Lsbf_check_posix
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
     cmp r13d, 6; jne .Lse_arity_err_bi
     call sema_r14_want_i64
