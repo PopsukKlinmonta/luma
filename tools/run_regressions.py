@@ -123,6 +123,10 @@ def main():
             check_formatter(build[0], Path(tmp))
             passed += 1
             print("PASS formatter pipes and read-only output")
+            subprocess.run([sys.executable, ROOT / "tests/regressions/struct_size_limit.py", build[0]],
+                           check=True, timeout=60)
+            passed += 1
+            print("PASS struct size limit and boundary checks")
 
         if sys.platform == "darwin" and args.target in (None, "macos-x86_64", "macos-arm64"):
             subprocess.run([sys.executable, "-B", ROOT / "tests/net/http_workers.py",

@@ -27,7 +27,7 @@ is in scope, `await(task)` calls it. Use `await task` to await the result.
 | `Map<K, V>` | owned hash map (`Map<K, V>.new()` or inferred `Map.new()`, `.set(k, v)`, `.get(k): V?`, `.has(k)`, `.remove(k)`, `.len()`, `.isEmpty()`, `.clear()`, `mut m: Map<K, V>` params, deterministic auto-drop) |
 | `Set<T>` | owned hash set (`Set<T>.new()` or inferred `Set.new()`, `.add(v): bool`, `.has(v)`, `.remove(v)`, `.len()`, `.isEmpty()`, `.clear()`, `mut s: Set<T>` params, deterministic auto-drop) |
 | `StringBuilder` | owned mutable UTF-8 string builder (`StringBuilder.new()`, `.append(s)`, `.appendByte(b)`, `.appendInt(n)`, `.len()`, `.isEmpty()`, `.clear()`, `.toString()`, deterministic auto-drop) |
-| `struct` | value-typed record with C-ABI alignment (or `@packed`), `StructName.SIZE`, nested structs & enums, mutable `mut p: StructName` parameters |
+| `struct` | value-typed record with C-ABI alignment (or `@packed`), `StructName.SIZE` (maximum 6,291,456 bytes / 6 MiB), nested structs & enums, mutable `mut p: StructName` parameters |
 | `enum` | unit enum (64-bit tag, supports `==`/`!=`) or data-carrying tagged union (up to 4 scalar fields per variant) |
 | `T?` | optional scalar (`i8`..`f64`, `bool`, `str`, `ptr`); holds either a value of type `T` or `null` (16 bytes `[hasVal, val]`) |
 | `Result<T, E>` | built-in tagged union of `ok(T)` or `err(E)` (supports scalar, optional, `struct`, and `enum` payloads) |
@@ -117,6 +117,7 @@ function area(s: Shape): f64 {
 - Struct literals require every declared field (in any order): `const p = Point { y: 4.0, x: 3.0 };`.
 - Field mutation (`p.x += 1.0;`, `box.origin.x = 2.0;`) requires the root struct variable to be declared with `let` or a `mut` struct parameter (`function movePt(mut p: Point, dx: f64)` — caller must pass a `let` struct or mutable field, enforced with `E0201`).
 - Structs and tagged-union enums use value semantics (copied on assignment, passed by read-only reference unless `mut`, returned via hidden `sret` pointer; max 5 user params on `sret` functions).
+- Maximum struct size is 6,291,456 bytes (6 MiB); structs and generic struct instances whose layout exceeds this limit fail to compile.
 - `switch` arms never fall through (an optional trailing `break;` is accepted). Enum and `Result` switches require all variants to be covered unless a `default:` arm is present (`E0404`); both qualified (`Shape.Circle(r)`) and shorthand (`Circle(r)`) patterns and `_` wildcards work.
 
 ## Optionals (`T?`), `Result<T, E>`, `?`, `try`/`catch`, and `panic`

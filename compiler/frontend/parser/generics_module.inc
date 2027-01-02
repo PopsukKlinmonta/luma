@@ -304,7 +304,7 @@ gstruct_instantiate:
     push r13
     push r14
     push r15
-    sub rsp, 48
+    sub rsp, 56
     mov eax, edi
     mov qword ptr [rsp + 0], rax
     mov qword ptr [rsp + 8], rsi
@@ -380,6 +380,7 @@ gstruct_instantiate:
     mov dword ptr [rcx + STRUCT_OFF_FCOUNT], eax
     mov qword ptr [rsp + 16], 0
     mov qword ptr [rsp + 24], 1
+    mov qword ptr [rsp + 48], 0
     xor r13d, r13d
 .Lgsi_floop:
     cmp r13d, dword ptr [r12 + 20]
@@ -388,6 +389,8 @@ gstruct_instantiate:
     mov rsi, qword ptr [rsp + 8]
     call ty_subst_raw
     mov r14d, eax
+    cmp r14d, TY_VOID; je .Lgsi_bad_field
+    cmp r14d, TY_PTR;  je .Lgsi_bad_field
     cmp r14d, TY_F64
     ja .Lgsi_fagg
     lea rax, [rip + g_ty_size]
@@ -395,6 +398,11 @@ gstruct_instantiate:
     mov edx, ecx
     jmp .Lgsi_fsize
 .Lgsi_fagg:
+    movzx eax, r14b
+    cmp eax, TY_OPT_BASE
+    jb .Lgsi_bad_field
+    cmp eax, TY_NULL
+    jae .Lgsi_bad_field
     cmp r14d, TY_STRUCT_BASE
     jb .Lgsi_fother
     cmp r14d, TY_ENUM_BASE
@@ -405,6 +413,10 @@ gstruct_instantiate:
     mov edx, dword ptr [r8 + rax + STRUCT_OFF_FLAGS]
     shr edx, 8
     and edx, 0xFF
+    test edx, edx
+    jnz .Lgsi_align_ok
+    mov edx, 1
+.Lgsi_align_ok:
     mov ecx, dword ptr [r8 + rax + STRUCT_OFF_SIZE]
     jmp .Lgsi_fsize
 .Lgsi_fother:
@@ -414,6 +426,17 @@ gstruct_instantiate:
     jnz 1f
     mov eax, 8
 1:  mov ecx, eax
+    mov edx, 8
+    jmp .Lgsi_fsize
+.Lgsi_bad_field:
+    mov edi, dword ptr [r12 + GSTRUCT_OFF_TOKS + r13 * 4]
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_struct_field]
+    lea rcx, [rip + .Lerr_p_cause]
+    lea r8, [rip + .Lerr_struct_field_help]
+    call diag_report
+    mov r14d, TY_I64
+    mov ecx, 8
     mov edx, 8
 .Lgsi_fsize:
     test dword ptr [r12 + 24], FLAG_STRUCT_PACKED
@@ -429,6 +452,21 @@ gstruct_instantiate:
     and rax, r8
     mov r15, rax
     add rax, rcx
+    cmp rax, STRUCT_SIZE_MAX
+    jbe .Lgsi_off_ok
+    cmp qword ptr [rsp + 48], 0
+    jne .Lgsi_off_cap
+    mov qword ptr [rsp + 48], 1
+    mov edi, dword ptr [r12 + GSTRUCT_OFF_TOKS + r13 * 4]
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_struct_size]
+    lea rcx, [rip + .Lerr_struct_size_cause]
+    lea r8, [rip + .Lerr_struct_size_help]
+    call diag_report
+.Lgsi_off_cap:
+    xor r15d, r15d
+    mov rax, qword ptr [rsp + 16]
+.Lgsi_off_ok:
     mov qword ptr [rsp + 16], rax
     mov rax, qword ptr [rip + g_sfield_count]
     cmp rax, SFIELD_MAX
@@ -457,10 +495,6 @@ gstruct_instantiate:
     jmp .Lgsi_floop
 .Lgsi_fdone:
     mov rbx, qword ptr [rsp + 32]
-    mov rcx, rbx
-    shl rcx, STRUCT_SHIFT
-    lea rax, [rip + g_structs]
-    add rcx, rax
     mov rax, qword ptr [rsp + 16]
     mov rdx, qword ptr [rsp + 24]
     test dword ptr [r12 + 24], FLAG_STRUCT_PACKED
@@ -469,7 +503,26 @@ gstruct_instantiate:
     add rax, r8
     not r8
     and rax, r8
-4:  mov dword ptr [rcx + STRUCT_OFF_SIZE], eax
+4:  cmp qword ptr [rsp + 48], 0
+    jne .Lgsi_sz_zero
+    cmp rax, STRUCT_SIZE_MAX
+    jbe .Lgsi_sz_set
+    mov qword ptr [rsp + 48], 1
+    mov edi, dword ptr [r12 + 12]
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_struct_size]
+    lea rcx, [rip + .Lerr_struct_size_cause]
+    lea r8, [rip + .Lerr_struct_size_help]
+    call diag_report
+    mov rdx, qword ptr [rsp + 24]
+.Lgsi_sz_zero:
+    xor eax, eax
+.Lgsi_sz_set:
+    mov rcx, rbx
+    shl rcx, STRUCT_SHIFT
+    lea r8, [rip + g_structs]
+    add rcx, r8
+    mov dword ptr [rcx + STRUCT_OFF_SIZE], eax
     mov r8d, dword ptr [r12 + 24]
     mov eax, edx
     shl eax, 8
@@ -498,7 +551,7 @@ gstruct_instantiate:
 .Lgsi_err:
     mov eax, -1
 .Lgsi_ret:
-    add rsp, 48
+    add rsp, 56
     pop r15
     pop r14
     pop r13

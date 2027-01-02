@@ -393,6 +393,7 @@
 .equ CAP_BOUND_MAX,         65536 # names bound inside one closure
 
 .equ STRUCT_MAX,            64
+.equ STRUCT_SIZE_MAX,       6291456 # maximum struct byte size (6 MiB)
 .equ STRUCT_OFF_NAME_PTR,   0
 .equ STRUCT_OFF_NAME_LEN,   8
 .equ STRUCT_OFF_DEF_TOK,    12
