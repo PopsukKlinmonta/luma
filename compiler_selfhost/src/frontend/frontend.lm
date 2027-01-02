@@ -866,7 +866,7 @@ function findStruct(ir: i64[], mem: u8[], pos: i64, len: i64): i64 {
 }
 
 function findField(ir: i64[], mem: u8[], sidLen: i64, pos: i64): i64 {
-    const sid = (sidLen >> 16) & 255;
+    const sid = (sidLen >> 16) & 32767;
     const len = sidLen & 65535;
     const sb = STRUCT_BASE(ir) + sid * 4;
     const first = ir[sb + 2];
@@ -1249,8 +1249,8 @@ function recordWrite(ir: i64[], t: i64, actual: i64, line: i64) {
     else { emitIR(ir, OP_MEM_WRITE(), valueSize(ir, t), 0); }
 }
 
-function markStructField(ir: i64[], seen: u8[], index: i64, line: i64): bool {
-    if (index < 0 || index >= 32768) {
+function markStructField(ir: i64[], seen: u8[], index: i64, fields: i64, line: i64): bool {
+    if (index < 0 || index >= fields || index >= 32768) {
         compilerLimit(ir, "struct literal fields");
         return false;
     }
@@ -1281,7 +1281,7 @@ function recordLiteral(ir: i64[], mem: u8[], t: i64): i64 {
     while (peekK(ir) != TK_RBRACE() && peekK(ir) != TK_EOF() && ir[ST_ERR_CNT()] == 0) {
         const line = peekLine(ir);
         const index = findField(ir, mem, ((t - TY_STRUCT_BASE()) << 16) | peekLen(ir), peekPos(ir));
-        if (index >= 0 && !markStructField(ir, seen, index, line)) { break; }
+        if (index >= 0 && !markStructField(ir, seen, index, fields, line)) { break; }
         emitIR(ir, OP_LEA_SLOT(), base, 0);
         const field = fieldAddress(ir, mem, t);
         if (ir[ST_ERR_CNT()] != 0) { break; }
@@ -5996,7 +5996,7 @@ function parseStructInit(ir: i64[], mem: u8[], sb: i64, stid: i64) {
             reportErr(ir, "E0301", "unknown field in struct literal", "check struct field names", fln);
             break;
         }
-        if (!markStructField(ir, seen, fidx, fln)) { break; }
+        if (!markStructField(ir, seen, fidx, nFields, fln)) { break; }
         if (peekK(ir) != TK_COLON()) {
             reportErr(ir, "E0002", "expected ':' in struct literal", "supply a field value", fln);
             break;
