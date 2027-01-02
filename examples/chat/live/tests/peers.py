@@ -39,7 +39,7 @@ async def exercise(uri):
             await third.send("line\nbreak")
             await asyncio.wait_for(third.wait_closed(), timeout=3)
         await first.send("still here")
-        assert await second.recv() == "Fern    still here"
+        assert await second.recv() == await first.recv() == "Fern    still here"
         # Boundary body sizes, empty/binary frames, and ninth-peer rejection.
         max_body = "x" * 2048
         await first.send(max_body)
@@ -60,7 +60,7 @@ async def exercise(uri):
             async with connect(uri) as ninth:
                 await asyncio.wait_for(ninth.wait_closed(), timeout=3)
         await first.send("after limits")
-        assert await second.recv() == "Fern    after limits"
+        assert await second.recv() == await first.recv() == "Fern    after limits"
 
 
 def _read_line_with_timeout(stream, timeout):
@@ -430,7 +430,8 @@ async def stalled_writer(uri, db):
         assert late == await read(replacement, "message")
         assert late["id"] == "late" and late["seat"] == seat
         await read(replacement, "denied")
-        await post(reader, "live", "recovered")
+        live = await post(reader, "live", "recovered")
+        assert await read(replacement, "message") == live
         # Fill the 64-job global queue via disconnected peers so reader (with 0 pending
         # writes of its own) hits the room-wide 64-write cap and is closed.
         with stalled_open(db) as opening:

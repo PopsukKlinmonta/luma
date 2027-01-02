@@ -113,13 +113,15 @@ unsafe function checkPages(reader: ptr, sender: ptr) {
     gtk_button_clicked(latest);
     deadline = waitDeadline();
     while (widget(reader, "waiting") != 0) { waitStep(deadline, "latest page response"); }
-    for (const step of 0..20) {
-        while (g_main_context_pending(0) != 0) { g_main_context_iteration(0, 0); }
-        os.sleepMs(5);
+    deadline = waitDeadline();
+    while (true) {
+        const latestEnd = gtk_adjustment_get_upper(readerAdj) - gtk_adjustment_get_page_size(readerAdj);
+        const latestVal = gtk_adjustment_get_value(readerAdj);
+        if (latestEnd > 0.0 && latestVal >= latestEnd - 0.5 && latestVal <= latestEnd + 0.5) {
+            break;
+        }
+        waitStep(deadline, "latest page scroll to end");
     }
-    const latestEnd = gtk_adjustment_get_upper(readerAdj) - gtk_adjustment_get_page_size(readerAdj);
-    const latestVal = gtk_adjustment_get_value(readerAdj);
-    assert(latestEnd > 0.0 && latestVal >= latestEnd - 0.5 && latestVal <= latestEnd + 0.5);
     assert(gtk_text_buffer_get_line_count(buffer(reader)) == 101);
     assert(gtk_button_get_label(latest) == "_Latest");
     assert(gtk_widget_get_sensitive(latest) == 0);
