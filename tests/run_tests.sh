@@ -2059,10 +2059,12 @@ then
 else
     fail "FreeBSD ELF64 target validation failed"
 fi
-if python3 -B "$ROOT/tests/cli/freebsd_regressions.py" "$LUMA" >/dev/null; then
-    ok "FreeBSD runtime, host retry, buffered readLine, Vec cache and unified x86_64 fs/os regressions"
-else
-    fail "FreeBSD regression checks failed"
+if command -v python3 >/dev/null 2>&1; then
+    if python3 -B "$ROOT/tests/cli/freebsd_regressions.py" "$LUMA" >/dev/null; then
+        ok "FreeBSD runtime, host retry, buffered readLine, Vec cache and unified x86_64 fs/os regressions"
+    else
+        fail "FreeBSD regression checks failed"
+    fi
 fi
 
 # 16. TypeScript syntax features: `function` + `fn` alias, `const`/`let`, `let mut` migration diagnostic, mutable `for (let i of ...)`
