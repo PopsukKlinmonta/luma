@@ -84,6 +84,11 @@ if python3 "$ROOT/tests/cli/bench_file_errors.py" "$LUMA"; then
 else
     fail "Benchmark file error codes"
 fi
+if python3 -B "$ROOT/tests/cli/catch_returns.py"; then
+    ok "No program returns after a catch block that only panics"
+else
+    fail "Dead return after a panicking catch block"
+fi
 if python3 "$ROOT/tests/regressions/saved_registers.py" "$LUMA"; then
     ok "Functions keep the register values of their callers"
 else

@@ -2,7 +2,6 @@ import * as net from "net";
 import * as os from "os";
 function number(s: str): i64 {
     try { return i64.parse(s)?; } catch (e) { panic(e); }
-    return 0;
 }
 function main() {
     const fd = number(os.argStr(1));
