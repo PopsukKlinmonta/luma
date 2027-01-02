@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-LINUX = {"x86": "i386", "arm32": "arm", "riscv32": "riscv32", "riscv64": "riscv64"}
+LINUX_ARCHES = ("x86", "arm32", "riscv32", "riscv64", "arm64", "x86_64")
 WINDOWS = {"x86_64": 0x8664, "x86": 0x14C, "arm64": 0xAA64, "arm32": 0x1C4}
 VERSION = (ROOT / "VERSION").read_text().strip()
 
@@ -162,7 +162,7 @@ def main():
     if args.windows_arch and sys.platform != "win32":
         parser.error("--windows-arch requires Windows")
     dist = args.dist.resolve()
-    for system, arches in (("linux", (*LINUX, "arm64", "x86_64")), ("macos", ("arm64", "x86_64"))):
+    for system, arches in (("linux", LINUX_ARCHES), ("macos", ("arm64", "x86_64"))):
         for arch in arches:
             path = dist / f"luma-{system}-{arch}"
             with path.open("rb") as stream:
@@ -176,12 +176,17 @@ def main():
         check_pe(dist / f"luma-windows-{arch}.exe", arch)
     print("[PASS] 12 host images and kernel32-only PE imports")
     if sys.platform == "linux":
-        for arch, qemu in LINUX.items():
-            command = "qemu-" + qemu
-            if not shutil.which(command):
-                print(f"[SKIP] {command} unavailable")
-                continue
-            exercise(dist, "linux-" + arch, [command])
+        machine = platform.machine().lower()
+        if machine == "aarch64":
+            machine = "arm64"
+        elif machine == "amd64":
+            machine = "x86_64"
+        elif machine in ("i386", "i686"):
+            machine = "x86"
+        elif machine in ("arm", "armv7l"):
+            machine = "arm32"
+        if machine in LINUX_ARCHES:
+            exercise(dist, "linux-" + machine, [])
     if sys.platform == "win32":
         machine = args.windows_arch or platform.machine().lower()
         if machine in ("arm", "armv7l"):

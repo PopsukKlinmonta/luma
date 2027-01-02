@@ -1,7 +1,7 @@
 """Fixed arrays return by value on the full hosted 64-bit backends."""
 
 from pathlib import Path
-import shutil
+import platform
 import subprocess
 import sys
 import tempfile
@@ -12,13 +12,29 @@ PAIR = "function pair(): i64[2] { return [1, 2]; }\n"
 UNSUPPORTED = "unsupported array or slice return type"
 
 
+def host_target():
+    arch = platform.machine().lower()
+    is_arm64 = arch in ("arm64", "aarch64")
+    is_x86_64 = arch in ("x86_64", "amd64")
+    if sys.platform == "linux":
+        return "linux-arm64" if is_arm64 else ("x86_64" if is_x86_64 else None)
+    if sys.platform == "darwin":
+        return "macos-arm64" if is_arm64 else ("macos-x86_64" if is_x86_64 else None)
+    if sys.platform == "win32":
+        return "windows-arm64" if is_arm64 else ("windows-x86_64" if is_x86_64 else None)
+    return None
+
+
 def check(compiler):
-    runner = shutil.which("qemu-aarch64")
+    native = host_target()
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "test.lm"
-        app = Path(tmp) / "app"
+
+        def output_path(target):
+            return Path(tmp) / ("app.exe" if target.startswith("windows-") else "app")
 
         def build(path, target, *flags, error=None):
+            app = output_path(target)
             result = subprocess.run(
                 [compiler, "build", "--target", target, *flags, path, "-o", app],
                 capture_output=True, text=True, timeout=15,
@@ -28,21 +44,21 @@ def check(compiler):
                     raise AssertionError((target, flags, result.stderr))
             elif result.returncode != 1 or error not in result.stderr:
                 raise AssertionError((target, path.read_text(), error, result.stderr))
+            return app
 
         source.write_text(PAIR + "const v = pair(); const i = v.len(); println(v[i]);\n")
         for target in ("x86_64", "linux-arm64", "macos-x86_64", "macos-arm64",
                        "windows-x86_64", "windows-arm64", "freebsd-x86_64", "freebsd-arm64", "obj"):
             for flags in ([], ["--release"]):
-                build(PROGRAM, target, *flags)
-                if target != "x86_64" and not (target == "linux-arm64" and runner):
+                app = build(PROGRAM, target, *flags)
+                if target != native:
                     continue
-                command = [runner, app] if target == "linux-arm64" else [app]
-                output = subprocess.check_output(command, timeout=10)
+                output = subprocess.check_output([app], timeout=10)
                 if output != b"array returns ok\n":
                     raise AssertionError((target, flags, output))
 
-                build(source, target, *flags)
-                result = subprocess.run(command, capture_output=True, timeout=10)
+                app = build(source, target, *flags)
+                result = subprocess.run([app], capture_output=True, timeout=10)
                 if result.returncode != 101 or b"index out of bounds" not in result.stderr:
                     raise AssertionError((target, flags, result))
 

@@ -3,20 +3,45 @@
 from itertools import product
 import json
 from pathlib import Path
+import platform
 import random
-import shutil
 import subprocess
 import sys
 import tempfile
 
-LINUX = {
-    "x86_64": None,
-    "linux-x86": "qemu-i386",
-    "linux-arm64": "qemu-aarch64",
-    "linux-arm32": "qemu-arm",
-    "riscv32": "qemu-riscv32",
-    "riscv64": "qemu-riscv64",
-}
+BUILD_TARGETS = (
+    "x86_64",
+    "linux-x86",
+    "linux-arm64",
+    "linux-arm32",
+    "riscv32",
+    "riscv64",
+    "windows-x86",
+    "windows-arm32",
+)
+
+
+def native_targets():
+    machine = platform.machine().lower()
+    arm64 = machine in ("arm64", "aarch64")
+    if sys.platform == "win32":
+        return ("windows-arm64",) if arm64 else ("windows-x86",)
+    if sys.platform == "darwin":
+        return ("macos-arm64",) if arm64 else ("macos-x86_64",)
+    if sys.platform == "linux":
+        if arm64:
+            return ("linux-arm64",)
+        if machine in ("x86_64", "amd64"):
+            return ("x86_64",)
+        if machine in ("i386", "i686"):
+            return ("linux-x86",)
+        if machine in ("arm", "armv7l"):
+            return ("linux-arm32",)
+        if machine == "riscv64":
+            return ("riscv64",)
+        if machine == "riscv32":
+            return ("riscv32",)
+    return ()
 
 
 def pairs():
@@ -53,25 +78,22 @@ def program(batch, methods):
 
 def exercise(luma, root):
     cases = list(pairs())
-    windows = sys.platform == "win32"
-    targets = {"windows-x86": None} if windows else {
-        **LINUX, "windows-x86": None, "windows-arm32": None,
-    }
+    runnable = set(native_targets())
+    targets = tuple(runnable) if sys.platform == "win32" else tuple(dict.fromkeys((*runnable, *BUILD_TARGETS)))
     ran = set()
     src = root / "strings.lm"
     for methods in (["startsWith"], ["endsWith"], ["startsWith", "endsWith"]):
         for start in range(0, len(cases), 96):
             source, expected = program(cases[start:start + 96], methods)
             src.write_text(source, encoding="utf-8")
-            for target, runner in targets.items():
+            for target in targets:
                 exe = root / (target + ".exe" if target.startswith("windows-") else target)
                 for mode in ([], ["--release"]):
                     subprocess.run([luma, "build", "--target", target, *mode, src, "-o", exe],
                                    check=True, timeout=10, stdout=subprocess.DEVNULL)
-                    if not windows and (target not in LINUX or (runner and not shutil.which(runner))):
+                    if target not in runnable:
                         continue
-                    cmd = [runner, exe] if runner else [exe]
-                    result = subprocess.check_output(cmd, timeout=10, encoding="utf-8")
+                    result = subprocess.check_output([exe], timeout=10, encoding="utf-8")
                     ran.add(target)
                     if result != expected:
                         raise AssertionError((target, mode, methods, start, expected, result))

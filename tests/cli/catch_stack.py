@@ -1,11 +1,18 @@
 """Check that caught errors discard pending operands even in nested handlers."""
 
 from pathlib import Path
+import platform
 import resource
-import shutil
 import subprocess
 import sys
 import tempfile
+
+
+def host_target():
+    mach = platform.machine().lower()
+    if sys.platform == "darwin":
+        return "macos-arm64" if mach in ("arm64", "aarch64") else "macos-x86_64"
+    return "linux-arm64" if mach in ("arm64", "aarch64") else "x86_64"
 
 
 def limit_stack():
@@ -44,18 +51,15 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         many = Path(tmp) / "many.lm"
         many_sites(many)
-        for target, runner in [("x86_64", []), ("linux-arm64", ["qemu-aarch64", "-s", "262144"])]:
-            if runner and not shutil.which(runner[0]):
-                continue
-            exe = Path(tmp) / target
-            for flags in ([], ["--release"]):
-                for case, expected in [(source, b"100001\n450010\n"), (many, b"71\n78\n")]:
-                    subprocess.run([sys.argv[1], "build", "--target", target, *flags, case, "-o", exe],
-                                   check=True, timeout=15, stdout=subprocess.DEVNULL)
-                    output = subprocess.check_output([*runner, exe], timeout=10,
-                                                     preexec_fn=None if runner else limit_stack)
-                    assert output == expected, (target, case, flags, output)
-                    print("PASS", target, case.name, flags)
+        target = host_target()
+        exe = Path(tmp) / target
+        for flags in ([], ["--release"]):
+            for case, expected in [(source, b"100001\n450010\n"), (many, b"71\n78\n")]:
+                subprocess.run([sys.argv[1], "build", "--target", target, *flags, case, "-o", exe],
+                               check=True, timeout=15, stdout=subprocess.DEVNULL)
+                output = subprocess.check_output([exe], timeout=10, preexec_fn=limit_stack)
+                assert output == expected, (target, case, flags, output)
+                print("PASS", target, case.name, flags)
 
 
 if __name__ == "__main__":

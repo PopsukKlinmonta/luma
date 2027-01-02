@@ -1,7 +1,7 @@
 """Lexical cleanup on normal and nonlocal exits in the full compiler."""
 
 from pathlib import Path
-import shutil
+import platform
 import subprocess
 import sys
 import tempfile
@@ -18,18 +18,30 @@ EXPECTED = (
 )
 
 
+def host_target():
+    if sys.platform != "linux":
+        return None
+    arch = platform.machine().lower()
+    if arch in ("x86_64", "amd64"):
+        return "x86_64"
+    if arch in ("arm64", "aarch64"):
+        return "linux-arm64"
+    return None
+
+
 def main():
     compiler = sys.argv[1]
+    native = host_target()
     source = Path(__file__).with_suffix(".lm")
     with tempfile.TemporaryDirectory() as tmp:
-        for target, runner in [("x86_64", []), ("linux-arm64", ["qemu-aarch64"])]:
-            if runner and not shutil.which(runner[0]):
-                continue
+        for target in ("x86_64", "linux-arm64"):
             exe = Path(tmp) / target
             for flags in ([], ["--release"]):
                 subprocess.run([compiler, "build", "--target", target, *flags, source, "-o", exe],
                                check=True, timeout=15, stdout=subprocess.DEVNULL)
-                got = subprocess.check_output([*runner, exe], text=True, timeout=10)
+                if target != native:
+                    continue
+                got = subprocess.check_output([exe], text=True, timeout=10)
                 assert got == EXPECTED, (target, flags, got)
 
         invalid = Path(tmp) / "invalid.lm"

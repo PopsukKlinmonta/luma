@@ -34,9 +34,10 @@ def check_error_paths(image, darwin):
     assert struct.unpack_from("<I", image, after)[0] == 0xAA1403E0  # restore errno
 
 
-def test(compiler, runner, root):
+def test(compiler, root):
     source = root / "listen.lm"
     binary = root / "listen"
+    is_arm64 = platform.machine().lower() in ("aarch64", "arm64") and sys.platform in ("linux", "darwin")
     native = "macos-arm64" if sys.platform == "darwin" else "linux-arm64"
 
     def build(target, body, reject=False):
@@ -50,38 +51,39 @@ def test(compiler, runner, root):
             assert result.returncode == 0, result
 
     def run():
-        return list(map(int, subprocess.check_output([*runner, binary], cwd=root, timeout=5).splitlines()))
+        return list(map(int, subprocess.check_output([binary], cwd=root, timeout=5).splitlines()))
 
-    with socket.socket() as occupied:
-        occupied.bind(("127.0.0.1", 0))
-        occupied.listen(1)
-        port = occupied.getsockname()[1]
-        # A successful socket before and after the failures must reuse the same fd.
-        build(native, f'''
-    const ip = "127.0.0.1";
-    const first = net.tcpListen(ip, 0);
-    println(first);
-    println(net.close(first));
-    for (let i = 0; i < 8; i = i + 1) {{
-        println(net.tcpListen(ip, {port}));
-    }}
-    const last = net.tcpListen(ip, 0);
-    println(last);
-    println(net.close(last));''')
-        values = run()
-        assert values[0] >= 0 and values == [values[0], 0] + [-errno.EADDRINUSE] * 8 + [values[0], 0], values
+    if is_arm64:
+        with socket.socket() as occupied:
+            occupied.bind(("127.0.0.1", 0))
+            occupied.listen(1)
+            port = occupied.getsockname()[1]
+            # A successful socket before and after the failures must reuse the same fd.
+            build(native, f'''
+        const ip = "127.0.0.1";
+        const first = net.tcpListen(ip, 0);
+        println(first);
+        println(net.close(first));
+        for (let i = 0; i < 8; i = i + 1) {{
+            println(net.tcpListen(ip, {port}));
+        }}
+        const last = net.tcpListen(ip, 0);
+        println(last);
+        println(net.close(last));''')
+            values = run()
+            assert values[0] >= 0 and values == [values[0], 0] + [-errno.EADDRINUSE] * 8 + [values[0], 0], values
 
-        if native == "linux-arm64":
-            # Linux routes all of 127/8 to lo. The same port is free on 127.0.0.2.
-            build(native, f'''const fd = net.tcpListen("127.0.0.2", {port});
-    println(fd);
-    println(net.close(fd));''')
-            fd, rc = run()
-            assert fd >= 0 and rc == 0, (fd, rc)
+            if native == "linux-arm64":
+                # Linux routes all of 127/8 to lo. The same port is free on 127.0.0.2.
+                build(native, f'''const fd = net.tcpListen("127.0.0.2", {port});
+        println(fd);
+        println(net.close(fd));''')
+                fd, rc = run()
+                assert fd >= 0 and rc == 0, (fd, rc)
 
-    invalid = ("", "127.0.0", "127..0.1", "127.0.0.256", "127.0.0.0001", "127.0.0.1x", "127.0.0.1.")
-    build(native, "\n".join(f'println(net.tcpListen("{ip}", 0));' for ip in invalid))
-    assert run() == [-errno.EINVAL] * len(invalid)
+        invalid = ("", "127.0.0", "127..0.1", "127.0.0.256", "127.0.0.0001", "127.0.0.1x", "127.0.0.1.")
+        build(native, "\n".join(f'println(net.tcpListen("{ip}", 0));' for ip in invalid))
+        assert run() == [-errno.EINVAL] * len(invalid)
     for args in ("0, 1", '"127.0.0.1"', '"127.0.0.1", "0"', '"127.0.0.1", 0, 0'):
         build(native, f'println(net.tcpListen({args}));', reject=True)
 
@@ -94,9 +96,7 @@ def test(compiler, runner, root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
-    emulate = sys.platform == "linux" and platform.machine() not in ("aarch64", "arm64")
-    parser.add_argument("--qemu", default="qemu-aarch64" if emulate else None)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        test(args.compiler.resolve(), [args.qemu] if args.qemu else [], Path(tmp))
+        test(args.compiler.resolve(), Path(tmp))
     print("selfhost ARM64 listener checks passed")

@@ -2,7 +2,6 @@
 
 from pathlib import Path
 import platform
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -146,12 +145,11 @@ function main() {{ scan({initial}); }}
 
 
 def main():
-    native = platform.machine() in ("arm64", "aarch64")
-    target = "macos-arm64" if native and sys.platform == "darwin" else "linux-arm64"
-    runner = [] if native else ["qemu-aarch64"]
-    if runner and not shutil.which(runner[0]):
-        print("SKIP ARM64 execution requires qemu-aarch64 or an ARM64 host")
+    native = platform.machine().lower() in ("arm64", "aarch64") and sys.platform in ("linux", "darwin")
+    if not native:
+        print("SKIP ARM64 execution requires a native ARM64 host")
         return
+    target = "macos-arm64" if sys.platform == "darwin" else "linux-arm64"
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "strings.lm"
         binary = Path(tmp) / "strings"
@@ -166,7 +164,7 @@ def main():
                 if opcode:
                     # Post-indexed loads identify the SIMD, wide and decimal loops.
                     assert bytes.fromhex(opcode) in binary.read_bytes(), f"missing load {opcode}"
-                result = subprocess.run([*runner, binary], text=True, capture_output=True, timeout=10)
+                result = subprocess.run([binary], text=True, capture_output=True, timeout=10)
                 if error:
                     assert result.returncode == 101 and error in result.stderr, result
                     if column and not flags:

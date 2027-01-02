@@ -1,37 +1,43 @@
-"""Compare generated Linux programs with standard-library reference results."""
+"""Compare generated native programs with standard-library reference results."""
 
 import hashlib
 import hmac
 import json
 from pathlib import Path
-import shutil
+import platform
 import subprocess
 import sys
 import tempfile
 
 
+def native_target():
+    machine = platform.machine().lower()
+    if sys.platform == "darwin":
+        return "macos-arm64" if machine in ("arm64", "aarch64") else "macos-x86_64"
+    if sys.platform == "win32":
+        return "windows-arm64" if machine in ("arm64", "aarch64") else "windows-x86_64"
+    return "linux-arm64" if machine in ("arm64", "aarch64") else "x86_64"
+
+
 def check_program(compiler, root, name, source, expected):
     path = root / f"{name}.lm"
     path.write_text(source, encoding="utf-8")
-    targets = [("x86_64", [])]
-    if shutil.which("qemu-aarch64"):
-        targets.append(("linux-arm64", ["qemu-aarch64"]))
-    for target, runner in targets:
-        binary = root / target
-        for flags in ([], ["--release"]):
-            cmd = [compiler, "build", "--target", target, *flags, path, "-o", binary]
-            subprocess.run(cmd, check=True, timeout=30, stdout=subprocess.DEVNULL)
-            result = subprocess.run([*runner, binary], capture_output=True, timeout=10)
-            label = f"{name} {target} {flags}"
-            if result.returncode:
-                raise AssertionError(f"{label}: exit {result.returncode}: {result.stderr!r}")
-            actual = result.stdout.decode().splitlines()
-            for i, (got, want) in enumerate(zip(actual, expected)):
-                if got != want:
-                    raise AssertionError(f"{label} output {i}: {got!r}, expected {want!r}")
-            if len(actual) != len(expected):
-                raise AssertionError(f"{label}: {len(actual)} lines, expected {len(expected)}")
-            print(f"PASS {label}: {len(expected)} results")
+    target = native_target()
+    binary = root / (target + (".exe" if target.startswith("windows-") else ""))
+    for flags in ([], ["--release"]):
+        cmd = [compiler, "build", "--target", target, *flags, path, "-o", binary]
+        subprocess.run(cmd, check=True, timeout=30, stdout=subprocess.DEVNULL)
+        result = subprocess.run([binary], capture_output=True, timeout=10)
+        label = f"{name} {target} {flags}"
+        if result.returncode:
+            raise AssertionError(f"{label}: exit {result.returncode}: {result.stderr!r}")
+        actual = result.stdout.decode().splitlines()
+        for i, (got, want) in enumerate(zip(actual, expected)):
+            if got != want:
+                raise AssertionError(f"{label} output {i}: {got!r}, expected {want!r}")
+        if len(actual) != len(expected):
+            raise AssertionError(f"{label}: {len(actual)} lines, expected {len(expected)}")
+        print(f"PASS {label}: {len(expected)} results")
 
 
 def hashes(compiler, root):

@@ -1,4 +1,4 @@
-"""Run every tests/run pair in debug and release on Linux ARM64."""
+"""Run every tests/run pair in debug and release on native ARM64."""
 
 import argparse
 from collections import defaultdict
@@ -32,10 +32,10 @@ unsigned_math vec_append vec_opt_agg vec_sb vec_sequence vec_slice_args vec_sum
 """.split())
 
 
-def run_pair(compiler, runner, work, source, expected, flags):
+def run_pair(compiler, runner, work, source, expected, flags, target="linux-arm64"):
     binary = work / "program"
     binary.unlink(missing_ok=True)
-    build = subprocess.run([*compiler, "build", *flags, "--target", "linux-arm64", source, "-o", binary],
+    build = subprocess.run([*compiler, "build", *flags, "--target", target, source, "-o", binary],
                            cwd=work, stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
     if build.returncode:
         log = (build.stdout + build.stderr).decode(errors="replace")
@@ -52,11 +52,12 @@ def run_pair(compiler, runner, work, source, expected, flags):
     return None
 
 
-def check_strided_dot(compiler, runner, work):
+def check_strided_dot(compiler, runner, work, target="linux-arm64"):
     source, binary = work / "dot.lm", work / "dot"
     # Separate fmul and fadd followed by the countdown. Pin selection on
-    # both ARM64 backends, including when the test host can run only ELF.
+    # both ARM64 backends, including when the test host can run only one.
     ordered = struct.pack("<III", 0x1E610800, 0x1E602842, 0xF1000442)
+    other_target = "linux-arm64" if target == "macos-arm64" else "macos-arm64"
 
     def dot(step, args, *, count=4, first="row * 4 + k", reverse=False):
         left, right = f"a[{first}]", f"b[k * {step} + col]"
@@ -77,14 +78,14 @@ function dot(row: i64, col: i64): i64 {{
 function main() {{ println(dot({args})); }}
 """
 
-    def run(program, expected, *, eligible=True, error=b"", mac=False):
+    def run(program, expected, *, eligible=True, error=b"", other=False):
         source.write_text(program)
         for flags in ([], ["--release"]):
-            target = "macos-arm64" if mac else "linux-arm64"
-            subprocess.run([*compiler, "build", *flags, "--target", target, source, "-o", binary],
+            build_target = other_target if other else target
+            subprocess.run([*compiler, "build", *flags, "--target", build_target, source, "-o", binary],
                            cwd=work, stdout=subprocess.DEVNULL, check=True, timeout=20)
             assert (ordered in binary.read_bytes()) == (eligible and bool(flags)), (flags, program)
-            if not mac:
+            if not other:
                 r = subprocess.run([*runner, binary], cwd=work, capture_output=True, timeout=10)
                 assert r.returncode == (101 if error else 0), (r, program)
                 assert r.stdout == expected and error in r.stderr, (r, program)
@@ -93,7 +94,7 @@ function main() {{ println(dot({args})); }}
     # on either side of the signed post-index displacement limit.
     for step in (1, 3, 31, 32, 8193):
         run(dot(step, f"1, {step - 1}", reverse=step == 32), b"5\n")
-    run(dot(32, "1, 31"), b"5\n", mac=True)
+    run(dot(32, "1, 31"), b"5\n", other=True)
     # (2^27 + 1)^2 rounds down by one as a double. A fused multiply-add
     # would retain that one. A wrong first row would read a zero.
     rounding = dot(3, "1, 2", count=2).replace("[1.0; 8]", "[0.0; 8]")
@@ -108,7 +109,7 @@ function main() {{ println(dot({args})); }}
     run(dot(3, "i64.MAX, -1"), b"", error=b"integer overflow")
 
 
-def check_frame_access(compiler, runner, work):
+def check_frame_access(compiler, runner, work, target="linux-arm64"):
     source = work / "frame.lm"
     # Force spills beyond a large array. A borrowed scalar must remain in
     # memory even when its address and the array address live in registers.
@@ -122,12 +123,12 @@ def check_frame_access(compiler, runner, work):
         source.write_text("function main() {\n" + "\n".join(body) + "\n}")
         expected = "".join(f"{i + 6 if i else 3}\n" for i in fields).encode()
         for flags in ([], ["--release"]):
-            assert run_pair(compiler, runner, work, source, expected, flags) is None
+            assert run_pair(compiler, runner, work, source, expected, flags, target=target) is None
 
 
-def check(compiler, runner, work):
-    check_strided_dot(compiler, runner, work)
-    check_frame_access(compiler, runner, work)
+def check(compiler, runner, work, target="linux-arm64"):
+    check_strided_dot(compiler, runner, work, target=target)
+    check_frame_access(compiler, runner, work, target=target)
     fixtures = {p.stem: p for p in sorted(RUN.glob("*.out"))}
     failures = [f"{name} missing expected output" for name in sorted(REQUIRED - fixtures.keys())]
     unsupported = defaultdict(list)
@@ -141,7 +142,7 @@ def check(compiler, runner, work):
         rejected = {}
         for profile, flags in (("debug", []), ("release", ["--release"])):
             try:
-                reason = run_pair(compiler, runner, work, source, expected, flags)
+                reason = run_pair(compiler, runner, work, source, expected, flags, target=target)
             except (AssertionError, subprocess.TimeoutExpired) as exc:
                 failures.append(f"{name} {profile} {exc}")
                 break
@@ -155,7 +156,7 @@ def check(compiler, runner, work):
             else:
                 unsupported[" / ".join(dict.fromkeys(rejected.values()))].append(name)
 
-    print(f"Linux ARM64 matched {len(passed)}/{len(fixtures)} pairs in both debug and release")
+    print(f"{target} matched {len(passed)}/{len(fixtures)} pairs in both debug and release")
     if passed - REQUIRED:
         print("Newly supported", ", ".join(sorted(passed - REQUIRED)))
     for reason, names in sorted(unsupported.items()):
@@ -165,15 +166,20 @@ def check(compiler, runner, work):
 
 
 if __name__ == "__main__":
+    default_target = "macos-arm64" if platform.system() == "Darwin" else "linux-arm64"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
-    parser.add_argument("--compiler-runner", help="emulator for the compiler itself")
-    native = platform.system() == "Linux" and platform.machine().lower() in ("aarch64", "arm64")
-    parser.add_argument("--qemu", default=None if native else "qemu-aarch64",
-                        help="emulator for generated Linux ARM64 programs")
+    parser.add_argument("--target", default=default_target, choices=("linux-arm64", "macos-arm64"),
+                        help="ARM64 target to build and run")
+    parser.add_argument("--runner", help="optional wrapper command for generated ARM64 programs")
     args = parser.parse_args()
+    native = platform.machine().lower() in ("aarch64", "arm64") and (
+        (args.target == "linux-arm64" and platform.system() == "Linux")
+        or (args.target == "macos-arm64" and platform.system() == "Darwin")
+    )
+    if not args.runner and not native:
+        print(f"SKIP {args.target} execution requires a native {args.target} host")
+        raise SystemExit(0)
     command = [args.compiler.resolve()]
-    if args.compiler_runner:
-        command.insert(0, args.compiler_runner)
     with tempfile.TemporaryDirectory() as tmp:
-        check(command, [args.qemu] if args.qemu else [], Path(tmp))
+        check(command, [args.runner] if args.runner else [], Path(tmp), target=args.target)
