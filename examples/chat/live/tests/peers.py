@@ -430,7 +430,8 @@ async def stalled_writer(uri, db):
         assert late == await read(replacement, "message")
         assert late["id"] == "late" and late["seat"] == seat
         await read(replacement, "denied")
-        await post(reader, "live", "recovered")
+        live = await post(reader, "live", "recovered")
+        assert await read(replacement, "message") == live
         # Fill the 64-job global queue via disconnected peers so reader (with 0 pending
         # writes of its own) hits the room-wide 64-write cap and is closed.
         with stalled_open(db) as opening:
