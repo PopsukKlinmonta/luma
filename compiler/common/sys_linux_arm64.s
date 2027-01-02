@@ -149,6 +149,16 @@ sys_linux_x64_syscall_shim:
     svc #0
     ret
 
+.global sys_sleep_ns
+sys_sleep_ns:
+    stp xzr, x1, [sp, #-16]!
+    mov x0, sp
+    mov x1, #0
+    mov x8, #L64_NANOSLEEP
+    svc #0
+    add sp, sp, #16
+    ret
+
 .global sys_write
 sys_write:
     mov x0, x1

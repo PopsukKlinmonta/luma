@@ -1,7 +1,7 @@
 # Streaming byte I/O
 
 Use persistent file handles to process files incrementally. The first
-implementation supports **Linux x86_64 with the full compiler**. Other
+implementation supports **Linux x86_64 (`x86_64`, `obj`) and FreeBSD x86_64 (`freebsd-x86_64`) with the full compiler**. Other
 targets report `E0501`; the standalone self-hosted compiler does not yet
 implement these APIs.
 

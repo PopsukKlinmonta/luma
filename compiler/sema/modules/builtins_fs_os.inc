@@ -105,6 +105,8 @@
 .Lsbf_stream_target:
     cmp qword ptr [rip + g_target], TARGET_X86_64
     je 1f
+    cmp qword ptr [rip + g_target], TARGET_OBJ
+    je 1f
     cmp qword ptr [rip + g_target], TARGET_FREEBSD_X64
     je 1f
     mov edi, dword ptr [r12 + NODE_OFF_TOK]

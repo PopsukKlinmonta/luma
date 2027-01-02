@@ -18,6 +18,7 @@
 .equ FBSD_SYS_RENAME,       128
 .equ FBSD_SYS_MKDIR,        136
 .equ FBSD_SYS_SYSCTL,       202
+.equ FBSD_SYS_NANOSLEEP,    240
 .equ FBSD_SYS_MMAP,         477
 .equ FBSD_SYS_FSTAT,        551
 .equ FBSD_SYS_FSTATAT,      552
@@ -81,6 +82,18 @@ sys_stat_dev_ino:
 2:  add rsp, 232
     pop rbx
     leave
+    ret
+
+# sys_sleep_ns(rdi=ns) -> sleep for rdi nanoseconds (< 1s) (#599)
+.global sys_sleep_ns
+sys_sleep_ns:
+    push rdi
+    push 0
+    mov rdi, rsp
+    xor esi, esi
+    mov eax, FBSD_SYS_NANOSLEEP
+    syscall
+    add rsp, 16
     ret
 
 # sys_write(rdi=fd, rsi=buf, rdx=len) -> rax
@@ -387,7 +400,7 @@ write_entire_file:
     mov esi, O_WCT
     call sys_open
     test rax, rax
-    js .Lfwef_err
+    js .Lfwef_ret                       # preserve -errno (e.g. -ETXTBSY = -26) for build retry (#599)
     mov rbx, rax
 
     xor r14d, r14d

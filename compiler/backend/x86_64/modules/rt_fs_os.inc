@@ -1126,19 +1126,40 @@ win64_split_args:
 .Lwin_fs_path_end:
 
 # HELPER_FS_STAT_OP(rdi=path, rsi=out_res, edx=op: 0=isDir, 1=isFile, 2=fileSize) -> rax
-.Llin_fs_stat_start:
+# mode: 0=Linux, 1=macOS, 2=FreeBSD
+.macro X64_FS_STAT pfx, mode, stack_sz, mode_off, size_off
+\pfx\()_fs_stat_start:
     push r12
     push r13
-    sub rsp, 152                            # struct stat (144B) + align
+    sub rsp, \stack_sz
     mov r12, rsi
     mov r13d, edx
-    mov rsi, rsp
-    mov eax, 4                              # SYS_stat
+    .if \mode == 2
+        mov rsi, rdi                        # path
+        mov edi, -100                       # AT_FDCWD
+        mov rdx, rsp                        # &sb
+        xor r10d, r10d                      # flag = 0
+        mov eax, 552                        # FreeBSD SYS_fstatat
+    .elseif \mode == 1
+        mov rsi, rsp
+        mov eax, 0x02000152                 # macOS stat64
+    .else
+        mov rsi, rsp
+        mov eax, 4                          # Linux SYS_stat
+    .endif
     syscall
-    test rax, rax
-    js 8f
+    .if \mode == 0
+        test rax, rax
+        js 8f
+    .else
+        jc 8f
+    .endif
     cmp r13d, 2; je 2f
-    mov eax, dword ptr [rsp + 24]           # st_mode
+    .if \mode == 0
+        mov eax, dword ptr [rsp + \mode_off]
+    .else
+        movzx eax, word ptr [rsp + \mode_off]
+    .endif
     and eax, 0xF000
     cmp r13d, 0; je 0f
     cmp eax, 0x8000                         # S_IFREG
@@ -1149,62 +1170,30 @@ win64_split_args:
     sete al
     movzx eax, al
     jmp 9f
-2:  mov rax, qword ptr [rsp + 48]           # st_size
+2:  mov rax, qword ptr [rsp + \size_off]    # st_size
     mov qword ptr [r12], 0
     mov qword ptr [r12 + 8], rax
     mov rax, r12
     jmp 9f
 8:  cmp r13d, 2; jne 81f
-    neg rax
+    .if \mode == 0
+        neg rax
+    .endif
     mov qword ptr [r12], 1
     mov qword ptr [r12 + 8], rax
     mov rax, r12
     jmp 9f
 81: xor eax, eax
-9:  add rsp, 152
+9:  add rsp, \stack_sz
     pop r13
     pop r12
     ret
-.Llin_fs_stat_end:
+\pfx\()_fs_stat_end:
+.endm
 
-.Lmac_fs_stat_start:
-    push r12
-    push r13
-    sub rsp, 152
-    mov r12, rsi
-    mov r13d, edx
-    mov rsi, rsp
-    mov eax, 0x02000152                     # macOS stat64
-    syscall
-    jc 8f
-    cmp r13d, 2; je 2f
-    movzx eax, word ptr [rsp + 4]           # st_mode
-    and eax, 0xF000
-    cmp r13d, 0; je 0f
-    cmp eax, 0x8000
-    sete al
-    movzx eax, al
-    jmp 9f
-0:  cmp eax, 0x4000
-    sete al
-    movzx eax, al
-    jmp 9f
-2:  mov rax, qword ptr [rsp + 96]           # st_size
-    mov qword ptr [r12], 0
-    mov qword ptr [r12 + 8], rax
-    mov rax, r12
-    jmp 9f
-8:  cmp r13d, 2; jne 81f
-    mov qword ptr [r12], 1
-    mov qword ptr [r12 + 8], rax
-    mov rax, r12
-    jmp 9f
-81: xor eax, eax
-9:  add rsp, 152
-    pop r13
-    pop r12
-    ret
-.Lmac_fs_stat_end:
+X64_FS_STAT .Llin,  0, 152, 24,  48
+X64_FS_STAT .Lmac,  1, 152,  4,  96
+X64_FS_STAT .Lfbsd, 2, 232, 24, 112
 
 .Lwin_fs_stat_start:
     push rbp
@@ -1278,7 +1267,9 @@ win64_split_args:
 .Lwin_fs_stat_end:
 
 # HELPER_FS_LIST_DIR(rdi=path, rsi=out_vec) -> rax=out_vec (Vec<str>)
-.Llin_fs_ld_start:
+# bsd_cf: 0=Linux (getdents64, -errno), 1=macOS/FreeBSD (getdirentries + basep, CF=1)
+.macro X64_FS_LIST_DIR pfx, o_dir, sys_open, sys_getdents, sys_close, d_name_off, bsd_cf
+\pfx\()_fs_ld_start:
     push rbp
     mov rbp, rsp
     push rbx
@@ -1286,45 +1277,61 @@ win64_split_args:
     push r13
     push r14
     push r15
-    sub rsp, 4104                           # 4096B dirent buf + 8B align
+    .if \bsd_cf
+        sub rsp, 4120                       # [rsp..4095]=buf, [rsp+4096]=basep
+    .else
+        sub rsp, 4104                       # 4096B dirent buf + 8B align
+    .endif
     mov r12, rsi
     mov qword ptr [r12], 0
     mov qword ptr [r12 + 8], 0
     mov qword ptr [r12 + 16], 0
-    mov esi, 0x10000                        # O_RDONLY | O_DIRECTORY
+    mov esi, \o_dir                         # O_RDONLY | O_DIRECTORY
     xor edx, edx
-    mov eax, 2                              # SYS_open
+    mov eax, \sys_open
     syscall
-    test rax, rax
-    js .Llfld_done
-    mov rbx, rax
-.Llfld_read:
+    .if \bsd_cf
+        jc \pfx\()_fld_done
+        mov rbx, rax
+        mov qword ptr [rsp + 4096], 0
+    .else
+        test rax, rax
+        js \pfx\()_fld_done
+        mov rbx, rax
+    .endif
+\pfx\()_fld_read:
     mov rdi, rbx
     mov rsi, rsp
     mov edx, 4096
-    mov eax, 217                            # SYS_getdents64
+    .if \bsd_cf
+        lea r10, [rsp + 4096]
+    .endif
+    mov eax, \sys_getdents
     syscall
+    .if \bsd_cf
+        jc \pfx\()_fld_close
+    .endif
     test rax, rax
-    jle .Llfld_close
+    jle \pfx\()_fld_close
     mov r13, rax
     xor r14d, r14d
-.Llfld_ent:
+\pfx\()_fld_ent:
     cmp r14, r13
-    jae .Llfld_read
+    jae \pfx\()_fld_read
     movzx eax, word ptr [rsp + r14 + 16]    # d_reclen
     test eax, eax
-    jz .Llfld_read
-    lea r15, [rsp + r14 + 19]               # d_name
+    jz \pfx\()_fld_read
+    lea r15, [rsp + r14 + \d_name_off]      # d_name
     add r14, rax
     cmp byte ptr [r15], '.'
-    jne .Llfld_add
+    jne \pfx\()_fld_add
     cmp byte ptr [r15 + 1], 0
-    je .Llfld_ent
+    je \pfx\()_fld_ent
     cmp byte ptr [r15 + 1], '.'
-    jne .Llfld_add
+    jne \pfx\()_fld_add
     cmp byte ptr [r15 + 2], 0
-    je .Llfld_ent
-.Llfld_add:
+    je \pfx\()_fld_ent
+\pfx\()_fld_add:
     xor ecx, ecx
 1:  cmp byte ptr [r15 + rcx], 0
     je 2f
@@ -1333,7 +1340,7 @@ win64_split_args:
 2:  lea rdi, [rcx + 1]
     push rcx
     .byte 0xE8; .long 0
-.Llfld_p_sa:
+\pfx\()_fld_p_sa:
     pop rcx
     inc rcx
     mov rdi, rax
@@ -1344,13 +1351,13 @@ win64_split_args:
     mov rdi, r12
     mov edx, 8
     .byte 0xE8; .long 0
-.Llfld_p_vp:
-    jmp .Llfld_ent
-.Llfld_close:
+\pfx\()_fld_p_vp:
+    jmp \pfx\()_fld_ent
+\pfx\()_fld_close:
     mov rdi, rbx
-    mov eax, 3                              # SYS_close
+    mov eax, \sys_close
     syscall
-.Llfld_done:
+\pfx\()_fld_done:
     mov rax, r12
     lea rsp, [rbp - 40]
     pop r15
@@ -1360,93 +1367,12 @@ win64_split_args:
     pop rbx
     pop rbp
     ret
-.Llin_fs_ld_end:
+\pfx\()_fs_ld_end:
+.endm
 
-.Lmac_fs_ld_start:
-    push rbp
-    mov rbp, rsp
-    push rbx
-    push r12
-    push r13
-    push r14
-    push r15
-    sub rsp, 4120                           # [rsp..4095]=buf, [rsp+4096]=basep
-    mov r12, rsi
-    mov qword ptr [r12], 0
-    mov qword ptr [r12 + 8], 0
-    mov qword ptr [r12 + 16], 0
-    mov esi, 0x100000                       # macOS O_RDONLY | O_DIRECTORY
-    xor edx, edx
-    mov eax, 0x02000005                     # macOS open
-    syscall
-    jc .Lmfld_done
-    mov rbx, rax
-    mov qword ptr [rsp + 4096], 0
-.Lmfld_read:
-    mov rdi, rbx
-    mov rsi, rsp
-    mov edx, 4096
-    lea r10, [rsp + 4096]
-    mov eax, 0x02000158                     # macOS getdirentries64
-    syscall
-    jc .Lmfld_close
-    test rax, rax
-    jle .Lmfld_close
-    mov r13, rax
-    xor r14d, r14d
-.Lmfld_ent:
-    cmp r14, r13
-    jae .Lmfld_read
-    movzx eax, word ptr [rsp + r14 + 16]    # d_reclen
-    test eax, eax
-    jz .Lmfld_read
-    lea r15, [rsp + r14 + 21]               # d_name (macOS 64-bit dirent)
-    add r14, rax
-    cmp byte ptr [r15], '.'
-    jne .Lmfld_add
-    cmp byte ptr [r15 + 1], 0
-    je .Lmfld_ent
-    cmp byte ptr [r15 + 1], '.'
-    jne .Lmfld_add
-    cmp byte ptr [r15 + 2], 0
-    je .Lmfld_ent
-.Lmfld_add:
-    xor ecx, ecx
-1:  cmp byte ptr [r15 + rcx], 0
-    je 2f
-    inc rcx
-    jmp 1b
-2:  lea rdi, [rcx + 1]
-    push rcx
-    .byte 0xE8; .long 0
-.Lmfld_p_sa:
-    pop rcx
-    inc rcx
-    mov rdi, rax
-    mov rsi, r15
-    push rax
-    rep movsb
-    pop rsi
-    mov rdi, r12
-    mov edx, 8
-    .byte 0xE8; .long 0
-.Lmfld_p_vp:
-    jmp .Lmfld_ent
-.Lmfld_close:
-    mov rdi, rbx
-    mov eax, 0x02000006                     # macOS close
-    syscall
-.Lmfld_done:
-    mov rax, r12
-    lea rsp, [rbp - 40]
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rbx
-    pop rbp
-    ret
-.Lmac_fs_ld_end:
+X64_FS_LIST_DIR .Llin,  0x010000, 2,          217,        3,          19, 0
+X64_FS_LIST_DIR .Lmac,  0x100000, 0x02000005, 0x02000158, 0x02000006, 21, 1
+X64_FS_LIST_DIR .Lfbsd, 0x020000, 5,          554,        6,          24, 1
 
 .Lwin_fs_ld_start:
     push rbp
@@ -1710,7 +1636,9 @@ win64_split_args:
 .Lwin_os_misc_end:
 
 # HELPER_OS_EXEC(rdi=cmd, rsi=out_res, edx=op: 0=exec, 1=execOutput) -> rax
-.Llin_os_exec_start:
+# mode: 0=Linux, 1=macOS, 2=FreeBSD
+.macro X64_OS_EXEC pfx, mode, sys_close, sys_dup2, sys_execve, sys_exit, sys_read, sys_wait4
+\pfx\()_os_exec_start:
     push rbp
     mov rbp, rsp
     push rbx
@@ -1724,81 +1652,132 @@ win64_split_args:
     mov r13, rsi                            # out_res
     mov r14d, edx                           # op
     test r14d, r14d
-    jz .Lloe_fork
+    jz \pfx\()_oe_fork
     mov qword ptr [rbp - 88], 0
     mov qword ptr [rbp - 80], 0
     mov qword ptr [rbp - 72], 0
-    lea rdi, [rbp - 48]
-    mov eax, 22                             # SYS_pipe
-    syscall
-    test rax, rax
-    js .Lloe_err
-.Lloe_fork:
-    mov eax, 57                             # SYS_fork
-    syscall
-    test rax, rax
-    js .Lloe_fork_fail
-    jnz .Lloe_parent
+    .if \mode == 0
+        lea rdi, [rbp - 48]
+        mov eax, 22                         # Linux SYS_pipe
+        syscall
+        test rax, rax
+        js \pfx\()_oe_err
+    .elseif \mode == 1
+        mov eax, 0x0200002A                 # macOS pipe() -> eax=rd, edx=wr
+        syscall
+        jc \pfx\()_oe_err
+        mov dword ptr [rbp - 48], eax
+        mov dword ptr [rbp - 44], edx
+    .else
+        lea rdi, [rbp - 48]
+        xor esi, esi
+        mov eax, 542                        # FreeBSD SYS_pipe2
+        syscall
+        jc \pfx\()_oe_err
+    .endif
+\pfx\()_oe_fork:
+    .if \mode == 0
+        mov eax, 57                         # Linux SYS_fork
+        syscall
+        test rax, rax
+        js \pfx\()_oe_fork_fail
+        jnz \pfx\()_oe_parent
+    .elseif \mode == 1
+        mov eax, 0x02000002                 # macOS fork() -> child has edx!=0
+        syscall
+        jc \pfx\()_oe_fork_fail
+        test edx, edx
+        jz \pfx\()_oe_parent
+    .else
+        mov eax, 2                          # FreeBSD SYS_fork -> child has edx!=0
+        syscall
+        jc \pfx\()_oe_fork_fail
+        test edx, edx
+        jz \pfx\()_oe_parent
+    .endif
     # Child: redirect stdout if op==1, then execve("/bin/sh", ["/bin/sh", "-c", cmd, NULL], envp)
     test r14d, r14d
     jz 1f
     mov edi, dword ptr [rbp - 48]           # rd_fd
-    mov eax, 3                              # SYS_close
+    mov eax, \sys_close
     syscall
     mov edi, dword ptr [rbp - 44]           # wr_fd
     mov esi, 1                              # stdout
-    mov eax, 33                             # SYS_dup2
+    mov eax, \sys_dup2
     syscall
     mov edi, dword ptr [rbp - 44]
-    mov eax, 3                              # SYS_close
+    mov eax, \sys_close
     syscall
-1:  lea rdi, [rip + .Lloe_sh]
-    lea rax, [rip + .Lloe_c]
+1:  lea rdi, [rip + \pfx\()_oe_sh]
+    lea rax, [rip + \pfx\()_oe_c]
     mov qword ptr [rbp - 120], rdi
     mov qword ptr [rbp - 112], rax
     mov qword ptr [rbp - 104], r12
     mov qword ptr [rbp - 96], 0
     lea rsi, [rbp - 120]
-.Lloe_bss:
+\pfx\()_oe_bss:
     lea rax, [rip + 0]                      # patched to bss
     mov rdx, qword ptr [rax + 16]           # saved envp
-    mov eax, 59                             # SYS_execve
+    mov eax, \sys_execve
     syscall
     mov edi, 127
-    mov eax, 231                            # SYS_exit_group
+    mov eax, \sys_exit
     syscall
-.Lloe_parent:
+\pfx\()_oe_parent:
     mov rbx, rax                            # child pid
     test r14d, r14d
-    jz .Lloe_wait
+    jz \pfx\()_oe_wait
     mov edi, dword ptr [rbp - 44]           # close wr_fd
-    mov eax, 3
+    mov eax, \sys_close
     syscall
-.Lloe_rd:
+\pfx\()_oe_rd:
     mov edi, dword ptr [rbp - 48]           # rd_fd
     mov rsi, rsp
     mov edx, 4096
-    xor eax, eax                            # SYS_read
+    .if \sys_read == 0
+        xor eax, eax
+    .else
+        mov eax, \sys_read
+    .endif
     syscall
+    .if \mode == 0
+        cmp rax, -4                         # EINTR
+        je \pfx\()_oe_rd
+    .else
+        jnc 11f
+        cmp eax, 4                          # EINTR
+        je \pfx\()_oe_rd
+        jmp \pfx\()_oe_rd_done
+    11:
+    .endif
     test rax, rax
-    jle .Lloe_rd_done
+    jle \pfx\()_oe_rd_done
     mov byte ptr [rsp + rax], 0
     lea rdi, [rbp - 88]                     # &sb
     mov rsi, rsp
     .byte 0xE8; .long 0
-.Lloe_p_sba:
-    jmp .Lloe_rd
-.Lloe_rd_done:
+\pfx\()_oe_p_sba:
+    jmp \pfx\()_oe_rd
+\pfx\()_oe_rd_done:
     mov edi, dword ptr [rbp - 48]           # close rd_fd
-    mov eax, 3
+    mov eax, \sys_close
     syscall
-.Lloe_wait:
+\pfx\()_oe_wait:
     mov rdi, rbx
     lea rsi, [rbp - 56]
     xor edx, edx
     xor r10d, r10d
-    mov eax, 61                             # SYS_wait4
+    mov eax, \sys_wait4
     syscall
+    .if \mode == 0
+        cmp rax, -4                         # EINTR
+        je \pfx\()_oe_wait
+    .else
+        jnc 12f
+        cmp eax, 4                          # EINTR
+        je \pfx\()_oe_wait
+    12:
+    .endif
     mov eax, dword ptr [rbp - 56]
     mov ecx, eax
     and ecx, 0x7F
@@ -1808,42 +1787,42 @@ win64_split_args:
     jmp 3f
 2:  lea eax, [rcx + 128]
 3:  test r14d, r14d
-    jz .Lloe_done
+    jz \pfx\()_oe_done
     mov r15, rax                            # exit code
     test r15, r15
-    jnz .Lloe_out_err
+    jnz \pfx\()_oe_out_err
     lea rdi, [rbp - 88]
     .byte 0xE8; .long 0
-.Lloe_p_sbt:
+\pfx\()_oe_p_sbt:
     mov r12, rax
     lea rdi, [rbp - 88]
     .byte 0xE8; .long 0
-.Lloe_p_vf1:
+\pfx\()_oe_p_vf1:
     mov qword ptr [r13], 0
     mov qword ptr [r13 + 8], r12
     mov rax, r13
-    jmp .Lloe_done
-.Lloe_out_err:
+    jmp \pfx\()_oe_done
+\pfx\()_oe_out_err:
     lea rdi, [rbp - 88]
     .byte 0xE8; .long 0
-.Lloe_p_vf2:
+\pfx\()_oe_p_vf2:
     mov qword ptr [r13], 1
     mov qword ptr [r13 + 8], r15
     mov rax, r13
-    jmp .Lloe_done
-.Lloe_fork_fail:
+    jmp \pfx\()_oe_done
+\pfx\()_oe_fork_fail:
     test r14d, r14d
-    jz .Lloe_err
-    mov edi, dword ptr [rbp - 48]; mov eax, 3; syscall
-    mov edi, dword ptr [rbp - 44]; mov eax, 3; syscall
-.Lloe_err:
+    jz \pfx\()_oe_err
+    mov edi, dword ptr [rbp - 48]; mov eax, \sys_close; syscall
+    mov edi, dword ptr [rbp - 44]; mov eax, \sys_close; syscall
+\pfx\()_oe_err:
     mov rax, -1
     test r14d, r14d
-    jz .Lloe_done
+    jz \pfx\()_oe_done
     mov qword ptr [r13], 1
     mov qword ptr [r13 + 8], rax
     mov rax, r13
-.Lloe_done:
+\pfx\()_oe_done:
     lea rsp, [rbp - 40]
     pop r15
     pop r14
@@ -1852,143 +1831,14 @@ win64_split_args:
     pop rbx
     pop rbp
     ret
-.Lloe_sh: .asciz "/bin/sh"
-.Lloe_c:  .asciz "-c"
-.Llin_os_exec_end:
+\pfx\()_oe_sh: .asciz "/bin/sh"
+\pfx\()_oe_c:  .asciz "-c"
+\pfx\()_os_exec_end:
+.endm
 
-.Lmac_os_exec_start:
-    push rbp
-    mov rbp, rsp
-    push rbx
-    push r12
-    push r13
-    push r14
-    push r15
-    sub rsp, 4216
-    mov r12, rdi
-    mov r13, rsi
-    mov r14d, edx
-    test r14d, r14d
-    jz .Lmoe_fork
-    mov qword ptr [rbp - 88], 0
-    mov qword ptr [rbp - 80], 0
-    mov qword ptr [rbp - 72], 0
-    mov eax, 0x0200002A                     # macOS pipe() -> eax=rd, edx=wr
-    syscall
-    jc .Lmoe_err
-    mov dword ptr [rbp - 48], eax
-    mov dword ptr [rbp - 44], edx
-.Lmoe_fork:
-    mov eax, 0x02000002                     # macOS fork() -> child has edx!=0
-    syscall
-    jc .Lmoe_fork_fail
-    test edx, edx
-    jz .Lmoe_parent
-    test r14d, r14d
-    jz 1f
-    mov edi, dword ptr [rbp - 48]; mov eax, 0x02000006; syscall
-    mov edi, dword ptr [rbp - 44]; mov esi, 1; mov eax, 0x0200005A; syscall
-    mov edi, dword ptr [rbp - 44]; mov eax, 0x02000006; syscall
-1:  lea rdi, [rip + .Lmoe_sh]
-    lea rax, [rip + .Lmoe_c]
-    mov qword ptr [rbp - 120], rdi
-    mov qword ptr [rbp - 112], rax
-    mov qword ptr [rbp - 104], r12
-    mov qword ptr [rbp - 96], 0
-    lea rsi, [rbp - 120]
-.Lmoe_bss:
-    lea rax, [rip + 0]
-    mov rdx, qword ptr [rax + 16]
-    mov eax, 0x0200003B                     # macOS execve
-    syscall
-    mov edi, 127
-    mov eax, 0x02000001                     # macOS _exit
-    syscall
-.Lmoe_parent:
-    mov rbx, rax
-    test r14d, r14d
-    jz .Lmoe_wait
-    mov edi, dword ptr [rbp - 44]; mov eax, 0x02000006; syscall
-.Lmoe_rd:
-    mov edi, dword ptr [rbp - 48]
-    mov rsi, rsp
-    mov edx, 4096
-    mov eax, 0x02000003                     # macOS read
-    syscall
-    jc .Lmoe_rd_done
-    test rax, rax
-    jle .Lmoe_rd_done
-    mov byte ptr [rsp + rax], 0
-    lea rdi, [rbp - 88]
-    mov rsi, rsp
-    .byte 0xE8; .long 0
-.Lmoe_p_sba:
-    jmp .Lmoe_rd
-.Lmoe_rd_done:
-    mov edi, dword ptr [rbp - 48]; mov eax, 0x02000006; syscall
-.Lmoe_wait:
-    mov rdi, rbx
-    lea rsi, [rbp - 56]
-    xor edx, edx
-    xor r10d, r10d
-    mov eax, 0x02000007                     # macOS wait4
-    syscall
-    mov eax, dword ptr [rbp - 56]
-    mov ecx, eax
-    and ecx, 0x7F
-    jnz 2f
-    shr eax, 8
-    and eax, 0xFF
-    jmp 3f
-2:  lea eax, [rcx + 128]
-3:  test r14d, r14d
-    jz .Lmoe_done
-    mov r15, rax
-    test r15, r15
-    jnz .Lmoe_out_err
-    lea rdi, [rbp - 88]
-    .byte 0xE8; .long 0
-.Lmoe_p_sbt:
-    mov r12, rax
-    lea rdi, [rbp - 88]
-    .byte 0xE8; .long 0
-.Lmoe_p_vf1:
-    mov qword ptr [r13], 0
-    mov qword ptr [r13 + 8], r12
-    mov rax, r13
-    jmp .Lmoe_done
-.Lmoe_out_err:
-    lea rdi, [rbp - 88]
-    .byte 0xE8; .long 0
-.Lmoe_p_vf2:
-    mov qword ptr [r13], 1
-    mov qword ptr [r13 + 8], r15
-    mov rax, r13
-    jmp .Lmoe_done
-.Lmoe_fork_fail:
-    test r14d, r14d
-    jz .Lmoe_err
-    mov edi, dword ptr [rbp - 48]; mov eax, 0x02000006; syscall
-    mov edi, dword ptr [rbp - 44]; mov eax, 0x02000006; syscall
-.Lmoe_err:
-    mov rax, -1
-    test r14d, r14d
-    jz .Lmoe_done
-    mov qword ptr [r13], 1
-    mov qword ptr [r13 + 8], rax
-    mov rax, r13
-.Lmoe_done:
-    lea rsp, [rbp - 40]
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rbx
-    pop rbp
-    ret
-.Lmoe_sh: .asciz "/bin/sh"
-.Lmoe_c:  .asciz "-c"
-.Lmac_os_exec_end:
+X64_OS_EXEC .Llin,  0, 3,          33,         59,         231,        0,          61
+X64_OS_EXEC .Lmac,  1, 0x02000006, 0x0200005A, 0x0200003B, 0x02000001, 0x02000003, 0x02000007
+X64_OS_EXEC .Lfbsd, 2, 6,          90,         59,         1,          3,          7
 
 .Llinux_fork:
     mov eax, SYS_FORK

@@ -50,6 +50,18 @@ sys_stat_dev_ino:
     leave
     ret
 
+# sys_sleep_ns(rdi=ns) -> sleep for rdi nanoseconds (< 1s)
+.global sys_sleep_ns
+sys_sleep_ns:
+    push rdi
+    push 0
+    mov rdi, rsp
+    xor esi, esi
+    mov eax, SYS_NANOSLEEP
+    syscall
+    add rsp, 16
+    ret
+
 # sys_write(rdi=fd, rsi=buf, rdx=len) -> rax
 .global sys_write
 sys_write:

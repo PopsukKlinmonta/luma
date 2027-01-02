@@ -453,19 +453,14 @@ luma_entry:
     mov rdx, qword ptr [rip + g_out_len]
     call write_entire_file
 .if (HOST_DARWIN == 0) && (HOST_WIN64 == 0)
-    # Linux can keep the old executable busy briefly after a multicore run.
+    # Linux and FreeBSD can keep the old executable busy briefly after a run.
     # Recheck the destination after each wait. Never unlink a running binary.
     cmp rax, -BUILD_ETXTBSY
     jne .Lcb_result
     dec ebx
     js .Lerr_write_out
-    push BUILD_RETRY_NS
-    push 0
-    mov rdi, rsp
-    xor esi, esi
-    mov eax, SYS_NANOSLEEP
-    syscall
-    add rsp, 16
+    mov edi, BUILD_RETRY_NS
+    call sys_sleep_ns
     call check_build_output
     jmp .Lcb_attempt
 .Lcb_result:

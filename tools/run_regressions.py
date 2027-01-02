@@ -150,6 +150,16 @@ def main():
         print("PASS stdin EOF and final partial lines")
         passed += 1
 
+        rt_cmd = [sys.executable, "-B", ROOT / "tests/cli/freebsd_regressions.py",
+                  build[0], "--runtime-only"]
+        if args.target:
+            rt_cmd.extend(["--target", args.target])
+        if args.runner:
+            rt_cmd.extend(["--runner", args.runner])
+        subprocess.run(rt_cmd, check=True, timeout=180)
+        print(f"PASS buffered readLine, Vec reuse, UDP/kqueue and fs/os runtime regressions ({args.target or 'host'})")
+        passed += 1
+
         if args.target == "windows-x86_64" or (not args.target and SUFFIX == ".exe"):
             for flags in ([], ["--release"]):
                 exe = Path(tmp) / "windows.exe"
