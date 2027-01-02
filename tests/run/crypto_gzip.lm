@@ -1,3 +1,4 @@
+// Protects SHA-1/SHA-384/SHA-512, HMAC-SHA512, AES-128-GCM, Ed25519, and gzip CRC32/compress/decompress round-trips and tamper checks.
 import * as crypto from "crypto";
 import * as gzip from "gzip";
 

@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -91,6 +92,84 @@ def check_module_sizes(compiler, root, failures):
                             text=True, errors="replace", timeout=15)
     if result.returncode != 0:
         failures.append(f"check {main.name} (>16 MiB multi-module): exit {result.returncode}\n{result.stdout}")
+
+
+def check_cli_flags_and_bom(compiler, root, failures):
+    # Regression #573: reject -o on run/check/test, reject --lib on run/test,
+    # expose options in `help check`/`help test`, forward args after file in `run`,
+    # and keep `luma check` working with `[dependencies.native]` in luma.toml.
+    def invoke(cwd, *args):
+        return subprocess.run([compiler, *args], cwd=cwd, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                              errors="replace", timeout=15)
+
+    hello = root / "hello.lm"
+    hello.write_text('import * as os from "os";\nfunction main() { println(os.argStr(1)); }\n',
+                     encoding="utf-8")
+    unit = root / "unit.lm"
+    unit.write_text("@test\nfunction t_ok() { assert(true); }\n", encoding="utf-8")
+
+    for cmd in (["run", "-o", "zz", "hello.lm"],
+                ["check", "-o", "zz", "hello.lm"],
+                ["test", "-o", "zz", "unit.lm"]):
+        res = invoke(root, *cmd)
+        if res.returncode != 2 or "-o" not in res.stdout or (root / "zz").exists():
+            failures.append(f"#573 {' '.join(cmd)}: exit {res.returncode}, "
+                            f"zz_exists={(root / 'zz').exists()}\n{res.stdout}")
+
+    for cmd in (["run", "--lib", "hello.lm"], ["test", "--lib", "unit.lm"],
+                ["check", "--lib", "hello.lm"], ["check", "-lfoo", "hello.lm"]):
+        res = invoke(root, *cmd)
+        if res.returncode != 2 or cmd[1] not in res.stdout:
+            failures.append(f"#573 {' '.join(cmd)}: exit {res.returncode}\n{res.stdout}")
+
+    for sub in ("check", "test"):
+        res = invoke(root, "help", sub)
+        if res.returncode != 0 or "--target" not in res.stdout or "--release" not in res.stdout:
+            failures.append(f"#573 help {sub}: exit {res.returncode}\n{res.stdout}")
+
+    res = invoke(root, "run", "hello.lm", "--name")
+    if res.returncode != 0 or res.stdout.strip() != "--name":
+        failures.append(f"#573 run arg forwarding: exit {res.returncode}, out={res.stdout!r}")
+
+    nat = root / "natproj"
+    (nat / "src").mkdir(parents=True)
+    (nat / "luma.toml").write_text('[package]\nname = "natproj"\n[dependencies.native]\nlibs = ["m"]\n',
+                                   encoding="utf-8")
+    (nat / "src/main.lm").write_text("function main() { println(1); }\n", encoding="utf-8")
+    res = invoke(nat, "check")
+    if res.returncode != 0:
+        failures.append(f"#573 check with native deps: exit {res.returncode}\n{res.stdout}")
+
+    # Regression #689: UTF-8 BOM at byte 0 is skipped without shifting line/col,
+    # while a BOM later in the file still triggers E0001.
+    bom_ok = root / "bom_ok.lm"
+    bom_ok.write_bytes(b"\xef\xbb\xbf" + b"function main() { println(7); }\n")
+    res = invoke(root, "check", bom_ok.name)
+    if res.returncode != 0:
+        failures.append(f"#689 check BOM file: exit {res.returncode}\n{res.stdout}")
+    res = invoke(root, "run", bom_ok.name)
+    if res.returncode != 0 or res.stdout.strip() != "7":
+        failures.append(f"#689 run BOM file: exit {res.returncode}, out={res.stdout!r}")
+
+    err_body = b'function main() { const x: i64 = "bad"; }\n'
+    plain_err = root / "plain_err.lm"
+    bom_err = root / "bom_err.lm"
+    plain_err.write_bytes(err_body)
+    bom_err.write_bytes(b"\xef\xbb\xbf" + err_body)
+    r_plain = invoke(root, "check", plain_err.name)
+    r_bom = invoke(root, "check", bom_err.name)
+    m_plain = re.search(r"plain_err\.lm:(\d+:\d+)", r_plain.stdout)
+    m_bom = re.search(r"bom_err\.lm:(\d+:\d+)", r_bom.stdout)
+    if (r_plain.returncode != 1 or r_bom.returncode != 1
+            or not m_plain or not m_bom or m_plain.group(1) != m_bom.group(1)):
+        failures.append(f"#689 BOM line/col mismatch: plain={r_plain.stdout!r} bom={r_bom.stdout!r}")
+
+    mid_bom = root / "mid_bom.lm"
+    mid_bom.write_bytes(b"function main() {\n\xef\xbb\xbf    println(7);\n}\n")
+    res = invoke(root, "check", mid_bom.name)
+    if res.returncode != 1 or "E0001" not in res.stdout:
+        failures.append(f"#689 mid-file BOM expected E0001: exit {res.returncode}\n{res.stdout}")
 
 
 def check_windows_locked_replace(compiler, root, failures):
@@ -270,6 +349,8 @@ def run(luma):
         check_new(compiler, Path(tmp), failures)
     with tempfile.TemporaryDirectory() as tmp:
         check_module_sizes(compiler, Path(tmp), failures)
+    with tempfile.TemporaryDirectory() as tmp:
+        check_cli_flags_and_bom(compiler, Path(tmp), failures)
     if sys.platform == "win32":
         with tempfile.TemporaryDirectory() as tmp:
             check_windows_locked_replace(compiler, Path(tmp), failures)

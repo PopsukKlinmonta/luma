@@ -166,9 +166,15 @@ function expired(deadline: i64): bool {
 function run(probes: Vec<Probe>, window: i64, json: bool, stop: str, deadline: i64): i64 {
     let before = Vec<Result<i64, str>>.new();
     let wait = false;
+    // Read the clock once before sampling and waiting so a backward step
+    // between the deadline test and delay computation cannot extend the wait
+    // beyond window (#751).
+    let beforeNow = 0;
+    if (deadline != 0) { beforeNow = os.nowMs(); }
+    const timedOut = deadline != 0 && beforeNow >= deadline;
     for (const probe of probes) {
         if (stopping(stop)) { return -1; }
-        if (probe.kind == "heartbeat" && !expired(deadline)) {
+        if (probe.kind == "heartbeat" && !timedOut) {
             before.push(counter(probe.path));
             wait = true;
         } else {
@@ -179,9 +185,10 @@ function run(probes: Vec<Probe>, window: i64, json: bool, stop: str, deadline: i
     if (wait) {
         let delay = window;
         if (deadline != 0) {
-            const remaining = deadline - os.nowMs();
+            const remaining = deadline - beforeNow;
             if (remaining < delay) { delay = remaining; }
         }
+        if (delay < 0) { delay = 0; }
         if (!pause(delay, stop)) { return -1; }
     }
     if (stopping(stop)) { return -1; }

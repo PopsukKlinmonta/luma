@@ -4,8 +4,10 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
 import platform
+import select
 import shutil
 import subprocess
 import sys
@@ -670,6 +672,99 @@ function main() {
     check_program(compiler, root, "rand_json_regressions", src, expected)
 
 
+def rand_multithread_regression(compiler, root):
+    """Issue #116: concurrent threads calling rand.u64() in a while loop must not
+    receive identical sequences, while single-threaded rand.seed() stays deterministic."""
+    src = """import * as sync from "sync";
+import * as rand from "rand";
+
+function fold(n: i64): i64 {
+    let acc: u64 = 0;
+    let i = 0;
+    while (i < n) { acc = acc ^ rand.u64(); i = i + 1; }
+    return (acc >> 1) as i64;
+}
+
+function main() {
+    let same = 0;
+    let round = 0;
+    while (round < 10) {
+        rand.seed(round + 900);
+        const a = sync.spawn(fold, 100000);
+        const b = sync.spawn(fold, 100000);
+        const x = sync.join(a);
+        const y = sync.join(b);
+        if (x == y) { same = same + 1; }
+        round = round + 1;
+    }
+    println(same);
+    rand.seed(42);
+    const s1 = rand.u64();
+    const s2 = rand.u64();
+    rand.seed(42);
+    const t1 = rand.u64();
+    const t2 = rand.u64();
+    println(s1 == t1 && s2 == t2 && s1 != s2);
+}
+"""
+    check_program(compiler, root, "rand_mt_116", src, ["0", "true"])
+
+
+def stdout_write_all_regression(compiler, root):
+    """Issue #172: stdout print/println retries EAGAIN on non-blocking pipes and
+    exits non-zero when writing to /dev/full."""
+    if os.name == "nt":
+        return
+    import fcntl
+
+    src = """function main() {
+    let s = "0123456789abcde\\n";
+    for (let i = 0; i < 14; i += 1) { s = s + s; }
+    println("first");
+    println(s);
+    println("last");
+}
+"""
+    path = root / "lines_172.lm"
+    path.write_text(src, encoding="utf-8")
+    expected = b"first\n" + (b"0123456789abcde\n" * (1 << 14)) + b"\nlast\n"
+    has_dev_full = Path("/dev/full").exists()
+    for target, runner in host_targets():
+        binary = root / f"lines_172_{target}"
+        for flags in ([], ["--release"]):
+            cmd = [compiler, "build", "--target", target, *flags, path, "-o", binary]
+            subprocess.run(cmd, check=True, timeout=30, stdout=subprocess.DEVNULL)
+            r_fd, w_fd = os.pipe()
+            try:
+                fl = fcntl.fcntl(w_fd, fcntl.F_GETFL)
+                fcntl.fcntl(w_fd, fcntl.F_SETFL, fl | os.O_NONBLOCK)
+                proc = subprocess.Popen([*runner, binary], stdout=w_fd, stderr=subprocess.PIPE)
+                os.close(w_fd)
+                w_fd = -1
+                time.sleep(0.15)
+                chunks = []
+                while True:
+                    ready, _, _ = select.select([r_fd], [], [], 10)
+                    assert ready, (target, flags, "timed out reading non-blocking pipe")
+                    chunk = os.read(r_fd, 65536)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                _, err = proc.communicate(timeout=15)
+                got = b"".join(chunks)
+                assert proc.returncode == 0, (target, flags, proc.returncode, err)
+                assert got == expected, (target, flags, len(got), len(expected))
+            finally:
+                os.close(r_fd)
+                if w_fd >= 0:
+                    os.close(w_fd)
+            if has_dev_full:
+                with open("/dev/full", "wb") as full:
+                    res = subprocess.run([*runner, binary], stdout=full, stderr=subprocess.PIPE, timeout=15)
+                assert res.returncode != 0, (target, flags, "expected non-zero exit on /dev/full")
+            print(f"PASS stdout_write_all {target} {flags}")
+
+
 def main():
     compiler = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory() as tmp:
@@ -681,6 +776,8 @@ def main():
         random_bytes_and_secure_u64(compiler, root)
         builtin_negative_args(compiler, root)
         rand_and_json_arm64_regressions(compiler, root)
+        rand_multithread_regression(compiler, root)
+        stdout_write_all_regression(compiler, root)
 
 
 if __name__ == "__main__":

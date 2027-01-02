@@ -20,7 +20,7 @@ import {
     OP_BITNOT, OP_CAST, OP_LEA_SLOT, OP_IDX_LOAD, OP_IDX_STORE,
     OP_STR_LEN, OP_STR_IDX, OP_STR_EQ, OP_OS_EXIT, OP_OS_ARGC, OP_OS_ARG_STR,
     OP_FS_READ, OP_FS_WRITE, OP_TRAP, OP_FS_READ_LINE, OP_PANIC, OP_FS_EXISTS, OP_OS_EXEC,
-    compilerLimit, usesHelper, emit32, patchCode32, readCode32, addPatch, addRodataStr, alignUp, getHelperOff, calcBssRelCode
+    compilerLimit, usesHelper, emit32, patchCode32, readCode32, addPatch, addRodataStr, alignUp, getHelperOff, calcBssRelCode, ELF32_HDR_SIZE
 } from "../../common/defs.lm";
 
 
@@ -581,7 +581,7 @@ export function codegenLinuxA32(ir: i64[], mem: u8[]) {
 
     const codeLen = ir[ST_CODE_LEN()];
     const roLen = ir[ST_RO_LEN()];
-    const textVA = 0x10000 + 116;                                             // ELF32 2-phdr header = 116B
+    const textVA = 0x10000 + ELF32_HDR_SIZE();                                // ELF32 2-phdr header
     const bssVA = textVA + calcBssRelCode(TGT_LINUX_A32(), codeLen, roLen);
     const pcnt = ir[ST_PATCH_CNT()];
     for (let i: i64 = 0; i < pcnt; i = i + 1) {

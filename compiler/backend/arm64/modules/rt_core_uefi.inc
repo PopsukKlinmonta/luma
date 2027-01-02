@@ -1023,12 +1023,15 @@ a64_emit_stdout_write:
     je 2f
     push r12; push r13; push r14
     mov edi, 2; call a64_emit_cbz_ph; mov r12, rax # cbz x2, done
+    # Preserve buf/len in x10/x11 across svc (XNU/FreeBSD svc clobbers x0,x1)
+    WORD_PAIR 0xAA0103EA, 0xAA0203EB        # mov x10, x1 ; mov x11, x2
     mov r13, qword ptr [rip + g_code_len]   # loop:
+    WORD_PAIR 0xAA0A03E1, 0xAA0B03E2        # mov x1, x10 ; mov x2, x11
     mov edi, 0xD2800020; call a64_emit32    # mov x0, #1 (stdout)
     mov edi, 64; mov esi, 4; call a64_emit_syscall_checked
     mov edi, 0xF100001F; call a64_word_b_le # cmp x0, #0 ; b.le err
     mov r14, rax
-    WORD_PAIR 0x8B000021, 0xEB000042        # add x1, x1, x0 ; subs x2, x2, x0
+    WORD_PAIR 0x8B00014A, 0xEB00016B        # add x10, x10, x0 ; subs x11, x11, x0
     call a64_b_hi                           # b.hi loop
     mov edi, eax; mov esi, r13d; call a64_patch_b19
     call a64_emit_b_ph; push rax            # [done_ok]
@@ -1043,9 +1046,9 @@ a64_emit_stdout_write:
     jne 4f
 3:  mov edi, 0xB1008C1F                     # cmn x0, #35 (macOS/FreeBSD -EAGAIN)
 4:  call a64_word_b_ne; mov r14, rax        # b.ne fatal
-    # EAGAIN: save (x1, x2), poll(stdout, POLLOUT, -1), restore (x1, x2), retry
+    # EAGAIN: save (x10, x11), poll(stdout, POLLOUT, -1), restore (x10, x11), retry
     WORDS
-    .long 0xA9BE0BE1         # stp x1, x2, [sp, #-32]!
+    .long 0xA9BE2FEA         # stp x10, x11, [sp, #-32]!
     .long 0x52800029         # mov w9, #1
     .long 0xB90013E9         # str w9, [sp, #16]
     .long 0x52800089         # mov w9, #4 (POLLOUT)
@@ -1069,7 +1072,7 @@ a64_emit_stdout_write:
     jmp 7f
 6:  mov edi, 0x92800002; call a64_emit32
     xor edi, edi; mov esi, 209; call a64_emit_syscall
-7:  mov edi, 0xA8C20BE1; call a64_emit32    # ldp x1, x2, [sp], #32
+7:  mov edi, 0xA8C22FEA; call a64_emit32    # ldp x10, x11, [sp], #32
     mov edi, r13d; call a64_emit_b_to
     # fatal:
     mov edi, r14d; call a64_patch_b19_here

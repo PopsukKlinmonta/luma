@@ -52,6 +52,17 @@ CALLS_EXPECTED = [
     b"0", b"true", b"0", b"4", b"4", b"0", b"false", b"42",
 ]
 
+# Regression for #763: 32-bit hosts must preserve u32.MAX and 16+ digit f64 literals
+# when cross-compiling for a 64-bit target, matching a 64-bit host image.
+CONSTS_LM = '''function main() {
+    println(u32.MAX as i64);
+    println(3.141592653589793 == 3.141592653);
+    println(123456789012.0 as i64);
+}
+'''
+
+CONSTS_EXPECTED = [b"4294967295", b"false", b"123456789012"]
+
 # Freestanding ARMv7 Thumb-2 kernel32 stand-ins using Linux ARM EABI syscalls so
 # Linux CI can execute the self-hosted windows-arm32 runtime helper (windows_arm32.S)
 # under qemu-arm even when Windows ARM64 runners lack ARM32 guest support (#420).
@@ -366,10 +377,25 @@ def bootstrap_windows(work, compiler, prefix, arch):
     print(f"[PASS] {name} byte-identical compiler stages 1, 2 and 3")
 
 
-def exercise(dist, name, prefix):
+def native_64_target(windows_arch=None):
+    """Return (luma_target, exe_suffix) for a 64-bit binary runnable on the current host."""
+    mach = (windows_arch or platform.machine()).lower()
+    is_arm64 = mach in ("arm64", "aarch64")
+    if sys.platform == "linux":
+        return ("linux-arm64" if is_arm64 else "linux-x86_64", "")
+    if sys.platform == "darwin":
+        return ("macos-arm64" if is_arm64 else "macos-x86_64", "")
+    if sys.platform == "win32":
+        return ("windows-arm64" if is_arm64 else "windows-x86_64", ".exe")
+    return ("linux-x86_64", "")
+
+
+def exercise(dist, name, prefix, target64=None, ext64=None):
     windows = name.startswith("windows-")
     ext = ".exe" if windows else ""
     compiler = dist / ("luma-" + name + ext)
+    if target64 is None or ext64 is None:
+        target64, ext64 = native_64_target()
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
         assert run(work, prefix, compiler, "-V") == [f"luma {VERSION} ({name}, native self-hosted)".encode()]
@@ -377,6 +403,7 @@ def exercise(dist, name, prefix):
         (work / "answer.lm").write_text("function answer(): i64 { return 42; }")
         (work / "hello world.lm").write_text("function main() { println(answer()); }")
         (work / "calls.lm").write_text(CALLS_LM)
+        (work / "consts.lm").write_text(CONSTS_LM)
         error = run(work, prefix, compiler, "check", "bad.lm", status=1)
         assert b"E0201" in b" ".join(error), (name, error)
         batch = run(work, prefix, compiler, "check", "--batch", stdin=b"calls.lm\r\nbad.lm\ncalls.lm")
@@ -389,7 +416,21 @@ def exercise(dist, name, prefix):
         result = run(work, prefix, calls, "two words", "", 'escaped"quote')
         assert result == CALLS_EXPECTED, (name, result)
         assert not (work / "scratch/tmp").exists()
-        print(f"[PASS] {name} checks, batch, multi-file build, argv, files and child status")
+        # Cross-compile consts.lm to the host's native 64-bit target and compare with
+        # the 64-bit host compiler image (#763: u32.MAX & 16+ digit f64 literals).
+        consts = work / ("consts" + ext64)
+        run(work, prefix, compiler, "build", "--target", target64, "consts.lm", "-o", consts.name)
+        if sys.platform != "win32":
+            consts.chmod(0o755)
+        consts_out = run(work, [], consts)
+        assert consts_out == CONSTS_EXPECTED, (name, target64, consts_out)
+        ref_compiler = dist / ("luma-" + target64 + ext64)
+        if name != target64 and ref_compiler.is_file():
+            ref_bin = work / ("consts_ref" + ext64)
+            run(work, [], ref_compiler, "build", "--target", target64, "consts.lm", "-o", ref_bin.name)
+            ref_out = run(work, [], ref_bin)
+            assert consts_out == ref_out == CONSTS_EXPECTED, (name, target64, consts_out, ref_out)
+        print(f"[PASS] {name} checks, batch, multi-file build, argv, files, child status and 64-bit constants")
         if windows and name.endswith("64"):
             bootstrap_windows(work, compiler, prefix, name.split("-")[1])
 
@@ -548,9 +589,10 @@ def main():
             machine = "x86_64"
         if machine not in WINDOWS:
             parser.error(f"Unknown Windows architecture {machine}")
-        exercise(dist, "windows-" + machine, [])
+        target64, ext64 = native_64_target(machine)
+        exercise(dist, "windows-" + machine, [], target64, ext64)
         if machine == "x86_64":
-            exercise(dist, "windows-x86", [])
+            exercise(dist, "windows-x86", [], target64, ext64)
         if machine == "arm64":
             # Windows 11 ARM64 images differ in their ARM32 guest support.
             # Never classify a broken compiler image as an unsupported host.
@@ -563,7 +605,7 @@ def main():
             if status < 0:
                 raise OSError(f"ARM32 support probe failed with HRESULT {status:#x}")
             if supported.value:
-                exercise(dist, "windows-arm32", [])
+                exercise(dist, "windows-arm32", [], target64, ext64)
             else:
                 print("[SKIP] This Windows ARM64 host cannot execute ARM32 images")
     elif args.wine:

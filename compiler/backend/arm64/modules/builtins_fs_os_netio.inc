@@ -68,34 +68,44 @@
     je .Lac_net_recv_bytes
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
     je .Lac_fs_read_win
-    # Direct inline open+read+close fast path on macOS/FreeBSD/Linux ARM64
-    WORD_PAIR 0xAA0103EB, 0xAA0203EC  # mov x11, x1 (buf) ; mov x12, x2 (cap)
+    # Direct inline open+read+close fast path on macOS/FreeBSD/Linux ARM64 (#732: exact -errno)
+    WORDS
+    .long 0xAA0003EA         # mov x10, x0 (path, preserved for EINTR retry)
+    .long 0xAA0103EB         # mov x11, x1 (buf)
+    .long 0xAA0203EC         # mov x12, x2 (cap)
+    WORDS_END
+    mov r13, qword ptr [rip + g_code_len]   # open_retry:
     cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
     je 100f
     cmp qword ptr [rip + g_target], TARGET_FREEBSD_ARM64
     jne 10f
 100:
-    WORD_PAIR 0xD2800001, 0xD2800002  # mov x1, #0 (O_RDONLY) ; mov x2, #0
-    mov edi, 56; mov esi, 5; call a64_emit_syscall # BSD open / Darwin open_nocancel
-    call a64_b_hs; push rax # [1] b.cs err
+    WORDS
+    .long 0xAA0A03E0         # mov x0, x10 (path)
+    .long 0xD2800001         # mov x1, #0 (O_RDONLY)
+    .long 0xD2800002         # mov x2, #0
+    WORDS_END
+    mov edi, 56; mov esi, 5; call a64_emit_syscall_checked # BSD open / Darwin open_nocancel -> -errno on err
     jmp 11f
 10:
     WORDS
-    .long 0xAA0003E1         # mov x1, x0 (path)
     .long 0x92800C60         # mov x0, #-100 (AT_FDCWD)
+    .long 0xAA0A03E1         # mov x1, x10 (path)
     .long 0xD2800002         # mov x2, #0 (O_RDONLY)
     .long 0xD2800003         # mov x3, #0
     .long 0xD2800708         # mov x8, #56 (openat)
     .long 0xD4000001         # svc #0
-    .long 0xF100001F         # cmp x0, #0
     WORDS_END
-    call a64_b_lt; push rax # [1] b.lt err
 11:
-    WORD_PAIR 0xAA0003ED, 0xD280000E  # mov x13, x0 (fd) ; mov x14, #0 (total)
-    call a64_cbz_x12; mov r14, rax # cbz x12, close
-    mov r13, qword ptr [rip + g_code_len]
-    WORD_PAIR 0xAA0D03E0, 0x8B0E0161  # mov x0, x13 (fd) ; add x1, x11, x14
-    mov edi, 0xCB0E0182; call a64_emit32  # sub x2, x12, x14
+    mov edi, 0xB100101F; call a64_word_b_eq # cmn x0, #4 (-EINTR) ; b.eq open_retry
+    call a64_patch_b19_r13
+    mov edi, 0xF100001F; call a64_word_b_lt # cmp x0, #0 ; b.lt done (returns exact -errno)
+    push rax                                # [1] open_err -> done
+    WORD_PAIR 0xAA0003ED, 0xD280000E        # mov x13, x0 (fd) ; mov x14, #0 (total)
+    call a64_cbz_x12; mov r14, rax          # cbz x12, rd_close
+    mov r13, qword ptr [rip + g_code_len]   # rd_loop:
+    WORD_PAIR 0xAA0D03E0, 0x8B0E0161        # mov x0, x13 (fd) ; add x1, x11, x14
+    mov edi, 0xCB0E0182; call a64_emit32    # sub x2, x12, x14
     cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
     je 120f
     cmp qword ptr [rip + g_target], TARGET_FREEBSD_ARM64
@@ -107,28 +117,36 @@
     .long 0xEB09005F         # cmp x2, x9
     .long 0x9A893042         # csel x2, x2, x9, lo
     WORDS_END
-    mov edi, 63; mov esi, 3; call a64_emit_syscall # BSD read / Darwin read_nocancel
-    call a64_b_hs; push rax # [2] b.cs close
-    jmp 13f
 12:
-    WORD_PAIR 0xD28007E8, 0xD4000001  # mov x8, #63 (read) ; svc #0
-    xor eax, eax; push rax                  # [2] unused
-13: mov edi, 0xF100001F; call a64_word_b_le    # cmp x0, #0
-    mov r15, rax # b.le close
-    WORD_PAIR 0x8B0001CE, 0xEB0C01DF  # add x14, x14, x0 ; cmp x14, x12
-    call a64_b_lo      # b.lo rd_loop (not taken on single-shot read!)
+    mov edi, 63; mov esi, 3; call a64_emit_syscall_checked # read / read_nocancel -> x0 (<0 on err)
+    mov edi, 0xF100001F; call a64_word_b_gt # cmp x0, #0 ; b.gt rd_adv
+    mov r15, rax
+    xor edi, edi; call a64_emit_cbz_ph; push rax # [2] cbz x0, rd_close (EOF)
+    mov edi, 0xB100101F; call a64_word_b_eq # cmn x0, #4 (-EINTR) ; b.eq rd_loop
     call a64_patch_b19_r13
-    pop rax
-    test rax, rax; jz 14f
-    mov edi, eax; call a64_patch_b19_here
-14: mov edi, r14d; call a64_patch_b19_here
+    # Read error: preserve -errno in x14 across close(fd), then return x14 (#732)
+    WORD_PAIR 0xAA0003EE, 0xAA0D03E0        # mov x14, x0 (-errno) ; mov x0, x13 (fd)
+    call a64_close
+    mov edi, 0xAA0E03E0; call a64_word_b    # mov x0, x14 ; b done
+    push rax                                # [3] rd_err -> done
+    # rd_adv:
     mov edi, r15d; call a64_patch_b19_here
+    WORD_PAIR 0x8B0001CE, 0xEB0C01DF        # add x14, x14, x0 ; cmp x14, x12
+    call a64_b_lo                           # b.lo rd_loop
+    call a64_patch_b19_r13
+    # rd_close: normal EOF or buffer full
+    pop r15                                 # [3] rd_err -> done
+    pop rdi; call a64_patch_b19_here        # [2] cbz x0, rd_close
+    mov edi, r14d; call a64_patch_b19_here  # cbz x12, rd_close
     mov edi, 0xAA0D03E0; call a64_emit32    # mov x0, x13 (fd)
-    mov edi, 57; mov esi, 6; call a64_emit_syscall # close / close_nocancel
-16:
-    WORD_PAIR 0xAA0E03E0, 0x14000002  # mov x0, x14 (return total) ; b +8 (skip mov x0, #-1)
-    pop rdi; call a64_patch_b19_here # [1]
-    mov edi, 0x92800000; call a64_emit32    # mov x0, #-1
+    call a64_close                          # close -> 0 or -errno
+    mov edi, 0xF100001F; call a64_word_b_lt # cmp x0, #0 ; b.lt done (returns close -errno)
+    mov r14, rax
+    mov edi, 0xAA0E03E0; call a64_emit32    # mov x0, x14 (return total)
+    # done:
+    mov edi, r14d; call a64_patch_b19_here  # close_err -> done
+    mov edi, r15d; call a64_patch_b26_here  # rd_err -> done
+    pop rdi; call a64_patch_b19_here        # [1] open_err -> done
     jmp .Lae_ret
 .Lac_fs_read_win:
     mov edi, 0xD2800003; call a64_emit32    # mov x3, #0 (read)
@@ -181,31 +199,38 @@
     je .Lac_net_send_bytes
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
     je .Lac_fs_write_win
-    # Direct inline open+write+close fast path on macOS/FreeBSD/Linux ARM64
-    WORD_PAIR 0xAA0103EB, 0xAA0203EC  # mov x11, x1 (buf) ; mov x12, x2 (len)
+    # Direct inline open+write+close fast path on macOS/FreeBSD/Linux ARM64 (#732: exact -errno)
+    WORDS
+    .long 0xAA0003EA         # mov x10, x0 (path, preserved for EINTR retry)
+    .long 0xAA0103EB         # mov x11, x1 (buf)
+    .long 0xAA0203EC         # mov x12, x2 (len)
+    WORDS_END
+    mov r13, qword ptr [rip + g_code_len]   # open_retry:
     cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
     je 200f
     cmp qword ptr [rip + g_target], TARGET_FREEBSD_ARM64
     jne 20f
 200:
+    mov edi, 0xAA0A03E0; call a64_emit32    # mov x0, x10 (path)
     mov edi, 1; mov esi, 0x601; call a64_mov_imm64 # O_WRONLY|O_CREAT|O_TRUNC
     mov edi, 2; mov esi, r15d; call a64_mov_imm64  # mode (0644 or 0755)
-    mov edi, 56; mov esi, 5; call a64_emit_syscall # BSD open / Darwin open_nocancel
-    call a64_b_hs; push rax # [1] b.cs err
+    mov edi, 56; mov esi, 5; call a64_emit_syscall_checked # BSD open / Darwin open_nocancel -> -errno on err
     jmp 21f
 20:
-    WORD_PAIR 0xAA0003E1, 0x92800C60  # mov x1, x0 (path) ; mov x0, #-100 (AT_FDCWD)
+    WORD_PAIR 0x92800C60, 0xAA0A03E1        # mov x0, #-100 (AT_FDCWD) ; mov x1, x10 (path)
     mov edi, 2; mov esi, 0x241; call a64_mov_imm64
     mov edi, 3; mov esi, r15d; call a64_mov_imm64
-    WORD_PAIR 0xD2800708, 0xD4000001  # mov x8, #56 (openat) ; svc #0
-    mov edi, 0xF100001F; call a64_word_b_lt  # cmp x0, #0
-    push rax # [1] b.lt err
+    WORD_PAIR 0xD2800708, 0xD4000001        # mov x8, #56 (openat) ; svc #0
 21:
-    WORD_PAIR 0xAA0003ED, 0xD280000E  # mov x13, x0 (fd) ; mov x14, #0 (total)
-    call a64_cbz_x12; mov r14, rax # cbz x12, wr_close
-    mov r13, qword ptr [rip + g_code_len]
-    WORD_PAIR 0xAA0D03E0, 0x8B0E0161  # mov x0, x13 (fd) ; add x1, x11, x14
-    mov edi, 0xCB0E0182; call a64_emit32  # sub x2, x12, x14
+    mov edi, 0xB100101F; call a64_word_b_eq # cmn x0, #4 (-EINTR) ; b.eq open_retry
+    call a64_patch_b19_r13
+    mov edi, 0xF100001F; call a64_word_b_lt # cmp x0, #0 ; b.lt done (returns exact -errno)
+    push rax                                # [1] open_err -> done
+    WORD_PAIR 0xAA0003ED, 0xD280000E        # mov x13, x0 (fd) ; mov x14, #0 (total)
+    call a64_cbz_x12; mov r14, rax          # cbz x12, wr_close
+    mov r13, qword ptr [rip + g_code_len]   # wr_loop:
+    WORD_PAIR 0xAA0D03E0, 0x8B0E0161        # mov x0, x13 (fd) ; add x1, x11, x14
+    mov edi, 0xCB0E0182; call a64_emit32    # sub x2, x12, x14
     cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
     je 220f
     cmp qword ptr [rip + g_target], TARGET_FREEBSD_ARM64
@@ -219,7 +244,7 @@
     WORDS_END
 22:
     mov edi, 64; mov esi, 4; call a64_emit_syscall_checked # write / write_nocancel -> x0 (<0 on err)
-    # #646: retry on EINTR (-4), treat 0-byte write and <0 errors as failure
+    # #646: retry on EINTR (-4), map 0-byte write to -EIO (-5), preserve <0 -errno (#732)
     WORDS
     .long 0xF100001F         # cmp x0, #0
     .long 0x5400008C         # b.gt +16 (wr_adv)
@@ -228,26 +253,30 @@
     call a64_b_eq; call a64_patch_b19_r13  # retry write on EINTR
     call a64_emit_b_ph; mov r15, rax       # b wr_err (error or 0-byte write)
 23:
-    WORD_PAIR 0x8B0001CE, 0xEB0C01DF  # add x14, x14, x0 ; cmp x14, x12
-    call a64_b_lo      # b.lo wr_loop
+    WORD_PAIR 0x8B0001CE, 0xEB0C01DF        # add x14, x14, x0 ; cmp x14, x12
+    call a64_b_lo                           # b.lo wr_loop
     call a64_patch_b19_r13
-    # wr_close: close(fd) and fail if close returns < 0 (#646)
+    # wr_close: close(fd) and return close -errno if close returns < 0 (#646, #732)
     mov edi, r14d; call a64_patch_b19_here
     mov edi, 0xAA0D03E0; call a64_emit32    # mov x0, x13 (fd)
-    call a64_close                         # close / close_nocancel -> x0 (<0 on err)
-    mov edi, 0xF100001F; call a64_word_b_lt # cmp x0, #0 ; b.lt err
-    push rax            # [2] close err
-25: mov edi, 0xAA0E03E0; call a64_word_b    # mov x0, x14
-    push rax            # [3] b done
-    # wr_err: close fd then return -1
+    call a64_close                          # close / close_nocancel -> x0 (<0 on err)
+    mov edi, 0xF100001F; call a64_word_b_lt # cmp x0, #0 ; b.lt done (returns close -errno)
+    push rax                                # [2] close_err -> done
+25: mov edi, 0xAA0E03E0; call a64_word_b    # mov x0, x14 ; b done
+    push rax                                # [3] ok -> done
+    # wr_err: map stalled 0-byte write to -EIO (-5), preserve -errno across close(fd) (#732)
     mov edi, r15d; call a64_patch_b26_here
-    mov edi, 0xAA0D03E0; call a64_emit32
+    WORDS
+    .long 0xB5000040         # cbnz x0, +8
+    .long 0x92800080         # mov x0, #-5 (-EIO)
+    .long 0xAA0003EE         # mov x14, x0 (save -errno)
+    .long 0xAA0D03E0         # mov x0, x13 (fd)
+    WORDS_END
     call a64_close
-27: pop r14                                 # [3] done b
-    pop rdi; call a64_patch_b19_here # [2] close err
-    pop rdi; call a64_patch_b19_here # [1] open err
-    mov edi, 0x92800000; call a64_emit32    # mov x0, #-1
-    mov edi, r14d; call a64_patch_b26_here
+    mov edi, 0xAA0E03E0; call a64_emit32    # mov x0, x14 (return saved -errno)
+27: pop rdi; call a64_patch_b26_here        # [3] ok -> done
+    pop rdi; call a64_patch_b19_here        # [2] close_err -> done
+    pop rdi; call a64_patch_b19_here        # [1] open_err -> done
     jmp .Lae_ret
 .Lac_fs_write_win:
     mov edi, 3; mov esi, r15d; call a64_mov_imm64

@@ -704,3 +704,67 @@ export function isFibonacciRecurrence(ir: i64[], idx: i64, n: i64, fnId: i64): b
     if (ir[b0 + 51] != OP_RET() || ir[b0 + 52] != 1) { return false; }
     return true;
 }
+
+// Collect PE32 base relocations (HIGHLOW=3 for windows-x86, THUMB_MOV32=7 for
+// windows-arm32) into the unused tail of mem[MEM_RO+ST_RO_LEN..], storing the
+// byte length in ST_COPY_DST before ir[] is freed (#335).
+export function buildPe32Reloc(ir: i64[], mem: u8[]) {
+    const tgt = ir[ST_TARGET()];
+    let relType: i64 = 0x3000;                                                // IMAGE_REL_BASED_HIGHLOW << 12
+    if (tgt == TGT_WIN_A32()) { relType = 0x7000; }                           // IMAGE_REL_BASED_THUMB_MOV32 << 12
+    const roLen = ir[ST_RO_LEN()];
+    const base = MEM_RO(ir) + roLen;
+    const cap = RO_MAX(ir) - roLen;
+    let pos: i64 = 0;
+    let blkOff: i64 = -1;
+    let curPage: i64 = 0;
+    const pcnt = ir[ST_PATCH_CNT()];
+    for (let i: i64 = 0; i < pcnt; i = i + 1) {
+        const pb = PAT_BASE(ir) + i * 4;
+        const kind = ir[pb + 1];
+        if (kind != PAT_RO() && kind != PAT_IAT() && kind != PAT_BSS()) { continue; }
+        const rva = 4096 + ir[pb + 0];
+        const page = rva & (0 - 4096);
+        const pageOff = rva & 4095;
+        if (blkOff >= 0 && page != curPage) {
+            let bsz = pos - blkOff;
+            if ((bsz & 2) != 0) {
+                if (pos + 2 > cap) { compilerLimit(ir, "PE32 relocations"); return; }
+                outPut16(mem, base + pos, 0);
+                pos += 2;
+                bsz += 2;
+            }
+            outPut32(mem, base + blkOff, curPage);
+            outPut32(mem, base + blkOff + 4, bsz);
+            blkOff = -1;
+        }
+        if (blkOff < 0) {
+            if (pos + 8 > cap) { compilerLimit(ir, "PE32 relocations"); return; }
+            blkOff = pos;
+            curPage = page;
+            pos += 8;
+        }
+        if (pos + 2 > cap) { compilerLimit(ir, "PE32 relocations"); return; }
+        outPut16(mem, base + pos, relType | pageOff);
+        pos += 2;
+    }
+    if (blkOff >= 0) {
+        let bsz = pos - blkOff;
+        if ((bsz & 2) != 0) {
+            if (pos + 2 > cap) { compilerLimit(ir, "PE32 relocations"); return; }
+            outPut16(mem, base + pos, 0);
+            pos += 2;
+            bsz += 2;
+        }
+        outPut32(mem, base + blkOff, curPage);
+        outPut32(mem, base + blkOff + 4, bsz);
+    }
+    if (pos == 0) {
+        if (12 > cap) { compilerLimit(ir, "PE32 relocations"); return; }
+        outPut32(mem, base + 0, 4096);
+        outPut32(mem, base + 4, 12);
+        outPut32(mem, base + 8, 0);
+        pos = 12;
+    }
+    ir[ST_COPY_DST()] = pos;
+}

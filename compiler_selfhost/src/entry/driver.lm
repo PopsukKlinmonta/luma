@@ -283,8 +283,40 @@ function normalizeRelPath(dst: u8[], relBuf: u8[], baseLen: i64, relPacked: i64)
     return outLen;
 }
 
+// Canonicalize dst[0..pathLen) against cwd stored in qBuf[7168..7168+cwdLen) for deduplication (#408).
+function canonicalizeInPlace(dst: u8[], qBuf: u8[], cwdLen: i64, pathLen: i64): i64 {
+    let n = pathLen;
+    if (!(pathLen > 0 && (dst[0] as i64) == 47) &&
+        cwdLen > 0 && cwdLen < 1018 && (qBuf[7168] as i64) == 47) {
+        let tmp: u8[1024] = [0; 1024];
+        for (let i: i64 = 0; i < pathLen && i < 1020; i = i + 1) { tmp[i] = dst[i]; }
+        for (let i: i64 = 0; i < cwdLen; i = i + 1) { dst[i] = qBuf[7168 + i]; }
+        dst[cwdLen] = 47;
+        n = normalizeRelPath(dst, tmp, cwdLen + 1, pathLen);
+    }
+    if (n <= 0) { return n; }
+    if ((hostDefaultTarget() == TGT_MACOS_A64() || hostDefaultTarget() == TGT_MACOS_X64()) && n > 12 &&
+        bufEqStr(dst, 0, 8, "/private") && (dst[8] as i64) == 47 &&
+        (bufEqStr(dst, 9, 4, "var/") || bufEqStr(dst, 9, 4, "tmp/") || bufEqStr(dst, 9, 4, "etc/"))) {
+        for (let i: i64 = 8; i < n; i = i + 1) { dst[i - 8] = dst[i]; }
+        n = n - 8;
+    }
+    return n;
+}
+
+function loadCwdIntoQueue(qBuf: u8[], qMeta: i64[], scratch: u8[], maxSrc: i64) {
+    qMeta[265] = 0;
+    if ((scratch.len() as i64) < maxSrc + 1040) { return; }
+    const clen = (scratch[maxSrc + 12] as i64) | ((scratch[maxSrc + 13] as i64) << 8);
+    if (clen <= 0 || clen >= 1020) { return; }
+    for (let i: i64 = 0; i < clen; i = i + 1) {
+        qBuf[7168 + i] = scratch[maxSrc + 16 + i];
+    }
+    qMeta[265] = clen;
+}
+
 // qMeta[0..126] = (off<<20)|len, qMeta[128]=qPos, qMeta[129]=qTail, qMeta[130]=srcStart, qMeta[131]=srcLen, qMeta[132]=curOff, qMeta[133]=curLen
-// qMeta[136..263] holds the opening quote of the first import for each path. qMeta[264] = maxSrc.
+// qMeta[136..263] holds the opening quote of the first import for each path. qMeta[264] = maxSrc, qMeta[265] = cwdLen.
 function enqueuePath(qBuf: u8[], qMeta: i64[], normBuf: u8[]) {
     const normLen = qMeta[134];
     if (normLen <= 0 || normLen >= 1020) {
@@ -295,15 +327,30 @@ function enqueuePath(qBuf: u8[], qMeta: i64[], normBuf: u8[]) {
         return;
     }
     const qTail = qMeta[129];
+    const cwdLen = qMeta[265];
+    let normCanon: u8[1024] = [0; 1024];
+    let normCanonLen: i64 = -1;
+    let existingCanon: u8[1024] = [0; 1024];
     for (let k: i64 = 0; k < qTail; k = k + 1) {
         const ko = qMeta[k] >> 20;
         const kl = qMeta[k] & 0xFFFFF;
         if (kl == normLen && bufEq0(qBuf, normBuf, ko, kl)) { return; }
+        if (cwdLen > 0) {
+            if (normCanonLen < 0) {
+                for (let j: i64 = 0; j < normLen; j = j + 1) { normCanon[j] = normBuf[j]; }
+                normCanonLen = canonicalizeInPlace(normCanon, qBuf, cwdLen, normLen);
+            }
+            if (normCanonLen > 0) {
+                for (let j: i64 = 0; j < kl && j < 1020; j = j + 1) { existingCanon[j] = qBuf[ko + j]; }
+                const ecl = canonicalizeInPlace(existingCanon, qBuf, cwdLen, kl);
+                if (ecl == normCanonLen && bufEq0(existingCanon, normCanon, 0, ecl)) { return; }
+            }
+        }
     }
     const qPos = qMeta[128];
-    if (qTail >= 127 || qPos + normLen + 1 >= 8192) {
+    if (qTail >= 127 || qPos + normLen + 1 >= 7160) {
         if (qMeta[135] == 0) {
-            println("error[E0501]: self-hosted compiler limit exceeded: imported modules (>127 files or >8 KB paths)");
+            println("error[E0501]: self-hosted compiler limit exceeded: imported modules (>127 files or >7 KB paths)");
             qMeta[135] = 1;
         }
         return;
@@ -663,6 +710,7 @@ function loadWithImports(mem: u8[], scratch: u8[], maxAndLarge: i64, entryPath: 
     let qBuf: u8[8192] = [0; 8192];
     let qMeta: i64[266] = [0; 266];
     qMeta[264] = maxSrc;
+    loadCwdIntoQueue(qBuf, qMeta, scratch, maxSrc);
     let raw0: u8[1024] = [0; 1024];
     let norm0: u8[1024] = [0; 1024];
     const elen = entryPath.len() as i64;
@@ -798,6 +846,7 @@ function loadMultiFiles(mem: u8[], scratch: u8[], fileArgIdx: i64[]): i64 {
     let qMeta: i64[266] = [0; 266];
     let cliArgIdx: i64[64] = [0; 64];
     qMeta[264] = maxSrc;
+    loadCwdIntoQueue(qBuf, qMeta, scratch, maxSrc);
     let raw0: u8[1024] = [0; 1024];
     let norm0: u8[1024] = [0; 1024];
     for (let f: i64 = 0; f < fileCnt; f = f + 1) {

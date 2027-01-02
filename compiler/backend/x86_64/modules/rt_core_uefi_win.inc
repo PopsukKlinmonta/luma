@@ -52,7 +52,9 @@
 .Lrt_posix_wr_bsd_start:
     test rdx, rdx
     jz 9f
-1:
+    push r9
+    mov r9, rdx                             # preserve remaining len across BSD/XNU syscall (clobbers rdx)
+1:  mov rdx, r9
 .Lpw_bsd_sys_w:
     mov eax, 0x02000004                     # macOS SYS_write (patched to 4 on FreeBSD)
     mov edi, 1
@@ -61,14 +63,15 @@
     test rax, rax
     jz 3f
     add rsi, rax
-    sub rdx, rax
+    sub r9, rax
     ja 1b
+    pop r9
 9:  ret
 2:  cmp eax, 4                              # EINTR
     je 1b
     cmp eax, 35                             # EAGAIN
     jne 3f
-    push rsi; push rdx
+    push rsi; push r9
     sub rsp, 16
     mov dword ptr [rsp], 1
     mov dword ptr [rsp + 4], 4
@@ -79,7 +82,7 @@
     mov eax, 0x020000E6                     # macOS SYS_poll (patched to 209 on FreeBSD)
     syscall
     add rsp, 16
-    pop rdx; pop rsi
+    pop r9; pop rsi
     jmp 1b
 3:  mov edi, 1
 .Lpw_bsd_sys_e:

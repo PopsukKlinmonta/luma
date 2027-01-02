@@ -1,3 +1,4 @@
+// Protects compound string concatenation assignment (+=) on struct fields, nested struct fields, array elements, and Vec<str> elements (#608).
 struct Person { name: str, age: i64 }
 struct Box { p: Person }
 

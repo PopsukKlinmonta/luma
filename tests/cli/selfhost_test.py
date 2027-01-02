@@ -155,6 +155,19 @@ function main() {
         assert out_sh == out_asm == "42\n6765\n10977281\n76127\n376\n", (out_sh, out_asm)
         print(f"[PASS] {host}: both programs printed {out_sh.splitlines()}")
 
+        # 5. UTF-8 BOM at byte 0 builds cleanly in both compilers (#689)
+        src_bom = tdp / "bom.lm"
+        src_bom.write_bytes(b"\xef\xbb\xbf" + b"function main() { println(7); }\n")
+        sh_bom = tdp / ("bom_sh" + SUFFIX)
+        asm_bom = tdp / ("bom_asm" + SUFFIX)
+        subprocess.run([selfhost, "build", src_bom, "-o", sh_bom], check=True,
+                       stdout=subprocess.DEVNULL, timeout=15)
+        subprocess.run([luma, "build", src_bom, "-o", asm_bom], check=True,
+                       stdout=subprocess.DEVNULL, timeout=15)
+        assert subprocess.check_output([sh_bom], text=True, timeout=5) == "7\n"
+        assert subprocess.check_output([asm_bom], text=True, timeout=5) == "7\n"
+        print("[PASS] #689 UTF-8 BOM source builds cleanly in both compilers")
+
 
 if __name__ == "__main__":
     main()

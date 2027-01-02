@@ -50,6 +50,10 @@ cm_ensure_bufs:
     jne 1f
     mov rdi, (CM_MAX_VARS * 4) + (CM_MAX_JUMPS * 4) * 4 + (CM_MAX_TRAPS * 8)
     call sys_mmap_anon
+    test rax, rax
+    jns 2f
+    jmp fatal_arena_oom
+2:
     mov qword ptr [rip + cm_var_off], rax
     add rax, CM_MAX_VARS * 4
     mov qword ptr [rip + cm_brk_offs], rax
@@ -488,7 +492,7 @@ cortex_m_codegen:
     cmp rax, -1; jne .Lcm_has_main
     lea rdi, [rip + .Lcm_main]; mov esi, 4; call sema_find_fn
     cmp rax, -1; jne .Lcm_has_main
-    mov edi, STDERR_FD; lea rsi, [rip + .Lcm_no_main]; call write_cstr
+    mov edi, TEXT_ERR_NO_MAIN; call text_err
     inc qword ptr [rip + g_err_count]
     mov rax, -1; jmp .Lcm_ret
 
@@ -1620,7 +1624,6 @@ SEC_RODATA
 .Lcm_size_log: .byte 0, 2, 0, 2, 2, 0, 1, 2, 0, 1, 2, 2, 2, 2
 .Lcm_ty_size:  .byte 0, 4, 1, 4, 4, 1, 2, 4, 1, 2, 4, 4, 4, 4
 .Lcm_main:     .asciz "main"
-.Lcm_no_main:  .asciz "error: no 'main' function found in program\n"
 .Lcm_s_true:   .ascii "true"
 .Lcm_s_false:  .ascii "false"
 .Lcm_s_panic:  .ascii "error: panic: "

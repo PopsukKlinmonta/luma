@@ -2,27 +2,43 @@
 # ==============================================================================
 # Runtime Helpers (Linux i386 int 0x80 & Windows PE32 kernel32.dll IAT)
 # ==============================================================================
-# Helper to emit a platform stdout/stderr write of (ecx=buf, edx=len, r8d=is_stderr)
+# Helper to emit a platform stdout/stderr write-all loop of (ecx=buf, edx=len, r8d=is_stderr) (#172)
+# Retries short writes, EINTR, and EAGAIN (via poll on Linux); exits with code 1 on stdout I/O error.
 x32_emit_write_buf:
+    push r13
+    mov r13, qword ptr [rip + g_code_len]
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_X86; je .Lx32wb_win
-    # Linux: push ebx; mov eax, 4; mov ebx, 1/2; int 0x80; pop ebx
-    mov edi, 0x53; call x32_u8
-    mov edi, 3; mov esi, 1; add esi, r8d; call x32_emit_mov_imm # mov ebx, fd
-    xor edi, edi; mov esi, 4; call x32_emit_mov_imm             # mov eax, 4 (SYS_write)
-    mov edi, 0x80CD; call x32_u16
-    mov edi, 0x5B; jmp x32_u8
+    test r8d, r8d; jnz 1f
+    lea rsi, [rip + .Lx32_lin_wro_start]
+    lea rcx, [rip + .Lx32_lin_wro_end]
+    jmp .Lx32wb_copy
+1:  lea rsi, [rip + .Lx32_lin_wre_start]
+    lea rcx, [rip + .Lx32_lin_wre_end]
+    jmp .Lx32wb_copy
 .Lx32wb_win:
-    # Windows stdcall: GetStdHandle(-11/-12) -> WriteFile(h, buf, len, &written, 0)
-    # Preserve ecx (buf) & edx (len) across GetStdHandle!
-    push r8
-    mov edi, 0x6A5251; call x32_u24  # push ecx (buf) ; push edx (len)
-    pop r8
-    mov edi, -11; test r8d, r8d; jz 1f; mov edi, -12
-1:  and edi, 0xFF; call x32_u8                      # push -11/-12
-    mov edi, WIN_IAT_GET_STD_HANDLE; call x32_emit_call_iat # eax = handle
-    mov edi, 0xEC83595A; call x32_u32; mov edi, 0x6AE38904; call x32_u32; mov edi, 0x51525300; call x32_u32; call x32_push_eax  # pop edx (len) ; pop ecx (buf) ; sub esp, 4 (&written) ; mov ebx, esp ; push 0 (overlapped) ; push ebx (&written) ; push edx (len) ; push ecx (buf) ; push eax (handle)
-    mov edi, WIN_IAT_WRITE_FILE; call x32_emit_call_iat
-    mov edi, 0xC483; call x32_u16; mov edi, 4; jmp x32_u8
+    test r8d, r8d; jnz 2f
+    lea rdi, [r13 + .Lx32_win_wro_gsh - .Lx32_win_wro_start]
+    mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_STD_HANDLE; call patch_add_plain
+    lea rdi, [r13 + .Lx32_win_wro_wf - .Lx32_win_wro_start]
+    mov esi, PATCH_IAT; mov edx, WIN_IAT_WRITE_FILE; call patch_add_plain
+    lea rdi, [r13 + .Lx32_win_wro_ep - .Lx32_win_wro_start]
+    mov esi, PATCH_IAT; mov edx, WIN_IAT_EXIT_PROCESS; call patch_add_plain
+    lea rsi, [rip + .Lx32_win_wro_start]
+    lea rcx, [rip + .Lx32_win_wro_end]
+    jmp .Lx32wb_copy
+2:  lea rdi, [r13 + .Lx32_win_wre_gsh - .Lx32_win_wre_start]
+    mov esi, PATCH_IAT; mov edx, WIN_IAT_GET_STD_HANDLE; call patch_add_plain
+    lea rdi, [r13 + .Lx32_win_wre_wf - .Lx32_win_wre_start]
+    mov esi, PATCH_IAT; mov edx, WIN_IAT_WRITE_FILE; call patch_add_plain
+    lea rsi, [rip + .Lx32_win_wre_start]
+    lea rcx, [rip + .Lx32_win_wre_end]
+.Lx32wb_copy:
+    sub rcx, rsi
+    mov rdi, qword ptr [rip + g_code_buf]; add rdi, r13
+    add qword ptr [rip + g_code_len], rcx
+    rep movsb
+    pop r13
+    ret
 
 x32_emit_runtime_helpers:
     push rbp; mov rbp, rsp
@@ -1591,6 +1607,117 @@ SEC_RODATA
     X32_FILE_IO 1
 .Lx32_win_io_end:
 
+# Linux i386 stdout/stderr write-all template (ecx=buf, edx=len) (#172)
+.macro X32_LIN_WR is_err, pfx
+\pfx\()_start:
+    test edx, edx
+    jz 9f
+    push ebx
+1:  mov eax, 4                      # Linux i386 SYS_write
+.if \is_err
+    mov ebx, 2                      # stderr
+.else
+    mov ebx, 1                      # stdout
+.endif
+    int 0x80
+    test eax, eax
+    jle 2f
+    add ecx, eax
+    sub edx, eax
+    ja 1b
+    jmp 8f
+2:  cmp eax, -4                     # -EINTR
+    je 1b
+    cmp eax, -11                    # -EAGAIN
+    jne 3f
+    push ecx
+    push edx
+    push 4                          # events = POLLOUT (4), revents = 0
+.if \is_err
+    push 2                          # fd = 2
+.else
+    push 1                          # fd = 1
+.endif
+    mov ebx, esp                    # struct pollfd *fds
+    mov ecx, 1                      # nfds = 1
+    mov edx, -1                     # timeout = -1
+    mov eax, 168                    # Linux i386 SYS_poll
+    int 0x80
+    add esp, 8
+    pop edx
+    pop ecx
+    jmp 1b
+3:
+.if !\is_err
+    mov ebx, 1
+    mov eax, 252                    # Linux i386 SYS_exit_group(1)
+    int 0x80
+.endif
+8:  pop ebx
+9:
+\pfx\()_end:
+.endm
+X32_LIN_WR 0, .Lx32_lin_wro
+X32_LIN_WR 1, .Lx32_lin_wre
+
+# Windows PE32 stdout/stderr write-all template (ecx=buf, edx=len) (#172)
+.macro X32_WIN_WR is_err, pfx
+\pfx\()_start:
+    test edx, edx
+    jz 9f
+    push ebx
+    push esi
+    push edi
+    mov esi, ecx
+    mov edi, edx
+.if \is_err
+    push -12                        # STD_ERROR_HANDLE
+.else
+    push -11                        # STD_OUTPUT_HANDLE
+.endif
+    .byte 0xff, 0x15
+\pfx\()_gsh: .long 0                # GetStdHandle
+    mov ebx, eax
+    cmp ebx, -1
+    je 3f
+    test ebx, ebx
+    jz 3f
+    sub esp, 4                      # DWORD written
+1:  mov dword ptr [esp], 0
+    mov eax, esp
+    push 0                          # lpOverlapped = NULL
+    push eax                        # lpNumberOfBytesWritten
+    push edi                        # nNumberOfBytesToWrite
+    push esi                        # lpBuffer
+    push ebx                        # hFile
+    .byte 0xff, 0x15
+\pfx\()_wf: .long 0                 # WriteFile
+    test eax, eax
+    jz 2f
+    mov eax, dword ptr [esp]
+    test eax, eax
+    jz 2f
+    add esi, eax
+    sub edi, eax
+    ja 1b
+    add esp, 4
+    jmp 8f
+2:  add esp, 4
+3:
+.if !\is_err
+    push 1
+    .byte 0xff, 0x15
+\pfx\()_ep: .long 0                 # ExitProcess(1)
+.endif
+8:  pop edi
+    pop esi
+    pop ebx
+9:
+\pfx\()_end:
+.endm
+X32_WIN_WR 0, .Lx32_win_wro
+X32_WIN_WR 1, .Lx32_win_wre
+
 .code64
 
 .Lx32_s_main:   .asciz "main"
@@ -1607,7 +1734,7 @@ SEC_RODATA
 .Lx32_s_hlt:    .asciz "hlt"
 .Lx32_s_cli:    .asciz "cli"
 .Lx32_s_sti:    .asciz "sti"
-.Lx32_e_nomain: .asciz "error[E0501]: no 'main' function found for x86 32-bit target\n"
+.Lx32_e_nomain: .asciz "error[E0302]: missing entry point function 'main'\n  caused by: executable targets require either 'function main()' or top-level statements\n  help / what you can do: add 'function main() { ... }' to your source file\n"
 .Lx32_ty_size:
     # 0=VOID,1=I64,2=BOOL,3=STR,4=PTR,5=I8,6=I16,7=I32,8=U8,9=U16,10=U32,11=U64,12=F32,13=F64
     .byte 0, 8, 1, 4, 4, 1, 2, 4, 1, 2, 4, 8, 4, 4, 0, 0

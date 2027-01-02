@@ -143,8 +143,11 @@ cancel a pending wait and exit with code 0. Remove it before restarting.
   includes config loading and the shared heartbeat window, so when a config
   contains a heartbeat check `--timeout-ms` must be greater than `--window-ms`.
   Late probes get `deadline_exceeded`. On Linux and macOS, `--timeout-ms` uses
-  the system calendar clock (`os.nowMs`), so a clock adjustment can fail or
-  extend one cycle. The stop file is checked at most 50 ms apart during
+  the system calendar clock (`os.nowMs`, because the monotonic `time.nowNs`
+  builtin is not yet available on `riscv64`), so a calendar clock adjustment
+  can fail or extend one cycle; the heartbeat sampling wait is always capped at
+  `--window-ms` even if the clock steps backward before the wait. The stop file
+  is checked at most 50 ms apart during
   sleeps. Both limits are cooperative. A blocked filesystem call or a full
   stdout pipe can still stall the process. Use the [systemd user service](#install-as-a-user-service)
   for a separate shutdown deadline.

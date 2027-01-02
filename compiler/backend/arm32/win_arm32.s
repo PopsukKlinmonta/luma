@@ -55,6 +55,10 @@ wa32_ensure_bufs:
     jne 1f
     mov rdi, (WA32_MAX_JUMPS * 4) * 4 + (WA32_MAX_TRAPS * 16)
     call sys_mmap_anon
+    test rax, rax
+    jns 2f
+    jmp fatal_arena_oom
+2:
     mov qword ptr [rip + wa32_brk_offs], rax
     add rax, WA32_MAX_JUMPS * 4
     mov qword ptr [rip + wa32_brk_depths], rax
@@ -701,7 +705,7 @@ win_arm32_codegen:
 
     lea rdi, [rip + .Lwa32_s_main]; mov esi, 4; call sema_find_fn
     cmp rax, -1; jne .Lwa32_has_main
-    mov edi, STDERR_FD; lea rsi, [rip + .Lwa32_e_nomain]; call write_cstr
+    mov edi, TEXT_ERR_NO_MAIN; call text_err
     inc qword ptr [rip + g_err_count]
     mov rax, -1; jmp .Lwa32_ret
 
@@ -4033,5 +4037,4 @@ SEC_RODATA
 .Lwa32_s_empty: .asciz ""
 .Lwa32_s_cmd:   .asciz "cmd.exe /c "
 .Lwa32_s_trap:  .asciz "error: runtime trap\n"
-.Lwa32_e_nomain:.asciz "error: no 'main' function found for windows-arm32\n"
 .include "compiler/backend/arm32/win_short_calls.inc"

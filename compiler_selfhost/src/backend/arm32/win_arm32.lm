@@ -18,7 +18,7 @@ import {
     OP_BITNOT, OP_CAST, OP_LEA_SLOT, OP_IDX_LOAD, OP_IDX_STORE,
     OP_OS_ARGC, OP_FS_READ_LINE, OP_FS_READ, OP_FS_WRITE, OP_FS_EXISTS, OP_OS_EXEC,
     OP_STR_LEN, OP_STR_IDX, OP_STR_EQ, OP_OS_EXIT, OP_TRAP, OP_PANIC,
-    emit16, addPatch, addRodataStr, alignUp, getHelperOff, compilerLimit
+    emit16, addPatch, addRodataStr, alignUp, getHelperOff, compilerLimit, buildPe32Reloc
 } from "../../common/defs.lm";
 
 // Thumb-2 32-bit instruction emitter (hw1 at +0, hw2 at +2)
@@ -604,4 +604,5 @@ export function codegenWA32(ir: i64[], mem: u8[]) {
             t2PatchB(mem, coff, getHelperOff(ir, targ), ext);
         }
     }
+    buildPe32Reloc(ir, mem);
 }

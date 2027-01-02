@@ -2637,6 +2637,11 @@ a64_try_time_mono_while:
 # Calls the 10-draws-per-pass WyRand reduction helper in stdlib_ext.
 # Safety (#95): counter/acc/limit distinct, i+1 matches cond type (i64/u64), no local temps.
 a64_try_rand_while:
+    cmp qword ptr [rip + cg_prog_is_mt], 0  # never batch shared PRNG state in MT programs (#116)
+    je 0f
+    xor eax, eax
+    ret
+0:
     push rbp; mov rbp, rsp
     push rbx; push r13; push r14; push r15
     sub rsp, 48

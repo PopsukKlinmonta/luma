@@ -379,9 +379,11 @@
     push rbx; push r12; push r13; push r14
     mov r12, rsi; mov r13, rdx; mov r14, rcx
     test r14, r14; jnz 5f
-    mov eax, 5; xor esi, esi; xor edx, edx; syscall
-    jc 8f
-    mov rbx, rax; xor r14d, r14d
+0:  mov eax, 5; xor esi, esi; xor edx, edx; syscall
+    jnc 10f
+    cmp eax, 4; je 0b
+    jmp 8f
+10: mov rbx, rax; xor r14d, r14d
 1:  cmp r14, r13; jae 2f
     mov eax, 3; mov rdi, rbx; lea rsi, [r12 + r14]; mov rdx, r13; sub rdx, r14; syscall
     jnc 11f
@@ -393,8 +395,10 @@
     jc 8f
     mov rax, r14; jmp 9f
 5:  mov eax, 5; mov esi, 0x601; mov rdx, r14; syscall
-    jc 8f
-    mov rbx, rax; xor r14d, r14d
+    jnc 50f
+    cmp eax, 4; je 5b
+    jmp 8f
+50: mov rbx, rax; xor r14d, r14d
 6:  cmp r14, r13; jae 7f
     mov eax, 4; mov rdi, rbx; lea rsi, [r12 + r14]; mov rdx, r13; sub rdx, r14; syscall
     jnc 61f
@@ -410,152 +414,10 @@
 9:  pop r14; pop r13; pop r12; pop rbx; ret
 .Lfbsd_fs_raw_end:
 
-# HELPER_FS_PATH_OP(rdi=path, rsi=arg2, rdx=out_res, ecx=op: 0=mkdir,1=rmdir,2=rename,3=chdir)
-.Lfbsd_fs_path_start:
-    push rbx
-    mov rbx, rdx
-    cmp ecx, 0; je 0f
-    cmp ecx, 1; je 1f
-    cmp ecx, 2; je 2f
-    mov eax, 12                             # FreeBSD SYS_chdir
-    jmp 4f
-0:  mov esi, 0755
-    mov eax, 136                            # FreeBSD SYS_mkdir
-    jmp 4f
-1:  mov eax, 137                            # FreeBSD SYS_rmdir
-    jmp 4f
-2:  mov eax, 128                            # FreeBSD SYS_rename
-4:  syscall
-    jc 5f
-    mov qword ptr [rbx], 0
-    mov qword ptr [rbx + 8], 0
-    mov rax, rbx
-    pop rbx
-    ret
-5:  mov qword ptr [rbx], 1
-    mov qword ptr [rbx + 8], rax
-    mov rax, rbx
-    pop rbx
-    ret
-.Lfbsd_fs_path_end:
-
-# HELPER_FS_STAT_OP(rdi=path, rsi=out_res, edx=op: 0=isDir, 1=isFile, 2=fileSize)
-.Lfbsd_fs_stat_start:
-    push r12; push r13
-    sub rsp, 232                            # sizeof(struct stat) = 224 + align
-    mov r12, rsi
-    mov r13d, edx
-    mov rsi, rdi                            # path
-    mov edi, -100                           # AT_FDCWD
-    mov rdx, rsp                            # &sb
-    xor r10d, r10d                          # flag = 0
-    mov eax, 552                            # FreeBSD SYS_fstatat
-    syscall
-    jc 8f
-    cmp r13d, 2; je 2f
-    movzx eax, word ptr [rsp + 24]          # st_mode (u16 @ +24)
-    and eax, 0xF000
-    cmp r13d, 0; je 0f
-    cmp eax, 0x8000                         # S_IFREG
-    sete al
-    movzx eax, al
-    jmp 9f
-0:  cmp eax, 0x4000                         # S_IFDIR
-    sete al
-    movzx eax, al
-    jmp 9f
-2:  mov rax, qword ptr [rsp + 112]          # st_size (i64 @ +112)
-    mov qword ptr [r12], 0
-    mov qword ptr [r12 + 8], rax
-    mov rax, r12
-    jmp 9f
-8:  cmp r13d, 2; jne 81f
-    mov qword ptr [r12], 1
-    mov qword ptr [r12 + 8], rax
-    mov rax, r12
-    jmp 9f
-81: xor eax, eax
-9:  add rsp, 232
-    pop r13; pop r12
-    ret
-.Lfbsd_fs_stat_end:
-
-# HELPER_FS_LIST_DIR(rdi=path, rsi=&out_vec) -> rax=&out_vec
-.Lfbsd_fs_ld_start:
-    push rbp; mov rbp, rsp
-    push rbx; push r12; push r13; push r14; push r15
-    sub rsp, 4120                           # [rsp..4095]=buf, [rsp+4096]=basep
-    mov r12, rsi
-    mov qword ptr [r12], 0
-    mov qword ptr [r12 + 8], 0
-    mov qword ptr [r12 + 16], 0
-    mov esi, 0x20000                        # FreeBSD O_RDONLY | O_DIRECTORY
-    xor edx, edx
-    mov eax, 5                              # FreeBSD SYS_open
-    syscall
-    jc .Lffld_done
-    mov rbx, rax
-    mov qword ptr [rsp + 4096], 0
-.Lffld_read:
-    mov rdi, rbx
-    mov rsi, rsp
-    mov edx, 4096
-    lea r10, [rsp + 4096]
-    mov eax, 554                            # FreeBSD SYS_getdirentries
-    syscall
-    jc .Lffld_close
-    test rax, rax
-    jle .Lffld_close
-    mov r13, rax
-    xor r14d, r14d
-.Lffld_ent:
-    cmp r14, r13
-    jae .Lffld_read
-    movzx eax, word ptr [rsp + r14 + 16]    # d_reclen
-    test eax, eax
-    jz .Lffld_read
-    lea r15, [rsp + r14 + 24]               # d_name (FreeBSD ino64 dirent @ +24)
-    add r14, rax
-    cmp byte ptr [r15], '.'
-    jne .Lffld_add
-    cmp byte ptr [r15 + 1], 0
-    je .Lffld_ent
-    cmp byte ptr [r15 + 1], '.'
-    jne .Lffld_add
-    cmp byte ptr [r15 + 2], 0
-    je .Lffld_ent
-.Lffld_add:
-    xor ecx, ecx
-1:  cmp byte ptr [r15 + rcx], 0
-    je 2f
-    inc rcx
-    jmp 1b
-2:  lea rdi, [rcx + 1]
-    push rcx
-    .byte 0xE8; .long 0
-.Lffld_p_sa:
-    pop rcx
-    inc rcx
-    mov rdi, rax
-    mov rsi, r15
-    push rax
-    rep movsb
-    pop rsi
-    mov rdi, r12
-    mov edx, 8
-    .byte 0xE8; .long 0
-.Lffld_p_vp:
-    jmp .Lffld_ent
-.Lffld_close:
-    mov rdi, rbx
-    mov eax, 6                              # FreeBSD SYS_close
-    syscall
-.Lffld_done:
-    mov rax, r12
-    lea rsp, [rbp - 40]
-    pop r15; pop r14; pop r13; pop r12; pop rbx; pop rbp
-    ret
-.Lfbsd_fs_ld_end:
+# HELPER_FS_PATH_OP, HELPER_FS_STAT_OP, HELPER_FS_LIST_DIR — shared macros from rt_fs_os.inc (#381)
+X64_FS_PATH_HELPER .Lfbsd, 2
+X64_FS_STAT_HELPER .Lfbsd, 2
+X64_FS_LD_HELPER .Lfbsd, .Lf, 2
 
 # HELPER_OS_MISC(rdi=arg, esi=op: 0=pid, 1=sleepMs, 2=cwd)
 .Lfbsd_os_misc_start:
@@ -617,134 +479,8 @@
 19: ret
 .Lfbsd_os_misc_end:
 
-# HELPER_OS_EXEC(rdi=cmd, rsi=out_res, edx=capture_flag)
-.Lfbsd_os_exec_start:
-    push rbp; mov rbp, rsp
-    push rbx; push r12; push r13; push r14; push r15
-    sub rsp, 4216
-    mov r12, rdi
-    mov r13, rsi
-    mov r14d, edx
-    test r14d, r14d
-    jz .Lfoe_fork
-    mov qword ptr [rbp - 88], 0
-    mov qword ptr [rbp - 80], 0
-    mov qword ptr [rbp - 72], 0
-    lea rdi, [rbp - 48]
-    xor esi, esi
-    mov eax, 542                            # FreeBSD SYS_pipe2
-    syscall
-    jc .Lfoe_err
-.Lfoe_fork:
-    mov eax, 2                              # FreeBSD SYS_fork -> child has edx!=0
-    syscall
-    jc .Lfoe_fork_fail
-    test edx, edx
-    jz .Lfoe_parent
-    test r14d, r14d
-    jz 1f
-    mov edi, dword ptr [rbp - 48]; mov eax, 6; syscall
-    mov edi, dword ptr [rbp - 44]; mov esi, 1; mov eax, 90; syscall # dup2
-    mov edi, dword ptr [rbp - 44]; mov eax, 6; syscall
-1:  lea rdi, [rip + .Lfoe_sh]
-    lea rax, [rip + .Lfoe_c]
-    mov qword ptr [rbp - 120], rdi
-    mov qword ptr [rbp - 112], rax
-    mov qword ptr [rbp - 104], r12
-    mov qword ptr [rbp - 96], 0
-    lea rsi, [rbp - 120]
-.Lfoe_bss:
-    lea rax, [rip + 0]
-    mov rdx, qword ptr [rax + 16]
-    mov eax, 59                             # FreeBSD SYS_execve
-    syscall
-    mov edi, 127
-    mov eax, 1                              # FreeBSD SYS_exit
-    syscall
-.Lfoe_parent:
-    mov rbx, rax
-    test r14d, r14d
-    jz .Lfoe_wait
-    mov edi, dword ptr [rbp - 44]; mov eax, 6; syscall
-.Lfoe_rd:
-    mov edi, dword ptr [rbp - 48]
-    mov rsi, rsp
-    mov edx, 4096
-    mov eax, 3                              # FreeBSD SYS_read
-    syscall
-    jnc 11f
-    cmp eax, 4; je .Lfoe_rd
-    jmp .Lfoe_rd_done
-11: test rax, rax
-    jle .Lfoe_rd_done
-    mov byte ptr [rsp + rax], 0
-    lea rdi, [rbp - 88]
-    mov rsi, rsp
-    .byte 0xE8; .long 0
-.Lfoe_p_sba:
-    jmp .Lfoe_rd
-.Lfoe_rd_done:
-    mov edi, dword ptr [rbp - 48]; mov eax, 6; syscall
-.Lfoe_wait:
-    mov rdi, rbx
-    lea rsi, [rbp - 56]
-    xor edx, edx
-    xor r10d, r10d
-    mov eax, 7                              # FreeBSD SYS_wait4
-    syscall
-    jnc 12f
-    cmp eax, 4; je .Lfoe_wait
-12: mov eax, dword ptr [rbp - 56]
-    mov ecx, eax
-    and ecx, 0x7F
-    jnz 2f
-    shr eax, 8
-    and eax, 0xFF
-    jmp 3f
-2:  lea eax, [rcx + 128]
-3:  test r14d, r14d
-    jz .Lfoe_done
-    mov r15, rax
-    test r15, r15
-    jnz .Lfoe_out_err
-    lea rdi, [rbp - 88]
-    .byte 0xE8; .long 0
-.Lfoe_p_sbt:
-    mov r12, rax
-    lea rdi, [rbp - 88]
-    .byte 0xE8; .long 0
-.Lfoe_p_vf1:
-    mov qword ptr [r13], 0
-    mov qword ptr [r13 + 8], r12
-    mov rax, r13
-    jmp .Lfoe_done
-.Lfoe_out_err:
-    lea rdi, [rbp - 88]
-    .byte 0xE8; .long 0
-.Lfoe_p_vf2:
-    mov qword ptr [r13], 1
-    mov qword ptr [r13 + 8], r15
-    mov rax, r13
-    jmp .Lfoe_done
-.Lfoe_fork_fail:
-    test r14d, r14d
-    jz .Lfoe_err
-    mov edi, dword ptr [rbp - 48]; mov eax, 6; syscall
-    mov edi, dword ptr [rbp - 44]; mov eax, 6; syscall
-.Lfoe_err:
-    mov rax, -1
-    test r14d, r14d
-    jz .Lfoe_done
-    mov qword ptr [r13], 1
-    mov qword ptr [r13 + 8], rax
-    mov rax, r13
-.Lfoe_done:
-    lea rsp, [rbp - 40]
-    pop r15; pop r14; pop r13; pop r12; pop rbx; pop rbp
-    ret
-.Lfoe_sh: .asciz "/bin/sh"
-.Lfoe_c:  .asciz "-c"
-.Lfbsd_os_exec_end:
+# HELPER_OS_EXEC — shared macro from rt_fs_os.inc (#381, #651)
+X64_OS_EXEC_HELPER .Lfbsd, .Lf, 2
 
 .Lfbsd_fork:
     mov eax, 2                              # FreeBSD SYS_fork
@@ -1065,7 +801,8 @@
     jc 70f
     inc rcx
     jmp 10b
-70: test rcx, rcx; jnz 80f                  # already transferred >= 1 packet
+70: cmp eax, 4; je 10b                      # retry EINTR
+    test rcx, rcx; jnz 80f                  # already transferred >= 1 packet
     neg rax
     jmp 81f
 80: mov rax, rcx

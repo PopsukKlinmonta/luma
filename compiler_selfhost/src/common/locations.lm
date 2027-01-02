@@ -43,6 +43,10 @@ export function printSite(mem: u8[], limit: i64, pos: i64) {
             start = next;
         }
     }
+    if (start + 3 <= pos && (mem[start] as i64) == 0xEF &&
+        (mem[start + 1] as i64) == 0xBB && (mem[start + 2] as i64) == 0xBF) {
+        start += 3;
+    }
     let line = 1;
     let col = 1;
     for (let i = start; i < pos; i += 1) {

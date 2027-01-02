@@ -1,3 +1,4 @@
+// Protects left-to-right evaluation order of function call arguments with side effects (#760).
 function trace(x: i64): i64 {
     println(x);
     return x;

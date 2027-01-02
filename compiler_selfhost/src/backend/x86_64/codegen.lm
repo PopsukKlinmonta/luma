@@ -29,7 +29,7 @@ import {
     OP_STREAM, OP_RAW_BYTE, OP_FS_READ, OP_FS_WRITE, OP_PANIC, OP_TRAP, OP_FS_READ_LINE, OP_MEMZERO,
     OP_VEC_NEW, OP_VEC_PUSH, OP_VEC_FREE, OP_VEC_LEN, OP_FS_EXISTS, OP_FS_MKDIR, OP_FS_REMOVE, OP_OS_CHDIR, OP_OS_EXEC, OP_NET_LOCAL_PORT,
     OP_VEC_ZEROED, OP_VEC_RESERVE, OP_SB_APP_BYTE, OP_SB_TO_STR, OP_PROD_EXT, OP_SYNC_OP,
-    emit8, emit16, emit32, patchCode32, readCode32, addPatch, addRodataStr, alignUp, getHelperOff, calcBssRelCode, compilerLimit
+    emit8, emit16, emit32, patchCode32, readCode32, addPatch, addRodataStr, alignUp, getHelperOff, calcBssRelCode, compilerLimit, ELF32_HDR_SIZE, buildPe32Reloc
 } from "../../common/defs.lm";
 import { emitBoundsLinuxX64, emitFilesLinuxX64, emitExecLinuxX64, emitWriteFileLinuxX64, emitWinByteIOX64, emitSimdX64, emitParseIntX64, emitJsonX64, emitRegexX64, emitSyncX64, emitMapX64, emitSocketX64, emitTextX64, emitMathX64, emitPrintFloatX64, emitRandX64 } from "./numeric_blob.lm";
 import { emitStream } from "./streams.lm";
@@ -180,31 +180,125 @@ function x64WriteBuf(ir: i64[], mem: u8[], tgt: i64) {
 }
 
 // Input: rsi = buf, rdx = len.
+// Loops on short writes, retries EINTR and EAGAIN (via poll), and exits 1 on
+// write error or 0-byte progress when writing to stdout (#172).
 function writeDescriptor(ir: i64[], mem: u8[], tgt: i64, fd: i64) {
     if (tgt == TGT_WIN_X64()) {
         emit8(ir, mem, 0x55);
         emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xE5);
         emit8(ir, mem, 0x48); emit8(ir, mem, 0x83); emit8(ir, mem, 0xE4); emit8(ir, mem, 0xF0);
-        emit8(ir, mem, 0x48); emit8(ir, mem, 0x83); emit8(ir, mem, 0xEC); emit8(ir, mem, 0x40);
-        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0x75); emit8(ir, mem, 0xF8);
-        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0x55); emit8(ir, mem, 0xF0);
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x83); emit8(ir, mem, 0xEC); emit8(ir, mem, 0x50);
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x85); emit8(ir, mem, 0xD2);     // test rdx, rdx
+        const jWZero = ir[ST_CODE_LEN()]; emit8(ir, mem, 0x7E); emit8(ir, mem, 0); // jle done
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0x75); emit8(ir, mem, 0xF8); // [rbp-8]=buf
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0x55); emit8(ir, mem, 0xF0); // [rbp-16]=len
         emit8(ir, mem, 0xB9); emit32(ir, mem, -10 - fd);
         emit8(ir, mem, 0xFF); emit8(ir, mem, 0x15);
         const p1 = ir[ST_CODE_LEN()]; emit32(ir, mem, 0); addPatch(ir, p1, PAT_IAT(), 1, 0);
-        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xC1);
-        emit8(ir, mem, 0x48); emit8(ir, mem, 0x8B); emit8(ir, mem, 0x55); emit8(ir, mem, 0xF8);
-        emit8(ir, mem, 0x44); emit8(ir, mem, 0x8B); emit8(ir, mem, 0x45); emit8(ir, mem, 0xF0);
-        emit8(ir, mem, 0x4C); emit8(ir, mem, 0x8D); emit8(ir, mem, 0x4D); emit8(ir, mem, 0xE8);
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0x45); emit8(ir, mem, 0xE0); // [rbp-32]=handle
+        const wLp = ir[ST_CODE_LEN()];
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x8B); emit8(ir, mem, 0x4D); emit8(ir, mem, 0xE0); // rcx=handle
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x8B); emit8(ir, mem, 0x55); emit8(ir, mem, 0xF8); // rdx=buf
+        emit8(ir, mem, 0x44); emit8(ir, mem, 0x8B); emit8(ir, mem, 0x45); emit8(ir, mem, 0xF0); // r8d=len
+        emit8(ir, mem, 0xC7); emit8(ir, mem, 0x45); emit8(ir, mem, 0xE8); emit32(ir, mem, 0);   // written=0
+        emit8(ir, mem, 0x4C); emit8(ir, mem, 0x8D); emit8(ir, mem, 0x4D); emit8(ir, mem, 0xE8); // r9=&written
         emit8(ir, mem, 0x48); emit8(ir, mem, 0xC7); emit8(ir, mem, 0x44); emit8(ir, mem, 0x24); emit8(ir, mem, 0x20); emit32(ir, mem, 0);
         emit8(ir, mem, 0xFF); emit8(ir, mem, 0x15);
         const p2 = ir[ST_CODE_LEN()]; emit32(ir, mem, 0); addPatch(ir, p2, PAT_IAT(), 2, 0);
+        emit8(ir, mem, 0x85); emit8(ir, mem, 0xC0);                           // test eax, eax
+        const jWFail1 = ir[ST_CODE_LEN()]; emit8(ir, mem, 0x74); emit8(ir, mem, 0); // jz fail
+        emit8(ir, mem, 0x8B); emit8(ir, mem, 0x45); emit8(ir, mem, 0xE8);     // mov eax, [rbp-24]
+        emit8(ir, mem, 0x85); emit8(ir, mem, 0xC0);                           // test eax, eax
+        const jWFail2 = ir[ST_CODE_LEN()]; emit8(ir, mem, 0x74); emit8(ir, mem, 0); // jz fail
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x01); emit8(ir, mem, 0x45); emit8(ir, mem, 0xF8); // add [rbp-8], rax
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x29); emit8(ir, mem, 0x45); emit8(ir, mem, 0xF0); // sub [rbp-16], rax
+        emit8(ir, mem, 0x7F); emit8(ir, mem, (wLp - (ir[ST_CODE_LEN()] + 1)) & 255); // jg wLp
+        const jWDone = ir[ST_CODE_LEN()]; emit8(ir, mem, 0xEB); emit8(ir, mem, 0); // jmp done
+        const wFail = ir[ST_CODE_LEN()];
+        mem[MEM_CODE() + jWFail1 + 1] = (wFail - (jWFail1 + 2)) as u8;
+        mem[MEM_CODE() + jWFail2 + 1] = (wFail - (jWFail2 + 2)) as u8;
+        if (fd == 1) {
+            emit8(ir, mem, 0xB9); emit32(ir, mem, 1);                         // mov ecx, 1
+            emit8(ir, mem, 0xFF); emit8(ir, mem, 0x15);
+            const pe = ir[ST_CODE_LEN()]; emit32(ir, mem, 0); addPatch(ir, pe, PAT_IAT(), 0, 0);
+        }
+        const wDone = ir[ST_CODE_LEN()];
+        mem[MEM_CODE() + jWZero + 1] = (wDone - (jWZero + 2)) as u8;
+        mem[MEM_CODE() + jWDone + 1] = (wDone - (jWDone + 2)) as u8;
         emit8(ir, mem, 0xC9);
     } else {
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x85); emit8(ir, mem, 0xD2);     // test rdx, rdx
+        emit8(ir, mem, 0x0F); emit8(ir, mem, 0x8E);
+        const jZero = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);                  // jle rel32 done
+        // Preserve len in r9 across syscall (XNU/BSD syscall returns td_retval in rax,rdx)
+        emit8(ir, mem, 0x41); emit8(ir, mem, 0x51);                           // push r9
+        emit8(ir, mem, 0x49); emit8(ir, mem, 0x89); emit8(ir, mem, 0xD1);     // mov r9, rdx
+        const lp = ir[ST_CODE_LEN()];
+        emit8(ir, mem, 0x4C); emit8(ir, mem, 0x89); emit8(ir, mem, 0xCA);     // mov rdx, r9
         emit8(ir, mem, 0xBF); emit32(ir, mem, fd);
         emit8(ir, mem, 0xB8);
         if (tgt == TGT_MACOS_X64()) { emit32(ir, mem, 0x02000004); }
         else { emit32(ir, mem, 1); }
         emit8(ir, mem, 0x0F); emit8(ir, mem, 0x05);
+        let jErr: i64 = 0;
+        let jZeroWr: i64 = -1;
+        if (tgt == TGT_MACOS_X64()) {
+            jErr = ir[ST_CODE_LEN()]; emit8(ir, mem, 0x72); emit8(ir, mem, 0); // jc err
+            emit8(ir, mem, 0x48); emit8(ir, mem, 0x85); emit8(ir, mem, 0xC0); // test rax, rax
+            jZeroWr = ir[ST_CODE_LEN()]; emit8(ir, mem, 0x7E); emit8(ir, mem, 0); // jle fail
+        } else {
+            emit8(ir, mem, 0x48); emit8(ir, mem, 0x85); emit8(ir, mem, 0xC0); // test rax, rax
+            jErr = ir[ST_CODE_LEN()]; emit8(ir, mem, 0x7E); emit8(ir, mem, 0); // jle err
+        }
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x01); emit8(ir, mem, 0xC6);     // add rsi, rax
+        emit8(ir, mem, 0x49); emit8(ir, mem, 0x29); emit8(ir, mem, 0xC1);     // sub r9, rax
+        emit8(ir, mem, 0x7F); emit8(ir, mem, (lp - (ir[ST_CODE_LEN()] + 1)) & 255); // jg lp
+        emit8(ir, mem, 0xE9);
+        const jDone = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);                  // jmp rel32 donePop
+        // err: retry EINTR, wait with poll on EAGAIN
+        const errOff = ir[ST_CODE_LEN()];
+        mem[MEM_CODE() + jErr + 1] = (errOff - (jErr + 2)) as u8;
+        let jFail: i64 = 0;
+        if (tgt == TGT_MACOS_X64()) {
+            emit8(ir, mem, 0x83); emit8(ir, mem, 0xF8); emit8(ir, mem, 4);    // cmp eax, 4 (EINTR)
+            emit8(ir, mem, 0x74); emit8(ir, mem, (lp - (ir[ST_CODE_LEN()] + 1)) & 255); // je lp
+            emit8(ir, mem, 0x83); emit8(ir, mem, 0xF8); emit8(ir, mem, 35);   // cmp eax, 35 (EAGAIN)
+            jFail = ir[ST_CODE_LEN()]; emit8(ir, mem, 0x75); emit8(ir, mem, 0); // jne fail
+        } else {
+            emit8(ir, mem, 0x48); emit8(ir, mem, 0x83); emit8(ir, mem, 0xF8); emit8(ir, mem, 0xFC); // cmp rax, -4
+            emit8(ir, mem, 0x74); emit8(ir, mem, (lp - (ir[ST_CODE_LEN()] + 1)) & 255); // je lp
+            emit8(ir, mem, 0x48); emit8(ir, mem, 0x83); emit8(ir, mem, 0xF8); emit8(ir, mem, 0xF5); // cmp rax, -11
+            jFail = ir[ST_CODE_LEN()]; emit8(ir, mem, 0x75); emit8(ir, mem, 0); // jne fail
+        }
+        emit8(ir, mem, 0x56); emit8(ir, mem, 0x41); emit8(ir, mem, 0x51);     // push rsi; push r9
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x83); emit8(ir, mem, 0xEC); emit8(ir, mem, 16); // sub rsp, 16
+        emit8(ir, mem, 0xC7); emit8(ir, mem, 0x04); emit8(ir, mem, 0x24); emit32(ir, mem, fd); // [rsp]=fd
+        emit8(ir, mem, 0xC7); emit8(ir, mem, 0x44); emit8(ir, mem, 0x24); emit8(ir, mem, 4); emit32(ir, mem, 4); // POLLOUT
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xE7);     // mov rdi, rsp
+        emit8(ir, mem, 0xBE); emit32(ir, mem, 1);                             // mov esi, 1
+        emit8(ir, mem, 0xBA); emit32(ir, mem, -1);                            // mov edx, -1
+        emit8(ir, mem, 0xB8);
+        if (tgt == TGT_MACOS_X64()) { emit32(ir, mem, 0x020000E6); }          // macOS SYS_poll
+        else { emit32(ir, mem, 7); }                                          // Linux SYS_poll
+        emit8(ir, mem, 0x0F); emit8(ir, mem, 0x05);
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x83); emit8(ir, mem, 0xC4); emit8(ir, mem, 16); // add rsp, 16
+        emit8(ir, mem, 0x41); emit8(ir, mem, 0x59); emit8(ir, mem, 0x5E);     // pop r9; pop rsi
+        emit8(ir, mem, 0xE9); emit32(ir, mem, lp - (ir[ST_CODE_LEN()] + 4));  // jmp rel32 lp
+        const failOff = ir[ST_CODE_LEN()];
+        mem[MEM_CODE() + jFail + 1] = (failOff - (jFail + 2)) as u8;
+        if (jZeroWr >= 0) { mem[MEM_CODE() + jZeroWr + 1] = (failOff - (jZeroWr + 2)) as u8; }
+        if (fd == 1) {
+            emit8(ir, mem, 0xBF); emit32(ir, mem, 1);                         // mov edi, 1
+            emit8(ir, mem, 0xB8);
+            if (tgt == TGT_MACOS_X64()) { emit32(ir, mem, 0x02000001); }      // macOS SYS_exit
+            else { emit32(ir, mem, 231); }                                    // Linux SYS_exit_group
+            emit8(ir, mem, 0x0F); emit8(ir, mem, 0x05);
+        }
+        const donePopOff = ir[ST_CODE_LEN()];
+        patchCode32(mem, jDone, donePopOff - (jDone + 4));
+        emit8(ir, mem, 0x41); emit8(ir, mem, 0x59);                           // pop r9
+        const doneOff = ir[ST_CODE_LEN()];
+        patchCode32(mem, jZero, doneOff - (jZero + 4));
     }
 }
 
@@ -1173,21 +1267,41 @@ function x64EmitFloatOp(ir: i64[], mem: u8[], op: i64, a: i64, b: i64) {
             emit32(ir, mem, 0x24048948);
         } else { emit32(ir, mem, 0x04110FF2); emit8(ir, mem, 0x24); }
     } else if (op == OP_F64_TO_I64()) {
-        emit32(ir, mem, 0x2C0F48F2); emit8(ir, mem, 4); emit8(ir, mem, 0x24); // cvttsd2si
-        if (a != 0) {
-            // cvttsd2si returns INT64_MIN on overflow. Retry relative to 2^63.
-            emit8(ir, mem, 0x48); emit8(ir, mem, 0x85); emit8(ir, mem, 0xC0);
-            emit8(ir, mem, 0x79);
-            const done = ir[ST_CODE_LEN()]; emit8(ir, mem, 0);
-            x64LoadInt(ir, mem, (((0x43E00000 << 16) << 16) | 0x0), 1);
-            emit32(ir, mem, 0x6E0F4866); emit8(ir, mem, 0xC9);
-            emit32(ir, mem, 0x04100FF2); emit8(ir, mem, 0x24);
-            emit32(ir, mem, 0xC15C0FF2);
-            emit32(ir, mem, 0x2C0F48F2); emit8(ir, mem, 0xC0);
-            emit32(ir, mem, 0xE8BA0F48); emit8(ir, mem, 63);
-            mem[MEM_CODE() + done] = (ir[ST_CODE_LEN()] - done - 1) as u8;
+        // Saturating f64 -> i64 / u64 matching ARM64 fcvtzs / fcvtzu and full compiler (#211).
+        emit32(ir, mem, 0x04100FF2); emit8(ir, mem, 0x24);                    // movsd xmm0, [rsp]
+        if (a == 0) {
+            emit32(ir, mem, 0x2C0F48F2); emit8(ir, mem, 0xC0);                // cvttsd2si rax, xmm0
+            emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xC1); // mov rcx, rax
+            emit8(ir, mem, 0x48); emit8(ir, mem, 0xF7); emit8(ir, mem, 0xD9); // neg rcx
+            emit8(ir, mem, 0x71); emit8(ir, mem, 0x13);                       // jno .done (+19)
+            emit32(ir, mem, 0xC9570F66);                                      // xorpd xmm1, xmm1
+            emit32(ir, mem, 0xC12E0F66);                                      // ucomisd xmm0, xmm1
+            emit8(ir, mem, 0x7A); emit8(ir, mem, 0x07);                       // jp .nan (+7)
+            emit8(ir, mem, 0x72); emit8(ir, mem, 0x07);                       // jb .done (+7)
+            emit8(ir, mem, 0x48); emit8(ir, mem, 0xFF); emit8(ir, mem, 0xC8); // dec rax
+            emit8(ir, mem, 0xEB); emit8(ir, mem, 0x02);                       // jmp .done (+2)
+            emit8(ir, mem, 0x31); emit8(ir, mem, 0xC0);                       // .nan: xor eax, eax
+        } else {
+            emit32(ir, mem, 0xC9570F66);                                      // xorpd xmm1, xmm1
+            emit32(ir, mem, 0xC12E0F66);                                      // ucomisd xmm0, xmm1
+            emit8(ir, mem, 0x76); emit8(ir, mem, 0x3B);                       // jbe .zero (+59)
+            emit16(ir, mem, 0xB948); emit32(ir, mem, 0); emit32(ir, mem, 0x43E00000); // movabs rcx, 2^63
+            emit32(ir, mem, 0x6E0F4866); emit8(ir, mem, 0xC9);                // movq xmm1, rcx
+            emit32(ir, mem, 0xC12E0F66);                                      // ucomisd xmm0, xmm1
+            emit8(ir, mem, 0x73); emit8(ir, mem, 0x07);                       // jae .hi (+7)
+            emit32(ir, mem, 0x2C0F48F2); emit8(ir, mem, 0xC0);                // cvttsd2si rax, xmm0
+            emit8(ir, mem, 0xEB); emit8(ir, mem, 0x21);                       // jmp .done (+33)
+            emit32(ir, mem, 0xC15C0FF2);                                      // .hi: subsd xmm0, xmm1
+            emit32(ir, mem, 0xC12E0F66);                                      // ucomisd xmm0, xmm1
+            emit8(ir, mem, 0x73); emit8(ir, mem, 0x0C);                       // jae .max (+12)
+            emit32(ir, mem, 0x2C0F48F2); emit8(ir, mem, 0xC0);                // cvttsd2si rax, xmm0
+            emit32(ir, mem, 0xE8BA0F48); emit8(ir, mem, 63);                  // bts rax, 63
+            emit8(ir, mem, 0xEB); emit8(ir, mem, 0x0B);                       // jmp .done (+11)
+            emit8(ir, mem, 0x48); emit8(ir, mem, 0xC7); emit8(ir, mem, 0xC0); emit32(ir, mem, -1); // .max: mov rax, -1
+            emit8(ir, mem, 0xEB); emit8(ir, mem, 0x02);                       // jmp .done (+2)
+            emit8(ir, mem, 0x31); emit8(ir, mem, 0xC0);                       // .zero: xor eax, eax
         }
-        emit32(ir, mem, 0x24048948);
+        emit32(ir, mem, 0x24048948);                                          // mov [rsp], rax
     } else {
         emit32(ir, mem, 0x07247480 - (b << 26)); emit8(ir, mem, 0x80); // xor byte [rsp+7 or +3],0x80
     }
@@ -1839,6 +1953,64 @@ function x64EmitLibAndUnary(ir: i64[], mem: u8[], op: i64, a: i64, b: i64, entri
         emit8(ir, mem, 0x48); emit8(ir, mem, 0x69); emit8(ir, mem, 0xC0);
         emit32(ir, mem, 1000000000);
         emit32(ir, mem, 0x50C80148); // add rax,rcx; push rax
+        return true;
+    }
+    if (op == OP_LIBRARY() && a == 77 && ir[ST_TARGET()] != TGT_LINUX_X64()) {
+        if (ir[ST_TARGET()] == TGT_WIN_X64()) {
+            x64LoadInt(ir, mem, 1, 7);
+            x64CallHelper(ir, mem, HLP_ALLOC());
+            emit8(ir, mem, 0xC6); emit8(ir, mem, 0x00); emit8(ir, mem, 0);
+            emit8(ir, mem, 0x50);
+            return true;
+        }
+        // macOS x86_64 os.cwd(): open(".") + fcntl(fd, F_GETPATH=50, buf) + close(fd) (#408)
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x81); emit8(ir, mem, 0xEC); emit32(ir, mem, 1040);
+        emit8(ir, mem, 0x66); emit8(ir, mem, 0xC7); emit8(ir, mem, 0x84); emit8(ir, mem, 0x24); emit32(ir, mem, 1024); emit16(ir, mem, 0x002E);
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x8D); emit8(ir, mem, 0xBC); emit8(ir, mem, 0x24); emit32(ir, mem, 1024);
+        emit8(ir, mem, 0x31); emit8(ir, mem, 0xF6);                           // xor esi, esi
+        emit8(ir, mem, 0x31); emit8(ir, mem, 0xD2);                           // xor edx, edx
+        emit8(ir, mem, 0xB8); emit32(ir, mem, 0x02000005);                    // SYS_open
+        emit8(ir, mem, 0x0F); emit8(ir, mem, 0x05);
+        const jEmpty1 = ir[ST_CODE_LEN()]; emit8(ir, mem, 0x72); emit8(ir, mem, 0); // jc empty
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0x84); emit8(ir, mem, 0x24); emit32(ir, mem, 1032); // save fd
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xC7);     // mov rdi, rax
+        emit8(ir, mem, 0xBE); emit32(ir, mem, 50);                            // F_GETPATH
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xE2);     // mov rdx, rsp
+        emit8(ir, mem, 0xB8); emit32(ir, mem, 0x0200005C);                    // SYS_fcntl
+        emit8(ir, mem, 0x0F); emit8(ir, mem, 0x05);
+        emit8(ir, mem, 0x9C);                                                 // pushfq
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x8B); emit8(ir, mem, 0xBC); emit8(ir, mem, 0x24); emit32(ir, mem, 1040); // fd (+8 for pushfq)
+        emit8(ir, mem, 0xB8); emit32(ir, mem, 0x02000006);                    // SYS_close
+        emit8(ir, mem, 0x0F); emit8(ir, mem, 0x05);
+        emit8(ir, mem, 0x9D);                                                 // popfq
+        const jEmpty2 = ir[ST_CODE_LEN()]; emit8(ir, mem, 0x72); emit8(ir, mem, 0); // jc empty
+        emit8(ir, mem, 0x31); emit8(ir, mem, 0xC9);                           // xor ecx, ecx
+        const slLp = ir[ST_CODE_LEN()];
+        emit8(ir, mem, 0x80); emit8(ir, mem, 0x3C); emit8(ir, mem, 0x0C); emit8(ir, mem, 0); // cmp byte [rsp+rcx], 0
+        const jSlEnd = ir[ST_CODE_LEN()]; emit8(ir, mem, 0x74); emit8(ir, mem, 0); // je alloc
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0xFF); emit8(ir, mem, 0xC1);     // inc rcx
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x81); emit8(ir, mem, 0xF9); emit32(ir, mem, 1023);
+        emit8(ir, mem, 0x72); emit8(ir, mem, (slLp - (ir[ST_CODE_LEN()] + 1)) & 255); // jb slLp
+        const jAlloc = ir[ST_CODE_LEN()]; emit8(ir, mem, 0xEB); emit8(ir, mem, 0); // jmp alloc
+        const emptyOff = ir[ST_CODE_LEN()];
+        mem[MEM_CODE() + jEmpty1 + 1] = (emptyOff - (jEmpty1 + 2)) as u8;
+        mem[MEM_CODE() + jEmpty2 + 1] = (emptyOff - (jEmpty2 + 2)) as u8;
+        emit8(ir, mem, 0x31); emit8(ir, mem, 0xC9);                           // xor ecx, ecx
+        const allocOff = ir[ST_CODE_LEN()];
+        mem[MEM_CODE() + jSlEnd + 1] = (allocOff - (jSlEnd + 2)) as u8;
+        mem[MEM_CODE() + jAlloc + 1] = (allocOff - (jAlloc + 2)) as u8;
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0x8C); emit8(ir, mem, 0x24); emit32(ir, mem, 1032); // save len
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x8D); emit8(ir, mem, 0x79); emit8(ir, mem, 1); // lea rdi, [rcx+1]
+        x64CallHelper(ir, mem, HLP_ALLOC());
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x8B); emit8(ir, mem, 0x8C); emit8(ir, mem, 0x24); emit32(ir, mem, 1032); // rcx = len
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xC7);     // mov rdi, rax
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xE6);     // mov rsi, rsp
+        emit8(ir, mem, 0x50);                                                 // push rax
+        emit8(ir, mem, 0xF3); emit8(ir, mem, 0xA4);                           // rep movsb
+        emit8(ir, mem, 0xC6); emit8(ir, mem, 0x07); emit8(ir, mem, 0);        // mov byte [rdi], 0
+        emit8(ir, mem, 0x58);                                                 // pop rax
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x81); emit8(ir, mem, 0xC4); emit32(ir, mem, 1040);
+        emit8(ir, mem, 0x50);                                                 // push rax
         return true;
     }
     if (op == OP_LIBRARY() && a >= 64) { x64EmitLibraryFiles(ir, mem, a, b, entries[0], entries[1], entries[6]); return true; }
@@ -3151,7 +3323,7 @@ export function codegenX32(ir: i64[], mem: u8[]) {
 
     const codeLen = ir[ST_CODE_LEN()];
     const roLen = ir[ST_RO_LEN()];
-    let textVA: i64 = 0x08048000 + 116;                                       // ELF32 2-phdr header = 116B
+    let textVA: i64 = 0x08048000 + ELF32_HDR_SIZE();                          // ELF32 2-phdr header
     let idataVA: i64 = 0;
     if (tgt == TGT_WIN_X86()) {
         textVA = 0x00401000;
@@ -3180,6 +3352,7 @@ export function codegenX32(ir: i64[], mem: u8[]) {
             patchCode32(mem, coff, dest - (coff + 4));
         }
     }
+    if (tgt == TGT_WIN_X86()) { buildPe32Reloc(ir, mem); }
 }
 
 // 16-bit Real Mode MBR Boot Sector Codegen (0x7C00, BIOS int 0x10 + COM1 0x3F8)

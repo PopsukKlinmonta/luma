@@ -63,12 +63,13 @@ unsafe let ptr = 0xB8000;    // mutable, only usable inside unsafe { }
 | shift | `<< >>` (`>>` is arithmetic for signed, logical for unsigned) |
 | additive | `+ -`, wrapping `+% -%`, saturating `+\| -\|` |
 | multiplicative | `* / %`, wrapping `*%`, saturating `*\|` |
-| cast | `x as u8` (truncates / sign-converts explicitly) |
+| cast | `x as u8` (truncates / sign-converts integers; float-to-int saturates) |
 | unary | `-x`, `!x`, `~x` |
 | postfix | `.field`, `?` (`Result<T, E>` unwrap / propagate) |
 
 - Assignment: `= += -= *= /= %= &= \|= ^= <<= >>=`, `x++`, `x--` (statements, not expressions).
 - Integer overflow, division by zero and shifting by `>= bit width` stop the program (see Errors).
+- Float-to-integer casts (`f32`/`f64` `as` integer) truncate toward zero and saturate consistently across targets: `NaN` converts to `0`, and out-of-range values (including `+Inf` / `-Inf`) clamp to the target integer type's `MIN` or `MAX`.
 - Both operands of a binary operator must have the same type after literal adaptation and lossless widening; otherwise `E0401` with a hint to use `as`.
 
 ## Arrays and slices

@@ -1,6 +1,7 @@
 """Exercise the full install and restore workflow using local, throwaway Git repos."""
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -12,8 +13,9 @@ def check(compiler, root):
     env.update(GIT_CONFIG_GLOBAL=str(root / "gitconfig"), GIT_CONFIG_NOSYSTEM="1",
                GIT_TERMINAL_PROMPT="0")
 
-    def run(cwd, *args, error=None):
-        result = subprocess.run(args, cwd=cwd, env=env, timeout=25, text=True,
+    def run(cwd, *args, error=None, extra_env=None):
+        run_env = env if extra_env is None else {**env, **extra_env}
+        result = subprocess.run(args, cwd=cwd, env=run_env, timeout=25, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if error is None:
             assert result.returncode == 0, (args, result.stdout, result.returncode)
@@ -221,6 +223,45 @@ def check(compiler, root):
     (consumer / ".luma").rename(root / "no-cache")
     run(consumer, *install, "--locked")
     assert (project.read_bytes(), pins.read_bytes()) == before
+
+    # Regression #160: ambient GIT_INDEX_FILE (as set in git pre-commit hooks)
+    # must never be modified or overwritten by `luma install`.
+    other_repo = root / "other_repo"
+    create(other_repo)
+    (other_repo / "tracked.txt").write_text("keep\n")
+    publish(other_repo)
+    other_index = other_repo / ".git/index"
+    index_before = other_index.read_bytes()
+    run(app, *install, "--locked", "--offline", extra_env={"GIT_INDEX_FILE": str(other_index)})
+    assert other_index.read_bytes() == index_before, "ambient GIT_INDEX_FILE was modified (#160)"
+    if os.name != "nt":
+        run(root, compiler, "new", "hook_app")
+        hook_app = root / "hook_app"
+        (hook_app / ".gitignore").write_text(".luma/\n")
+        (hook_app / "empty.txt").write_bytes(b"")
+        run(hook_app, *install, "--git", leaf.as_uri(), "--rev", first)
+        run(hook_app, "git", "init", "--quiet", "--object-format=sha1")
+        publish(hook_app)
+        hook = hook_app / ".git/hooks/pre-commit"
+        hook.write_text(f"#!/bin/sh\nexec {shlex.quote(compiler)} install --locked --offline\n")
+        hook.chmod(0o755)
+        (hook_app / "src/main.lm").write_text("println(1);\n")
+        run(hook_app, "git", "-c", "user.name=Example", "-c", "user.email=dev@example.org",
+            "commit", "-qam", "two")
+        head_files = set(run(hook_app, "git", "ls-tree", "-r", "--name-only", "HEAD").splitlines())
+        assert {"luma.toml", "luma.lock", "src/main.lm", "empty.txt"}.issubset(head_files), head_files
+
+    # Regression #165: `luma install` (locked restore, --branch, --tag) must succeed
+    # even when the caller environment sets GIT_DEFAULT_REF_FORMAT=reftable.
+    reftable_env = {"GIT_DEFAULT_REF_FORMAT": "reftable"}
+    (app / ".luma").rename(root / "cache-before-reftable")
+    run(app, *install, "--locked", extra_env=reftable_env)
+    assert run(app, compiler, "run") == "42"
+    run(root, compiler, "new", "reftable_app")
+    reftable_app = root / "reftable_app"
+    run(reftable_app, *install, "--git", url, "--branch", "series/stable", extra_env=reftable_env)
+    run(reftable_app, *install, "--git", url, "--tag", "v1", extra_env=reftable_env)
+    assert first in (reftable_app / "luma.lock").read_text()
 
     shutil.move(leaf, root / "leaf.old")
     run(app, *install, "--locked", "--offline")

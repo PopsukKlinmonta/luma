@@ -419,9 +419,18 @@ run_elf_in_memory:
     // Child process: restore default signal handlers before execve
     str xzr, [x28, #88]               // SIG_DFL = 0
     str xzr, [x28, #96]
-    mov w0, #2;  add x1, x28, #88; mov x2, #0; bl _sigaction
-    mov w0, #15; add x1, x28, #88; mov x2, #0; bl _sigaction
-    mov w0, #1;  add x1, x28, #88; mov x2, #0; bl _sigaction
+    mov w0, #2
+    add x1, x28, #88
+    mov x2, #0
+    bl _sigaction
+    mov w0, #15
+    add x1, x28, #88
+    mov x2, #0
+    bl _sigaction
+    mov w0, #1
+    add x1, x28, #88
+    mov x2, #0
+    bl _sigaction
 
     str x28, [x28, #64]
     str xzr, [x28, #72]
@@ -477,9 +486,18 @@ run_elf_in_memory:
     adrp x9, g_dar_child_pid@PAGE
     str wzr, [x9, g_dar_child_pid@PAGEOFF]
     // Restore original signal handlers
-    mov w0, #2;  add x1, x28, #104; mov x2, #0; bl _sigaction
-    mov w0, #15; add x1, x28, #120; mov x2, #0; bl _sigaction
-    mov w0, #1;  add x1, x28, #136; mov x2, #0; bl _sigaction
+    mov w0, #2
+    add x1, x28, #104
+    mov x2, #0
+    bl _sigaction
+    mov w0, #15
+    add x1, x28, #120
+    mov x2, #0
+    bl _sigaction
+    mov w0, #1
+    add x1, x28, #136
+    mov x2, #0
+    bl _sigaction
     // Always unlink temp binary
     mov x0, x28
     movz x16, #10
@@ -514,12 +532,26 @@ run_elf_in_memory:
     b .Lrem_ret
 
 .Lrem_sig_abort:
-    mov w0, #2;  add x1, x28, #104; mov x2, #0; bl _sigaction
-    mov w0, #15; add x1, x28, #120; mov x2, #0; bl _sigaction
-    mov w0, #1;  add x1, x28, #136; mov x2, #0; bl _sigaction
-    mov x0, x28; movz x16, #10; svc #0x80
-    movz x16, #20; svc #0x80
-    mov w1, w20; movz x16, #37; svc #0x80
+    mov w0, #2
+    add x1, x28, #104
+    mov x2, #0
+    bl _sigaction
+    mov w0, #15
+    add x1, x28, #120
+    mov x2, #0
+    bl _sigaction
+    mov w0, #1
+    add x1, x28, #136
+    mov x2, #0
+    bl _sigaction
+    mov x0, x28
+    movz x16, #10
+    svc #0x80
+    movz x16, #20
+    svc #0x80
+    mov w1, w20
+    movz x16, #37
+    svc #0x80
     add w0, w20, #128
     b .Lrem_ret
 
@@ -542,9 +574,18 @@ run_elf_in_memory:
     b .Lrem_err
 
 .Lrem_fork_err:
-    mov w0, #2;  add x1, x28, #104; mov x2, #0; bl _sigaction
-    mov w0, #15; add x1, x28, #120; mov x2, #0; bl _sigaction
-    mov w0, #1;  add x1, x28, #136; mov x2, #0; bl _sigaction
+    mov w0, #2
+    add x1, x28, #104
+    mov x2, #0
+    bl _sigaction
+    mov w0, #15
+    add x1, x28, #120
+    mov x2, #0
+    bl _sigaction
+    mov w0, #1
+    add x1, x28, #136
+    mov x2, #0
+    bl _sigaction
     mov x0, x28
     movz x16, #10
     svc #0x80
@@ -588,12 +629,22 @@ sys_spawn_cc:
     b.lt 8f
     b.ne 1f
     cbz x21, 0f
-    adrp x0, .Lenv_git_idx@PAGE; add x0, x0, .Lenv_git_idx@PAGEOFF; bl _unsetenv
-    adrp x0, .Lenv_git_obj@PAGE; add x0, x0, .Lenv_git_obj@PAGEOFF; bl _unsetenv
-    adrp x0, .Lenv_git_alt@PAGE; add x0, x0, .Lenv_git_alt@PAGEOFF; bl _unsetenv
-    adrp x0, .Lenv_git_com@PAGE; add x0, x0, .Lenv_git_com@PAGEOFF; bl _unsetenv
-    adrp x0, .Lenv_git_ref@PAGE; add x0, x0, .Lenv_git_ref@PAGEOFF
-    adrp x1, .Lenv_files@PAGE;   add x1, x1, .Lenv_files@PAGEOFF
+    adrp x0, .Lenv_git_idx@PAGE
+    add x0, x0, .Lenv_git_idx@PAGEOFF
+    bl _unsetenv
+    adrp x0, .Lenv_git_obj@PAGE
+    add x0, x0, .Lenv_git_obj@PAGEOFF
+    bl _unsetenv
+    adrp x0, .Lenv_git_alt@PAGE
+    add x0, x0, .Lenv_git_alt@PAGEOFF
+    bl _unsetenv
+    adrp x0, .Lenv_git_com@PAGE
+    add x0, x0, .Lenv_git_com@PAGEOFF
+    bl _unsetenv
+    adrp x0, .Lenv_git_ref@PAGE
+    add x0, x0, .Lenv_git_ref@PAGEOFF
+    adrp x1, .Lenv_files@PAGE
+    add x1, x1, .Lenv_files@PAGEOFF
     mov w2, #1
     bl _setenv
 0:  ldr x0, [x20]

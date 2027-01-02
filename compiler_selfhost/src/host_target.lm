@@ -1,7 +1,7 @@
 import { runEditor } from "./entry/editor.lm";
 import * as fs from "fs";
 import * as os from "os";
-import { ST_CODE_LEN, ST_RO_LEN, tierSrcMax, tierMemCap, tierIrCap } from "./common/defs.lm";
+import { ST_CODE_LEN, ST_RO_LEN, ST_TARGET, ST_COPY_DST, TGT_WIN_X86, TGT_WIN_A32, tierSrcMax, tierMemCap, tierIrCap } from "./common/defs.lm";
 import {
     runCliFastPath, parseDriverCli64, loadSourcesForTier,
     compileTierBody, finishEmitTier, runBatchCheckTier
@@ -30,8 +30,21 @@ export function hostBytesToStr(buf: u8[], off: i64, len: i64): str {
 }
 
 function hostLoadTier(mem: u8[], fileArgIdx: i64[], flagsPacked: i64, maxSrc: i64): i64 {
-    let scratch = Vec<u8>.zeroed(maxSrc + 16);
+    let scratch = Vec<u8>.zeroed(maxSrc + 1040);
+    hostWriteCwdTail(scratch, maxSrc);
     return loadSourcesForTier(mem, scratch, fileArgIdx, flagsPacked, maxSrc);
+}
+
+function hostWriteCwdTail(scratch: u8[], maxSrc: i64) {
+    const cwd = os.cwd();
+    const clen = cwd.len() as i64;
+    if (clen > 0 && clen < 1020) {
+        scratch[maxSrc + 12] = (clen & 255) as u8;
+        scratch[maxSrc + 13] = ((clen >> 8) & 255) as u8;
+        for (let i: i64 = 0; i < clen; i = i + 1) {
+            scratch[maxSrc + 16 + i] = cwd[i];
+        }
+    }
 }
 
 function hostCompileTier(tier: i64, mem: u8[], hdr: i64[], fileArgIdx: i64[], flagsPacked: i64): i64 {
@@ -57,6 +70,7 @@ function hostTryTier(tier: i64, fileArgIdx: i64[], flagsPacked: i64): i64 {
     const mode = (flagsPacked >> 8) & 255;
     if (mode == 1) { return 0; }
     let outCap = hdr[ST_CODE_LEN()] + hdr[ST_RO_LEN()] + 131072;
+    if (hdr[ST_TARGET()] == TGT_WIN_X86() || hdr[ST_TARGET()] == TGT_WIN_A32()) { outCap += hdr[ST_COPY_DST()]; }
     if (outCap < 131072) { outCap = 131072; }
     let out = Vec<u8>.zeroed(outCap);
     return finishEmitTier(hdr, mem, out, mode, fileArgIdx[66]);
@@ -71,7 +85,8 @@ export function hostRun() {
     if (mode == 1 && ((flags >> 24) & 1) != 0) {
         let ir = Vec<i64>.zeroed(tierIrCap(3));
         let mem = Vec<u8>.zeroed(tierMemCap(3));
-        let scratch = Vec<u8>.zeroed(tierSrcMax(3) + 16);
+        let scratch = Vec<u8>.zeroed(tierSrcMax(3) + 1040);
+        hostWriteCwdTail(scratch, tierSrcMax(3));
         runBatchCheckTier(ir, mem, scratch, flags & 255);
         os.exit(0);
     }

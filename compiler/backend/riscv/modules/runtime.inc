@@ -1,4 +1,46 @@
 # compiler/backend/riscv/modules/runtime.inc — RV64 Linux runtime helpers & rodata
+# rv_emit_stdout_write(): write-all loop for (a1=buf, a2=len) to stdout (fd=1) (#172)
+# Retries short writes, EINTR (-4), and EAGAIN (-11 via SYS_ppoll=73); exits 1 on write error / 0-byte write.
+# Clobbers a0..a4, a7, t0; preserves ra, sp, s0..s11.
+rv_emit_stdout_write:
+    WORDS
+    RV_B 0, RV_A2, RV_ZERO, 136             # 0x00: beq a2, zero, done (0x88)
+    RV_I 0x13, 0, RV_A0, RV_ZERO, 1         # 0x04: addi a0, zero, 1 (loop)
+    RV_I 0x13, 0, RV_A7, RV_ZERO, 64        # 0x08: addi a7, zero, 64 (SYS_write)
+    .long 0x00000073                        # 0x0c: ecall
+    RV_B 5, RV_ZERO, RV_A0, 20              # 0x10: bge zero, a0, err (0x24)
+    RV_R 0x33, 0, 0, RV_A1, RV_A1, RV_A0    # 0x14: add a1, a1, a0
+    RV_B 7, RV_A0, RV_A2, 112               # 0x18: bgeu a0, a2, done (0x88)
+    RV_R 0x33, 0, 0x20, RV_A2, RV_A2, RV_A0 # 0x1c: sub a2, a2, a0
+    RV_B 0, RV_ZERO, RV_ZERO, -28           # 0x20: beq zero, zero, loop (0x04)
+    RV_I 0x13, 0, RV_T0, RV_ZERO, -4        # 0x24: addi t0, zero, -4 (err: -EINTR)
+    RV_B 0, RV_A0, RV_T0, -36               # 0x28: beq a0, t0, loop (0x04)
+    RV_I 0x13, 0, RV_T0, RV_ZERO, -11       # 0x2c: addi t0, zero, -11 (-EAGAIN)
+    RV_B 1, RV_A0, RV_T0, 76                # 0x30: bne a0, t0, fatal (0x7c)
+    RV_I 0x13, 0, RV_SP, RV_SP, -32         # 0x34: addi sp, sp, -32
+    RV_S 0x23, 3, RV_SP, RV_A1, 0           # 0x38: sd a1, 0(sp)
+    RV_S 0x23, 3, RV_SP, RV_A2, 8           # 0x3c: sd a2, 8(sp)
+    RV_I 0x13, 0, RV_T0, RV_ZERO, 1         # 0x40: addi t0, zero, 1
+    RV_S 0x23, 2, RV_SP, RV_T0, 16          # 0x44: sw t0, 16(sp) (pollfd.fd = 1)
+    RV_I 0x13, 0, RV_T0, RV_ZERO, 4         # 0x48: addi t0, zero, 4
+    RV_S 0x23, 2, RV_SP, RV_T0, 20          # 0x4c: sw t0, 20(sp) (pollfd.events = POLLOUT, revents = 0)
+    RV_I 0x13, 0, RV_A0, RV_SP, 16          # 0x50: addi a0, sp, 16
+    RV_I 0x13, 0, RV_A1, RV_ZERO, 1         # 0x54: addi a1, zero, 1
+    RV_I 0x13, 0, RV_A2, RV_ZERO, 0         # 0x58: addi a2, zero, 0 (tmo_p = NULL)
+    RV_I 0x13, 0, RV_A3, RV_ZERO, 0         # 0x5c: addi a3, zero, 0 (sigmask = NULL)
+    RV_I 0x13, 0, RV_A4, RV_ZERO, 8         # 0x60: addi a4, zero, 8 (sigsetsize = 8)
+    RV_I 0x13, 0, RV_A7, RV_ZERO, 73        # 0x64: addi a7, zero, 73 (SYS_ppoll)
+    .long 0x00000073                        # 0x68: ecall
+    RV_I 0x03, 3, RV_A1, RV_SP, 0           # 0x6c: ld a1, 0(sp)
+    RV_I 0x03, 3, RV_A2, RV_SP, 8           # 0x70: ld a2, 8(sp)
+    RV_I 0x13, 0, RV_SP, RV_SP, 32          # 0x74: addi sp, sp, 32
+    RV_B 0, RV_ZERO, RV_ZERO, -116          # 0x78: beq zero, zero, loop (0x04)
+    RV_I 0x13, 0, RV_A0, RV_ZERO, 1         # 0x7c: addi a0, zero, 1 (fatal)
+    RV_I 0x13, 0, RV_A7, RV_ZERO, 94        # 0x80: addi a7, zero, 94 (SYS_exit_group)
+    .long 0x00000073                        # 0x84: ecall
+    WORDS_END
+    ret
+
 # --- RV64 Runtime Helpers (Linux RV64 ecall syscalls: write=64, exit_group=94, clock_gettime=113) ---
 rv_emit_runtime_helpers:
     push rbp; mov rbp, rsp
@@ -440,12 +482,8 @@ rv_emit_runtime_helpers:
     RV_I 0x13, 0, RV_A2, RV_A2, 1
     WORDS_END
     call rv_j_to_r13
-    WORDS
-    RV_I 0x13, 0, RV_A0, 0, 1 # fd = 1
-    RV_I 0x13, 0, RV_A7, 0, 64 # SYS_write
-    .long 0x00000073
-    .long 0x00008067
-    WORDS_END
+    call rv_emit_stdout_write
+    mov edi, 0x00008067; call rv_emit32
 
     # HELPER_PRINT_NL()
 .Lrvh_nl:
@@ -455,11 +493,11 @@ rv_emit_runtime_helpers:
     RV_I 0x13, 0, RV_SP, RV_SP, -16
     RV_I 0x13, 0, RV_T0, 0, 10
     RV_S 0x23, 0, RV_SP, RV_T0, 0
-    RV_I 0x13, 0, RV_A0, 0, 1
     RV_I 0x13, 0, RV_A1, RV_SP, 0
     RV_I 0x13, 0, RV_A2, 0, 1
-    RV_I 0x13, 0, RV_A7, 0, 64
-    .long 0x00000073
+    WORDS_END
+    call rv_emit_stdout_write
+    WORDS
     RV_I 0x13, 0, RV_SP, RV_SP, 16
     .long 0x00008067
     WORDS_END
@@ -495,9 +533,9 @@ rv_emit_runtime_helpers:
     RV_S 0x23, 0, RV_A1, RV_T1, 0
     RV_I 0x13, 0, RV_A2, RV_SP, 32
     RV_R 0x33, 0, 0x20, RV_A2, RV_A2, RV_A1
-    RV_I 0x13, 0, RV_A0, 0, 1
-    RV_I 0x13, 0, RV_A7, 0, 64
-    .long 0x00000073
+    WORDS_END
+    call rv_emit_stdout_write
+    WORDS
     RV_I 0x13, 0, RV_SP, RV_SP, 32
     .long 0x00008067
     WORDS_END
@@ -525,9 +563,9 @@ rv_emit_runtime_helpers:
     WORDS
     RV_I 0x13, 0, RV_A2, RV_SP, 32
     RV_R 0x33, 0, 0x20, RV_A2, RV_A2, RV_A1
-    RV_I 0x13, 0, RV_A0, 0, 1
-    RV_I 0x13, 0, RV_A7, 0, 64
-    .long 0x00000073
+    WORDS_END
+    call rv_emit_stdout_write
+    WORDS
     RV_I 0x13, 0, RV_SP, RV_SP, 32
     .long 0x00008067
     WORDS_END
@@ -546,12 +584,8 @@ rv_emit_runtime_helpers:
     mov edi, RV_A1; mov esi, PATCH_RODATA; mov edx, r15d; call rv_emit_adr
     RV_I 0x13, 0, RV_A2, 0, 5
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call rv_patch_j
-    WORDS
-    RV_I 0x13, 0, RV_A0, 0, 1
-    RV_I 0x13, 0, RV_A7, 0, 64
-    .long 0x00000073
-    .long 0x00008067
-    WORDS_END
+    call rv_emit_stdout_write
+    mov edi, 0x00008067; call rv_emit32
 
     # HELPER_PRINT_F64(a0=f64_bits): exact IEEE-754 parity with x86_64/ARM64
     # Handles NaN, +/-Infinity, -0 -> 0, scientific notation (>=1e15 or <1e-4), 6-digit rounding
@@ -851,9 +885,9 @@ rv_emit_runtime_helpers:
     WORDS
     RV_I 0x13, 0, RV_A1, RV_SP, 0
     RV_R 0x33, 0, 0x20, RV_A2, RV_S1, RV_SP
-    RV_I 0x13, 0, RV_A0, 0, 1
-    RV_I 0x13, 0, RV_A7, 0, 64
-    .long 0x00000073
+    WORDS_END
+    call rv_emit_stdout_write
+    WORDS
     RV_I 0x03, 3, RV_RA, RV_SP, 72
     RV_I 0x03, 3, RV_S1, RV_SP, 80
     RV_I 0x03, 3, RV_S2, RV_SP, 88

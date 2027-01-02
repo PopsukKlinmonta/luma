@@ -103,6 +103,10 @@ r32_ensure_bufs:
     jne 1f
     mov rdi, (R32_MAX_JUMPS * 4) * 4 + (R32_MAX_TRAPS * 16)
     call sys_mmap_anon
+    test rax, rax
+    jns 2f
+    jmp fatal_arena_oom
+2:
     mov qword ptr [rip + r32_brk_offs], rax
     add rax, R32_MAX_JUMPS * 4
     mov qword ptr [rip + r32_brk_depths], rax

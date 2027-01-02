@@ -515,36 +515,188 @@ run_elf_in_memory:
     ldp x19, x20, [x28], #16
     ret
 
-// sys_spawn_git / sys_spawn_cc / sys_spawn_path (unused sys_spawn_tar removed, #296)
+// sys_spawn_git(x1=argv) -> w0 (strips ambient Git hook env vars & forces files ref format, #160/#165)
 .global sys_spawn_git
 sys_spawn_git:
+    mov x9, #1
+    b .Llsp_common
+// sys_spawn_cc(x1=argv) -> w0 (exit code or -1)
 .global sys_spawn_cc
 sys_spawn_cc:
+    mov x9, #0
+.Llsp_common:
     stp x19, x20, [x28, #-16]!
+    stp x21, x22, [x28, #-16]!
     str x30, [x28, #-8]!
-    sub x28, x28, #16
-    mov x20, x1
+    sub x28, x28, #544                // +0..511: path buf, +512: status
+    mov x20, x1                       // argv
+    mov x21, x9                       // 1 for git, 0 for cc
     mov x0, #SIGCHLD
-    mov x1, #0; mov x2, #0; mov x3, #0; mov x4, #0
+    mov x1, #0
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
     mov x8, #L64_CLONE
     svc #0
     cmp x0, #0
     b.lt 8f
     b.ne 1f
-    ldr x0, [x20]
-    mov x1, x20
+    // Child process
     adrp x9, g_envp
     add x9, x9, :lo12:g_envp
-    ldr x2, [x9]
+    ldr x22, [x9]                     // original envp
+    cbz x21, .Llsp_env_ready
+    // Build filtered child envp with ambient Git repo overrides removed (#160)
+    // and GIT_DEFAULT_REF_FORMAT=files appended (#165).
+    mov x10, #0
+    cbz x22, .Llsp_git_alloc
+.Llsp_git_cnt:
+    ldr x11, [x22, x10, lsl #3]
+    cbz x11, .Llsp_git_alloc
+    add x10, x10, #1
+    b .Llsp_git_cnt
+.Llsp_git_alloc:
+    lsl x1, x10, #3
+    add x1, x1, #16                   // kept entries + GIT_DEFAULT_REF_FORMAT=files + NULL
+    bl sys_mmap_anon
+    cmp x0, #0
+    b.lt .Llsp_missing
+    mov x19, x0                       // new envp base
+    mov x10, x0                       // write cursor
+    cbz x22, .Llsp_git_append
+    mov x11, x22                      // read cursor
+.Llsp_git_loop:
+    ldr x12, [x11], #8
+    cbz x12, .Llsp_git_append
+    adrp x13, .Llgit_strip_env
+    add x13, x13, :lo12:.Llgit_strip_env
+.Llsp_git_chk_pref:
+    ldrb w14, [x13]
+    cbz w14, .Llsp_git_keep
+    mov x15, x12
+.Llsp_git_cmp_ch:
+    ldrb w14, [x13]
+    cbz w14, .Llsp_git_loop           // matched a stripped prefix -> skip entry
+    ldrb w16, [x15]
+    cmp w14, w16
+    b.ne .Llsp_git_skip_pref
+    add x13, x13, #1
+    add x15, x15, #1
+    b .Llsp_git_cmp_ch
+.Llsp_git_skip_pref:
+    ldrb w14, [x13], #1
+    cbnz w14, .Llsp_git_skip_pref
+    b .Llsp_git_chk_pref
+.Llsp_git_keep:
+    str x12, [x10], #8
+    b .Llsp_git_loop
+.Llsp_git_append:
+    adrp x12, .Llgit_ref_files
+    add x12, x12, :lo12:.Llgit_ref_files
+    str x12, [x10]
+    str xzr, [x10, #8]
+    mov x22, x19                      // use filtered envp
+.Llsp_env_ready:
+    // If argv[0] contains '/', execve directly; otherwise search PATH
+    ldr x10, [x20]
+    mov x11, x10
+.Llsp_chk_slash:
+    ldrb w12, [x11], #1
+    cbz w12, .Llsp_scan_path
+    cmp w12, #'/'
+    b.ne .Llsp_chk_slash
+    mov x0, x10
+    mov x1, x20
+    mov x2, x22
     mov x8, #L64_EXECVE
     svc #0
+    b .Llsp_missing
+.Llsp_scan_path:
+    cbz x22, .Llsp_fallbacks
+    mov x11, x22
+.Llsp_env_loop:
+    ldr x12, [x11], #8
+    cbz x12, .Llsp_fallbacks
+    ldrb w13, [x12, #0]
+    cmp w13, #'P'
+    b.ne .Llsp_env_loop
+    ldrb w13, [x12, #1]
+    cmp w13, #'A'
+    b.ne .Llsp_env_loop
+    ldrb w13, [x12, #2]
+    cmp w13, #'T'
+    b.ne .Llsp_env_loop
+    ldrb w13, [x12, #3]
+    cmp w13, #'H'
+    b.ne .Llsp_env_loop
+    ldrb w13, [x12, #4]
+    cmp w13, #'='
+    b.ne .Llsp_env_loop
+    add x19, x12, #5                  // start of PATH value
+.Llsp_dir_loop:
+    ldrb w13, [x19]
+    cbz w13, .Llsp_fallbacks
+    mov x10, x28                      // path buf
+    mov x14, #0                       // dir len
+.Llsp_copy_dir:
+    ldrb w13, [x19]
+    cbz w13, .Llsp_try_dir
+    cmp w13, #':'
+    b.eq .Llsp_try_dir_colon
+    cmp x14, #496
+    b.hs .Llsp_skip_rest
+    strb w13, [x10, x14]
+    add x14, x14, #1
+    add x19, x19, #1
+    b .Llsp_copy_dir
+.Llsp_skip_rest:
+    add x19, x19, #1
+    ldrb w13, [x19]
+    cbz w13, .Llsp_fallbacks
+    cmp w13, #':'
+    b.ne .Llsp_skip_rest
+    add x19, x19, #1
+    b .Llsp_dir_loop
+.Llsp_try_dir_colon:
+    add x19, x19, #1
+.Llsp_try_dir:
+    cbz x14, .Llsp_dir_loop
+    mov w13, #'/'
+    strb w13, [x10, x14]
+    add x14, x14, #1
+    ldr x15, [x20]                    // argv[0]
+.Llsp_copy_tool:
+    cmp x14, #512
+    b.hs .Llsp_dir_loop
+    ldrb w13, [x15], #1
+    strb w13, [x10, x14]
+    add x14, x14, #1
+    cbnz w13, .Llsp_copy_tool
+    mov x0, x28
+    mov x1, x20
+    mov x2, x22
+    mov x8, #L64_EXECVE
+    svc #0
+    b .Llsp_dir_loop
+.Llsp_fallbacks:
+    ldr x10, [x20]
+    ldrb w11, [x10]
+    cmp w11, #'c'
+    b.ne .Llsp_missing
+    adrp x0, .Llcc_fb1
+    add x0, x0, :lo12:.Llcc_fb1
+    mov x1, x20
+    mov x2, x22
+    mov x8, #L64_EXECVE
+    svc #0
+.Llsp_missing:
     mov x0, #127
     mov x8, #L64_EXIT_GROUP
     svc #0
     brk #1
 1:  mov w19, w0
 2:  mov w0, w19
-    mov x1, x28
+    add x1, x28, #512
     mov x2, #0
     mov x3, #0
     mov x8, #L64_WAIT4
@@ -553,14 +705,15 @@ sys_spawn_cc:
     b.eq 2b
     cmp x0, #0
     b.lt 8f
-    ldr w0, [x28]
+    ldr w0, [x28, #512]
     tst w0, #0x7F
     b.ne 8f
     ubfx w0, w0, #8, #8
     b 9f
 8:  mov w0, #-1
-9:  add x28, x28, #16
+9:  add x28, x28, #544
     ldr x30, [x28], #8
+    ldp x21, x22, [x28], #16
     ldp x19, x20, [x28], #16
     ret
 
@@ -636,6 +789,16 @@ sys_spawn_path:
     ret
 
 .section .rodata
+.Llgit_strip_env:
+    .asciz "GIT_INDEX_FILE="
+    .asciz "GIT_OBJECT_DIRECTORY="
+    .asciz "GIT_ALTERNATE_OBJECT_DIRECTORIES="
+    .asciz "GIT_COMMON_DIR="
+    .asciz "GIT_DEFAULT_REF_FORMAT="
+    .byte 0
+.Llgit_ref_files:
+    .asciz "GIT_DEFAULT_REF_FORMAT=files"
+.Llcc_fb1:    .asciz "/usr/bin/cc"
 .Lmemfd_name: .asciz "luma_run"
 .Lempty_str:  .asciz ""
 .Llerr_memfd: .asciz "error: failed to create in-memory executable (memfd_create errno "

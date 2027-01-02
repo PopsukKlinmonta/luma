@@ -1,5 +1,5 @@
-// expect-error: error: panic: assertion failed
-// expect-release: error: panic: assertion failed
+// expect-error: error: panic: assertion failed at assert_default.lm:4:5
+// expect-release: error: panic: assertion failed in function 'main' (defined at assert_default.lm:3)
 function main() {
     assert(false);
 }

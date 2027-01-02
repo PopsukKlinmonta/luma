@@ -44,6 +44,9 @@ m_test_pass_tot:.quad 0
 m_test_fail_tot:.quad 0
 m_warned_nobc:  .quad 0
 m_err_parent:   .space 512
+m_norm_path:    .space 4096
+m_probe_path:   .space 4112
+m_norm_dd:      .space 512
 m_rm_orig:      .space 4096     # original luma.toml snapshot for `luma remove` rollback
 m_test_fns:     .space 256 * 8  # discovered test fn indices for `luma test`
 m_test_count:   .quad 0
@@ -1089,7 +1092,11 @@ luma_entry:
     jmp .Lct_summary
 
 .Lct_explicit_arg:
-    # Load luma.toml if present in cwd so target, native libs and luma_version apply (#303)
+    # Load luma.toml only if CWD is an actual ancestor of the explicit path (#303, #550)
+    mov rdi, qword ptr [rip + m_in_file]
+    call input_in_cwd_tree
+    test eax, eax
+    jz 1f
     call project_load_manifest
     cmp rax, -2
     je .Lexit_fail
@@ -1836,10 +1843,10 @@ parse_common_flags:
     mov rdi, rbx; lea rsi, [rip + .Lf_no_bnd];  call cstr_eq; test eax, eax; jnz .Lpcf_no_bnd
     mov rdi, rbx; lea rsi, [rip + .Lf_no_kernels]; call cstr_eq; test eax, eax; jnz .Lpcf_no_kernels
     mov rdi, rbx; lea rsi, [rip + .Lf_fast];    call cstr_eq; test eax, eax; jnz .Lpcf_fast
-    mov rdi, rbx; lea rsi, [rip + .Lf_obj];     call cstr_eq; test eax, eax; jnz .Lpcf_obj
-    mov rdi, rbx; lea rsi, [rip + .Lf_c];       call cstr_eq; test eax, eax; jnz .Lpcf_obj
     cmp qword ptr [rip + m_is_build], 0
     je 2f
+    mov rdi, rbx; lea rsi, [rip + .Lf_obj];     call cstr_eq; test eax, eax; jnz .Lpcf_obj
+    mov rdi, rbx; lea rsi, [rip + .Lf_c];       call cstr_eq; test eax, eax; jnz .Lpcf_obj
     mov rdi, rbx; lea rsi, [rip + .Lf_out];     call cstr_eq; test eax, eax; jnz .Lpcf_out
     mov rdi, rbx; lea rsi, [rip + .Lf_libc];    call cstr_eq; test eax, eax; jnz .Lpcf_libc
     mov rdi, rbx; lea rsi, [rip + .Lf_static];  call cstr_eq; test eax, eax; jnz .Lpcf_static
@@ -1850,8 +1857,9 @@ parse_common_flags:
     mov rdi, rbx; lea rsi, [rip + .Lf_all_targets]; call cstr_eq; test eax, eax; jnz .Lpcf_all
 2:  mov rdi, rbx; lea rsi, [rip + .Lf_target];  call cstr_eq; test eax, eax; jnz .Lpcf_target
     mov rdi, rbx; lea rsi, [rip + .Lf_j];       call cstr_eq; test eax, eax; jnz .Lpcf_j
-    # Parse linker intent during check too, so incompatible target options
-    # are diagnosed consistently before either command starts code generation.
+    # `luma check` does not produce an output or invoke the native linker (#573).
+    cmp qword ptr [rip + m_is_check], 0
+    jne 3f
     mov rdi, rbx; lea rsi, [rip + .Lf_lib];     call cstr_eq; test eax, eax; jnz .Lpcf_lib
     mov rdi, rbx; lea rsi, [rip + .Lf_link];    call cstr_eq; test eax, eax; jnz .Lpcf_link_file
 
@@ -2184,9 +2192,247 @@ project_default_entry:
     lea rax, [rip + .Ldef_main_lm]
 1:  ret
 
+# input_in_cwd_tree(rdi=input_path) -> eax (1 if CWD is an ancestor of input_path with no closer luma.toml, else 0) (#550)
+input_in_cwd_tree:
+    test rdi, rdi
+    jz .Liict_zero
+    cmp byte ptr [rdi], 0
+    je .Liict_zero
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 40                             # [rsp+0..15]: stat("."), [rsp+16..31]: scratch stat
+
+    mov r12, rdi
+    lea rdi, [rip + .Ldot_cwd]
+    mov rsi, rsp
+    call sys_stat_dev_ino
+    test rax, rax
+    js .Liict_no
+
+    lea rbx, [rip + m_norm_path]
+    xor r13d, r13d                          # output length
+    xor r14d, r14d                          # component count
+    xor r15d, r15d                          # root_len (0=rel, 1="/", 3="X:/")
+
+    mov al, byte ptr [r12]
+    cmp al, '/'
+    je .Liict_abs_slash
+    cmp al, 92
+    je .Liict_abs_slash
+    cmp byte ptr [r12 + 1], ':'
+    jne .Liict_seg_loop
+    mov dl, byte ptr [r12 + 2]
+    cmp dl, '/'
+    je .Liict_abs_drive
+    cmp dl, 92
+    jne .Liict_seg_loop
+.Liict_abs_drive:
+    mov byte ptr [rbx], al
+    mov byte ptr [rbx + 1], ':'
+    mov byte ptr [rbx + 2], '/'
+    mov r13d, 3
+    mov r15d, 3
+    add r12, 3
+    jmp .Liict_seg_loop
+.Liict_abs_slash:
+    mov byte ptr [rbx], '/'
+    mov r13d, 1
+    mov r15d, 1
+    inc r12
+
+.Liict_seg_loop:
+    mov al, byte ptr [r12]
+    test al, al
+    jz .Liict_norm_done
+    cmp al, '/'
+    je 1f
+    cmp al, 92
+    jne 2f
+1:  inc r12
+    jmp .Liict_seg_loop
+2:  mov rsi, r12
+.Liict_scan:
+    mov al, byte ptr [rsi]
+    test al, al
+    jz .Liict_have_seg
+    cmp al, '/'
+    je .Liict_have_seg
+    cmp al, 92
+    je .Liict_have_seg
+    inc rsi
+    jmp .Liict_scan
+.Liict_have_seg:
+    mov rdx, rsi
+    sub rdx, r12
+    cmp rdx, 1
+    jne .Liict_chk_dd
+    cmp byte ptr [r12], '.'
+    je .Liict_next_seg
+.Liict_chk_dd:
+    xor ecx, ecx
+    cmp rdx, 2
+    jne .Liict_push_seg
+    cmp byte ptr [r12], '.'
+    jne .Liict_push_seg
+    cmp byte ptr [r12 + 1], '.'
+    jne .Liict_push_seg
+    mov ecx, 1
+    test r14, r14
+    jz .Liict_dd_empty
+    lea rax, [rip + m_norm_dd]
+    cmp byte ptr [rax + r14 - 1], 0
+    jne .Liict_push_seg
+    dec r14
+.Liict_pop:
+    cmp r13, r15
+    jbe .Liict_next_seg
+    dec r13
+    cmp byte ptr [rbx + r13], '/'
+    jne .Liict_pop
+    jmp .Liict_next_seg
+.Liict_dd_empty:
+    test r15, r15
+    jnz .Liict_next_seg
+.Liict_push_seg:
+    cmp r14, 512
+    jae .Liict_no
+    lea rax, [r13 + rdx + 2]
+    cmp rax, 4096
+    jae .Liict_no
+    cmp r13, r15
+    jbe 3f
+    mov byte ptr [rbx + r13], '/'
+    inc r13
+3:  push rcx
+    push rsi
+    lea rdi, [rbx + r13]
+    mov rsi, r12
+    mov rcx, rdx
+    add r13, rdx
+    rep movsb
+    pop rsi
+    pop rcx
+    lea rax, [rip + m_norm_dd]
+    mov byte ptr [rax + r14], cl
+    inc r14
+.Liict_next_seg:
+    mov r12, rsi
+    jmp .Liict_seg_loop
+
+.Liict_norm_done:
+    mov byte ptr [rbx + r13], 0
+    test r13, r13
+    jz .Liict_yes
+    test r14, r14
+    jz .Liict_walk_start
+    lea rax, [rip + m_norm_dd]
+    cmp byte ptr [rax + r14 - 1], 0
+    jne .Liict_no
+
+.Liict_walk_start:
+    mov r12, r13
+.Liict_parent:
+    test r12, r12
+    jz .Liict_yes
+    cmp byte ptr [rbx + r12 - 1], '/'
+    je .Liict_chk_dir
+    dec r12
+    jmp .Liict_parent
+
+.Liict_chk_dir:
+    mov rcx, r12
+    cmp rcx, 1
+    jbe 4f
+    cmp rcx, 3
+    jne 5f
+    cmp byte ptr [rbx + 1], ':'
+    je 4f
+5:  dec rcx
+4:  lea rdi, [rip + m_probe_path]
+    mov rsi, rbx
+    rep movsb
+    mov byte ptr [rdi], 0
+    lea rdi, [rip + m_probe_path]
+    lea rsi, [rsp + 16]
+    call sys_stat_dev_ino
+    test rax, rax
+    js .Liict_chk_manifest
+    mov rax, qword ptr [rsp + 16]
+    cmp rax, qword ptr [rsp]
+    jne .Liict_chk_manifest
+    mov rax, qword ptr [rsp + 24]
+    cmp rax, qword ptr [rsp + 8]
+    je .Liict_yes
+
+.Liict_chk_manifest:
+    lea rdi, [rip + m_probe_path]
+    mov rsi, rbx
+    mov rcx, r12
+    rep movsb
+    lea rsi, [rip + g_manifest_path]
+    mov ecx, 10
+    rep movsb
+    lea rdi, [rip + m_probe_path]
+    lea rsi, [rsp + 16]
+    call sys_stat_dev_ino
+    test rax, rax
+    jns .Liict_no
+
+    cmp r12, 1
+    jbe .Liict_no
+    cmp r12, 3
+    jne 6f
+    cmp byte ptr [rbx + 1], ':'
+    je .Liict_no
+6:  cmp r12, 3
+    jb 7f
+    lea rcx, [rbx + r12]
+    cmp byte ptr [rcx - 1], '/'
+    jne 7f
+    cmp byte ptr [rcx - 2], '.'
+    jne 7f
+    cmp byte ptr [rcx - 3], '.'
+    jne 7f
+    cmp r12, 3
+    je .Liict_no
+    cmp byte ptr [rcx - 4], '/'
+    je .Liict_no
+7:  dec r12
+    jmp .Liict_parent
+
+.Liict_yes:
+    mov eax, 1
+    jmp .Liict_ret
+.Liict_no:
+    xor eax, eax
+.Liict_ret:
+    add rsp, 40
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+.Liict_zero:
+    xor eax, eax
+    ret
+
 # resolve_input_only() -> sets m_in_file (from luma.toml project if omitted)
-# Also loads ./luma.toml when present for named files so target, native libs and luma_version apply (#303, #304)
+# Loads CWD/ancestor luma.toml for named files only when CWD is an actual ancestor (#303, #304, #550)
 resolve_input_only:
+    mov rdi, qword ptr [rip + m_in_file]
+    test rdi, rdi
+    jz .Lrio_load
+    call input_in_cwd_tree
+    test eax, eax
+    jz .Lrio_ok
+.Lrio_load:
     call project_load_manifest
     cmp rax, -2
     je .Lrio_ver_err
@@ -2993,6 +3239,7 @@ SEC_RODATA
 .Lc_fmt:        .asciz "fmt"
 
 .Ldef_main_lm:  .asciz "src/main.lm"
+.Ldot_cwd:      .asciz "."
 .Ldef_out:      .asciz "a.out"
 .Ldef_out_exe:  .asciz "a.exe"
 .Ldef_out_efi:  .asciz "a.efi"

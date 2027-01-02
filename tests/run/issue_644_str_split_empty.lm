@@ -1,3 +1,4 @@
+// Protects str.split("") splitting ASCII, multi-byte UTF-8, and empty strings into single-codepoint strings (#644).
 function main(): i64 {
     const ascii = "abc".split("");
     println(ascii.len());

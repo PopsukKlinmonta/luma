@@ -199,6 +199,28 @@ def test_packages(compiler, root):
         entry.unlink()
         invoke(consumer, "check", error="E0305")
 
+    # Regression #550: a relative entry path traversing outside cwd (../loose/tool.lm
+    # or ../../loose/tool.lm) must not inherit the current folder's luma.toml.
+    geo550 = root / "geo550"
+    proj550 = root / "proj550"
+    loose = root / "loose"
+    broken550 = root / "broken550"
+    loose.mkdir()
+    broken550.mkdir()
+    invoke(root, "new", geo550.name, "--template", "lib")
+    invoke(root, "new", proj550.name)
+    invoke(proj550, "install", "--path", "../geo550")
+    (proj550 / "src/main.lm").write_text('import { lumaAdd } from "geo550";\nprintln(lumaAdd(20, 22));\n')
+    (loose / "tool.lm").write_text('import { lumaAdd } from "geo550";\nprintln(lumaAdd(1, 2));\n')
+    (loose / "peer.lm").write_text('export function value(): i64 { return 2; }\n')
+    (loose / "plain.lm").write_text('import { value } from "peer";\nprintln(value());\n')
+    (broken550 / "luma.toml").write_text("[package\nbroken\n")
+    invoke(proj550, "check", "../loose/tool.lm", error="E0305")
+    invoke(proj550, "check", str(loose / "tool.lm"), error="E0305")
+    invoke(proj550 / "src", "check", "../../loose/tool.lm", error="E0305")
+    assert invoke(broken550, "run", "../loose/plain.lm") == "2"
+    assert invoke(proj550 / "src", "run", "../src/main.lm") == "42"
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="luma_packages_") as directory:

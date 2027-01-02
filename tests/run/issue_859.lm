@@ -1,3 +1,4 @@
+// Protects path.dirname and path.basename behavior on paths containing repeated internal slashes (#859).
 import * as path from "path";
 
 function check(p: str) {

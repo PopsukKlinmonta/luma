@@ -4,7 +4,7 @@ import {
     TGT_MACOS_A64, TGT_MACOS_X64, TGT_WIN_X64, TGT_WIN_X86, TGT_WIN_A64, TGT_WIN_A32, TGT_MBR,
     isTargetWin, compilerLimit,
     MEM_CODE, MEM_RO,
-    ST_CODE_LEN, ST_RO_LEN, ST_OUT_LEN, ST_TARGET,
+    ST_CODE_LEN, ST_RO_LEN, ST_OUT_LEN, ST_TARGET, ST_COPY_DST,
     outPut16, outPut32, outPut32BE, outPut64, outPutStr, alignUp,
     ELF64_HDR_SIZE, ELF32_HDR_SIZE, MACHO_CODE_OFF, targetLoadAddr, targetPageSize
 } from "../../common/defs.lm";
@@ -375,8 +375,11 @@ function emitWindowsPE(ir: i64[], mem: u8[], out: u8[]) {
     const idataRawOff = 512 + textRaw;
     const relocRaw = idataRawOff + 1024;
     const relocRva = idataRva + 0x50000;
-    let totalFile = relocRaw;
-    if (is64) { totalFile += 512; }
+    let relocVSize: i64 = 12;
+    if (!is64 && ir[ST_COPY_DST()] >= 12) { relocVSize = ir[ST_COPY_DST()]; }
+    const relocRawSize = alignUp(relocVSize, 512);
+    const relocVAligned = alignUp(relocVSize, 4096);
+    const totalFile = relocRaw + relocRawSize;
     if (totalFile > out.len()) { compilerLimit(ir, "PE output"); return; }
     zeroOut(out, totalFile);
 
@@ -392,14 +395,13 @@ function emitWindowsPE(ir: i64[], mem: u8[], out: u8[]) {
     else if (tgt == TGT_WIN_A32()) { mach = 0x01C4; }                         // IMAGE_FILE_MACHINE_ARMNT
 
     outPut16(out, 0x44, mach);
-    outPut16(out, 0x46, 2);                                                   // .text, .idata
+    outPut16(out, 0x46, 3);                                                   // .text, .idata, .reloc
     if (is64) {
         outPut16(out, 0x54, 240);                                             // PE32+ opt hdr
-        outPut16(out, 0x46, 3);                                               // .text, .idata, .reloc
         outPut16(out, 0x56, 0x0022);                                          // EXEC|LARGE_ADDR (ASLR enabled)
     } else {
         outPut16(out, 0x54, 224);                                             // PE32 opt hdr
-        outPut16(out, 0x56, 0x0103);                                          // RELOCS_STRIPPED|EXEC|32BIT
+        outPut16(out, 0x56, 0x0102);                                          // EXEC|32BIT (relocs present, ASLR enabled)
     }
 
     // Optional Header at 0x58
@@ -426,7 +428,7 @@ function emitWindowsPE(ir: i64[], mem: u8[], out: u8[]) {
     } else {
         outPut16(out, 0x58, 0x010B);
         outPut32(out, 0x5C, textRaw);
-        outPut32(out, 0x60, 1024);
+        outPut32(out, 0x60, totalFile - idataRawOff);
         if (tgt == TGT_WIN_A32()) { outPut32(out, 0x68, 4097); } // Thumb entry
         else { outPut32(out, 0x68, 4096); }
         outPut32(out, 0x6C, 4096);
@@ -440,18 +442,19 @@ function emitWindowsPE(ir: i64[], mem: u8[], out: u8[]) {
             outPut16(out, 0x80, 5); outPut16(out, 0x82, 1);
             outPut16(out, 0x88, 5); outPut16(out, 0x8A, 1);
         }
-        outPut32(out, 0x90, idataRva + 0x50000);
+        outPut32(out, 0x90, relocRva + relocVAligned);                        // SizeOfImage
         outPut32(out, 0x94, 512);
         outPut16(out, 0x9C, 3);
-        outPut16(out, 0x9E, 0x0100);
+        outPut16(out, 0x9E, 0x8140);                                          // DYNAMIC_BASE|NX_COMPAT|TERMINAL_SERVER_AWARE
         outPut32(out, 0xA0, 0x400000); outPut32(out, 0xA4, 0x10000);          // 4 MiB stack reserve
         outPut32(out, 0xA8, 0x100000); outPut32(out, 0xAC, 0x1000);
         outPut32(out, 0xB4, 16);
         outPut32(out, 0xC0, idataRva + 0x140); outPut32(out, 0xC4, 40);
+        outPut32(out, 0xE0, relocRva);        outPut32(out, 0xE4, relocVSize); // DataDirectory[5] (.reloc)
         outPut32(out, 0x118, idataRva);       outPut32(out, 0x11C, 76);
     }
 
-    // Section headers (.text, .idata)
+    // Section headers (.text, .idata, .reloc)
     let sh: i64 = 0x138;
     if (is64) { sh = 0x148; }
     outPutStr(out, sh + 0, ".text");
@@ -468,18 +471,22 @@ function emitWindowsPE(ir: i64[], mem: u8[], out: u8[]) {
     outPut32(out, sh + 60, idataRawOff);
     outPut32(out, sh + 76, 0xC0000040);
 
-    // Enable ASLR on both 64-bit Windows targets (x86_64 and ARM64). All code
-    // and data references are RIP/PC-relative, so a single block with two zero
-    // ABSOLUTE pads suffices (#335).
-    if (is64) {
-        outPutStr(out, sh + 80, ".reloc");
-        outPut32(out, sh + 88, 12);
-        outPut32(out, sh + 92, relocRva);
-        outPut32(out, sh + 96, 512);
-        outPut32(out, sh + 100, relocRaw);
-        outPut32(out, sh + 116, 0x42000040);                                 // READ|DISCARDABLE|INITIALIZED_DATA
+    // Enable ASLR on all 4 Windows targets (#335): 64-bit code is RIP/PC-relative
+    // (12B pad block); 32-bit x86/ARM32 copy base relocation blocks built by buildPe32Reloc.
+    outPutStr(out, sh + 80, ".reloc");
+    outPut32(out, sh + 88, relocVSize);
+    outPut32(out, sh + 92, relocRva);
+    outPut32(out, sh + 96, relocRawSize);
+    outPut32(out, sh + 100, relocRaw);
+    outPut32(out, sh + 116, 0x42000040);                                     // READ|DISCARDABLE|INITIALIZED_DATA
+    if (is64 || ir[ST_COPY_DST()] < 12) {
         outPut32(out, relocRaw, 4096);                                       // .text page
         outPut32(out, relocRaw + 4, 12);
+    } else {
+        const rsrc = MEM_RO(ir) + rl;
+        for (let i: i64 = 0; i < relocVSize; i = i + 1) {
+            out[relocRaw + i] = mem[rsrc + i];
+        }
     }
 
     // IAT +0, ILT +0xA0, descriptors +0x140, DLL +0x170, names +0x180.

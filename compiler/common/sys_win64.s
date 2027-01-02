@@ -755,12 +755,13 @@ multicore_detect:
 1:  mov qword ptr [rip + g_cpu_count], rax
     leave; ret
 
-# w64_exec_cmdline(rdi=UTF-8 command, rsi=wide application path or NULL)
+# w64_exec_cmdline(rdi=UTF-8 command, rsi=wide application path or NULL, rdx=wide env block or NULL)
 w64_exec_cmdline:
     push rbp; mov rbp, rsp
     push rbx; push r12
-    sub rsp, 256; and rsp, -16
+    sub rsp, 288; and rsp, -16
     mov qword ptr [rbp - 192], rsi
+    mov qword ptr [rbp - 200], rdx
     # STARTUPINFOW (104 bytes) at [rbp-144], PROCESS_INFORMATION (24 bytes) at [rbp-176]
     mov r12, rdi
     lea rdi, [rbp - 176]; mov esi, 160; call mem_zero
@@ -771,9 +772,13 @@ w64_exec_cmdline:
     mov rdx, rcx                            # writable lpCommandLine
     mov rcx, qword ptr [rbp - 192]          # lpApplicationName
     xor r8d, r8d; xor r9d, r9d
-    mov qword ptr [rsp + 32], 1             # bInheritHandles = TRUE
-    mov qword ptr [rsp + 40], 0             # dwCreationFlags
-    mov qword ptr [rsp + 48], 0             # lpEnvironment
+    mov rax, qword ptr [rbp - 200]          # lpEnvironment
+    xor r10d, r10d
+    test rax, rax; jz 2f
+    mov r10d, 0x400                         # CREATE_UNICODE_ENVIRONMENT
+2:  mov qword ptr [rsp + 32], 1             # bInheritHandles = TRUE
+    mov qword ptr [rsp + 40], r10           # dwCreationFlags
+    mov qword ptr [rsp + 48], rax           # lpEnvironment
     mov qword ptr [rsp + 56], 0             # lpCurrentDirectory
     lea rax, [rbp - 144]; mov qword ptr [rsp + 64], rax
     lea rax, [rbp - 176]; mov qword ptr [rsp + 72], rax
@@ -863,6 +868,7 @@ run_elf_in_memory:
     mov byte ptr [rdi], 0
     lea rdi, [rip + w64_quoted]
     lea rsi, [rip + w64_app]
+    xor edx, edx
     call w64_exec_cmdline
     cmp rax, -1; jne .Lwrun_clean
 .Lwrun_start_err:
@@ -887,11 +893,134 @@ run_elf_in_memory:
     pop r14; pop r13; pop r12; pop rbx
     leave; ret
 
+# w64_build_git_env() -> rax = VirtualAlloc'd UTF-16 environment block (or 0 on failure).
+# Copies the current environment with ambient Git hook override variables stripped (#160)
+# and GIT_DEFAULT_REF_FORMAT=files inserted in sorted case-insensitive order (#165).
+w64_build_git_env:
+    push rbp; mov rbp, rsp
+    push rbx; push r12; push r13; push r14; push r15
+    sub rsp, 48; and rsp, -16
+
+    call GetEnvironmentStringsW
+    test rax, rax; jz .Lwge_fail
+    mov r12, rax                            # orig UTF-16 env block
+
+    mov rsi, r12
+.Lwge_measure:
+    cmp word ptr [rsi], 0; je .Lwge_alloc
+1:  add rsi, 2
+    cmp word ptr [rsi - 2], 0; jne 1b
+    jmp .Lwge_measure
+
+.Lwge_alloc:
+    sub rsi, r12                            # orig bytes (without final NUL)
+    lea rdx, [rsi + 128]                    # + room for GIT_DEFAULT_REF_FORMAT=files\0\0
+    xor ecx, ecx
+    mov r8d, W64_MEM_COM_RES
+    mov r9d, W64_PAGE_RW
+    call VirtualAlloc
+    test rax, rax; jz .Lwge_free_orig
+    mov r13, rax                            # dst base
+    mov rdi, rax                            # dst cursor
+    mov rbx, r12                            # src cursor
+    xor r14d, r14d                          # inserted flag (0 = not yet emitted)
+
+.Lwge_entry:
+    cmp word ptr [rbx], 0; je .Lwge_tail
+
+    mov r15, rbx
+1:  add r15, 2
+    cmp word ptr [r15 - 2], 0; jne 1b
+
+    lea r8, [rip + .Lw64_git_strip_env]
+.Lwge_chk_pref:
+    cmp byte ptr [r8], 0; je .Lwge_keep
+    mov r9, rbx
+.Lwge_cmp_ch:
+    movzx eax, byte ptr [r8]
+    test eax, eax; jz .Lwge_next            # matched stripped prefix -> skip entry
+    movzx edx, word ptr [r9]
+    cmp edx, 'a'; jb 2f
+    cmp edx, 'z'; ja 2f
+    sub edx, 32                             # ASCII fold to uppercase
+2:  cmp eax, edx; jne .Lwge_skip_pref
+    inc r8
+    add r9, 2
+    jmp .Lwge_cmp_ch
+.Lwge_skip_pref:
+    inc r8
+    cmp byte ptr [r8 - 1], 0; jne .Lwge_skip_pref
+    jmp .Lwge_chk_pref
+
+.Lwge_keep:
+    test r14d, r14d; jnz .Lwge_copy_entry
+    lea r8, [rip + .Lw64_git_ref_key]
+    mov r9, rbx
+.Lwge_ord_cmp:
+    movzx eax, byte ptr [r8]
+    movzx edx, word ptr [r9]
+    cmp edx, 'a'; jb 3f
+    cmp edx, 'z'; ja 3f
+    sub edx, 32
+3:  test eax, eax; jz .Lwge_ord_key_end
+    cmp edx, '='; je .Lwge_copy_entry       # entry name is shorter -> entry < target
+    cmp edx, eax; jb .Lwge_copy_entry       # entry < target
+    ja .Lwge_emit_before                    # entry > target -> insert target first
+    inc r8
+    add r9, 2
+    jmp .Lwge_ord_cmp
+.Lwge_ord_key_end:
+    cmp edx, '='; je .Lwge_copy_entry
+.Lwge_emit_before:
+    lea rsi, [rip + .Lw64_git_ref_files]
+4:  movzx eax, byte ptr [rsi]
+    mov word ptr [rdi], ax
+    add rdi, 2
+    inc rsi
+    test eax, eax; jnz 4b
+    mov r14d, 1
+
+.Lwge_copy_entry:
+    mov rsi, rbx
+    mov rcx, r15
+    sub rcx, rbx
+    shr rcx, 1
+    rep movsw
+.Lwge_next:
+    mov rbx, r15
+    jmp .Lwge_entry
+
+.Lwge_tail:
+    test r14d, r14d; jnz .Lwge_term
+    lea rsi, [rip + .Lw64_git_ref_files]
+5:  movzx eax, byte ptr [rsi]
+    mov word ptr [rdi], ax
+    add rdi, 2
+    inc rsi
+    test eax, eax; jnz 5b
+.Lwge_term:
+    mov word ptr [rdi], 0                   # double-NUL terminator
+    mov rcx, r12
+    call FreeEnvironmentStringsW
+    mov rax, r13
+    jmp .Lwge_ret
+
+.Lwge_free_orig:
+    mov rcx, r12
+    call FreeEnvironmentStringsW
+.Lwge_fail:
+    xor eax, eax
+.Lwge_ret:
+    lea rsp, [rbp - 40]
+    pop r15; pop r14; pop r13; pop r12; pop rbx
+    leave; ret
+
 # sys_spawn_git(rdi=argv) -> eax (exit code or -1); sys_spawn_cc/sys_spawn_path removed (#791)
 .global sys_spawn_git
 sys_spawn_git:
     push rbp; mov rbp, rsp
     push rbx; push r12; push r13
+    sub rsp, 8
     mov r12, rdi
     lea r13, [rip + w64_cmdbuf]
     # Git receives a writable command line. Keep each path in one
@@ -934,17 +1063,39 @@ sys_spawn_git:
     jmp .Lwcc_next
 .Lwcc_run:
     mov byte ptr [r13], 0
+    call w64_build_git_env
+    test rax, rax; jz .Lwcc_fail
+    mov r12, rax
     lea rdi, [rip + w64_cmdbuf]
     xor esi, esi
+    mov rdx, r12
     call w64_exec_cmdline
+    mov rbx, rax
+    sub rsp, 32
+    mov rcx, r12
+    xor edx, edx
+    mov r8d, 0x8000                         # MEM_RELEASE
+    call VirtualFree
+    add rsp, 32
+    mov rax, rbx
     jmp .Lwcc_done
 .Lwcc_fail:
     mov rax, -1
 .Lwcc_done:
+    add rsp, 8
     pop r13; pop r12; pop rbx
     leave; ret
 
 SEC_RODATA
+.Lw64_git_strip_env:
+    .asciz "GIT_INDEX_FILE="
+    .asciz "GIT_OBJECT_DIRECTORY="
+    .asciz "GIT_ALTERNATE_OBJECT_DIRECTORIES="
+    .asciz "GIT_COMMON_DIR="
+    .asciz "GIT_DEFAULT_REF_FORMAT="
+    .byte 0
+.Lw64_git_ref_key:   .asciz "GIT_DEFAULT_REF_FORMAT"
+.Lw64_git_ref_files: .asciz "GIT_DEFAULT_REF_FORMAT=files"
 .Lw64_pref:      .asciz "luma_run_"
 .Lw64_exe:       .asciz ".exe"
 .Lw64_oom_msg:   .asciz "fatal: mmap arena allocation failed\n"
