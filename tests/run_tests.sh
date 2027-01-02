@@ -277,6 +277,11 @@ if python3 "$ROOT/tests/regressions/limits.py" "$LUMA"; then
 else
     fail "Very large and very deep programs"
 fi
+if python3 "$ROOT/tests/regressions/kernel_hosted_builtins.py" "$LUMA"; then
+    ok "linux-kernel rejects hosted prod_ext builtins with E0501 and emits zero syscalls"
+else
+    fail "linux-kernel hosted builtins / syscall check failed"
+fi
 if python3 "$ROOT/tests/fuzz/hostile.py" "$LUMA" --count 2000; then
     ok "Damaged source files never crash or hang the compiler"
 else
