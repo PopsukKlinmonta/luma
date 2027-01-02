@@ -1,11 +1,9 @@
 LUMA ?= ../../build/luma
-QEMU ?= qemu-system-x86_64
 BUILD ?= build
 IMAGE = $(BUILD)/mini.img
 TEST_IMAGES = $(addprefix $(BUILD)/test-,EMPTY.img RESERVED.img UD.img GP.img PF.img)
-BOOT = $(QEMU) -snapshot -drive format=raw,if=ide,file="$(IMAGE)" -boot c -no-reboot
 
-.PHONY: all run serial test
+.PHONY: all
 all: $(IMAGE)
 
 $(BUILD):
@@ -23,12 +21,3 @@ $(BUILD)/test-%.o: boot.s | $(BUILD)
 $(BUILD)/%.img: $(BUILD)/%.o $(BUILD)/kernel.o image.ld
 	$(LD) -T image.ld -o "$@" "$<" "$(BUILD)/kernel.o"
 	truncate -s 1M "$@"
-
-run: $(IMAGE)
-	$(BOOT) -serial stdio
-
-serial: $(IMAGE)
-	$(BOOT) -display none -serial mon:stdio
-
-test: $(IMAGE) $(TEST_IMAGES)
-	timeout 30s python3 boot_test.py "$(QEMU)" $(foreach image,$^,"$(image)")

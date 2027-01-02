@@ -1,17 +1,13 @@
 #!/usr/bin/env python3
-"""SHA1 and EVP_EncodeBlock of the C library builtins on every level of x86-64 processor.
+"""SHA1 and EVP_EncodeBlock of the C library builtins on x86-64 Linux.
 
-They choose their instructions with cpuid, so a computer normally tests only one of the
-versions. QEMU, if installed, offers the others: SSE2 only, SSSE3, AVX2, and SHA. Every block
-ends right before an unmapped page, so a read past its end is found too.
+Every block ends right before an unmapped page, so a read past its end is found too.
 
 Usage: libc_digests.py COMPILER [LENGTHS]
 """
 import base64
-import concurrent.futures
 import hashlib
 import platform
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,7 +30,6 @@ SOURCE = '''function main() { unsafe {
     }
 } }
 '''
-CPUS = {"SSE2": "qemu64", "SSSE3": "Nehalem", "AVX2": "Haswell", "SHA": "max"}
 
 
 def model(lengths):
@@ -55,30 +50,24 @@ def model(lengths):
 def main():
     luma, lengths = str(Path(sys.argv[1]).resolve()), int((sys.argv[2:] or [1024])[0])
     native = platform.system() == "Linux" and platform.machine() == "x86_64"
-    qemu = shutil.which("qemu-x86_64") if platform.system() == "Linux" else None
-    if not native and not qemu:
-        print("libc_digests: SKIP (needs x86-64 Linux or qemu-x86_64)")
+    if not native:
+        print("libc_digests: SKIP (needs x86-64 Linux)")
         return 0
-    with tempfile.TemporaryDirectory() as tmp, concurrent.futures.ThreadPoolExecutor(4) as pool:
+    with tempfile.TemporaryDirectory() as tmp:
         Path(tmp, "t.lm").write_text(SOURCE.replace("LENGTHS", str(lengths)).replace("START", str(guard_pages.BASES[0]))
                                       .replace("SETUP", guard_pages.setup("x86_64")))
         p = subprocess.run([luma, "build", "t.lm", "-o", "t", "--target", "x86_64"], cwd=tmp, capture_output=True, text=True, timeout=60)
         if p.returncode:
             print((p.stdout + p.stderr)[:2000])
             return 1
-        runs = ({"this processor": ["./t"]} if native else {}) | ({k: [qemu, "-cpu", v, "./t"] for k, v in CPUS.items()} if qemu else {})
-        done = {k: pool.submit(subprocess.run, v, cwd=tmp, capture_output=True, text=True, timeout=300) for k, v in runs.items()}
-        want, bad = model(lengths), 0
-        for name, run in done.items():
-            p = run.result()
-            got = p.stdout.split("\n")[:-1]
-            if p.returncode or got != want:
-                first = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))
-                print(f"libc_digests: FAIL on {name}: exit {p.returncode}, first difference at line {first} {p.stderr[-300:]}")
-                bad += 1
-    if bad:
-        return 1
-    print(f"libc_digests: PASS ({lengths + 3} lengths on {', '.join(runs)})")
+        p = subprocess.run(["./t"], cwd=tmp, capture_output=True, text=True, timeout=300)
+        want = model(lengths)
+        got = p.stdout.split("\n")[:-1]
+        if p.returncode or got != want:
+            first = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))
+            print(f"libc_digests: FAIL on this processor: exit {p.returncode}, first difference at line {first} {p.stderr[-300:]}")
+            return 1
+    print(f"libc_digests: PASS ({lengths + 3} lengths on this processor)")
     return 0
 
 

@@ -1,6 +1,7 @@
 """Exercise slice argument validation and the lengths passed to callees."""
 
 import argparse
+import platform
 import subprocess
 import tempfile
 from pathlib import Path
@@ -71,7 +72,7 @@ def late_slice(n, arg):
             f"function main() {{ let b: u8[2] = [0; 2]; last({'1, ' * n}{arg}); }}")
 
 
-def test(compiler, root, target, runner, full=False):
+def test(compiler, root, target, full=False):
     src, exe = root / "case.lm", root / "app"
 
     def compile_case(source, error=None):
@@ -89,7 +90,7 @@ def test(compiler, root, target, runner, full=False):
                 assert result.returncode == 0, result
 
     def execute(expected):
-        output = subprocess.check_output([*runner, exe], cwd=root, timeout=5)
+        output = subprocess.check_output([exe], cwd=root, timeout=5)
         assert output.splitlines() == expected, (target, output)
 
     compile_case(VALID)
@@ -110,12 +111,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
     parser.add_argument("--full", type=Path)
-    parser.add_argument("--qemu", help="also run Linux ARM64 output with qemu-aarch64")
     args = parser.parse_args()
+    arm64 = platform.machine().lower() in ("aarch64", "arm64")
+    full_target = "linux-arm64" if arm64 else "x86_64"
+    selfhost_target = "linux-arm64" if arm64 else "linux-x86_64"
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         if args.full:
-            test(args.full.resolve(), work, "x86_64", [], full=True)
-        test(args.compiler.resolve(), work, "linux-x86_64", [])
-        if args.qemu:
-            test(args.compiler.resolve(), work, "linux-arm64", [args.qemu])
+            test(args.full.resolve(), work, full_target, full=True)
+        test(args.compiler.resolve(), work, selfhost_target)

@@ -1,14 +1,27 @@
 """Check stack slots on both sides of the register allocation limit."""
 
 from pathlib import Path
-import shutil
+import platform
 import subprocess
 import sys
 import tempfile
 
 
+def host_target():
+    arch = platform.machine().lower()
+    is_arm64 = arch in ("arm64", "aarch64")
+    is_x86_64 = arch in ("x86_64", "amd64")
+    if sys.platform == "linux":
+        return "linux-arm64" if is_arm64 else ("x86_64" if is_x86_64 else None)
+    if sys.platform == "darwin":
+        return "macos-arm64" if is_arm64 else ("macos-x86_64" if is_x86_64 else None)
+    if sys.platform == "win32":
+        return "windows-arm64" if is_arm64 else ("windows-x86_64" if is_x86_64 else None)
+    return None
+
+
 def check(compiler):
-    runner = shutil.which("qemu-aarch64")
+    native = host_target()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         source = root / "locals.lm"
@@ -26,17 +39,17 @@ def check(compiler):
         )
         for target in ("x86_64", "linux-arm64", "macos-arm64", "windows-arm64",
                        "macos-x86_64", "windows-x86_64"):
+            app = root / ("app.exe" if target.startswith("windows-") else "app")
             for flags in ([], ["--release"]):
                 command = [compiler, "build", "--target", target, "--single-core",
-                           *flags, source, "-o", root / "app"]
+                           *flags, source, "-o", app]
                 subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
-                expected = (root / "app").read_bytes()
+                expected = app.read_bytes()
                 subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
-                if (root / "app").read_bytes() != expected:
+                if app.read_bytes() != expected:
                     raise AssertionError(f"inconsistent {target} output with {flags}")
-                if target == "x86_64" or (target == "linux-arm64" and runner):
-                    prefix = [] if target == "x86_64" else [runner]
-                    result = subprocess.check_output([*prefix, root / "app"], timeout=10)
+                if target == native:
+                    result = subprocess.check_output([app], timeout=10)
                     if result != f"{sum(range(513)) + 256 + 512}\n".encode():
                         raise AssertionError(result)
 
@@ -59,9 +72,10 @@ def check(compiler):
         for flags in ([], ["--release"]):
             subprocess.run([compiler, "build", "--target", "x86_64", *flags,
                             source, "-o", root / "app"], check=True, stdout=subprocess.DEVNULL)
-            result = subprocess.check_output([root / "app"], timeout=10)
-            if result != b"4116\n":
-                raise AssertionError(result)
+            if native == "x86_64":
+                result = subprocess.check_output([root / "app"], timeout=10)
+                if result != b"4116\n":
+                    raise AssertionError(result)
 
         # Depth 257 must not wrap onto the register reserved for depth 1.
         source.write_text(
@@ -73,9 +87,10 @@ def check(compiler):
         for flags in ([], ["--release"]):
             subprocess.run([compiler, "build", "--target", "x86_64", "--single-core", *flags,
                             source, "-o", root / "app"], check=True, stdout=subprocess.DEVNULL)
-            result = subprocess.check_output([root / "app"], timeout=10)
-            if result != b"256\n":
-                raise AssertionError(result)
+            if native == "x86_64":
+                result = subprocess.check_output([root / "app"], timeout=10)
+                if result != b"256\n":
+                    raise AssertionError(result)
 
 
 if __name__ == "__main__":

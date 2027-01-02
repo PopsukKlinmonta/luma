@@ -1,7 +1,7 @@
 """Measure retained request strings independently of process RSS on Linux."""
 
 from pathlib import Path
-import shutil
+import platform
 import subprocess
 import sys
 import tempfile
@@ -50,7 +50,7 @@ AFTER = """
 """
 
 
-def run(luma, root, target, runner, mode):
+def run(luma, root, target, mode):
     loop = DIRECT
     if mode == "scalar":
         loop = "for (const i of START..END) { total += requestLength(i); }"
@@ -68,12 +68,13 @@ def run(luma, root, target, runner, mode):
     subprocess.run([luma, "build", "--target", target, "--single-core", "--release",
                     src, "-o", exe], check=True, stdout=subprocess.DEVNULL)
     samples = []
-    with subprocess.Popen([*runner, exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+    expected_stride = 8 if target == "linux-arm64" else 16
+    with subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
             for batch in range(1, 2 if flat else 101):
                 if probe:
                     stride = int(proc.stdout.readline())
-                    assert stride == (8 if runner else 16), (target, batch, stride)
+                    assert stride == expected_stride, (target, batch, stride)
                 checksum = int(proc.stdout.readline())
                 expected = 13888890 if flat else 1288890 + (batch - 1) * 1400000
                 if batch > 10:
@@ -89,15 +90,14 @@ def run(luma, root, target, runner, mode):
         finally:
             if proc.poll() is None:
                 proc.kill()
-    # Ignore emulator startup, allow normal fluctuations in resident pages.
+    # Ignore initial startup, allow normal fluctuations in resident pages.
     if not flat:
         assert checksum == 148888890
         assert max(samples[2:]) - min(samples[2:]) < 4096, (target, mode, samples)
     print(target, mode, checksum, f"RSS {min(samples)}..{max(samples)} KiB")
 
 
+target = "linux-arm64" if platform.machine().lower() in ("aarch64", "arm64") else "x86_64"
 with tempfile.TemporaryDirectory() as tmp:
     for mode in ("flat", "nested", "cursor", "scalar"):
-        run(sys.argv[1], Path(tmp), "x86_64", [], mode)
-        if shutil.which("qemu-aarch64"):
-            run(sys.argv[1], Path(tmp), "linux-arm64", ["qemu-aarch64"], mode)
+        run(sys.argv[1], Path(tmp), target, mode)

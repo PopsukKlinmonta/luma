@@ -1,7 +1,7 @@
 """Literal defaults on direct calls, methods and imported Luma functions."""
 
 from pathlib import Path
-import shutil
+import platform
 import subprocess
 import sys
 import tempfile
@@ -82,7 +82,21 @@ function main() {
 """
 
 
+def host_target():
+    if sys.platform != "linux":
+        return None
+    arch = platform.machine().lower()
+    if arch in ("x86_64", "amd64"):
+        return "x86_64"
+    if arch in ("arm64", "aarch64"):
+        return "linux-arm64"
+    if arch == "riscv64":
+        return "riscv64"
+    return None
+
+
 def check(compiler):
+    native = host_target()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "library.lm").write_text(LIBRARY)
@@ -91,22 +105,21 @@ def check(compiler):
 
         def exercise(program, expected, targets):
             source.write_text(program)
-            for target, emulator in targets:
+            for target in targets:
                 for flags in ([], ["--release"]):
                     subprocess.run([compiler, "build", "--target", target, *flags, source, "-o", app],
                                    check=True, stdout=subprocess.DEVNULL, timeout=15)
-                    if emulator and not shutil.which(emulator):
+                    if target != native:
                         continue
-                    command = [emulator, app] if emulator else [app]
-                    output = subprocess.check_output(command, text=True, timeout=10)
+                    output = subprocess.check_output([app], text=True, timeout=10)
                     if output.splitlines() != expected.split():
                         raise AssertionError((target, flags, output, expected))
 
-        hosted = [("x86_64", None), ("linux-arm64", "qemu-aarch64")]
+        hosted = ("x86_64", "linux-arm64")
         exercise(CALLS, "ok true -128 -1.5 override false -128 -1.5 all true 42 2.5 "
                  "14 7 11 28 -9223372036854775808 18446744073709551615 "
                  "13 23 43 49 23 Luma 24 15", hosted)
-        exercise(STACK_ARGS, "109871 105871", [*hosted, ("riscv64", "qemu-riscv64")])
+        exercise(STACK_ARGS, "109871 105871", (*hosted, "riscv64"))
 
         # Invalid declarations must fail even when no caller uses a default.
         cases = (

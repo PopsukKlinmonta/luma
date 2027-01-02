@@ -15,8 +15,6 @@ def check(compiler, work):
     output.chmod(0o755)
     original = output.read_bytes()
     command = [*compiler, "build", source, "-o", output]
-    if compiler[0] == "qemu-aarch64":
-        command.extend(["--target", "x86_64"])
 
     with subprocess.Popen([output, "30"]) as holder:
         try:

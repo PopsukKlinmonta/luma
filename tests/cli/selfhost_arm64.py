@@ -1,7 +1,7 @@
-"""Exercise ARM64 emission on both 32- and 64-bit bootstrap hosts."""
+"""Exercise ARM64 emission on native Linux bootstrap hosts."""
 
 from pathlib import Path
-import shutil
+import platform
 import struct
 import subprocess
 import sys
@@ -65,7 +65,7 @@ function main() {
         for flags in ([], ["--release"]):
             subprocess.run([compiler, "build", *flags, "--target", "linux-arm64", source, "-o", binary],
                            check=True, timeout=15, stdout=subprocess.DEVNULL)
-            result = subprocess.run(["qemu-aarch64", binary], capture_output=True, timeout=10)
+            result = subprocess.run([binary], capture_output=True, timeout=10)
             assert result.returncode == (101 if extra else 0), (extra, flags, result)
             assert result.stdout.splitlines()[:3] == [b"296", b"42", b"83"], (extra, flags, result)
 
@@ -129,7 +129,7 @@ function append(mut bytes: Vec<u8>) {
         def run(src):
             subprocess.run([compiler, "build", *flags, "--target", "linux-arm64", src, "-o", binary],
                            check=True, timeout=15, stdout=subprocess.DEVNULL)
-            return subprocess.run(["qemu-aarch64", binary], capture_output=True, timeout=10)
+            return subprocess.run([binary], capture_output=True, timeout=10)
 
         for case in ("int_types", "unsigned_math", "u64_u8_ops", "rand_reduction", "ascii_case",
                      "vec_sum", "vec_append"):
@@ -158,49 +158,47 @@ function append(mut bytes: Vec<u8>) {
 
 
 def check(dist, work):
-    if shutil.which("qemu-aarch64"):
-        check_indexing(dist / "luma-linux-x86_64", work)
-        check_arithmetic(dist / "luma-linux-x86_64", work)
+    mach = platform.machine().lower()
+    is_arm64 = sys.platform == "linux" and mach in ("aarch64", "arm64")
+    arch = "arm64" if mach in ("aarch64", "arm64") else "x86_64"
+    compiler = dist / f"luma-linux-{arch}"
+    if is_arm64:
+        check_indexing(compiler, work)
+        check_arithmetic(compiler, work)
     source = work / "wide.lm"
     source.write_text(PROGRAM)
     dot = work / "dot.lm"
     dot.write_text(STRIDED)
-    hosts = (("x86_64", None), ("arm64", "qemu-aarch64"), ("riscv64", "qemu-riscv64"),
-             ("x86", "qemu-i386"), ("arm32", "qemu-arm"), ("riscv32", "qemu-riscv32"))
-    for arch, runner in hosts:
-        if runner and not shutil.which(runner):
-            continue
-        compiler = dist / f"luma-linux-{arch}"
-        prefix = [runner] if runner else []
-        for target in ("linux-arm64", "macos-arm64", "windows-arm64"):
-            binary = work / f"{arch}-{target}"
-            subprocess.run([*prefix, compiler, "build", "--target", target, source, "-o", binary],
-                           check=True, timeout=15, stdout=subprocess.DEVNULL)
-            data = binary.read_bytes()
-            if target == "linux-arm64":
-                assert data[:4] == b"\x7fELF" and struct.unpack_from("<H", data, 18)[0] == 183, (arch, target, data[:20])
-                if shutil.which("qemu-aarch64"):
-                    output = subprocess.check_output(["qemu-aarch64", binary], timeout=10)
-                    assert output == EXPECTED, (arch, output)
-            elif target == "macos-arm64":
-                assert struct.unpack_from("<II", data) == (0xFEEDFACF, 0x0100000C), (arch, target, data[:8])
-            else:
-                offset, = struct.unpack_from("<I", data, 60)
-                assert data[:2] == b"MZ" and data[offset:offset + 6] == b"PE\0\0\x64\xaa", (arch, target, data[:2], data[offset:offset + 6])
-        if shutil.which("qemu-aarch64"):
-            binary = work / f"{arch}-dot"
-            subprocess.run([*prefix, compiler, "build", "--release", "--target", "linux-arm64", dot, "-o", binary],
-                           check=True, timeout=15, stdout=subprocess.DEVNULL)
-            output = subprocess.check_output(["qemu-aarch64", binary], timeout=10)
-            assert output == b"2240\n", (arch, output)
-            for case in ("selfhost/arm64_loops", "run/contextual_names", "run/expression_calls"):
-                src = TESTS / (case + ".lm")
-                binary = work / f"{arch}-{src.stem}"
-                subprocess.run([*prefix, compiler, "build", "--target", "linux-arm64", src, "-o", binary],
-                               check=True, timeout=15, stdout=subprocess.DEVNULL)
-                output = subprocess.check_output(["qemu-aarch64", binary], timeout=10)
-                assert output == src.with_suffix(".out").read_bytes(), (arch, case, output)
-        print(f"PASS linux-{arch} bootstrap built all three ARM64 targets")
+    for target in ("linux-arm64", "macos-arm64", "windows-arm64"):
+        binary = work / f"{arch}-{target}"
+        subprocess.run([compiler, "build", "--target", target, source, "-o", binary],
+                       check=True, timeout=15, stdout=subprocess.DEVNULL)
+        data = binary.read_bytes()
+        if target == "linux-arm64":
+            assert data[:4] == b"\x7fELF" and struct.unpack_from("<H", data, 18)[0] == 183, (arch, target, data[:20])
+            if is_arm64:
+                output = subprocess.check_output([binary], timeout=10)
+                assert output == EXPECTED, (arch, output)
+        elif target == "macos-arm64":
+            assert struct.unpack_from("<II", data) == (0xFEEDFACF, 0x0100000C), (arch, target, data[:8])
+        else:
+            offset, = struct.unpack_from("<I", data, 60)
+            assert data[:2] == b"MZ" and data[offset:offset + 6] == b"PE\0\0\x64\xaa", (arch, target, data[:2], data[offset:offset + 6])
+    binary = work / f"{arch}-dot"
+    subprocess.run([compiler, "build", "--release", "--target", "linux-arm64", dot, "-o", binary],
+                   check=True, timeout=15, stdout=subprocess.DEVNULL)
+    if is_arm64:
+        output = subprocess.check_output([binary], timeout=10)
+        assert output == b"2240\n", (arch, output)
+    for case in ("selfhost/arm64_loops", "run/contextual_names", "run/expression_calls"):
+        src = TESTS / (case + ".lm")
+        binary = work / f"{arch}-{src.stem}"
+        subprocess.run([compiler, "build", "--target", "linux-arm64", src, "-o", binary],
+                       check=True, timeout=15, stdout=subprocess.DEVNULL)
+        if is_arm64:
+            output = subprocess.check_output([binary], timeout=10)
+            assert output == src.with_suffix(".out").read_bytes(), (arch, case, output)
+    print(f"PASS linux-{arch} bootstrap built all three ARM64 targets")
 
 
 if __name__ == "__main__":

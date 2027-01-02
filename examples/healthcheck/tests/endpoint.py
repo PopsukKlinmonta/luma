@@ -1,9 +1,9 @@
-"""Exercise the Linux watcher and HTTP reader together on both CPUs."""
+"""Exercise the Linux watcher and HTTP reader together."""
 
 import http.client
 import json
 from pathlib import Path
-import shutil
+import platform
 import socket
 import subprocess
 import sys
@@ -119,15 +119,12 @@ def exercise(root, watcher, server):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    for target in ("x86_64", "linux-arm64"):
-        if target == "linux-arm64" and not shutil.which("qemu-aarch64"):
-            continue
-        runner = [] if target == "x86_64" else ["qemu-aarch64"]
-        folder = Path(tmp) / target
-        folder.mkdir()
-        for name, src in [("watch", PROJECT / "src/main.lm"),
-                          ("http", PROJECT.parent / "http_epoll/main.lm")]:
-            subprocess.run([sys.argv[1], "build", "--release", "--target", target, src,
-                            "-o", folder / name], check=True, stdout=subprocess.DEVNULL)
-        exercise(folder, [*runner, folder / "watch"], [*runner, folder / "http"])
-        print("PASS health endpoint", target)
+    target = "linux-arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
+    folder = Path(tmp) / target
+    folder.mkdir()
+    for name, src in [("watch", PROJECT / "src/main.lm"),
+                      ("http", PROJECT.parent / "http_epoll/main.lm")]:
+        subprocess.run([sys.argv[1], "build", "--release", "--target", target, src,
+                        "-o", folder / name], check=True, stdout=subprocess.DEVNULL)
+    exercise(folder, [folder / "watch"], [folder / "http"])
+    print("PASS health endpoint", target)

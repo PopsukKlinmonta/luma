@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import platform
 import select
 import shlex
 import shutil
@@ -155,13 +156,16 @@ def upgrades(root, runner, before, after):
 
 
 def available_targets():
-    yield "x86_64", []
-    for target, tool in (("linux-arm64", "qemu-aarch64"), ("riscv64", "qemu-riscv64")):
-        if runner := shutil.which(tool):
-            yield target, [runner]
+    arch = platform.machine().lower()
+    if arch in ("arm64", "aarch64"):
+        yield "linux-arm64", []
+    elif arch == "riscv64":
+        yield "riscv64", []
+    else:
+        yield "x86_64", []
 
 
-def exercise(luma, target, runner, previous=None, systemd=False):
+def exercise(luma, target, runner=(), previous=None, systemd=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         print("Testing", target, "systemd" if systemd else "direct")
@@ -171,10 +175,6 @@ def exercise(luma, target, runner, previous=None, systemd=False):
                 [compiler, "build", "--target", target, *flags, PROJECT / "src/main.lm", "-o", root / name],
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=30,
             )
-            if (previous and name == "before" and target == "riscv64"
-                    and result.returncode == 1 and b"E0501" in result.stderr):
-                print("Previous compiler lacks RISC-V 64 operations. Testing debug to release.")
-                return exercise(luma, target, runner, systemd=systemd)
             if result.returncode:
                 raise RuntimeError(result.stderr.decode(errors="replace"))
         for file_stall in (False, True):

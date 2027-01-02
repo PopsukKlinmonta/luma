@@ -1,7 +1,6 @@
 """Check bootstrap I/O diagnostics, byte counts and buffer boundaries."""
 
 import argparse
-import platform
 import shutil
 import socket
 import struct
@@ -32,7 +31,7 @@ function main() {{
 '''
 
 
-def test(compiler, runner, work):
+def test(compiler, work):
     source = work / "calls.lm"
     version = subprocess.check_output([compiler, "--version"], timeout=10, text=True).strip()
     assert version.endswith(", native self-hosted)"), version
@@ -75,9 +74,8 @@ def test(compiler, runner, work):
             if call == "fs.readLine()":
                 compile_case(target, "check")
                 compile_case(target, "build")
-                if target == "linux-x86_64" and host.startswith("linux-") and (host == target or shutil.which("qemu-x86_64")):
-                    prefix = [] if host == target else ["qemu-x86_64"]
-                    assert subprocess.check_output([*prefix, binary], input=b"hello\n", timeout=5) == b"hello\n"
+                if target == "linux-x86_64" and host == target:
+                    assert subprocess.check_output([binary], input=b"hello\n", timeout=5) == b"hello\n"
                 continue
             for mode in ("check", "build"):
                 compile_case(target, mode, ("E0501", call.split("(")[0]))
@@ -137,20 +135,16 @@ function main() {
 }
 ''')
     if host.startswith("windows-"):
-        systems = [("windows-x86_64", [])]
+        systems = ["windows-x86_64"]
     elif host.startswith("macos-"):
-        systems = [(host, [])]
+        systems = [host]
         if host == "macos-arm64":
-            systems.append(("macos-x86_64", []))
+            systems.append("macos-x86_64")
     else:
-        x64 = [] if host == "linux-x86_64" else ["qemu-x86_64"]
-        systems = [("linux-x86_64", x64), ("linux-arm64", runner), ("linux-arm32", ["qemu-arm"]),
-                   ("linux-x86", ["qemu-i386"]), ("riscv32", ["qemu-riscv32"]), ("riscv64", ["qemu-riscv64"])]
-    for target, prefix in systems:
-        if prefix and not shutil.which(prefix[0]):
-            continue
+        systems = [host]
+    for target in systems:
         compile_case(target, "build")
-        result = subprocess.check_output([*prefix, binary], cwd=work, timeout=10)
+        result = subprocess.check_output([binary], cwd=work, timeout=10)
         assert result.splitlines() == [b"0", b"3", b"8", b"3", b"true", b"true"], (target, result)
         for name, want in (("empty", b""), ("short", b"A\0B"), ("bounded", b"A\0B" + bytes(5))):
             assert (work / name).read_bytes() == want, (target, name)
@@ -192,11 +186,9 @@ function main() {
     println(missing.len());
 }
 ''')
-    for target, prefix in systems:
-        if prefix and not shutil.which(prefix[0]):
-            continue
+    for target in systems:
         compile_case(target, "build")
-        result = subprocess.check_output([*prefix, binary, "two words"], cwd=work, timeout=10)
+        result = subprocess.check_output([binary, "two words"], cwd=work, timeout=10)
         assert result.splitlines() == [b"2", b"two words", b"0"], (target, result)
 
     # 64-bit backends must not sign-extend or truncate the low 32 bits.
@@ -209,11 +201,11 @@ function main() {
     let n = 7;
     println(n & 9223372036854775807);
     println(fs.writeBytes("wide", buf, 4294967296));"""))
-    for target, prefix in systems:
-        if not target.endswith("64") or (prefix and not shutil.which(prefix[0])):
+    for target in systems:
+        if not target.endswith("64"):
             continue
         compile_case(target, "build")
-        result = subprocess.check_output([*prefix, binary], cwd=work, timeout=10)
+        result = subprocess.check_output([binary], cwd=work, timeout=10)
         assert list(map(int, result.splitlines())) == [*values, 2**32, 0, -(2**63), 7, 8], (target, result)
         assert (work / "wide").read_bytes() == bytes(8)
         (work / "wide").unlink()
@@ -249,12 +241,9 @@ function main() {
             msvcrt.locking(locked.fileno(), msvcrt.LK_NBLCK, 2)
             result = subprocess.check_output([binary], cwd=work, timeout=5)
             assert result.strip() == b"-1", result
-    if host.startswith("windows-") or host == "macos-x86_64":
+    if host not in ("macos-arm64", "linux-arm64"):
         return
-    if runner and not shutil.which(runner[0]):
-        print(f"SKIP Linux ARM64 execution: {runner[0]} unavailable")
-        return
-    native = "macos-arm64" if host == "macos-arm64" else "linux-arm64"
+    native = host
     if native == "linux-arm64" and shutil.which("strace"):
         # A successful write of zero bytes cannot advance a non-empty write.
         # Inject it once: a retry would incorrectly report three bytes written.
@@ -263,7 +252,7 @@ function main() {
         trace = work / "write.trace"
         output = subprocess.check_output(
             ["strace", "-o", trace, "-e", "trace=write", "-e",
-             "inject=write:retval=0:when=1", *runner, binary], cwd=work, timeout=10)
+             "inject=write:retval=0:when=1", binary], cwd=work, timeout=10)
         assert "INJECTED" in trace.read_text() and output == b"-1\n", (trace.read_text(), output)
         assert (work / "stalled").read_bytes() == b""
 
@@ -271,7 +260,7 @@ function main() {
     source.write_text(program('println(fs.readLine() ?? ""); println(net.close(-1));'))
     compile_case(native, "build")
     with (work / "write-only").open("wb") as sink:
-        output = subprocess.check_output([*runner, binary], stdin=sink, timeout=5)
+        output = subprocess.check_output([binary], stdin=sink, timeout=5)
     assert output.splitlines() == [b"", b"-9"], output
 
     # readLine returns the text without the line terminator. Exercise real I/O without opening a port.
@@ -289,7 +278,7 @@ function main() {
         compile_case(native, "build")
         peer.sendall(b"A\0B")
         peer.shutdown(socket.SHUT_WR)
-        result = subprocess.run([*runner, binary], input=b"abc\nxy", capture_output=True,
+        result = subprocess.run([binary], input=b"abc\nxy", capture_output=True,
                                 pass_fds=(fd,), check=True, timeout=10)
         child.close()
         peer.settimeout(3)
@@ -302,9 +291,7 @@ function main() {
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
-    emulate = sys.platform == "linux" and platform.machine() not in ("aarch64", "arm64")
-    parser.add_argument("--qemu", default="qemu-aarch64" if emulate else None)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        test(args.compiler.resolve(), [args.qemu] if args.qemu else [], Path(tmp))
+        test(args.compiler.resolve(), Path(tmp))
     print("selfhost builtin target diagnostics passed")

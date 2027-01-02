@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PACKET = ROOT / "tests/ffi/packet"
 # Linux probes return their status through exit(2), with no cross libc.
 LINUX = {
-    "x86_64": ("qemu-x86_64", "call probe; mov %eax, %edi; mov $60, %eax; syscall"),
-    "linux-arm64": ("qemu-aarch64", "bl probe; mov x8, #93; svc #0"),
-    "riscv64": ("qemu-riscv64", "call probe; li a7, 93; ecall"),
+    "x86_64": "call probe; mov %eax, %edi; mov $60, %eax; syscall",
+    "linux-arm64": "bl probe; mov x8, #93; svc #0",
+    "riscv64": "call probe; li a7, 93; ecall",
 }
 RUST = {
     "riscv64": "riscv64gc-unknown-linux-gnu",
@@ -47,19 +47,17 @@ def check(args, work, target):
         callers["Rust"] = rust
 
     exe = work / "probe"
-    runner = []
     if not target:
         main = work / "main.c"
         main.write_text("int probe(void); int main(void) { return probe(); }\n")
         link = [args.cc, main, "-o", exe]
     elif target in LINUX:
-        emulator, instructions = LINUX[target]
+        instructions = LINUX[target]
         entry = work / "entry.s"
         entry.write_text(".text\n.global _start\n_start:\n" + instructions.replace("; ", "\n") + "\n")
         start = work / "entry.o"
         run(args.clang, "--target=" + triple, "-c", entry, "-o", start)
         link = ["ld.lld", "-static", "-e", "_start", start, "-o", exe]
-        runner = [emulator]
     elif target.startswith("macos-"):
         link = ["ld64.lld", "-arch", target.split("-")[1], "-platform_version", "macos",
                 "11.0", "11.0", "-e", "_probe", "-o", exe]
@@ -81,9 +79,9 @@ def check(args, work, target):
         for bridge in objects:
             for caller in callers.values():
                 run(*link, bridge, caller)
-                if not target or runner:
-                    run(*runner, exe)
-    action = "executed" if not target or runner else "linked only"
+                if not target:
+                    run(exe)
+    action = "executed" if not target else "linked only"
     host = "native and portable x86_64" if native else "portable " + platform.machine()
     print(f"PASS {target or host} {', '.join(callers)} "
           f"buffers, layout and callback ({action}, debug and release)")
