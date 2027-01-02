@@ -7,7 +7,8 @@
 
 .equ RV_MAX_JUMPS,  JUMPS_MAX
 .equ RV_MAX_TRAPS,  65536
-.equ RV_SCOPE_VARS, 256                         # same limit as cg_check_str_loop
+.equ RV_MAX_DROPS,  1024
+.equ RV_MAX_LOOPS,  256
 
 # RV64 register indices
 .equ RV_ZERO, 0
@@ -87,11 +88,13 @@ rv_brk_depths:    .quad 0
 rv_cnt_offs:      .quad 0
 rv_cnt_depths:    .quad 0
 rv_scope_active:  .quad 0                       # current function has a loop mark
-rv_scope_safe:    .quad 0
-rv_scope_locals:  .space RV_SCOPE_VARS          # declared within the active loop
+rv_fn_has_drop:   .quad 0                       # current function has owned collections
+rv_drop_cnt:      .quad 0
 rv_try_frame:     .quad 0
 rv_trap_cnt:      .quad 0
 rv_trap_tab:      .quad 0                       # { jal_off(4), code(4), pad(8) }
+rv_drop_vars:     .space RV_MAX_DROPS * 4
+rv_loop_drop_base: .space RV_MAX_LOOPS * 4
 
 SEC_TEXT
 

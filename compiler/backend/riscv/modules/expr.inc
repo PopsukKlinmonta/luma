@@ -521,9 +521,11 @@ rv_emit_expr:
     xor r14d, r14d
     cmp dword ptr [r12 + NODE_OFF_KIND], NODE_RES_ERR; sete r14b
     mov r13d, dword ptr [r12 + NODE_OFF_SYM]
+    mov edi, r13d; call rv_emit_drop_var
     call rv_expr_a
     mov rcx, qword ptr [r12 + NODE_OFF_A]; shl rcx, NODE_SHIFT; add rcx, qword ptr [rip + g_nodes]
-    mov edi, dword ptr [rcx + NODE_OFF_TYPE]; call ty_agg_size
+    mov ebx, dword ptr [rcx + NODE_OFF_TYPE]
+    mov edi, ebx; call ty_agg_size
     test eax, eax; jnz 1f
     mov edi, r13d; mov esi, RV_T2; call rv_lea_var
     RV_S 0x23, 3, RV_T2, RV_A0, 8
@@ -532,8 +534,16 @@ rv_emit_expr:
     RV_I 0x13, 0, RV_A1, RV_A0, 0
     mov edi, r13d; mov esi, RV_A2; call rv_lea_var
     RV_I 0x13, 0, RV_A2, RV_A2, 8
-    pop rdi; call rv_emit_agg_copy
-    mov edi, r13d; mov esi, RV_T2; call rv_lea_var
+    pop rdi
+    movzx eax, bl
+    cmp eax, TY_SB; jb 11f
+    cmp eax, TY_SLICE_BASE; jae 11f
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call rv_node_is_byref
+    test eax, eax; jnz .Lrve_unsupported
+    xor edi, edi; call rv_emit_col_move
+    jmp 12f
+11: call rv_emit_agg_copy
+12: mov edi, r13d; mov esi, RV_T2; call rv_lea_var
 2:  mov edi, 0x13; xor esi, esi; mov edx, RV_T0; xor ecx, ecx; mov r8d, r14d; call rv_i
     RV_S 0x23, 3, RV_T2, RV_T0, 0
     RV_I 0x13, 0, RV_A0, RV_T2, 0
@@ -560,7 +570,24 @@ rv_emit_expr:
     RV_I 0x03, 3, RV_T1, RV_A1, 0
     RV_S 0x23, 3, RV_A2, RV_T1, 0
     jmp 2f
-1:  mov edi, eax; call rv_emit_agg_copy
+1:  movzx ecx, r14b
+    cmp ecx, TY_SB; jb 10f
+    cmp ecx, TY_SLICE_BASE; jae 10f
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call rv_node_is_byref
+    test eax, eax; jnz .Lrve_unsupported
+    xor edi, edi; call rv_emit_col_move
+    jmp 2f
+10: push rax
+    mov edi, r14d; call rv_res_col_mask
+    pop rsi
+    test eax, eax; jz 11f
+    push rsi; push rax
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call rv_node_is_byref
+    pop rdx; pop rsi
+    test eax, eax; jnz .Lrve_unsupported
+    xor edi, edi; call rv_emit_res_move
+    jmp 2f
+11: mov edi, esi; call rv_emit_agg_copy
 2:  xor edi, edi; mov esi, RV_A0; call rv_load_var
     call rv_emit_epilogue
     jmp .Lrve_to_ok
@@ -575,8 +602,27 @@ rv_emit_expr:
 3:  push rax
     RV_I 0x13, 0, RV_A1, RV_A0, 8
     mov edi, ebx; mov esi, RV_A2; call rv_lea_var
-    pop rdi; call rv_emit_agg_copy
-4:  lea rdi, [r15 + 12]; call riscv_link_exit
+    pop rdi
+    movzx ecx, r14b
+    cmp ecx, TY_SB; jb 30f
+    cmp ecx, TY_SLICE_BASE; jae 30f
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call rv_node_is_byref
+    test eax, eax; jnz .Lrve_unsupported
+    mov edi, 1; call rv_emit_col_move
+    jmp 4f
+30: push rdi
+    mov edi, r14d; call rv_res_col_mask
+    pop rsi
+    test eax, eax; jz 31f
+    push rsi; push rax
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call rv_node_is_byref
+    pop rdx; pop rsi
+    test eax, eax; jnz .Lrve_unsupported
+    mov edi, 1; call rv_emit_res_move
+    jmp 4f
+31: mov edi, esi; call rv_emit_agg_copy
+4:  mov edi, dword ptr [r15 + 16]; call rv_emit_drop_range
+    lea rdi, [r15 + 12]; call riscv_link_exit
 .Lrve_to_ok:
     mov edi, r13d; mov rsi, qword ptr [rip + g_code_len]; call rv_patch_j
     mov edi, dword ptr [r12 + NODE_OFF_TYPE]; call ty_agg_size; test eax, eax; jnz 5f
@@ -826,7 +872,6 @@ rv_emit_expr:
     RV64_ADDI RV_A1, RV_A0, 0
     mov edi, RV_A0; call rv_pop
     mov edi, RV_A2; mov esi, dword ptr [r12 + NODE_OFF_AUX]; call rv_li
-    call rv_emit_growth_owner
     mov edi, HELPER_MAP_SET; call rv_emit_call_helper; jmp .Lrve_ret
 
 .Lrvm_vec_push:
@@ -847,12 +892,10 @@ rv_emit_expr:
     test eax, eax; jz .Lrve_unsupported
     cmp eax, 8; ja .Lrve_unsupported
     mov edi, RV_A2; mov esi, eax; call rv_li
-    call rv_emit_growth_owner
     mov edi, HELPER_VEC_PUSH; call rv_emit_call_helper
     RV64_ADDI RV_SP, RV_SP, 16
     jmp .Lrve_ret
 1:  mov edi, RV_A2; mov esi, r13d; call rv_li
-    call rv_emit_growth_owner
     mov edi, HELPER_VEC_PUSH; call rv_emit_call_helper; jmp .Lrve_ret
 
 .Lrvm_sb_append:
@@ -865,7 +908,6 @@ rv_emit_expr:
     mov edi, RV_A0; call rv_pop
     xor esi, esi; cmp ebx, BUILTIN_SB_APPEND_BYTE; sete sil
     mov edi, RV_A2; call rv_li                  # 1 for a single byte, 0 for text
-    call rv_emit_growth_owner
     mov edi, HELPER_SB_APPEND; call rv_emit_call_helper; jmp .Lrve_ret
 .Lrvm_sb_clear:
     call rv_expr_a
