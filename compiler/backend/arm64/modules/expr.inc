@@ -2241,6 +2241,7 @@ a64_try_klen_off:
     CASE ebx, BUILTIN_UEFI_ALLOC_PG, .Lac_uefi_alloc_pg
     CASE ebx, BUILTIN_UEFI_FREE_PG, .Lac_uefi_free_pg
     CASE ebx, BUILTIN_UEFI_EXIT_BS, .Lac_uefi_exit_bs
+    CASE ebx, BUILTIN_UEFI_EXIT_BS_MAP, .Lac_uefi_exit_bs_map
     CASE ebx, BUILTIN_UEFI_LOC_PROTO, .Lac_uefi_loc_proto
     CASE ebx, BUILTIN_UEFI_TIME_Y, .Lac_uefi_time_q
     CASE ebx, BUILTIN_UEFI_TIME_MO, .Lac_uefi_time_q
@@ -2253,6 +2254,7 @@ a64_try_klen_off:
     CASE ebx, BUILTIN_UEFI_MKDIR, .Lac_uefi_mkdir
     CASE ebx, BUILTIN_UEFI_LISTDIR, .Lac_uefi_listdir
     CASE ebx, BUILTIN_UEFI_READ_BYTES, .Lac_uefi_read_bytes
+    CASE ebx, BUILTIN_UEFI_READ_BYTES_AT, .Lac_uefi_read_bytes_at
     CASE ebx, BUILTIN_UEFI_WRITE_BYTES, .Lac_uefi_write_bytes
     CASE ebx, BUILTIN_UEFI_CON_COLS, .Lac_uefi_con_cols
     CASE ebx, BUILTIN_UEFI_CON_ROWS, .Lac_uefi_con_rows
@@ -2267,6 +2269,7 @@ a64_try_klen_off:
     CASE ebx, BUILTIN_UEFI_SECBOOT, .Lac_uefi_secboot
     CASE ebx, BUILTIN_UEFI_CFGTAB, .Lac_uefi_cfgtab
     CASE ebx, BUILTIN_UEFI_WATCHDOG, .Lac_uefi_watchdog
+    CASE ebx, BUILTIN_UEFI_TIME, .Lac_uefi_time_all
     CASE ebx, BUILTIN_FS_MKDIR, .Lac_fs_mkdir
     CASE ebx, BUILTIN_FS_RMDIR, .Lac_fs_rmdir
     CASE ebx, BUILTIN_FS_IS_DIR, .Lac_fs_is_dir

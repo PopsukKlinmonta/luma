@@ -2600,6 +2600,7 @@ sema_cache_loop_len:
     CASE ebx, BUILTIN_UEFI_ALLOC_PG, .Lsbu_unsafe_i64_1i64
     CASE ebx, BUILTIN_UEFI_FREE_PG, .Lsbu_unsafe_void_2i64
     CASE ebx, BUILTIN_UEFI_EXIT_BS, .Lsbu_unsafe_i64
+    CASE ebx, BUILTIN_UEFI_EXIT_BS_MAP, .Lsbu_exit_bs_map
     CASE ebx, BUILTIN_UEFI_LOC_PROTO, .Lsbu_unsafe_i64_2i64
     CASE ebx, BUILTIN_UEFI_TIME_Y, .Lsbu_i64
     CASE ebx, BUILTIN_UEFI_TIME_MO, .Lsbu_i64
@@ -2612,6 +2613,7 @@ sema_cache_loop_len:
     CASE ebx, BUILTIN_UEFI_MKDIR, .Lsbu_bool_str
     CASE ebx, BUILTIN_UEFI_LISTDIR, .Lsbu_list_dir
     CASE ebx, BUILTIN_UEFI_READ_BYTES, .Lsbu_read_bytes
+    CASE ebx, BUILTIN_UEFI_READ_BYTES_AT, .Lsbu_read_bytes_at
     CASE ebx, BUILTIN_UEFI_WRITE_BYTES, .Lsbu_write_bytes
     CASE ebx, BUILTIN_UEFI_CON_COLS, .Lsbu_i64
     CASE ebx, BUILTIN_UEFI_CON_ROWS, .Lsbu_i64
@@ -2626,6 +2628,7 @@ sema_cache_loop_len:
     CASE ebx, BUILTIN_UEFI_SECBOOT, .Lsbu_bool_0
     CASE ebx, BUILTIN_UEFI_CFGTAB, .Lsbu_unsafe_i64_2i64
     CASE ebx, BUILTIN_UEFI_WATCHDOG, .Lsbu_bool_i64
+    CASE ebx, BUILTIN_UEFI_TIME, .Lsbu_time_all
     CASE ebx, BUILTIN_OS_PID, .Lsbo_now_ms_basic
     CASE ebx, BUILTIN_OS_FORK, .Lsbo_fork
     CASE ebx, BUILTIN_OS_SLEEP_MS, .Lsbo_exit_basic
@@ -2640,10 +2643,10 @@ sema_cache_loop_len:
     CASE ebx, BUILTIN_NET_SET_NONBLOCK, .Lsbn_epoll_i64_1
     CASE ebx, BUILTIN_NET_PEER_IPV4, .Lsbn_i64_1
     CASE ebx, BUILTIN_NET_LOCAL_PORT, .Lsbn_i64_1
-    CASE ebx, BUILTIN_NET_EPOLL_CREATE, .Lsbn_epoll_i64_0
-    CASE ebx, BUILTIN_NET_EPOLL_ADD, .Lsbn_epoll_i64_3
-    CASE ebx, BUILTIN_NET_EPOLL_MOD, .Lsbn_epoll_i64_3
-    CASE ebx, BUILTIN_NET_EPOLL_DEL, .Lsbn_epoll_i64_2
+    CASE ebx, BUILTIN_NET_EPOLL_CREATE, .Lsbn_epoll_0
+    CASE ebx, BUILTIN_NET_EPOLL_ADD, .Lsbn_epoll_3
+    CASE ebx, BUILTIN_NET_EPOLL_MOD, .Lsbn_epoll_3
+    CASE ebx, BUILTIN_NET_EPOLL_DEL, .Lsbn_epoll_2
     CASE ebx, BUILTIN_NET_EPOLL_WAIT, .Lsbn_epoll_wait
     SWITCH_END
     # Only handle operations dereference the first argument. Constructors

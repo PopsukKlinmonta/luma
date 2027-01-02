@@ -218,30 +218,34 @@
     .long 0x9A893042         # csel x2, x2, x9, lo
     WORDS_END
 22:
-    mov edi, 64; mov esi, 4; call a64_emit_syscall_checked # write -> -errno on error
+    mov edi, 64; mov esi, 4; call a64_emit_syscall_checked # write / write_nocancel -> x0 (<0 on err)
     # #646: retry on EINTR (-4), treat 0-byte write and <0 errors as failure
-    mov edi, 0xB100101F; call a64_word_b_eq # cmn x0, #4 ; b.eq wr_loop
-    call a64_patch_b19_r13
-    mov edi, 0xF100001F; call a64_word_b_le # cmp x0, #0 ; b.le wr_err
-    mov r15, rax
+    WORDS
+    .long 0xF100001F         # cmp x0, #0
+    .long 0x5400008C         # b.gt +16 (wr_adv)
+    .long 0xB100101F         # cmn x0, #4 (-EINTR)
+    WORDS_END
+    call a64_b_eq; call a64_patch_b19_r13  # retry write on EINTR
+    call a64_emit_b_ph; mov r15, rax       # b wr_err (error or 0-byte write)
+23:
     WORD_PAIR 0x8B0001CE, 0xEB0C01DF  # add x14, x14, x0 ; cmp x14, x12
     call a64_b_lo      # b.lo wr_loop
     call a64_patch_b19_r13
     # wr_close: close(fd) and fail if close returns < 0 (#646)
     mov edi, r14d; call a64_patch_b19_here
     mov edi, 0xAA0D03E0; call a64_emit32    # mov x0, x13 (fd)
-    call a64_close                          # close / close_nocancel -> -errno on error
-    mov edi, 0xF100001F; call a64_word_b_lt # cmp x0, #0 ; b.lt err_ret
-    push rax            # [3] b.lt err_ret
-    mov edi, 0xAA0E03E0; call a64_word_b    # mov x0, x14 ; b done
-    push rax            # [2] b done
-    # wr_err: close fd then fall through to err_ret (-1)
-    mov edi, r15d; call a64_patch_b19_here
-    mov edi, 0xAA0D03E0; call a64_emit32    # mov x0, x13 (fd)
-    mov edi, 57; mov esi, 6; call a64_emit_syscall
-27: pop r14                                 # [2] done b
-    pop rdi; call a64_patch_b19_here        # [3] close err
-    pop rdi; call a64_patch_b19_here        # [1] open err
+    call a64_close                         # close / close_nocancel -> x0 (<0 on err)
+    mov edi, 0xF100001F; call a64_word_b_lt # cmp x0, #0 ; b.lt err
+    push rax            # [2] close err
+25: mov edi, 0xAA0E03E0; call a64_word_b    # mov x0, x14
+    push rax            # [3] b done
+    # wr_err: close fd then return -1
+    mov edi, r15d; call a64_patch_b26_here
+    mov edi, 0xAA0D03E0; call a64_emit32
+    call a64_close
+27: pop r14                                 # [3] done b
+    pop rdi; call a64_patch_b19_here # [2] close err
+    pop rdi; call a64_patch_b19_here # [1] open err
     mov edi, 0x92800000; call a64_emit32    # mov x0, #-1
     mov edi, r14d; call a64_patch_b26_here
     jmp .Lae_ret

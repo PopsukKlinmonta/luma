@@ -1535,17 +1535,16 @@
     sub rsp, 48                             # [rsp+0..31] MS x64 shadow, [rsp+32] new_raw out
     mov r12, rdi
     mov r13, rdx
-    mov r15, qword ptr [rip + .Luvg_p_systab]
-.Luvg_p_systab:
-    mov rax, qword ptr [rip + .Luvg_p_conout]
-.Luvg_p_conout:
+    lea r9, [rip + .Luvg_p_data]
+.Luvg_p_data:
+    cmp qword ptr [r9 + UEFI_DATA_EXITED], 0
+    jne 7f
+    mov rax, qword ptr [r9 + UEFI_DATA_SYSTAB]
     test rax, rax
-    jz 8f
-    test r15, r15
-    jz 8f
-    mov rbx, qword ptr [r15 + 0x60]         # SystemTable->BootServices
+    jz 7f
+    mov rbx, qword ptr [rax + 0x60]         # SystemTable->BootServices
     test rbx, rbx
-    jz 8f
+    jz 7f
     X64_VEC_CALC_BYTES 16, 8f
     mov r14, rax
     mov qword ptr [rsp + 32], 0
@@ -1580,19 +1579,22 @@
     pop rbx
     pop rbp
 9:  ret
-8:  test r15, r15
-    jz 7f
-    mov rax, qword ptr [r15 + 0x58]         # RuntimeServices
+7:  # Boot services already exited: stop cleanly via RuntimeServices->ResetSystem or halt
+    mov rax, qword ptr [r9 + UEFI_DATA_SYSTAB]
     test rax, rax
-    jz 7f
+    jz 71f
+    mov rax, qword ptr [rax + 0x58]         # RuntimeServices
+    test rax, rax
+    jz 71f
     mov ecx, 2                              # EfiResetShutdown
-    xor edx, edx
+    mov rdx, 0x8000000000000015             # EFI_ABORTED
     xor r8d, r8d
     xor r9d, r9d
     call qword ptr [rax + 0x68]             # ResetSystem
-7:  cli
+71: cli
     hlt
-    jmp 7b
+    jmp 71b
+8:  ud2                                     # invalid capacity or allocation failure
 .Luefi_vec_grow_end:
 
 # __rt_vec_free(rdi=&vec) on UEFI x86_64 — preserves rax!
@@ -1608,12 +1610,11 @@
     push rax
     and rsp, -16
     sub rsp, 32
-    mov rax, qword ptr [rip + .Luvf_p_conout]
-.Luvf_p_conout:
-    test rax, rax
-    jz 2f
-    mov rax, qword ptr [rip + .Luvf_p_systab]
-.Luvf_p_systab:
+    lea rax, [rip + .Luvf_p_data]
+.Luvf_p_data:
+    cmp qword ptr [rax + UEFI_DATA_EXITED], 0
+    jne 2f
+    mov rax, qword ptr [rax + UEFI_DATA_SYSTAB]
     test rax, rax
     jz 2f
     mov rax, qword ptr [rax + 0x60]         # SystemTable->BootServices

@@ -700,7 +700,14 @@ a64_emit_str_helpers:
     bt rbx, HELPER_STR_ENDS;     jc 3f
     bt rbx, HELPER_FS_WRITE_FILE;jnc 4f
 3:  bts rbx, HELPER_STR_LEN
-4:  mov qword ptr [rip + g_used_helpers], rbx
+4:  cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
+    jne 40f
+    test qword ptr [rip + g_used_helpers2], HBIT2_UEFI_FS
+    jnz 401f
+    bt qword ptr [rip + g_used_helpers2], UEFI_VAR_BIT
+    jnc 40f
+401: bts rbx, HELPER_STR_ALLOC
+40: mov qword ptr [rip + g_used_helpers], rbx
 
     test qword ptr [rip + g_used_helpers2], HBIT2_STR_SCOPE
     jz .Lash_alloc
@@ -737,6 +744,9 @@ a64_emit_str_helpers:
 7:
     # Keep up to 16 blocks up to 4 MiB for the next refill, so that a loop that builds
     # strings does not get the same memory from the system again and again.
+    # On UEFI AArch64, return slabs immediately to BootServices->FreePool on rewind.
+    cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
+    je 70f
     WORDS
     .long 0xF85F012B         # ldur x11, [x9, #-16] (size)
     .long 0xF150017F         # cmp x11, #0x400, lsl #12 (4 MiB)
@@ -750,7 +760,7 @@ a64_emit_str_helpers:
     WORDS_END
     call a64_emit_b_ph
     mov rdi, rax; mov rsi, r13; call a64_patch_b26
-    WORD_PAIR 0xA9BF7BE0, 0xF81E0FE9  # stp x0, x30, [sp, #-16]! ; str x9, [sp, #-32]!
+70: WORD_PAIR 0xA9BF7BE0, 0xF81E0FE9  # stp x0, x30, [sp, #-16]! ; str x9, [sp, #-32]!
     mov edi, 0x910003E0; call a64_emit32  # mov x0, sp
     mov edi, HELPER_VEC_FREE; call a64_helper_direct
     WORD_PAIR 0x910083FF, 0xA8C17BE0  # add sp, sp, #32 ; ldp x0, x30, [sp], #16

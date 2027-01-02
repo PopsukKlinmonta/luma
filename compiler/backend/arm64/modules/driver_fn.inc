@@ -219,7 +219,7 @@ arm64_codegen:
     .long 0xA90363F7         # stp x23, x24, [sp, #48]
     .long 0xA9046BF9         # stp x25, x26, [sp, #64]
     .long 0xA90573FB         # stp x27, x28, [sp, #80]
-    .long 0x6D0627E8         # stp d8, d9, [sp, #96]
+    .long 0x6D0627E8         # stp d8,  d9,  [sp, #96]
     .long 0x6D072FEA         # stp d10, d11, [sp, #112]
     .long 0x6D0837EC         # stp d12, d13, [sp, #128]
     .long 0x6D093FEE         # stp d14, d15, [sp, #144]

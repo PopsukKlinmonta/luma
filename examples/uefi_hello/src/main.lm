@@ -18,7 +18,7 @@ function main() {
     print("RAM:      ");
     print(uefi.memoryBytes() / (1024 * 1024));
     println(" MB");
-    println("Press any key to power off.");
+    println("Press any key to shut down...");
     uefi.waitKey();
     uefi.shutdown();
 }
