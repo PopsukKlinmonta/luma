@@ -1830,6 +1830,13 @@ if command -v qemu-aarch64 >/dev/null 2>&1; then
         else
             fail "ARM64 inclusive vector sum at i64.MAX ($mode)"
         fi
+        recv_path="$ROOT/tests/run/net_concurrent_recv"
+        if "$LUMA" build --target linux-arm64 "${flags[@]}" "$recv_path.lm" -o "$TMP/a64_net_recv" >/dev/null &&
+           qemu-aarch64 "$TMP/a64_net_recv" | cmp - "$recv_path.out"; then
+            ok "ARM64 concurrent net.recv / net.udpRecv across 8 threads ($mode)"
+        else
+            fail "ARM64 concurrent net.recv / net.udpRecv across 8 threads ($mode)"
+        fi
     done
 
     # Verify ARM64 runtime traps (debug + --release + multi-file module path)
