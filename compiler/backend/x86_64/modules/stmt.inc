@@ -1483,13 +1483,127 @@ cg_case_var:
 1:  pop rdi
     ret
 
+# cg_par_accept_var_ok(edi=var_id) -> eax=1 if var needs no [rbp] frame slot in par-accept worker
+cg_par_accept_var_ok:
+    cmp edi, 0; jl .Lpav_no
+    cmp edi, CG_MAX_VARS; jae .Lpav_no
+    mov rcx, qword ptr [rip + cg_var_addr]
+    cmp byte ptr [rcx + rdi], 0; jne .Lpav_no
+    mov rcx, qword ptr [rip + cg_local_len]
+    cmp dword ptr [rcx + rdi * 4], 0; jne .Lpav_no
+    mov rcx, qword ptr [rip + cg_var_loc]
+    mov eax, dword ptr [rcx + rdi * 4]
+    cmp eax, -0x1000000; je .Lpav_yes
+    test eax, eax; js .Lpav_no
+.Lpav_yes:
+    mov eax, 1
+    ret
+.Lpav_no:
+    xor eax, eax
+    ret
+
+# cg_par_accept_no_spills(rdi=node_idx) -> eax=1 if subtree uses no spilled [rbp] slots
+cg_par_accept_no_spills:
+    cmp rdi, -1
+    jne 1f
+    mov eax, 1
+    ret
+1:  push rbx
+    push r12
+    mov r12, rdi
+    shl r12, NODE_SHIFT
+    add r12, qword ptr [rip + g_nodes]
+    mov eax, dword ptr [r12 + NODE_OFF_KIND]
+    cmp eax, NODE_INT;       je .Lpns_yes
+    cmp eax, NODE_FLOAT;     je .Lpns_yes
+    cmp eax, NODE_BOOL;      je .Lpns_yes
+    cmp eax, NODE_STR;       je .Lpns_yes
+    cmp eax, NODE_BREAK;     je .Lpns_yes
+    cmp eax, NODE_CONTINUE;  je .Lpns_yes
+    cmp eax, NODE_IDENT;     je .Lpns_sym
+    cmp eax, NODE_LEN;       je .Lpns_sym
+    cmp eax, NODE_LET;       je .Lpns_sym_a
+    cmp eax, NODE_INDEX;     je .Lpns_sym_a
+    cmp eax, NODE_FOR_RANGE; je .Lpns_fr
+    cmp eax, NODE_BLOCK;     je .Lpns_list_a
+    cmp eax, NODE_CALL;      je .Lpns_list_a
+    cmp eax, NODE_METHOD;    je .Lpns_method
+    cmp eax, NODE_EXPR_STMT; je .Lpns_a
+    cmp eax, NODE_UNARY;     je .Lpns_a
+    cmp eax, NODE_CAST;      je .Lpns_a
+    cmp eax, NODE_BINARY;    je .Lpns_ab
+    cmp eax, NODE_WHILE;     je .Lpns_ab
+    cmp eax, NODE_IF;        je .Lpns_abc
+    jmp .Lpns_no
+.Lpns_sym:
+    mov edi, dword ptr [r12 + NODE_OFF_SYM]
+    call cg_par_accept_var_ok
+    jmp .Lpns_ret
+.Lpns_sym_a:
+    mov edi, dword ptr [r12 + NODE_OFF_SYM]
+    call cg_par_accept_var_ok
+    test eax, eax; jz .Lpns_ret
+    jmp .Lpns_a
+.Lpns_fr:
+    mov edi, dword ptr [r12 + NODE_OFF_SYM]
+    call cg_par_accept_var_ok
+    test eax, eax; jz .Lpns_ret
+    mov rax, qword ptr [r12 + NODE_OFF_D]
+    shr rax, 32
+    mov edi, eax
+    call cg_par_accept_var_ok
+    test eax, eax; jz .Lpns_ret
+    jmp .Lpns_abc
+.Lpns_method:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call cg_par_accept_no_spills
+    test eax, eax; jz .Lpns_ret
+    mov rbx, qword ptr [r12 + NODE_OFF_B]
+    jmp .Lpns_list
+.Lpns_list_a:
+    mov rbx, qword ptr [r12 + NODE_OFF_A]
+.Lpns_list:
+    cmp rbx, -1; je .Lpns_yes
+    mov rdi, rbx
+    call cg_par_accept_no_spills
+    test eax, eax; jz .Lpns_ret
+    mov rax, rbx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
+    jmp .Lpns_list
+.Lpns_abc:
+    mov rdi, qword ptr [r12 + NODE_OFF_C]
+    call cg_par_accept_no_spills
+    test eax, eax; jz .Lpns_ret
+.Lpns_ab:
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    call cg_par_accept_no_spills
+    test eax, eax; jz .Lpns_ret
+.Lpns_a:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call cg_par_accept_no_spills
+    jmp .Lpns_ret
+.Lpns_yes:
+    mov eax, 1
+    jmp .Lpns_ret
+.Lpns_no:
+    xor eax, eax
+.Lpns_ret:
+    pop r12
+    pop rbx
+    ret
+
 # --- While (rotated: guard once, then the condition sits at the bottom) ---
 .Lcs_while:
     # Default multi-core worker pool for pure infinite `while (true) { net.tcpAccept(...); ... }`
     test dword ptr [r12 + NODE_OFF_FLAGS], FLAG_PAR_ACCEPT
     jz .Lcs_while_chk_true
     cmp qword ptr [rip + cg_has_frame], 0
-    jne .Lcs_while_chk_true
+    je .Lcs_while_par_ok
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    call cg_par_accept_no_spills
+    test eax, eax
+    jz .Lcs_while_chk_true
+.Lcs_while_par_ok:
     # Snapshot callee-saved regs (rbx, r12..r15), dispatch up to 8 accept workers via __rt_par_accept
     lea rdi, [rip + .Lpar_snap_save_start]
     mov esi, .Lpar_snap_save_end - .Lpar_snap_save_start
@@ -1515,6 +1629,8 @@ cg_case_var:
     lea rdi, [rip + .Lpar_wpro_start]
     mov esi, .Lpar_wpro_end - .Lpar_wpro_start
     call emit_bytes
+    push qword ptr [rip + cg_str_cache_off]
+    mov qword ptr [rip + cg_str_cache_off], 0
     inc qword ptr [rip + cg_loop_depth]
     mov rdi, r12
     call cg_loop_enter
@@ -1541,6 +1657,7 @@ cg_case_var:
     pop rsi
     mov rdi, r12
     call cg_loop_leave
+    pop qword ptr [rip + cg_str_cache_off]
     lea rdi, [rip + .Lpar_wepi_start]
     mov esi, .Lpar_wepi_end - .Lpar_wepi_start
     call emit_bytes

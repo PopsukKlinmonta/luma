@@ -2409,7 +2409,7 @@ opt_mark_par_accept:
     cmp r12, qword ptr [rip + g_fn_count]
     jae .Lpa_done
     mov r13, r12; shl r13, FN_SHIFT; add r13, qword ptr [rip + g_fns]
-    test dword ptr [r13 + FN_OFF_FLAGS], FLAG_UNSAFE | FLAG_FN_HAS_ARR
+    test dword ptr [r13 + FN_OFF_FLAGS], FLAG_UNSAFE
     jnz .Lpa_next
     mov eax, dword ptr [r13 + FN_OFF_NODE]
     shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
@@ -2460,15 +2460,18 @@ opt_check_acc_node:
     mov r12, rdi; shl r12, NODE_SHIFT; add r12, qword ptr [rip + g_nodes]
     mov eax, dword ptr [r12 + NODE_OFF_KIND]
     cmp eax, NODE_BLOCK;        je .Lcan_block
-    cmp eax, NODE_RETURN;       je .Lcan_bad
-    cmp eax, NODE_ASSIGN;       je .Lcan_bad
-    cmp eax, NODE_INDEX_ASSIGN; je .Lcan_bad
+    cmp eax, NODE_INT;          je .Lcan_ret
+    cmp eax, NODE_FLOAT;        je .Lcan_ret
+    cmp eax, NODE_BOOL;         je .Lcan_ret
+    cmp eax, NODE_STR;          je .Lcan_ret
+    cmp eax, NODE_CONTINUE;     je .Lcan_ret
+    cmp eax, NODE_IDENT;        je .Lcan_ident
+    cmp eax, NODE_LET;          je .Lcan_let
     cmp eax, NODE_BREAK;        je .Lcan_brk
     cmp eax, NODE_CALL;         je .Lcan_call
-    cmp eax, NODE_MATCH;        je .Lcan_bad
-    cmp eax, NODE_AWAIT;        je .Lcan_bad
-    cmp eax, NODE_SLICE_EXPR;   je .Lcan_bad
-    cmp eax, NODE_LET;          je .Lcan_a
+    cmp eax, NODE_LEN;          je .Lcan_len
+    cmp eax, NODE_INDEX;        je .Lcan_index
+    cmp eax, NODE_METHOD;       je .Lcan_method
     cmp eax, NODE_EXPR_STMT;    je .Lcan_a
     cmp eax, NODE_UNARY;        je .Lcan_a
     cmp eax, NODE_CAST;         je .Lcan_a
@@ -2476,7 +2479,31 @@ opt_check_acc_node:
     cmp eax, NODE_IF;           je .Lcan_abc
     cmp eax, NODE_WHILE;        je .Lcan_loop_ab
     cmp eax, NODE_FOR_RANGE;    je .Lcan_loop_abc
+    jmp .Lcan_bad
+.Lcan_ident:
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    cmp edi, TY_STR; je .Lcan_ret
+    call opt_is_scalar_ty
+    test eax, eax; jz .Lcan_bad
     jmp .Lcan_ret
+.Lcan_let:
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    cmp edi, TY_STR; je .Lcan_a
+    call opt_is_scalar_ty
+    test eax, eax; jz .Lcan_bad
+    jmp .Lcan_a
+.Lcan_len:
+    cmp dword ptr [r12 + NODE_OFF_AUX], TY_STR
+    jne .Lcan_bad
+    jmp .Lcan_ret
+.Lcan_index:
+    cmp dword ptr [r12 + NODE_OFF_AUX], TY_STR
+    jne .Lcan_bad
+    jmp .Lcan_a
+.Lcan_method:
+    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_STR_LEN
+    jne .Lcan_bad
+    jmp .Lcan_a
 .Lcan_brk:
     cmp qword ptr [rip + opt_acc_depth], 0
     je .Lcan_bad
