@@ -18,6 +18,38 @@ enum ResultI64 {
     Err(str),
 }
 
+enum NamedItem {
+    Empty,
+    Named(str, i64),
+}
+
+enum MoveMsg {
+    Quit,
+    Move(i64, i64),
+}
+
+function showNamedSwitch(label: str, n: i64) {
+    const item = NamedItem.Named(label, n);
+    switch (item) {
+        case NamedItem.Empty: println("empty");
+        case NamedItem.Named(name, count): {
+            println(name);
+            println(count);
+        }
+    }
+}
+
+function showMoveSwitch(k: i64) {
+    const m = MoveMsg.Move(k, k + 1);
+    switch (m) {
+        case MoveMsg.Quit: println("quit");
+        case MoveMsg.Move(dx, dy): {
+            println(dx);
+            println(dy);
+        }
+    }
+}
+
 function colorCode(c: Color): i64 {
     switch (c) {
         case Color.Red: return 10;
@@ -187,4 +219,8 @@ function main() {
         default: nested = -2;
     }
     println(nested);
+
+    // 7. Last-arm multi-payload bindings in switch (GHSA-wp32-mx4q-fx72)
+    showNamedSwitch("apple", 7);
+    showMoveSwitch(500);
 }

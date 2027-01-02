@@ -704,6 +704,8 @@ a64_scan_node:
     movsxd r14, dword ptr [rcx + NODE_OFF_NEXT]
     jmp 10b
 11: pop r14
+    # Keep scrutinee live past all payload bindings so no binding can alias its register.
+    mov edi, dword ptr [r12 + NODE_OFF_SYM]; xor esi, esi; call a64_add_weight
     mov rax, qword ptr [rsp]
     mov rdi, qword ptr [rax + NODE_OFF_C]
     mov esi, r13d

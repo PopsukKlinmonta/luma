@@ -1,0 +1,34 @@
+// Tagged-enum multi-payload destructuring in match expressions (GHSA-wp32-mx4q-fx72)
+
+enum NamedItem {
+    Empty,
+    Named(str, i64),
+}
+
+enum MoveMsg {
+    Quit,
+    Move(i64, i64),
+}
+
+function matchNamedCount(label: str, n: i64): i64 {
+    const item = NamedItem.Named(label, n);
+    return match (item) {
+        NamedItem.Empty => -1,
+        NamedItem.Named(name, count) => name.len() + count,
+    };
+}
+
+function matchMoveSum(k: i64): i64 {
+    const m = MoveMsg.Move(k, k + 1);
+    return match (m) {
+        MoveMsg.Quit => 0,
+        MoveMsg.Move(dx, dy) => dx * 1000 + dy,
+    };
+}
+
+function main() {
+    println(matchNamedCount("apple", 7));
+    for (const i of 0..3) {
+        println(matchMoveSum(500 + i));
+    }
+}
