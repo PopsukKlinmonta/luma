@@ -1,0 +1,86 @@
+import * as crypto from "crypto";
+import * as gzip from "gzip";
+
+function sink0(h: str): str { return h; }
+function sink1(a: i64, h: str): str { if (a < 0) { return ""; } return h; }
+function sink2(a: i64, b: i64, h: str): str { if (a + b < 0) { return ""; } return h; }
+function sink3(a: i64, b: i64, c: i64, h: str): str { if (a + b + c < 0) { return ""; } return h; }
+function sink4(a: i64, b: i64, c: i64, d: i64, h: str): str { if (a + b + c + d < 0) { return ""; } return h; }
+function sink5(a: i64, b: i64, c: i64, d: i64, e: i64, h: str): str { if (a + b + c + d + e < 0) { return ""; } return h; }
+function sink6(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, h: str): str { if (a + b + c + d + e + f < 0) { return ""; } return h; }
+function sink7(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: str): str { if (a + b + c + d + e + f + g < 0) { return ""; } return h; }
+
+function combine3(a: i64, b: i64, c: i64, n: i64): i64 {
+    return a + b + c + n;
+}
+
+function combine4(a: i64, b: i64, c: i64, d: i64, n: i64): i64 {
+    return a + b + c + d + n;
+}
+
+function combine6(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, v: i64): i64 {
+    if (a + b + c + d + e + f < 0) { return 0; }
+    return v;
+}
+
+function testSealMixed() {
+    let a = 1; let b = 2; let c = 3; let d = 4; let e = 5;
+    let f = 6; let g = 7; let h = 8; let k = 9; let m = 10;
+    for (const i of 0..5) {
+        a += b; b += c; c += d; d += e; e += f;
+        f += g; g += h; h += k; k += m; m += i;
+    }
+    let key = Vec<u8>.zeroed(16);
+    let nonce = Vec<u8>.zeroed(12);
+    let aad: u8[4] = [0; 4];
+    let plain: u8[16] = [0; 16];
+    let out: u8[32] = [0; 32];
+    const n = crypto.aes128GcmEncrypt(key, nonce, aad, plain, out);
+    println(n);
+    println(out[0]);
+    println(out[1]);
+    println(a + b + c + d + e + f + g + h + k + m);
+}
+
+function testSealSpilled() {
+    let a = 1; let b = 2; let c = 3; let d = 4; let e = 5;
+    let f = 6; let g = 7; let h = 8; let k = 9; let m = 10;
+    for (const i of 0..5) {
+        a += b; b += c; c += d; d += e; e += f;
+        f += g; g += h; h += k; k += m; m += i;
+    }
+    let key = Vec<u8>.zeroed(16);
+    let nonce = Vec<u8>.zeroed(12);
+    let aad = Vec<u8>.zeroed(4);
+    let plain = Vec<u8>.zeroed(16);
+    let out = Vec<u8>.zeroed(32);
+    const total = combine3(a + 1, b + 2, c + 3, crypto.aes128GcmEncrypt(key, nonce, aad, plain, out));
+    println(total);
+    println(out[0]);
+    println(out[1]);
+    let out2 = Vec<u8>.zeroed(32);
+    const total2 = combine4(a + 1, b + 2, c + 3, d + 4, crypto.aes128GcmEncrypt(key, nonce, aad, plain, out2));
+    println(total2);
+    println(out2[0]);
+    println(out2[1]);
+    println(a + b + c + d + e + f + g + h + k + m);
+}
+
+function main() {
+    testSealMixed();
+    testSealSpilled();
+
+    let x = 1;
+    println(sink0(crypto.sha1("abc")));
+    println(sink1(x + 1, crypto.sha1("abc")));
+    println(sink2(x + 1, x + 2, crypto.sha1("abc")));
+    println(sink3(x + 1, x + 2, x + 3, crypto.sha1("abc")));
+    println(sink4(x + 1, x + 2, x + 3, x + 4, crypto.sha1("abc")));
+    println(sink5(x + 1, x + 2, x + 3, x + 4, x + 5, crypto.sha1("abc")));
+    println(sink6(x + 1, x + 2, x + 3, x + 4, x + 5, x + 6, crypto.sha1("abc")));
+    println(sink7(x + 1, x + 2, x + 3, x + 4, x + 5, x + 6, x + 7, crypto.sha1("abc")));
+
+    let msg: u8[9] = [49, 50, 51, 52, 53, 54, 55, 56, 57];
+    println(combine6(x + 1, x + 2, x + 3, x + 4, x + 5, x + 6, gzip.crc32(msg)));
+    println(sink7(x + 1, x + 2, x + 3, x + 4, x + 5, x + 6, x + 7, crypto.hmacSha512(crypto.sha384("abc"), crypto.sha512("def"))));
+}
