@@ -187,6 +187,8 @@ a64_flush_time_cold:
 # Keeps WyRand 64-bit state in x13 and constants in x14, x15 across call-free loops!
 # ============================================================================
 # a64_scan_rand_pure(rdi=node_idx, rsi=has_rand_ptr) -> eax=1 if 100% call-free except rand.u64/i64
+# Accepts: INT, BOOL, FLOAT, IDENT, BLOCK, LET/ASSIGN (non-owned scalars/slices), EXPR_STMT,
+# UNARY, CAST, INDEX (non-str), BINARY (non-str), INDEX_ASSIGN, IF, and CALL(rand.u64/rand.i64).
 a64_scan_rand_pure:
     cmp rdi, -1; jne 1f
     mov eax, 1; ret
@@ -208,15 +210,27 @@ a64_scan_rand_pure:
     movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
     jmp .Lsrp_bl
 .Lsrp_chk_stmt:
-    cmp ebx, NODE_LET;       je .Lsrp_a
-    cmp ebx, NODE_ASSIGN;    je .Lsrp_a
+    cmp ebx, NODE_LET;       je .Lsrp_let_asg
+    cmp ebx, NODE_ASSIGN;    je .Lsrp_let_asg
     cmp ebx, NODE_EXPR_STMT; je .Lsrp_a
     cmp ebx, NODE_UNARY;     je .Lsrp_a
     cmp ebx, NODE_CAST;      je .Lsrp_a
-    cmp ebx, NODE_INDEX;     je .Lsrp_a
+    cmp ebx, NODE_INDEX;     je .Lsrp_idx
     cmp ebx, NODE_BINARY;    jne .Lsrp_chk_ia
     cmp dword ptr [r12 + NODE_OFF_TYPE], TY_STR; je .Lsrp_no
+    cmp dword ptr [r12 + NODE_OFF_AUX], TY_STR;  je .Lsrp_no
     jmp .Lsrp_ab
+.Lsrp_let_asg:
+    # Reject owned containers (Vec, Map, Set, StringBuilder) whose copy/drop calls runtime helpers.
+    mov edi, dword ptr [r12 + NODE_OFF_SYM]
+    call a64_var_type
+    movzx ecx, al
+    cmp ecx, TY_SB; jb .Lsrp_a
+    cmp ecx, TY_SLICE_BASE; jb .Lsrp_no
+    jmp .Lsrp_a
+.Lsrp_idx:
+    cmp dword ptr [r12 + NODE_OFF_AUX], TY_STR; je .Lsrp_no
+    jmp .Lsrp_a
 .Lsrp_chk_ia:
     cmp ebx, NODE_INDEX_ASSIGN; je .Lsrp_ab
     cmp ebx, NODE_IF; jne .Lsrp_chk_call

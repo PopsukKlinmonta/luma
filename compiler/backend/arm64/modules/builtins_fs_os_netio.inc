@@ -196,32 +196,31 @@
     mov r13, qword ptr [rip + g_code_len]
     WORD_PAIR 0xAA0D03E0, 0x8B0E0161  # mov x0, x13 (fd) ; add x1, x11, x14
     mov edi, 0xCB0E0182; call a64_emit32  # sub x2, x12, x14
-    cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
-    je 220f
-    cmp qword ptr [rip + g_target], TARGET_FREEBSD_ARM64
-    jne 22f
-220:
-    mov edi, 64; mov esi, 4; call a64_emit_syscall # BSD write / Darwin write_nocancel
-    call a64_b_hs; mov r15, rax # b.cs wr_err
-    jmp 23f
-22:
-    WORD_PAIR 0xD2800808, 0xD4000001  # mov x8, #64 (write) ; svc #0
-    mov edi, 0xF100001F; call a64_word_b_lt  # cmp x0, #0
-    mov r15, rax # b.lt wr_err
+    mov edi, 64; mov esi, 4; call a64_emit_syscall_checked # write / write_nocancel -> x0 (<0 on err)
+    WORDS
+    .long 0xF100001F         # cmp x0, #0
+    .long 0x5400008C         # b.gt +16 (wr_adv)
+    .long 0xB100101F         # cmn x0, #4 (-EINTR)
+    WORDS_END
+    call a64_b_eq; call a64_patch_b19_r13  # retry write on EINTR
+    call a64_emit_b_ph; mov r15, rax       # b wr_err (error or 0-byte write)
 23:
     WORD_PAIR 0x8B0001CE, 0xEB0C01DF  # add x14, x14, x0 ; cmp x14, x12
     call a64_b_lo      # b.lo wr_loop
     call a64_patch_b19_r13
     mov edi, r14d; call a64_patch_b19_here
     mov edi, 0xAA0D03E0; call a64_emit32    # mov x0, x13 (fd)
-    mov edi, 57; mov esi, 6; call a64_emit_syscall # close / close_nocancel
+    call a64_close                         # close / close_nocancel -> x0 (<0 on err)
+    mov edi, 0xF100001F; call a64_word_b_lt # cmp x0, #0 ; b.lt err
+    push rax            # [2] close err
 25: mov edi, 0xAA0E03E0; call a64_word_b    # mov x0, x14
-    push rax            # [2] b done
+    push rax            # [3] b done
     # wr_err: close fd then return -1
-    mov edi, r15d; call a64_patch_b19_here
+    mov edi, r15d; call a64_patch_b26_here
     mov edi, 0xAA0D03E0; call a64_emit32
-    mov edi, 57; mov esi, 6; call a64_emit_syscall
-27: pop r14                                 # [2] done b
+    call a64_close
+27: pop r14                                 # [3] done b
+    pop rdi; call a64_patch_b19_here # [2] close err
     pop rdi; call a64_patch_b19_here # [1] open err
     mov edi, 0x92800000; call a64_emit32    # mov x0, #-1
     mov edi, r14d; call a64_patch_b26_here

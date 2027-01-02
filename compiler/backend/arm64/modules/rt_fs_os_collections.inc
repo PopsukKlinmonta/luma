@@ -122,23 +122,34 @@
     call a64_b_hs; mov r14, rax  # b.hs wr_ok
     WORD_PAIR 0xAA1403E0, 0x8B0902A1  # x0 = fd ; add x1, x21, x9
     mov edi, 0xCB0902C2; call a64_emit32  # sub x2, x22, x9
-    mov edi, 64; mov esi, 4; call a64_syscall_or
-    mov r15, rax # b.lt wr_err
+    mov edi, 64; mov esi, 4; call a64_emit_syscall_checked
+    WORDS
+    .long 0xF100001F         # cmp x0, #0
+    .long 0x540000CC         # b.gt +24 (wr_adv)
+    .long 0xB100101F         # cmn x0, #4 (-EINTR)
+    WORDS_END
+    call a64_b_eq; call a64_patch_b19_r13  # retry write on EINTR
+    WORD_PAIR 0xB5000040, 0x92800080  # cbnz x0, +8 ; mov x0, #-5 (-EIO on 0-byte write)
+    call a64_emit_b_ph; mov r15, rax  # b wr_err
+    # wr_adv:
     WORD_PAIR 0xF94003E9, 0x8B000129
     mov edi, 0xF90003E9; call a64_word_b_to_r13
     # wr_ok:
     mov edi, r14d; call a64_patch_b19_here
     call a64_mov_x0_x20
     call a64_close
+    mov edi, 0xF100001F; call a64_word_b_lt # cmp x0, #0 ; b.lt err_open (close failed)
+    push rax # [2] b.lt err_open
     WORD_PAIR 0xF900027F, 0xF9000676  # str xzr, [x19, #0] ; str x22, [x19, #8]
     call a64_emit_b_ph; mov r13, rax        # b wf_ret
     # wr_err:
-    mov edi, r15d; call a64_patch_b19_here
+    mov edi, r15d; call a64_patch_b26_here
     WORD_PAIR 0xF90007E0, 0xAA1403E0  # str x0, [sp, #8]
     call a64_close
     mov edi, 0xF94007E0; call a64_emit32    # ldr x0, [sp, #8]
     # err_open:
-    pop rdi; call a64_patch_b19_here
+    pop rdi; call a64_patch_b19_here # [2] close error
+    pop rdi; call a64_patch_b19_here # [1] open error
     WORD_PAIR 0xCB0003E0, 0xD2800029  # neg x0, x0 ; mov x9, #1
     WORD_PAIR 0xF9000269, 0xF9000660  # str x9, [x19, #0] ; str x0, [x19, #8]
     # wf_ret:
@@ -606,9 +617,18 @@
     mov r13, qword ptr [rip + g_code_len]
     call a64_adrp_x8    # adrp x8, data_page
     mov edi, r13d; mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
+    mov edi, 0xF9401109; call a64_emit32    # ldr x9, [x8, #32] (UEFI_DATA_EXITED)
+    mov edi, 9; call a64_emit_cbz_ph; mov r14, rax
+    call a64_emit_uefi_post_exit_stop
+    mov edi, r14d; call a64_patch_b19_here
     WORDS
     .long 0xF9400509         # ldr x9, [x8, #8] (SystemTable)
     .long 0xF9403138         # ldr x24, [x9, #0x60] (BootServices)
+    WORDS_END
+    mov edi, 24; call a64_emit_cbnz_ph; mov r14, rax
+    call a64_emit_uefi_post_exit_stop
+    mov edi, r14d; call a64_patch_b19_here
+    WORDS
     .long 0xD10043FF         # sub sp, sp, #16
     .long 0xD2800040         # mov x0, #2 (EfiLoaderData)
     .long 0xAA1603E1         # mov x1, x22 (mapped_bytes)
@@ -798,13 +818,17 @@
     mov r14, qword ptr [rip + g_code_len]
     call a64_adrp_x8    # adrp x8, data_page
     mov edi, r14d; mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
-    WORDS
-    .long 0xF9400509         # ldr x9, [x8, #8] (SystemTable)
-    .long 0xF940312A         # ldr x10, [x9, #0x60] (BootServices)
-    .long 0xF9402548         # ldr x8, [x10, #0x48] (FreePool)
-    .long 0xD63F0100         # blr x8
-    .long 0xA8C17BFD         # ldp x29, x30, [sp], #16
-    WORDS_END
+    mov edi, 0xF9401109; call a64_emit32    # ldr x9, [x8, #32] (UEFI_DATA_EXITED)
+    mov edi, 9; call a64_emit_cbnz_ph; push rax   # [1] exited -> skip FreePool
+    mov edi, 0xF9400509; call a64_emit32    # ldr x9, [x8, #8] (SystemTable)
+    mov edi, 9; call a64_emit_cbz_ph; push rax    # [2] null systab -> skip
+    mov edi, 0xF940312A; call a64_emit32    # ldr x10, [x9, #0x60] (BootServices)
+    mov edi, 10; call a64_emit_cbz_ph; push rax   # [3] null BootServices -> skip
+    WORD_PAIR 0xF9402548, 0xD63F0100        # ldr x8, [x10, #0x48] (FreePool) ; blr x8
+    pop rdi; call a64_patch_b19_here        # [3]
+    pop rdi; call a64_patch_b19_here        # [2]
+    pop rdi; call a64_patch_b19_here        # [1]
+    mov edi, 0xA8C17BFD; call a64_emit32    # ldp x29, x30, [sp], #16
 .Lavh_free_done:
     mov edi, r13d; call a64_patch_b19_here
     call a64_ret    # ret
@@ -2193,22 +2217,31 @@
     mov r13, qword ptr [rip + g_code_len]
     WORD_PAIR 0xAA1303E0, 0x8B160281
     mov edi, 0xCB1602A2; call a64_emit32
-    mov edi, 64; mov esi, 4; call a64_syscall_or
-    mov r15, rax # b.lt wr_err
-    WORD_PAIR 0x8B0002D6, 0xEB1502DF  # cmp x22, x21
+    mov edi, 64; mov esi, 4; call a64_emit_syscall_checked
+    WORDS
+    .long 0xF100001F         # cmp x0, #0
+    .long 0x5400008C         # b.gt +16 (wr_adv)
+    .long 0xB100101F         # cmn x0, #4 (-EINTR)
+    WORDS_END
+    call a64_b_eq; call a64_patch_b19_r13  # retry write on EINTR
+    call a64_emit_b_ph; mov r15, rax       # b wr_err (error or 0-byte write)
+    WORD_PAIR 0x8B0002D6, 0xEB1502DF  # add x22, x22, x0 ; cmp x22, x21
     call a64_b_lo      # b.lo wr_loop (zero taken branch on single-shot write!)
     call a64_patch_b19_r13
     mov edi, r14d; call a64_patch_b19_here
     call a64_mov_x0_x19
     call a64_close
+    mov edi, 0xF100001F; call a64_word_b_lt # cmp x0, #0 ; b.lt err
+    push rax # [5] close err
     mov edi, 0xAA1603E0; call a64_word_b
     mov r14, rax        # b ret
     # wr_err: close fd then err
-    mov edi, r15d; call a64_patch_b19_here
+    mov edi, r15d; call a64_patch_b26_here
     call a64_mov_x0_x19
     call a64_close
     # err:
-    pop rdi; call a64_patch_b19_here # [4]
+    pop rdi; call a64_patch_b19_here # [5] close err
+    pop rdi; call a64_patch_b19_here # [4] open err
     pop r15                                 # [3] rd ret b
     pop rdi; call a64_patch_b19_here # [2]
     pop rax                                 # [1] already patched
