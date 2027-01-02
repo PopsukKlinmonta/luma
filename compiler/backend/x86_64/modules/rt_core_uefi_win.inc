@@ -605,7 +605,7 @@
     lea r12, [rip + .Luex_p_data]
 .Luex_p_data:
     cmp qword ptr [r12 + UEFI_DATA_EXITED], 0
-    jne .Luex_no_free
+    jne .Luex_post_exit
     mov r13, qword ptr [r12 + UEFI_DATA_ARENA_HEAD]
     test r13, r13
     jz .Luex_no_free
@@ -634,6 +634,27 @@
 .Luex_no_free:
     pop rax
     UEFI_X64_RESTORE_REGS
+.Luex_post_exit:
+    pop rdx                                 # ResetStatus (0 for void main or return value)
+    and rsp, -16
+    sub rsp, 32
+    mov rax, qword ptr [r12 + UEFI_DATA_SYSTAB]
+    test rax, rax
+    jz .Luex_halt
+    mov rax, qword ptr [rax + 0x58]         # RuntimeServices
+    test rax, rax
+    jz .Luex_halt
+    mov rax, qword ptr [rax + 0x68]         # RuntimeServices->ResetSystem
+    test rax, rax
+    jz .Luex_halt
+    mov ecx, 2                              # EfiResetShutdown
+    xor r8d, r8d                            # DataSize = 0
+    xor r9d, r9d                            # ResetData = NULL
+    call rax
+.Luex_halt:
+    cli
+    hlt
+    jmp .Luex_halt
 .Lrt_uefi_exit_end:
 
 # UEFI x86_64 slab refill trampoline for HELPER_STR_ALLOC: records &arena_hdr in UEFI_DATA_ARENA_HEAD

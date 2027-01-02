@@ -4,23 +4,25 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LUMA="${LUMA:-$ROOT/build/luma}"
 TMP="$ROOT/tests/.tmp"
-rm -rf "$TMP"
-mkdir -p "$TMP"
 
 TEST_FILTER="${LUMA_TEST_ONLY:-}"
+TEST_FILTER_SET=0
+[ -n "${LUMA_TEST_ONLY+x}" ] && [ -n "$LUMA_TEST_ONLY" ] && TEST_FILTER_SET=1
 LIST_GROUPS=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --only|--group|-k)
             if [ "$#" -lt 2 ]; then
-                echo "error: $1 requires a group pattern" >&2
+                echo "error: $1 requires a group pattern (use --list-groups to see available groups)" >&2
                 exit 2
             fi
             TEST_FILTER="$2"
+            TEST_FILTER_SET=1
             shift 2
             ;;
         --only=*|--group=*)
             TEST_FILTER="${1#*=}"
+            TEST_FILTER_SET=1
             shift
             ;;
         --list-groups)
@@ -29,7 +31,7 @@ while [ "$#" -gt 0 ]; do
             ;;
         -h|--help)
             echo "Usage: $0 [--only PATTERN | --group PATTERN | -k PATTERN | --list-groups]"
-            echo "Groups: core, mbr, ffi, uefi (uefi-x64, uefi-arm64, uefi-t2..t5), targets, stdlib"
+            echo "Groups: core, mbr, ffi, uefi (uefi-x64, uefi-arm64, uefi-t2..t5, uefi-hardening), targets, stdlib"
             exit 0
             ;;
         *)
@@ -39,12 +41,14 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+RUNNABLE_GROUPS=(core mbr ffi uefi-x64 uefi-arm64 uefi-t2 uefi-t3 uefi-t4 uefi-t5 uefi-hardening targets stdlib)
+
 if [ "$LIST_GROUPS" -eq 1 ]; then
     printf "%s\n" core mbr ffi uefi uefi-x64 uefi-arm64 uefi-t2 uefi-t3 uefi-t4 uefi-t5 uefi-hardening targets stdlib
     exit 0
 fi
 
-want_group() {
+group_matches_filter() {
     local grp="$1"
     if [ -z "$TEST_FILTER" ]; then
         return 0
@@ -52,6 +56,34 @@ want_group() {
     local gl="${grp,,}"
     local fl="${TEST_FILTER,,}"
     [[ "$gl" == *"$fl"* ]]
+}
+
+if [ "$TEST_FILTER_SET" -eq 1 ]; then
+    if [ -z "$TEST_FILTER" ]; then
+        echo "error: filter pattern cannot be empty (use --list-groups to see available groups)" >&2
+        exit 2
+    fi
+    _preflight_match=0
+    for _g in "${RUNNABLE_GROUPS[@]}"; do
+        if group_matches_filter "$_g"; then
+            _preflight_match=1
+            break
+        fi
+    done
+    if [ "$_preflight_match" -eq 0 ]; then
+        echo "error: no test group matches filter '$TEST_FILTER' (use --list-groups to see available groups)" >&2
+        exit 2
+    fi
+fi
+
+MATCHED_GROUPS=0
+want_group() {
+    local grp="$1"
+    if group_matches_filter "$grp"; then
+        MATCHED_GROUPS=$((MATCHED_GROUPS + 1))
+        return 0
+    fi
+    return 1
 }
 
 PASS=0
@@ -72,6 +104,8 @@ uefi_missing_action() {
     fi
 }
 
+rm -rf "$TMP"
+mkdir -p "$TMP"
 printf "Running Luma compiler tests\n\n"
 SECONDS=0
 
@@ -4352,6 +4386,11 @@ else
     fail "Functional programming safety/formatter check failed (fmt=$FP_FMT)"
 fi
 fi # group stdlib
+
+if [ -n "$TEST_FILTER" ] && [ "$MATCHED_GROUPS" -eq 0 ]; then
+    echo "error: no test group matches filter '$TEST_FILTER' (use --list-groups to see available groups)" >&2
+    exit 2
+fi
 
 if [ "$SKIP" -gt 0 ]; then
     printf "\nSummary: %d passed, %d failed, %d skipped in %ds\n" "$PASS" "$FAIL" "$SKIP" "$SECONDS"

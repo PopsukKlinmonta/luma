@@ -670,12 +670,10 @@ a64_emit_uefi_epilogue:
     call a64_emit_b_ph; mov edi, eax; mov esi, ebx; call a64_patch_b26
     pop rdi; call a64_patch_b19_here
     mov rsi, qword ptr [rip + g_code_len]
-    mov edi, r12d; call a64_patch_b19
     mov edi, r13d; call a64_patch_b19
     mov edi, r14d; call a64_patch_b19
     mov edi, r15d; call a64_patch_b19
     mov edi, 0xAA1303E0; call a64_emit32    # mov x0, x19
-    pop rbx; pop r15; pop r14; pop r13; pop r12
     WORDS
     .long 0x6D493FEE         # ldp d14, d15, [sp, #144]
     .long 0x6D4837EC         # ldp d12, d13, [sp, #128]
@@ -687,28 +685,38 @@ a64_emit_uefi_epilogue:
     .long 0xA9425BF5         # ldp x21, x22, [sp, #32]
     .long 0xA94153F3         # ldp x19, x20, [sp, #16]
     .long 0xA8CA7BFD         # ldp x29, x30, [sp], #160
+    .long 0xD65F03C0         # ret
     WORDS_END
-    mov edi, 0xD65F03C0; jmp a64_emit32     # ret
+    # BootServices already exited: never return to dead firmware; shut down or halt cleanly.
+    mov edi, r12d; call a64_patch_b19_here
+    WORD_PAIR 0xAA1403E8, 0xAA1303E1        # mov x8, x20 (&uefi_data) ; mov x1, x19 (ResetStatus)
+    call a64_emit_uefi_post_exit_stop_x1
+    pop rbx; pop r15; pop r14; pop r13; pop r12
+    ret
 
 # a64_emit_uefi_post_exit_stop(): expects x8 = UEFI data page; calls RuntimeServices->ResetSystem(Shutdown, EFI_ABORTED) or halts
 a64_emit_uefi_post_exit_stop:
-    push r12; push r13
+    mov edi, 1; mov rsi, 0x8000000000000015; call a64_mov_imm64  # x1 = EFI_ABORTED
+# a64_emit_uefi_post_exit_stop_x1(): expects x8 = UEFI data page, x1 = ResetStatus
+a64_emit_uefi_post_exit_stop_x1:
+    push r12; push r13; push r14
     mov edi, 0xF9400509; call a64_emit32    # ldr x9, [x8, #8] (SystemTable)
     mov edi, 9; call a64_emit_cbz_ph; mov r12, rax
     mov edi, 0xF9402D2A; call a64_emit32    # ldr x10, [x9, #0x58] (RuntimeServices)
     mov edi, 10; call a64_emit_cbz_ph; mov r13, rax
-    mov edi, 1; mov rsi, 0x8000000000000015; call a64_mov_imm64  # x1 = EFI_ABORTED
+    mov edi, 0xF9403548; call a64_emit32    # ldr x8, [x10, #0x68] (ResetSystem)
+    mov edi, 8; call a64_emit_cbz_ph; mov r14, rax
     WORDS
     .long 0xD2800040         # mov x0, #2 (EfiResetShutdown)
     .long 0xD2800002         # mov x2, #0
     .long 0xD2800003         # mov x3, #0
-    .long 0xF9403548         # ldr x8, [x10, #0x68] (ResetSystem)
     .long 0xD63F0100         # blr x8
     WORDS_END
     mov edi, r12d; call a64_patch_b19_here
     mov edi, r13d; call a64_patch_b19_here
+    mov edi, r14d; call a64_patch_b19_here
     WORD_PAIR 0xD503207F, 0x17FFFFFF        # wfi ; b .-4
-    pop r13; pop r12
+    pop r14; pop r13; pop r12
     ret
 
 # a64_emit_stdout_write(): emit write(1, x1, x2), Windows WriteFile, or UEFI ConOut write

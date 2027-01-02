@@ -1270,9 +1270,10 @@
 .equ BUILTIN_ENC_B64U_DEC,         0x100200
 .equ BUILTIN_ENC_BASE32_DEC,       0x100201
 .equ BUILTIN_ENC_URL_DEC,          0x100202
-.equ BUILTIN_UEFI_TIME,            0x100203
-.equ BUILTIN_UEFI_EXIT_BS_MAP,     0x100204
-.equ BUILTIN_UEFI_READ_BYTES_AT,   0x100205
+# 0x100203..0x100211 and 0x100222..0x100225 are reserved by #886.
+.equ BUILTIN_UEFI_EXIT_BS_MAP,     0x100220
+.equ BUILTIN_UEFI_TIME,            0x100221
+.equ BUILTIN_UEFI_READ_BYTES_AT,   0x100226
 
 # Fixed machine code of a target with 32-bit instructions. Write .long lines, or the RV_ macros of
 # riscv/encode.inc, between WORDS and WORDS_END; none may be 0. Clobbers rax, rcx, rdi.

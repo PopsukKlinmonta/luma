@@ -97,20 +97,78 @@ function main() {
 
 
 def rand_and_json_arm64_regressions(compiler, root):
-    # #221: rand.u64() loop with string concat & owned Vec must not use the pure-loop fast path
+    # #221: original seeded Vec-copy while loop (plus string cmp/index loops) must produce exact u64 outputs on ARM64 in debug & release
     # #618: json.minify >4KiB string must survive strAlloc call without clobbering v28/v29 on ARM64
     src = """import * as rand from "rand";
 import * as json from "json";
-function main() {
-    rand.seed(42);
-    let out = Vec<str>.new();
-    for (let i: i64 = 0; i < 6; i++) {
-        const r = rand.u64();
-        out.push("v" + i.toString() + ":" + ((r & 1) as i64).toString());
+
+function tick(x: i64): i64 {
+    if (x > 1000000) { println("far"); }
+    return x + 1;
+}
+
+function kept(src: Vec<i64>): u64 {
+    let acc: u64 = 0;
+    let i = 0;
+    while (i < 8) {
+        let copy = src;
+        acc = (acc *% 1000003) ^ rand.u64();
+        i = i + 1;
     }
-    println(out.len());
-    println(out[0]);
-    println(out[5]);
+    return acc;
+}
+
+function plain(src: Vec<i64>): u64 {
+    let acc: u64 = 0;
+    let i = 0;
+    while (i < 8) {
+        let copy = src;
+        acc = (acc *% 1000003) ^ rand.u64();
+        i = tick(i);
+    }
+    return acc;
+}
+
+function keptStrCmp(s: str): u64 {
+    let acc: u64 = 0;
+    let i = 0;
+    while (i < 8) {
+        if (s == "match") { acc = acc ^ 1; }
+        acc = (acc *% 1000003) ^ rand.u64();
+        i = i + 1;
+    }
+    return acc;
+}
+
+function plainStrCmp(s: str): u64 {
+    let acc: u64 = 0;
+    let i = 0;
+    while (i < 8) {
+        if (s == "match") { acc = acc ^ 1; }
+        acc = (acc *% 1000003) ^ rand.u64();
+        i = tick(i);
+    }
+    return acc;
+}
+
+function main() {
+    let v = Vec<i64>.new();
+    v.push(5);
+    rand.seed(11);
+    println(kept(v));
+    println(rand.u64());
+    rand.seed(11);
+    println(plain(v));
+    println(rand.u64());
+
+    rand.seed(11);
+    const sc1 = keptStrCmp("match");
+    const sc2 = rand.u64();
+    rand.seed(11);
+    const sp1 = plainStrCmp("match");
+    const sp2 = rand.u64();
+    println(sc1 == sp1 && sc2 == sp2);
+
     const big = "{ \\"k\\" : \\"" + "a".repeat(5000) + "\\" , \\"n\\" : 7 }";
     const m = json.minify(big);
     println(m.len());
@@ -118,15 +176,17 @@ function main() {
     println(m.endsWith("\\",\\"n\\":7}"));
 }
 """
-    # Compute expected output from x86_64 reference or deterministic values
-    # Verify exact consistency between x86_64 and linux-arm64 (debug & release)
-    p = root / "rand_json_ref.lm"
-    p.write_text(src, encoding="utf-8")
-    ref_bin = root / "rand_json_ref"
-    subprocess.run([compiler, "build", "--target", "x86_64", p, "-o", ref_bin], check=True, timeout=30, stdout=subprocess.DEVNULL)
-    ref_out = subprocess.run([ref_bin], capture_output=True, text=True, check=True, timeout=10).stdout.splitlines()
-    assert ref_out[0] == "6" and ref_out[3] == "5014" and ref_out[4] == "true" and ref_out[5] == "true", f"unexpected ref: {ref_out}"
-    check_program(compiler, root, "rand_json_regressions", src, ref_out)
+    expected = [
+        "8544959615708199009",
+        "13302066023818725800",
+        "8544959615708199009",
+        "13302066023818725800",
+        "true",
+        "5014",
+        "true",
+        "true",
+    ]
+    check_program(compiler, root, "rand_json_regressions", src, expected)
 
 
 def main():
