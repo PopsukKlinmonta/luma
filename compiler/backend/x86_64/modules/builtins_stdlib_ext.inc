@@ -139,6 +139,9 @@
 
 # 0-arg stdlib_ext ops: nowNs(8), unixMs(9), unixSec(10), rand.u64/i64(13), rand.f64(15), rand.secureU64(16), cpuCount(21)
 .Lcc_se_0arg:
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcc_se_0arg_win
+.Lcc_se_0arg_unix:
     mov r14d, 8;  cmp ebx, BUILTIN_TIME_NOW_NS;   je 1f
     mov r14d, 9;  cmp ebx, BUILTIN_TIME_UNIX_MS;  je 1f
     mov r14d, 10; cmp ebx, BUILTIN_TIME_UNIX_SEC; je 1f
@@ -150,10 +153,40 @@
 1:  call emit_mov_edi_r14
     call .Lcc_call_stdlib_ext
     jmp .Lce_ret
+.Lcc_se_0arg_win:
+    # Windows x64: stdlib_ext's time paths execute Unix syscalls; route time.*
+    # through HELPER_OS_NOW_MS (GetSystemTimeAsFileTime: rax=unix_ms, rdx=100ns rem).
+    cmp ebx, BUILTIN_TIME_NOW_NS;   je .Lcc_win_time_ns
+    cmp ebx, BUILTIN_TIME_UNIX_MS;  je .Lcc_win_time_ms
+    cmp ebx, BUILTIN_TIME_UNIX_SEC; je .Lcc_win_time_sec
+    jmp .Lcc_se_0arg_unix
+.Lcc_win_time_ms:
+    mov edi, HELPER_OS_NOW_MS; call cg_helper_direct
+    jmp .Lce_ret
+.Lcc_win_time_ns:
+    mov edi, HELPER_OS_NOW_MS; call cg_helper_direct
+    # rax = unix_ms, rdx = sub-ms 100ns remainder (0..9999) from div 10000
+    # ns = rax * 1_000_000 + rdx * 100
+    mov edi, 0xC06948;   call emit_u24          # imul rax, rax, imm32
+    mov edi, 1000000;    call emit_u32          # 1_000_000
+    mov edi, 0x64D26B48; call emit_u32          # imul rdx, rdx, 100
+    mov edi, 0xD00148;   call emit_u24          # add rax, rdx
+    jmp .Lce_ret
+.Lcc_win_time_sec:
+    mov edi, HELPER_OS_NOW_MS; call cg_helper_direct
+    # rax = unix_ms / 1000
+    mov edi, 0xB9D231; call emit_u24            # xor edx, edx ; mov ecx, imm32
+    mov edi, 1000;     call emit_u32            # 1000
+    mov edi, 0xF1F748; call emit_u24            # div rcx
+    jmp .Lce_ret
 
 # 1-arg stdlib_ext ops: sha256(0), b64Enc(4), hexEnc(6), sleepUs(11), rand.seed(12), basename(18), dirname(19), ext(20)
 .Lcc_se_1arg:
-    mov r14d, 0;  cmp ebx, BUILTIN_CRYPTO_SHA256; je 1f
+    cmp ebx, BUILTIN_TIME_SLEEP_US
+    jne 2f
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je .Lcc_win_time_sleep_us
+2:  mov r14d, 0;  cmp ebx, BUILTIN_CRYPTO_SHA256; je 1f
     mov r14d, 24; cmp ebx, BUILTIN_CRYPTO_MD5;    je 1f
     mov r14d, 4;  cmp ebx, BUILTIN_ENC_B64_ENC;   je 1f
     mov r14d, 6;  cmp ebx, BUILTIN_ENC_HEX_ENC;   je 1f
@@ -166,6 +199,21 @@
     call emit_mov_rsi_rax        # mov rsi, rax
     call emit_mov_edi_r14
     call .Lcc_call_stdlib_ext
+    jmp .Lce_ret
+.Lcc_win_time_sleep_us:
+    call cg_expr_a
+    # Convert us (rax) -> ms (rdi): if rax <= 0 then rdi = 0 else rdi = (rax - 1) / 1000 + 1
+    mov edi, 0x8548FF31; call emit_u32          # xor edi, edi ; test rax, rax (prefix)
+    mov edi, 0x117EC0;   call emit_u24          # test rax, rax (modrm) ; jle +17
+    mov edi, 0x31C8FF48; call emit_u32          # dec rax ; xor edx, edx (op)
+    mov edi, 0xB9D2;     call emit_u16          # xor edx, edx (modrm) ; mov ecx, imm32 (op)
+    mov edi, 1000;       call emit_u32          # 1000
+    mov edi, 0xF1F748;   call emit_u24          # div rcx
+    mov edi, 0x01788D48; call emit_u32          # lea rdi, [rax + 1]
+    mov edi, 0xBE;       call emit_u8           # mov esi, 1
+    mov edi, 1;          call emit_u32
+    mov edi, HELPER_OS_MISC; mov esi, HBIT2_OS_MISC; call emit_call_helper2
+    mov edi, 0xC031;     call emit_u16          # xor eax, eax
     jmp .Lce_ret
 
 

@@ -8931,6 +8931,9 @@ function isOuterScalarSlot(ir: i64[], slot: i64): bool {
             } else {
                 scalar = false;
             }
+        } else if (ir[sb + 4] + 1 == slot && (ir[sb + 2] & 64) != 0 && (ir[sb + 2] & 256) == 0) {
+            // Local StringBuilder length word (e.g. saved.clear()); bytes live in an independent mapping.
+            scalar = true;
         }
     }
     return scalar;
