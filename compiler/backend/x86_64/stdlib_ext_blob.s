@@ -69,6 +69,8 @@ Lxe_ret:
 # LEAF FAST PATHS: time.nowNs (rdtsc + auto-calibrated invariant TSC!), rand.seed/u64/range/f64/reduce
 # ============================================================================
 Lxe_time_now_ns_leaf:
+    cmp r11, 3
+    jae Lxe_now_unavail
     mov rcx, qword ptr [r10 + 8]
     cmp rcx, 2
     je Lxe_now_tsc_1g
@@ -89,6 +91,8 @@ Lxe_now_tsc_scale:
     shrd rax, rdx, 32
     ret
 Lxe_now_sys:
+    cmp r11, 3
+    jae Lxe_now_unavail
     sub rsp, 32
     cmp r11, 1
     je Lxe_now_mac
@@ -121,6 +125,9 @@ Lxe_now_mac:
     imul rcx, rcx, 1000
     add rax, rcx
 2:  add rsp, 32
+    ret
+Lxe_now_unavail:
+    xor eax, eax
     ret
 # Bracketed clock sample: (r13=os_flag) -> rax=ns, rdx=tsc_mid, rcx=tsc_gap (clobbers rdi, rsi, r8, r9, r11)
 Lxe_cal_sample:
@@ -1155,6 +1162,7 @@ Lxhm_ipad:
 # CSPRNG: randomBytes (op 3) & secureU64 (op 16)
 # ============================================================================
 Lxe_rand_bytes:
+    cmp qword ptr [rbp - 96], 3; jae Lxe_rb_e
     mov r12, qword ptr [rbp - 56]
     mov r13, qword ptr [rbp - 64]
     test r13, r13; jle Lxe_rb_z
@@ -1198,11 +1206,19 @@ Lxe_rb_e:
 
 Lxe_rand_secure_u64:
     sub rsp, 16
+    mov qword ptr [rsp], 0
+    cmp qword ptr [rbp - 96], 3; jae Lxe_rsu_d
     cmp qword ptr [rbp - 96], 1; je Lxe_rsu_m
+Lxe_rsu_retry:
     mov eax, 318                    # Linux getrandom
     cmp qword ptr [rbp - 96], 2; jne 1f
     mov eax, 563                    # FreeBSD getrandom
 1:  mov rdi, rsp; mov esi, 8; xor edx, edx; syscall
+    cmp qword ptr [rbp - 96], 2; je 2f
+    cmp rax, -4; je Lxe_rsu_retry
+    jmp Lxe_rsu_d
+2:  jnc Lxe_rsu_d
+    cmp eax, 4; je Lxe_rsu_retry
     jmp Lxe_rsu_d
 Lxe_rsu_m:
     mov rdi, rsp; mov esi, 8; mov eax, 0x20001f4; syscall
@@ -1715,6 +1731,7 @@ Lxhd_l:
 # TIME: unixMs (9), unixSec (10), sleepUs (11)
 # ============================================================================
 Lxe_time_unix_ms:
+    cmp qword ptr [rbp - 96], 3; jae Lxtm_unavail
     sub rsp, 32
     cmp qword ptr [rbp - 96], 1; je Lxtm_m
     mov eax, 228
@@ -1730,8 +1747,11 @@ Lxtm_m:
     mov eax, dword ptr [rsp + 8]; xor edx, edx; mov ecx, 1000; div rcx
     mov rcx, qword ptr [rsp]; imul rcx, rcx, 1000; add rax, rcx
     add rsp, 32; jmp Lxe_ret
+Lxtm_unavail:
+    xor eax, eax; jmp Lxe_ret
 
 Lxe_time_unix_sec:
+    cmp qword ptr [rbp - 96], 3; jae Lxts_unavail
     sub rsp, 32
     cmp qword ptr [rbp - 96], 1; je Lxts_m
     mov eax, 228
@@ -1742,8 +1762,11 @@ Lxe_time_unix_sec:
 Lxts_m:
     mov rdi, rsp; xor esi, esi; xor edx, edx; mov eax, 0x2000074; syscall
     mov rax, qword ptr [rsp]; add rsp, 32; jmp Lxe_ret
+Lxts_unavail:
+    xor eax, eax; jmp Lxe_ret
 
 Lxe_time_sleep_us:
+    cmp qword ptr [rbp - 96], 3; jae Lxsu_d
     mov rax, qword ptr [rbp - 56]
     test rax, rax; jle Lxsu_d
     sub rsp, 32
@@ -2138,6 +2161,7 @@ Lxpd_root:
 # OS: op 21 os.cpuCount() -> i64
 # ============================================================================
 Lxe_os_cpucount:
+    cmp qword ptr [rbp - 96], 3; jae Lxcpu_unavail
     sub rsp, 144
     cmp qword ptr [rbp - 96], 0; jne Lxcpu_m
     xor edi, edi; mov esi, 128; mov rdx, rsp
@@ -2169,7 +2193,9 @@ Lxcpu_m:
     mov eax, dword ptr [rsp + 8]
     add rsp, 144; cmp rax, 1; jge Lxe_ret; mov eax, 1; jmp Lxe_ret
 Lxcpu_fb:
-    add rsp, 144; mov eax, 1; jmp Lxe_ret
+    add rsp, 144
+Lxcpu_unavail:
+    mov eax, 1; jmp Lxe_ret
 
 # ============================================================================
 # READ-ONLY SIMD TABLES (16-byte aligned, PIC inside .text, 0 relocations!)

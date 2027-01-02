@@ -2853,14 +2853,9 @@ a64_emit_switch:
     push r13
     push r14
     push r15
-    # Touch each Windows stack guard page before moving past it (#887).
-    sub rsp, 2048
-    mov qword ptr [rsp], 0
-    sub rsp, 2136
-    mov qword ptr [rsp], 0
-    # [rbp-48]=end_cnt, [rbp-56]=is_tagged_enum, [rbp-64]=skip_off,
+    sub rsp, 56
+    # [rbp-48]=end_head (intrusive B-placeholder chain; 0 = empty), [rbp-56]=is_tagged_enum, [rbp-64]=skip_off,
     # [rbp-72]=jt_tbl_off (-1 if linear), [rbp-80]=jt_min, [rbp-88]=jt_span, [rbp-96]=jt_def_ph
-    # [rsp+0..4095]=u32 end_offs[1024]
     mov r12, rdi
     mov qword ptr [rbp - 48], 0
     mov qword ptr [rbp - 72], -1
@@ -3075,12 +3070,10 @@ a64_emit_switch:
     call a64_block_ends_in_exit
     test eax, eax
     jnz 1f
-0:  call a64_emit_b_ph                      # b switch_end
-    mov rcx, qword ptr [rbp - 48]
-    cmp rcx, 1024
-    jae 1f
-    mov dword ptr [rsp + rcx * 4], eax
-    inc qword ptr [rbp - 48]
+0:  mov rax, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 48]
+    mov qword ptr [rbp - 48], rax
+    call a64_emit32                         # placeholder word stores prev end_head; restored to B at .Lasw_patch
 1:  cmp qword ptr [rbp - 72], -1
     jne 2f
     mov edi, dword ptr [rbp - 64]
@@ -3114,15 +3107,18 @@ a64_emit_switch:
 
 .Lasw_patch:
     mov r13, qword ptr [rip + g_code_len]
-    xor rbx, rbx
+    mov r14, qword ptr [rip + g_code_buf]
+    mov ebx, dword ptr [rbp - 48]
+    test ebx, ebx
+    jz .Lasw_done
 .Lasw_ploop:
-    cmp rbx, qword ptr [rbp - 48]
-    jae .Lasw_done
-    mov edi, dword ptr [rsp + rbx * 4]
+    mov edi, ebx
+    mov ebx, dword ptr [r14 + rdi]
+    mov dword ptr [r14 + rdi], 0x14000000
     mov rsi, r13
     call a64_patch_b26
-    inc rbx
-    jmp .Lasw_ploop
+    test ebx, ebx
+    jnz .Lasw_ploop
 
 .Lasw_done:
     cmp dword ptr [r12 + NODE_OFF_KIND], NODE_SWITCH
@@ -3147,7 +3143,7 @@ a64_emit_switch:
     mov edi, dword ptr [r12 + NODE_OFF_D]
     xor esi, esi
     call a64_lea_var
-9:  add rsp, 4184
+9:  add rsp, 56
     pop r15
     pop r14
     pop r13

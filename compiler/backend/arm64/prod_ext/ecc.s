@@ -1693,6 +1693,8 @@ ed_decode:
 .p2align 4
 .Lp256_p:
     .quad 0xffffffffffffffff, 0x00000000ffffffff, 0x0000000000000000, 0xffffffff00000001
+.Lp256_b:
+    .quad 0x3bce3c3e27d2604b, 0x651d06b0cc53b0f6, 0xb3ebbd55769886bc, 0x5ac635d8aa3a93e7
 .Lp256_gx:
     .quad 0xf4a13945d898c296, 0x77037d812deb33a0, 0xf8bce6e563a440f2, 0x6b17d1f2e12c4247
 .Lp256_gy:
@@ -1892,140 +1894,250 @@ p256_inv:
     ldp x29, x30, [sp], #144
     ret
 
+// Constant-time select helpers (dst = cond != 0 ? a : b)
+// p256_ct_sel32(x0=dst, x1=a, x2=b, x3=cond)
+p256_ct_sel32:
+    cmp x3, #0
+    .irp off, 0, 8, 16, 24
+    ldr x4, [x1, #\off]
+    ldr x5, [x2, #\off]
+    csel x4, x4, x5, ne
+    str x4, [x0, #\off]
+    .endr
+    ret
+
+// p256_ct_sel72(x0=dst, x1=a, x2=b, x3=cond)
+p256_ct_sel72:
+    cmp x3, #0
+    .irp off, 0, 8, 16, 24, 32, 40, 48, 56, 64
+    ldr x4, [x1, #\off]
+    ldr x5, [x2, #\off]
+    csel x4, x4, x5, ne
+    str x4, [x0, #\off]
+    .endr
+    ret
+
+// p256_point_valid(x0=pt72) -> x0=1 if valid point on P-256 curve, 0 otherwise (H8)
+// Checks: pt.inf == 0, 0 <= x < p, 0 <= y < p, y^2 == x^3 - 3x + b (mod p).
+p256_point_valid:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x23, x24, [sp, #16]
+    // [sp+32..63]: lhs (y^2), [sp+64..95]: rhs, [sp+96..127]: t (x^2)
+    mov x23, x0
+    ldr x9, [x23, #64]
+    cbnz x9, .Lpv_bad
+    adr x10, .Lp256_p
+    ldp x4, x5, [x10, #0]
+    ldp x6, x7, [x10, #16]
+    // Check x < p
+    ldp x0, x1, [x23, #0]
+    ldp x2, x3, [x23, #16]
+    subs xzr, x0, x4
+    sbcs xzr, x1, x5
+    sbcs xzr, x2, x6
+    sbcs xzr, x3, x7
+    b.hs .Lpv_bad
+    // Check y < p
+    ldp x0, x1, [x23, #32]
+    ldp x2, x3, [x23, #48]
+    subs xzr, x0, x4
+    sbcs xzr, x1, x5
+    sbcs xzr, x2, x6
+    sbcs xzr, x3, x7
+    b.hs .Lpv_bad
+    // lhs = y^2 mod p
+    add x0, sp, #32
+    add x1, x23, #32
+    bl p256_sq
+    // t = x^2 mod p; rhs = t * x mod p = x^3
+    add x0, sp, #96
+    mov x1, x23
+    bl p256_sq
+    add x0, sp, #64
+    add x1, sp, #96
+    mov x2, x23
+    bl p256_mul
+    // rhs = x^3 - 3x
+    add x0, sp, #64
+    add x1, sp, #64
+    mov x2, x23
+    bl p256_sub
+    add x0, sp, #64
+    add x1, sp, #64
+    mov x2, x23
+    bl p256_sub
+    add x0, sp, #64
+    add x1, sp, #64
+    mov x2, x23
+    bl p256_sub
+    // rhs = x^3 - 3x + b
+    add x0, sp, #64
+    add x1, sp, #64
+    adr x2, .Lp256_b
+    bl p256_add
+    // Check lhs == rhs
+    add x0, sp, #32
+    add x1, sp, #64
+    mov x2, #32
+    bl pe_ct_memcmp
+    cmp x0, #0
+    cset x0, eq
+    b .Lpv_ret
+.Lpv_bad:
+    mov x0, #0
+.Lpv_ret:
+    ldp x23, x24, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
 // P256 affine point (64B + 8B inf flag = 72B): X(+0), Y(+32), inf(+64)
-// p256_pt_add(x0=out72, x1=p72, x2=q72)
+// p256_pt_add(x0=out72, x1=p72, x2=q72) — Constant-time (zero secret-dependent branches, H8!)
 p256_pt_add:
-    stp x29, x30, [sp, #-240]!
+    stp x29, x30, [sp, #-400]!
     mov x29, sp
     stp x23, x24, [sp, #16]
     stp x25, x26, [sp, #32]
-    // [sp+48]: lam(32), [sp+80]: num(32), [sp+112]: den(32), [sp+144]: rx(32), [sp+176]: ry(32), [sp+208]: t(32)
+    stp x27, x28, [sp, #48]
+    // [sp+64]:  lam(32), [sp+96]:  num_dbl(32), [sp+128]: den_dbl(32)
+    // [sp+160]: num_add(32), [sp+192]: den_add(32), [sp+224]: num(32), [sp+256]: den(32)
+    // [sp+288]: res(72B: rx+0, ry+32, inf+64), [sp+368]: t(32)
     mov x23, x0
     mov x24, x1
     mov x25, x2
-    ldr x9, [x24, #64]
-    cbnz x9, .Lp2_ret_q
-    ldr x9, [x25, #64]
-    cbnz x9, .Lp2_ret_p
-    // Check if p.X == q.X
+    // x_eq = (p.X == q.X), y_eq = (p.Y == q.Y)
     mov x0, x24
     mov x1, x25
     mov x2, #32
     bl pe_ct_memcmp
-    cbnz x0, .Lp2_diff
-    // Same X: check p.Y == q.Y
+    eor x26, x0, #1             // x_eq (1 if equal)
     add x0, x24, #32
     add x1, x25, #32
     mov x2, #32
     bl pe_ct_memcmp
-    cbnz x0, .Lp2_inf
-    // Point doubling: lam = (3*x^2 - 3) / (2*y)
-    add x0, sp, #80
+    eor x27, x0, #1             // y_eq (1 if equal)
+    and x28, x26, x27           // is_dbl = x_eq & y_eq
+    bic x26, x26, x27           // is_neg = x_eq & !y_eq
+
+    // Doubling slope: num_dbl = 3*px^2 - 3, den_dbl = 2*py
+    add x0, sp, #96
     mov x1, x24
     bl p256_sq
-    add x0, sp, #208
-    add x1, sp, #80
-    add x2, sp, #80
+    add x0, sp, #368
+    add x1, sp, #96
+    add x2, sp, #96
     bl p256_add
-    add x0, sp, #80
-    add x1, sp, #80
-    add x2, sp, #208
-    bl p256_add  // 3*x^2
+    add x0, sp, #96
+    add x1, sp, #96
+    add x2, sp, #368
+    bl p256_add
     mov x9, #3
-    stp x9, xzr, [sp, #208]
-    stp xzr, xzr, [sp, #224]
-    add x0, sp, #80
-    add x1, sp, #80
-    add x2, sp, #208
-    bl p256_sub  // 3*x^2 - 3
-    add x0, sp, #112
+    stp x9, xzr, [sp, #368]
+    stp xzr, xzr, [sp, #384]
+    add x0, sp, #96
+    add x1, sp, #96
+    add x2, sp, #368
+    bl p256_sub
+    add x0, sp, #128
     add x1, x24, #32
     add x2, x24, #32
-    bl p256_add  // 2*y
-    b .Lp2_slope
-.Lp2_diff:
-    add x0, sp, #80
+    bl p256_add
+
+    // Addition slope: num_add = qy - py, den_add = qx - px
+    add x0, sp, #160
     add x1, x25, #32
     add x2, x24, #32
-    bl p256_sub  // q.y - p.y
-    add x0, sp, #112
+    bl p256_sub
+    add x0, sp, #192
     mov x1, x25
-    mov x2, x24
-    bl p256_sub  // q.x - p.x
-.Lp2_slope:
-    add x0, sp, #208
-    add x1, sp, #112
-    bl p256_inv
-    add x0, sp, #48
-    add x1, sp, #80
-    add x2, sp, #208
-    bl p256_mul  // lam
-    add x0, sp, #144
-    add x1, sp, #48
-    bl p256_sq
-    add x0, sp, #144
-    add x1, sp, #144
     mov x2, x24
     bl p256_sub
-    add x0, sp, #144
-    add x1, sp, #144
-    mov x2, x25
-    bl p256_sub  // rx = lam^2 - px - qx
-    add x0, sp, #208
-    mov x1, x24
-    add x2, sp, #144
-    bl p256_sub  // px - rx
-    add x0, sp, #176
-    add x1, sp, #48
-    add x2, sp, #208
+
+    // Constant-time select (num, den) based on is_dbl (x28)
+    add x0, sp, #224
+    add x1, sp, #96
+    add x2, sp, #160
+    mov x3, x28
+    bl p256_ct_sel32
+    add x0, sp, #256
+    add x1, sp, #128
+    add x2, sp, #192
+    mov x3, x28
+    bl p256_ct_sel32
+
+    // lam = num * den^-1
+    add x0, sp, #368
+    add x1, sp, #256
+    bl p256_inv
+    add x0, sp, #64
+    add x1, sp, #224
+    add x2, sp, #368
     bl p256_mul
-    add x0, sp, #176
-    add x1, sp, #176
+
+    // rx = lam^2 - px - qx -> [sp+288]
+    add x0, sp, #288
+    add x1, sp, #64
+    bl p256_sq
+    add x0, sp, #288
+    add x1, sp, #288
+    mov x2, x24
+    bl p256_sub
+    add x0, sp, #288
+    add x1, sp, #288
+    mov x2, x25
+    bl p256_sub
+
+    // ry = lam*(px - rx) - py -> [sp+320]
+    add x0, sp, #368
+    mov x1, x24
+    add x2, sp, #288
+    bl p256_sub
+    add x0, sp, #320
+    add x1, sp, #64
+    add x2, sp, #368
+    bl p256_mul
+    add x0, sp, #320
+    add x1, sp, #320
     add x2, x24, #32
-    bl p256_sub  // ry = lam*(px-rx) - py
-    mov x0, x23
-    add x1, sp, #144
-    mov x2, #32
-    bl pe_memcpy
-    add x0, x23, #32
-    add x1, sp, #176
-    mov x2, #32
-    bl pe_memcpy
-    str xzr, [x23, #64]
-    b .Lp2_done
-.Lp2_ret_q:
+    bl p256_sub
+
+    // res.inf = is_neg (x26)
+    str x26, [sp, #352]
+    // If q.inf != 0 -> res = p
+    add x0, sp, #288
+    mov x1, x24
+    add x2, sp, #288
+    ldr x3, [x25, #64]
+    bl p256_ct_sel72
+    // If p.inf != 0 -> out = q else res
     mov x0, x23
     mov x1, x25
-    mov x2, #72
-    bl pe_memcpy
-    b .Lp2_done
-.Lp2_ret_p:
-    mov x0, x23
-    mov x1, x24
-    mov x2, #72
-    bl pe_memcpy
-    b .Lp2_done
-.Lp2_inf:
-    mov x9, #1
-    str x9, [x23, #64]
-.Lp2_done:
+    add x2, sp, #288
+    ldr x3, [x24, #64]
+    bl p256_ct_sel72
+
+    ldp x27, x28, [sp, #48]
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
-    ldp x29, x30, [sp], #240
+    ldp x29, x30, [sp], #400
     ret
 
-// p256_scalarmult(x0=out72, x1=base72, x2=scalar_be32)
+// p256_scalarmult(x0=out72, x1=base72, x2=scalar_be32) — Constant-time (H8!)
 p256_scalarmult:
-    stp x29, x30, [sp, #-224]!
+    stp x29, x30, [sp, #-304]!
     mov x29, sp
     stp x23, x24, [sp, #16]
     stp x25, x26, [sp, #32]
-    // [sp+48..119]: acc(72), [sp+128..199]: cur(72)
+    // [sp+48..119]: acc(72), [sp+128..199]: cur(72), [sp+208..279]: tmp(72)
     mov x23, x0
     mov x24, x2
     add x0, sp, #128
     mov x2, #72
     bl pe_memcpy
+    add x0, sp, #48
+    mov w1, #0
+    mov x2, #64
+    bl pe_memset
     mov x9, #1
     str x9, [sp, #48 + 64]      // acc.inf = 1
     // Scalar is big-endian 32 bytes: bit 0 is LSB of byte 31!
@@ -2035,12 +2147,19 @@ p256_scalarmult:
     ldrb w10, [x24, x9]
     and x11, x25, #7
     lsr w10, w10, w11
-    tbz w10, #0, 2f
-    add x0, sp, #48
+    and x26, x10, #1            // secret bit (0 or 1)
+    // Always add: tmp = acc + cur; acc = ct_sel72(bit, tmp, acc)
+    add x0, sp, #208
     add x1, sp, #48
     add x2, sp, #128
     bl p256_pt_add
-    2:  add x0, sp, #128
+    add x0, sp, #48
+    add x1, sp, #208
+    add x2, sp, #48
+    mov x3, x26
+    bl p256_ct_sel72
+    // Always double: cur = cur + cur
+    add x0, sp, #128
     add x1, sp, #128
     add x2, sp, #128
     bl p256_pt_add
@@ -2053,7 +2172,7 @@ p256_scalarmult:
     bl pe_memcpy
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
-    ldp x29, x30, [sp], #224
+    ldp x29, x30, [sp], #304
     ret
 
 // p256_be_to_le4(x0=dst_le32, x1=src_be32) & vice versa
@@ -2258,18 +2377,33 @@ pe_ecdsa_p256_sign_der:
     mov x2, #64
     bl pe_memcpy
     str xzr, [sp, #336]
+    mov x25, #64                // max rejection-sampling attempts (C8)
 
 .Lecdsa_retry:
-    // Generate random k in [1, 2^255 - 1] < n
+    // Unbiased rejection sampling in [1, n-1] (C8: no bit masking/forcing, verify CSPRNG!)
+    cbz x25, .Lecdsa_fail
+    sub x25, x25, #1
     add x0, sp, #112
     mov x1, #32
     bl pe_getrandom
-    ldrb w9, [sp, #112]
-    and w9, w9, #0x7f
-    strb w9, [sp, #112]
-    ldrb w9, [sp, #143]
-    orr w9, w9, #1
-    strb w9, [sp, #143]
+    cbnz x0, .Lecdsa_fail
+    add x0, sp, #144
+    add x1, sp, #112
+    bl p256_swap32              // k_le at [sp+144..175]
+    ldp x9, x10, [sp, #144]
+    ldp x11, x12, [sp, #160]
+    orr x0, x9, x10
+    orr x1, x11, x12
+    orr x0, x0, x1
+    cbz x0, .Lecdsa_retry       // reject k == 0
+    adr x13, .Lp256_n
+    ldp x4, x5, [x13, #0]
+    ldp x6, x7, [x13, #16]
+    subs xzr, x9, x4
+    sbcs xzr, x10, x5
+    sbcs xzr, x11, x6
+    sbcs xzr, x12, x7
+    b.hs .Lecdsa_retry          // reject k >= n
     // R = k * G
     add x0, sp, #352
     add x1, sp, #272
@@ -2288,10 +2422,7 @@ pe_ecdsa_p256_sign_der:
     orr x11, x11, x12
     orr x9, x9, x11
     cbz x9, .Lecdsa_retry
-    // k_le = swap32(k_be), k_inv = k_le^-1 mod n -> [sp+208]
-    add x0, sp, #144
-    add x1, sp, #112
-    bl p256_swap32
+    // k_inv = k_le^-1 mod n -> [sp+208]
     add x0, sp, #208
     add x1, sp, #144
     bl p256_inv_n
@@ -2366,27 +2497,234 @@ pe_ecdsa_p256_sign_der:
     sub x10, x25, #2
     strb w10, [x24, #1]
     mov x0, x25                 // total DER length (68..72)
+    b .Lecdsa_exit
+.Lecdsa_fail:
+    mov x0, #-1
+.Lecdsa_exit:
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
     ldp x29, x30, [sp, #0]
     add sp, sp, #512
     ret
 
-// Op 17: crypto.ed25519Verify(pub: u8[], msg: u8[], sig: u8[]) -> bool (1 or 0)
-.Lpe_op_ed25519_verify:
-    ldr x9, [x19, #8]
-    cmp x9, #32
-    b.lo .Lpe_v_false
-    ldr x9, [x19, #40]
-    cmp x9, #64
-    b.lo .Lpe_v_false
-    sub sp, sp, #704
-    // [sp+0..127]: A, [sp+128..255]: R, [sp+256..383]: B/sB, [sp+384..511]: kA/rhs,
-    // [sp+512..575]: khash, [sp+576..607]: ksc, [sp+608..639]: enc1, [sp+640..671]: enc2
-    ldr x23, [x19, #0]          // pub
-    ldr x24, [x19, #16]         // msg
-    ldr x25, [x19, #24]         // mlen
-    ldr x26, [x19, #32]         // sig
+// pe_ecdsa_p256_verify_der(x0=pub65, x1=msg, x2=mlen, x3=der, x4=dlen) -> x0=1 ok, 0 fail (C7)
+pe_ecdsa_p256_verify_der:
+    sub sp, sp, #672
+    stp x29, x30, [sp, #0]
+    mov x29, sp
+    stp x23, x24, [sp, #16]
+    stp x25, x26, [sp, #32]
+    stp x27, x28, [sp, #48]
+    // [sp+64..95]:   z_le,  [sp+96..127]:  r_le,  [sp+128..159]: s_le
+    // [sp+160..191]: w_le,  [sp+192..223]: u1_le, [sp+224..255]: u2_le
+    // [sp+256..287]: u1_be, [sp+288..319]: u2_be, [sp+320..351]: tmp32/zero32
+    // [sp+352..423]: Q(72), [sp+432..503]: P1(72), [sp+512..583]: P2(72), [sp+592..663]: G(72)
+    mov x23, x0                 // pub65
+    mov x24, x1                 // msg
+    mov x25, x2                 // mlen
+    mov x26, x3                 // der
+    mov x27, x4                 // dlen
+
+    // 1. Validate uncompressed P-256 public key Q on curve
+    ldrb w9, [x23, #0]
+    cmp w9, #4
+    b.ne .Lev_fail
+    add x0, sp, #352
+    add x1, x23, #1
+    bl p256_swap32
+    add x0, sp, #384
+    add x1, x23, #33
+    bl p256_swap32
+    str xzr, [sp, #416]
+    add x0, sp, #352
+    bl p256_point_valid
+    cbz x0, .Lev_fail
+
+    // 2. Strictly parse DER SEQUENCE { INTEGER r, INTEGER s }
+    cmp x27, #8
+    b.lo .Lev_fail
+    ldrb w9, [x26, #0]
+    cmp w9, #0x30
+    b.ne .Lev_fail
+    ldrb w9, [x26, #1]
+    add x9, x9, #2
+    cmp x9, x27
+    b.ne .Lev_fail
+    mov x28, #2                 // pos
+    // Parse r -> [sp+96] then s -> [sp+128]
+    mov x14, #0                 // 0=r, 1=s
+.Lev_int_lp:
+    add x9, x28, #2
+    cmp x9, x27
+    b.hi .Lev_fail
+    ldrb w9, [x26, x28]
+    cmp w9, #0x02
+    b.ne .Lev_fail
+    add x28, x28, #1
+    ldrb w10, [x26, x28]        // ilen
+    add x28, x28, #1
+    cbz w10, .Lev_fail
+    add x9, x28, x10
+    cmp x9, x27
+    b.hi .Lev_fail
+    ldrb w11, [x26, x28]
+    tbnz w11, #7, .Lev_fail     // reject negative ASN.1 integer
+    cbnz w11, 1f
+    cmp w10, #1
+    b.ls 1f
+    add x28, x28, #1
+    sub w10, w10, #1
+1:  cmp w10, #32
+    b.hi .Lev_fail
+    stp x10, x14, [sp, #-16]!
+    add x0, sp, #(320 + 16)
+    mov w1, #0
+    mov x2, #32
+    bl pe_memset
+    ldp x10, x14, [sp]
+    mov x9, #32
+    sub x9, x9, x10
+    add x0, sp, #(320 + 16)
+    add x0, x0, x9
+    add x1, x26, x28
+    mov x2, x10
+    bl pe_memcpy
+    ldp x10, x14, [sp], #16
+    add x28, x28, x10
+    add x0, sp, #96
+    add x1, sp, #128
+    cmp x14, #0
+    csel x0, x0, x1, eq
+    add x1, sp, #320
+    str x14, [sp, #-16]!
+    bl p256_swap32
+    ldr x14, [sp], #16
+    cbnz x14, 2f
+    mov x14, #1
+    b .Lev_int_lp
+2:  cmp x28, x27
+    b.ne .Lev_fail
+
+    // 3. Validate 1 <= r_le < n and 1 <= s_le < n
+    adr x13, .Lp256_n
+    ldp x4, x5, [x13, #0]
+    ldp x6, x7, [x13, #16]
+    ldp x9, x10, [sp, #96]
+    ldp x11, x12, [sp, #112]
+    orr x0, x9, x10
+    orr x1, x11, x12
+    orr x0, x0, x1
+    cbz x0, .Lev_fail
+    subs xzr, x9, x4
+    sbcs xzr, x10, x5
+    sbcs xzr, x11, x6
+    sbcs xzr, x12, x7
+    b.hs .Lev_fail
+    ldp x9, x10, [sp, #128]
+    ldp x11, x12, [sp, #144]
+    orr x0, x9, x10
+    orr x1, x11, x12
+    orr x0, x0, x1
+    cbz x0, .Lev_fail
+    subs xzr, x9, x4
+    sbcs xzr, x10, x5
+    sbcs xzr, x11, x6
+    sbcs xzr, x12, x7
+    b.hs .Lev_fail
+
+    // 4. z_le = swap32(SHA256(msg, mlen)) mod n
+    mov x0, x24
+    mov x1, x25
+    add x2, sp, #320
+    bl pe_sha256_raw
+    add x0, sp, #64
+    add x1, sp, #320
+    bl p256_swap32
+    stp xzr, xzr, [sp, #320]
+    stp xzr, xzr, [sp, #336]
+    add x0, sp, #64
+    add x1, sp, #64
+    add x2, sp, #320
+    bl p256_add_n
+
+    // 5. w = s^-1 mod n, u1 = z*w mod n, u2 = r*w mod n
+    add x0, sp, #160
+    add x1, sp, #128
+    bl p256_inv_n
+    add x0, sp, #192
+    add x1, sp, #64
+    add x2, sp, #160
+    bl p256_mul_n
+    add x0, sp, #224
+    add x1, sp, #96
+    add x2, sp, #160
+    bl p256_mul_n
+    add x0, sp, #256
+    add x1, sp, #192
+    bl p256_swap32
+    add x0, sp, #288
+    add x1, sp, #224
+    bl p256_swap32
+
+    // 6. R = u1*G + u2*Q
+    add x0, sp, #592
+    adr x1, .Lp256_base_g
+    mov x2, #64
+    bl pe_memcpy
+    str xzr, [sp, #656]
+    add x0, sp, #432
+    add x1, sp, #592
+    add x2, sp, #256
+    bl p256_scalarmult
+    add x0, sp, #512
+    add x1, sp, #352
+    add x2, sp, #288
+    bl p256_scalarmult
+    add x0, sp, #432
+    add x1, sp, #432
+    add x2, sp, #512
+    bl p256_pt_add
+    ldr x9, [sp, #432 + 64]
+    cbnz x9, .Lev_fail
+
+    // 7. v = R.x mod n; valid iff v == r_le
+    stp xzr, xzr, [sp, #320]
+    stp xzr, xzr, [sp, #336]
+    add x0, sp, #320
+    add x1, sp, #432
+    add x2, sp, #320
+    bl p256_add_n
+    add x0, sp, #320
+    add x1, sp, #96
+    mov x2, #32
+    bl pe_ct_memcmp
+    cmp x0, #0
+    cset x0, eq
+    b .Lev_ret
+.Lev_fail:
+    mov x0, #0
+.Lev_ret:
+    ldp x27, x28, [sp, #48]
+    ldp x25, x26, [sp, #32]
+    ldp x23, x24, [sp, #16]
+    ldp x29, x30, [sp, #0]
+    add sp, sp, #672
+    ret
+
+// pe_ed25519_verify_raw(x0=pub32, x1=msg, x2=mlen, x3=sig64) -> x0=1 ok, 0 fail (C7)
+pe_ed25519_verify_raw:
+    sub sp, sp, #752
+    stp x29, x30, [sp, #0]
+    mov x29, sp
+    stp x23, x24, [sp, #16]
+    stp x25, x26, [sp, #32]
+    str x27, [sp, #48]
+    // [sp+64..191]: A, [sp+192..319]: R, [sp+320..447]: B/sB, [sp+448..575]: kA/rhs,
+    // [sp+576..639]: khash, [sp+640..671]: ksc, [sp+672..703]: enc1, [sp+704..735]: enc2
+    mov x23, x0                 // pub
+    mov x24, x1                 // msg
+    mov x25, x2                 // mlen
+    mov x26, x3                 // sig
     // Check S < L
     add x9, x26, #32
     ldp x0, x1, [x9, #0]
@@ -2398,18 +2736,19 @@ pe_ecdsa_p256_sign_der:
     sbcs x1, x1, x5
     sbcs x2, x2, x6
     sbcs x3, x3, x7
-    b.hs .Lpe_v_fail_sp
-    mov x0, sp
+    b.hs .Ledv_fail
+    add x0, sp, #64
     mov x1, x23
     bl ed_decode
-    cbnz x0, .Lpe_v_fail_sp
-    add x0, sp, #128
+    cbnz x0, .Ledv_fail
+    add x0, sp, #192
     mov x1, x26
     bl ed_decode
-    cbnz x0, .Lpe_v_fail_sp
+    cbnz x0, .Ledv_fail
     // k = SHA512(R || pub || msg) mod L
     add x0, x25, #64
     blr x20
+    cbz x0, .Ledv_fail
     mov x27, x0
     mov x0, x27
     mov x1, x26
@@ -2425,44 +2764,65 @@ pe_ecdsa_p256_sign_der:
     bl pe_memcpy
     mov x0, x27
     add x1, x25, #64
-    add x2, sp, #512
+    add x2, sp, #576
     mov x3, #0
     bl pe_sha512_raw
-    add x0, sp, #576
-    add x1, sp, #512
+    add x0, sp, #640
+    add x1, sp, #576
     bl ed_sc_reduce
     // sB = S*B
-    add x0, sp, #256
+    add x0, sp, #320
     bl ed_base_pt
-    add x0, sp, #256
-    add x1, sp, #256
+    add x0, sp, #320
+    add x1, sp, #320
     add x2, x26, #32
     bl ed_scalarmult
     // rhs = R + k*A
-    add x0, sp, #384
-    mov x1, sp
-    add x2, sp, #576
+    add x0, sp, #448
+    add x1, sp, #64
+    add x2, sp, #640
     bl ed_scalarmult
-    add x0, sp, #384
-    add x1, sp, #128
-    add x2, sp, #384
+    add x0, sp, #448
+    add x1, sp, #192
+    add x2, sp, #448
     bl ed_add
-    add x0, sp, #608
-    add x1, sp, #256
+    add x0, sp, #672
+    add x1, sp, #320
     bl ed_encode
-    add x0, sp, #640
-    add x1, sp, #384
+    add x0, sp, #704
+    add x1, sp, #448
     bl ed_encode
-    add x0, sp, #608
-    add x1, sp, #640
+    add x0, sp, #672
+    add x1, sp, #704
     mov x2, #32
     bl pe_ct_memcmp
     cmp x0, #0
     cset x0, eq
-    add sp, sp, #704
+    b .Ledv_ret
+.Ledv_fail:
+    mov x0, #0
+.Ledv_ret:
+    ldr x27, [sp, #48]
+    ldp x25, x26, [sp, #32]
+    ldp x23, x24, [sp, #16]
+    ldp x29, x30, [sp, #0]
+    add sp, sp, #752
+    ret
+
+// Op 17: crypto.ed25519Verify(pub: u8[], msg: u8[], sig: u8[]) -> bool (1 or 0)
+.Lpe_op_ed25519_verify:
+    ldr x9, [x19, #8]
+    cmp x9, #32
+    b.lo .Lpe_v_false
+    ldr x9, [x19, #40]
+    cmp x9, #64
+    b.lo .Lpe_v_false
+    ldr x0, [x19, #0]
+    ldr x1, [x19, #16]
+    ldr x2, [x19, #24]
+    ldr x3, [x19, #32]
+    bl pe_ed25519_verify_raw
     b .Lpe_ret
-.Lpe_v_fail_sp:
-    add sp, sp, #704
 .Lpe_v_false:
     mov x0, #0
     b .Lpe_ret
@@ -2530,6 +2890,9 @@ pe_ecdsa_p256_sign_der:
     add x1, x23, #33
     bl p256_swap32
     str xzr, [sp, #64]
+    mov x0, sp
+    bl p256_point_valid
+    cbz x0, 1f
     add x0, sp, #80
     mov x1, sp
     ldr x2, [x19, #0]

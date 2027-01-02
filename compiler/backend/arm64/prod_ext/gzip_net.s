@@ -1717,6 +1717,8 @@ pe_load_env_dns:
     mov x25, #0                 // buf
     mov x28, #0                 // alloc_sz
 
+    cmp x22, #3
+    b.hs .Lenv_ret0
     cbnz x22, .Lenv_bsd
 
     // Linux (x22 == 0): openat(AT_FDCWD, "/proc/self/environ", O_RDONLY, 0)
@@ -2315,6 +2317,7 @@ pe_dns_query:
     add x0, sp, #64
     mov x1, #2
     bl pe_getrandom  // random txid
+    cbnz x0, .Ldns_fail
     mov w9, #1
     strb w9, [sp, #66]          // RD=1
     strb w9, [sp, #69]          // QDCOUNT=1
@@ -2381,13 +2384,24 @@ pe_dns_query:
     cmp x0, #0
     b.lt .Ldns_advance
     mov x27, x0
+.Ldns_connect:
+    mov x0, x27
+    mov x1, x23
+    ldr w2, [x23, #28]
+    mov x8, #203                // Linux connect
+    mov x16, #98                // Darwin/FreeBSD connect
+    bl pe_syscall6
+    cmn x0, #4                  // EINTR?
+    b.eq .Ldns_connect
+    cmp x0, #0
+    b.lt .Ldns_next_try
 .Ldns_send:
     mov x0, x27
     add x1, sp, #64
     mov x2, x26
     mov x3, #0
-    mov x4, x23
-    ldr w5, [x23, #28]
+    mov x4, #0                  // connected UDP socket (avoid Darwin EISCONN)
+    mov x5, #0
     mov x8, #206                // Linux sendto
     mov x16, #133               // Darwin sendto
     bl pe_syscall6
@@ -2444,6 +2458,10 @@ pe_dns_query:
     ldrh w10, [sp, #576]
     cmp w9, w10
     b.ne .Ldns_next_try
+    // Validate QR == 1 (response, bit 7) and TC == 0 (not truncated, bit 1)
+    ldrb w9, [sp, #578]
+    tbz w9, #7, .Ldns_next_try
+    tbnz w9, #1, .Ldns_next_try
     ldrb w9, [sp, #579]
     and w9, w9, #15
     cmp w9, #2                  // SERVFAIL
@@ -2478,10 +2496,41 @@ pe_dns_query:
     add x14, sp, #576
     ldrh w9, [x14, #4]
     rev16 w9, w9                // qdcount
+    cbz w9, .Ldns_fail          // QDCOUNT must be >= 1
     ldrh w10, [x14, #6]
     rev16 w10, w10              // ancount
-    mov x11, #12                // rpos
-    // Skip questions using shared name-skip helper (#151)
+    // Verify question echo matches query[12..x26) (case-insensitive QNAME + exact QTYPE/QCLASS)
+    cmp x28, x26
+    b.lo .Ldns_fail
+    add x15, sp, #64            // pkt
+    sub x16, x26, #4            // qname_end
+    mov x11, #12
+85: cmp x11, x16
+    b.hs 88f
+    ldrb w12, [x15, x11]
+    ldrb w13, [x14, x11]
+    sub w0, w12, #'A'
+    cmp w0, #25
+    b.hi 86f
+    orr w12, w12, #0x20
+86: sub w0, w13, #'A'
+    cmp w0, #25
+    b.hi 87f
+    orr w13, w13, #0x20
+87: cmp w12, w13
+    b.ne .Ldns_fail
+    add x11, x11, #1
+    b 85b
+88: cmp x11, x26
+    b.hs 89f
+    ldrb w12, [x15, x11]
+    ldrb w13, [x14, x11]
+    cmp w12, w13
+    b.ne .Ldns_fail
+    add x11, x11, #1
+    b 88b
+89: sub w9, w9, #1
+    // Skip any additional questions using shared name-skip helper (#151)
 9:  cbz w9, 10f
     bl .Ldns_skip_name
     cmp x11, #0
@@ -2502,13 +2551,18 @@ pe_dns_query:
     b.hi .Ldns_fail
     ldrh w12, [x14, x11]
     rev16 w12, w12              // rtype
+    add x13, x11, #2
+    ldrh w15, [x14, x13]
+    rev16 w15, w15              // rclass
     add x13, x11, #8
     ldrh w13, [x14, x13]
     rev16 w13, w13              // rdlen
     add x11, x11, #10
-    add x15, x11, x13
-    cmp x15, x28
+    add x16, x11, x13
+    cmp x16, x28
     b.hi .Ldns_fail
+    cmp w15, #1                 // CLASS == IN (1)
+    b.ne 103f
     cmp w12, w24
     b.ne 103f
     mov w16, #4

@@ -481,13 +481,15 @@ sys_rename:
 1:  mov rax, -1
     leave; ret
 
-# sys_open(rdi=path, rsi=flags, rdx=mode) -> rax (fd 3..63 or -1)
+# sys_open(rdi=path, rsi=flags, rdx=mode) -> rax (fd 3..63, -17 on EEXIST, or -1)
 .global sys_open
 sys_open:
     push rbp; mov rbp, rsp
-    sub rsp, 64; and rsp, -16
+    sub rsp, 80; and rsp, -16
+    mov dword ptr [rbp - 8], esi
     call w64_path
     test eax, eax; jz 9f
+    mov esi, dword ptr [rbp - 8]
     cmp esi, O_WCT; je 1f
     cmp esi, O_WCX; je 1f
     mov edx, W64_GENERIC_READ               # dwDesiredAccess
@@ -504,7 +506,7 @@ sys_open:
 2:  mov qword ptr [rsp + 40], 0x80          # FILE_ATTRIBUTE_NORMAL
     mov qword ptr [rsp + 48], 0
     call CreateFileW
-    cmp rax, -1; je 9f
+    cmp rax, -1; je 7f
     lea rcx, [rip + w64_fds]
     mov edx, 3
 3:  cmp edx, W64_MAX_FDS; jge 8f
@@ -512,6 +514,12 @@ sys_open:
     inc edx; jmp 3b
 4:  mov qword ptr [rcx + rdx * 8], rax
     mov eax, edx
+    leave; ret
+7:  cmp dword ptr [rbp - 8], O_WCX; jne 9f
+    call GetLastError
+    cmp eax, 80; je 6f                      # ERROR_FILE_EXISTS
+    cmp eax, 183; jne 9f                    # ERROR_ALREADY_EXISTS
+6:  mov rax, -17                            # -EEXIST
     leave; ret
 8:  mov rcx, rax; call CloseHandle
 9:  mov rax, -1; leave; ret

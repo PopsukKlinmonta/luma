@@ -4298,12 +4298,10 @@ for suite in selfhost_builtins selfhost_limits; do
         fail "Bootstrap compiler: $suite"
     fi
 done
-if [ -f "$ROOT/tests/cli/selfhost_p2_test.py" ]; then
-    if python3 -B "$ROOT/tests/cli/selfhost_p2_test.py" "$BOOTSTRAP" --full "$LUMA"; then
-        ok "Bootstrap compiler: selfhost_p2_test"
-    else
-        fail "Bootstrap compiler: selfhost_p2_test"
-    fi
+if python3 -B "$ROOT/tests/cli/selfhost_p2_test.py" "$BOOTSTRAP" --full "$LUMA"; then
+    ok "Bootstrap compiler: selfhost_p2_test"
+else
+    fail "Bootstrap compiler: selfhost_p2_test"
 fi
 SH_SLICE_ARGS=()
 if command -v qemu-aarch64 >/dev/null 2>&1; then
@@ -4606,12 +4604,10 @@ else
     fail "arm64_loop_shapes"
 fi
 
-if [ -f "$ROOT/tests/cli/frontend_p2_test.py" ]; then
-    if timeout 60s python3 -B "$ROOT/tests/cli/frontend_p2_test.py" "$LUMA"; then
-        ok "Frontend, sema and diagnostic P2 regressions (frontend_p2_test)"
-    else
-        fail "frontend_p2_test"
-    fi
+if timeout 60s python3 -B "$ROOT/tests/cli/frontend_p2_test.py" "$LUMA"; then
+    ok "Frontend, sema and diagnostic P2 regressions (frontend_p2_test)"
+else
+    fail "frontend_p2_test"
 fi
 
 # Issue #250: Fail if any tests/cli/*.py script is not referenced by a test runner or CI workflow.

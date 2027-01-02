@@ -313,8 +313,10 @@ pe_hex_to_bytes:
 2:  mov w5, #-1
     ret
 
-// pe_syscall6(x0..x5=args, x8=linux_nr, x16=darwin_nr; uses x22=os_flag: 0=Linux, 1=Darwin, 2=FreeBSD) -> x0=result (<0 on err)
+// pe_syscall6(x0..x5=args, x8=linux_nr, x16=darwin_nr; uses x22=os_flag: 0=Linux, 1=Darwin, 2=FreeBSD, >=3=unsupported) -> x0=result (<0 on err)
 pe_syscall6:
+    cmp x22, #3
+    b.hs 9f
     cbnz x22, 1f
     svc #0
     ret
@@ -332,17 +334,22 @@ pe_syscall6:
     b.cc 2b
     neg x0, x0
     ret
+9:  mov x0, #-38                // -ENOSYS on UEFI/Windows
+    ret
 
-// pe_getrandom(x0=buf, x1=len) (uses x22=os_flag: 0=Linux, 1=Darwin, 2=FreeBSD)
+// pe_getrandom(x0=buf, x1=len) -> x0=0 on success, -1 on failure (uses x22=os_flag)
+// Retries Linux/FreeBSD EINTR and rejects unsupported os_flag >= 3.
 // Clobbers: x0, x1, x2, x8, x9, x16, flags. Preserves x19..x28.
 pe_getrandom:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x23, x24, [sp, #16]
     str x25, [sp, #32]
+    cmp x22, #3
+    b.hs 8f
     mov x23, x0
     mov x24, x1
-1:  cbz x24, 9f
+1:  cbz x24, 7f
     mov x0, x23
     mov x1, x24
     cbz x22, 2f
@@ -355,7 +362,7 @@ pe_getrandom:
     mov x25, x1
     mov x16, #500
     svc #0x80
-    b.cs 9f
+    b.cs 8f
     add x23, x23, x25
     sub x24, x24, x25
     b 1b
@@ -366,21 +373,26 @@ pe_getrandom:
     b.cc 31f
     cmp x0, #4
     b.eq 1b
-    b 9f
+    b 8f
 31: cmp x0, #0
-    b.le 9f
+    b.le 8f
     add x23, x23, x0
     sub x24, x24, x0
     b 1b
-2:  // Linux getrandom(buf, len, 0), syscall 278
+2:  // Linux getrandom(buf, len, 0), syscall 278 (retry -EINTR = -4)
     mov x2, #0
     mov x8, #278
     svc #0
+    cmn x0, #4
+    b.eq 1b
     cmp x0, #0
-    b.le 9f
+    b.le 8f
     add x23, x23, x0
     sub x24, x24, x0
     b 1b
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #-1
 9:  ldr x25, [sp, #32]
     ldp x23, x24, [sp, #16]
     ldp x29, x30, [sp], #48

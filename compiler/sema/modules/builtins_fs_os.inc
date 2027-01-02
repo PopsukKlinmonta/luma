@@ -1003,10 +1003,29 @@ sema_check_buf_mut_arg:
     cmp r13d, 1; jne .Lse_arity_err_bi
     mov rdi, r14; call sema_expr
     movzx ecx, al
+    cmp ecx, TY_ARRAY_BASE + TY_I64; je .Lsbo_str_scope_arr
+    test eax, TY_FUTURE_FLAG; jnz .Lsbo_str_scope_tyerr
     cmp ecx, TY_MSLICE_BASE + TY_I64; je 1f
-    cmp ecx, TY_ARRAY_BASE + TY_I64; je 1f
-    cmp ecx, TY_VEC_BASE + TY_I64; jne .Lsbn_tyerr
+    cmp ecx, TY_VEC_BASE + TY_I64; jne .Lsbo_str_scope_tyerr
 1:  mov eax, TY_VOID
+    jmp .Lse_ret
+.Lsbo_str_scope_arr:
+    mov edx, eax
+    shr edx, 16
+    cmp edx, 4
+    jae 1b
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rdx, [rip + .Le_str_mark_len_title]
+    lea rcx, [rip + .Le_str_mark_len_cause]
+    lea r8, [rip + .Le_str_mark_len_help]
+    xor r9d, r9d
+    call diag_report_fn
+    mov eax, TY_VOID
+    jmp .Lse_ret
+.Lsbo_str_scope_tyerr:
+    call sema_err_arg
+    mov eax, TY_VOID
     jmp .Lse_ret
 
 # os.strAlloc(n: i64): ptr
@@ -1099,4 +1118,10 @@ sema_check_buf_mut_arg:
 .Lsbo_exec_out:
     or qword ptr [rip + g_os_used], 1
     jmp .Lsbf_read_file
+
+SEC_RODATA
+.Le_str_mark_len_title: .asciz "os.strMark / os.strRewind mark array must have at least 4 i64 elements"
+.Le_str_mark_len_cause: .asciz "saving or restoring the string arena state writes 4 i64 slots (32 bytes)"
+.Le_str_mark_len_help:  .asciz "use 'i64[4]' (or larger), a mutable 'i64[]' slice, or a 'Vec<i64>' with at least 4 elements"
+SEC_TEXT
 

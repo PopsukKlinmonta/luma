@@ -281,6 +281,7 @@ version_check_min:
 write_cstr:
     push rbx
     push r12
+    sub rsp, 8
     mov rbx, rdi
     mov r12, rsi
     mov rdi, rsi
@@ -289,6 +290,7 @@ write_cstr:
     mov rsi, r12
     mov rdx, rax
     call sys_write
+    add rsp, 8
     pop r12
     pop rbx
     ret
@@ -409,7 +411,7 @@ read_entire_file:
 write_entire_file:
     push rbp
     mov rbp, rsp
-    sub rsp, 48
+    sub rsp, 56
     push rbx
     push r12
     push r13
@@ -598,6 +600,31 @@ write_entire_file:
 
 # Direct write path for non-regular existing targets (e.g. /dev/null, pipes, read-only check)
 .Lwef_direct:
+.if HOST_WIN64 == 0
+    # Refuse to follow symlinks or aliased files directly in world-writable /tmp/<name>
+    cmp byte ptr [rbx + 0], '/'
+    jne .Lwef_direct_open
+    cmp byte ptr [rbx + 1], 't'
+    jne .Lwef_direct_open
+    cmp byte ptr [rbx + 2], 'm'
+    jne .Lwef_direct_open
+    cmp byte ptr [rbx + 3], 'p'
+    jne .Lwef_direct_open
+    cmp byte ptr [rbx + 4], '/'
+    jne .Lwef_direct_open
+    lea rcx, [rbx + 5]
+1:  movzx eax, byte ptr [rcx]
+    test al, al
+    jz .Lwef_direct_refuse
+    cmp al, '/'
+    je .Lwef_direct_open
+    inc rcx
+    jmp 1b
+.Lwef_direct_refuse:
+    mov rax, -17
+    jmp .Lwef_ret
+.Lwef_direct_open:
+.endif
     mov rdi, rbx
     mov esi, O_WCT
     mov rdx, qword ptr [rbp - 8]

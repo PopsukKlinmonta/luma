@@ -982,6 +982,7 @@ xpe_dns_query:
 32: mov qword ptr [r14], 0; mov qword ptr [r14+8], 0; mov byte ptr [r14+15], 1; jmp .Lxdns_ok
 4:  mov rdi, rsp; xor esi, esi; mov edx, 512; call xpe_memset
     mov rdi, rsp; mov esi, 2; call xpe_getrandom
+    test rax, rax; jnz .Lxdns_fail
     mov byte ptr [rsp+2], 1; mov byte ptr [rsp+5], 1
     mov ebx, 12; mov r8, r12
     cmp byte ptr [r8], 0; je .Lxdns_fail
@@ -1012,9 +1013,14 @@ xpe_dns_query:
 7:  mov esi, 2; xor edx, edx; mov eax, 41; mov ecx, 97; call xpe_syscall6
     test rax, rax; js .Lxdns_advance
     mov qword ptr [rsp + 1024], rax
+.Lxdns_connect:
+    mov rdi, qword ptr [rsp + 1024]; mov rsi, r12; mov edx, dword ptr [r12 + 28]
+    mov eax, 42; mov ecx, 98; call xpe_syscall6 # connect UDP socket to nameserver
+    cmp rax, -4; je .Lxdns_connect              # retry on EINTR
+    test rax, rax; js .Lxdns_next_try
 .Lxdns_send:
     mov rdi, qword ptr [rsp + 1024]; mov rsi, rsp; mov rdx, qword ptr [rsp + 1032]; xor r10d, r10d
-    mov r8, r12; mov r9d, [r12 + 28]; mov eax, 44; mov ecx, 133; call xpe_syscall6
+    xor r8d, r8d; xor r9d, r9d; mov eax, 44; mov ecx, 133; call xpe_syscall6
     cmp rax, -4; je .Lxdns_send                 # retry on EINTR
     cmp rax, qword ptr [rsp + 1032]; jne .Lxdns_next_try
 .Lxdns_poll:
@@ -1032,6 +1038,8 @@ xpe_dns_query:
     cmp rax, 12; jl .Lxdns_next_try
     mov rbx, rax
     mov ax, word ptr [rsp]; cmp ax, word ptr [rsp + 512]; jne .Lxdns_next_try
+    # Validate QR == 1 (response) and TC == 0 (not truncated)
+    mov al, byte ptr [rsp + 514]; and al, 0x82; cmp al, 0x80; jne .Lxdns_next_try
     mov rdi, qword ptr [rsp + 1024]; mov eax, 3; mov ecx, 6; call xpe_syscall6
     mov al, byte ptr [rsp + 515]; and al, 15
     cmp al, 2; je .Lxdns_advance                # SERVFAIL
@@ -1050,8 +1058,25 @@ xpe_dns_query:
 .Lxdns_parse:
     lea r8, [rsp + 512]
     movzx r9d, word ptr [r8 + 4]; rol r9w, 8    # qdcount
+    test r9d, r9d; jz .Lxdns_fail               # QDCOUNT must be >= 1
     movzx r10d, word ptr [r8 + 6]; rol r10w, 8  # ancount
+    # Verify question echo matches query[12..pkt_len) (case-insensitive QNAME + exact QTYPE/QCLASS)
+    mov rsi, qword ptr [rsp + 1032]             # pkt_len
+    cmp rbx, rsi; jb .Lxdns_fail
+    lea rdi, [rsi - 4]                          # qname_end
     mov ecx, 12
+85: cmp rcx, rdi; jae 88f
+    movzx eax, byte ptr [rsp + rcx]
+    movzx edx, byte ptr [r8 + rcx]
+    lea r11d, [eax - 'A']; cmp r11d, 25; ja 86f; or eax, 0x20
+86: lea r11d, [edx - 'A']; cmp r11d, 25; ja 87f; or edx, 0x20
+87: cmp eax, edx; jne .Lxdns_fail
+    inc rcx; jmp 85b
+88: cmp rcx, rsi; jae 89f
+    mov al, byte ptr [rsp + rcx]
+    cmp al, byte ptr [r8 + rcx]; jne .Lxdns_fail
+    inc rcx; jmp 88b
+89: dec r9d
 9:  test r9d, r9d; jz 10f
     call .Lxdns_skip_name
     test rcx, rcx; js .Lxdns_fail
@@ -1063,9 +1088,11 @@ xpe_dns_query:
     test rcx, rcx; js .Lxdns_fail
     lea rax, [rcx + 10]; cmp rax, rbx; ja .Lxdns_fail
     movzx eax, word ptr [r8 + rcx];     rol ax, 8   # rtype
+    movzx esi, word ptr [r8 + rcx + 2]; rol si, 8   # rclass
     movzx edx, word ptr [r8 + rcx + 8]; rol dx, 8   # rdlen
     add rcx, 10
     lea r9, [rcx + rdx]; cmp r9, rbx; ja .Lxdns_fail
+    cmp esi, 1; jne 103f                            # CLASS == IN (1)
     cmp eax, r13d; jne 103f
     mov esi, 4; mov edi, 16; cmp r13d, 1; cmovne esi, edi
     cmp edx, esi; jne 103f

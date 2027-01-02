@@ -23,7 +23,7 @@ a64_hot_vars:       .space A64_REG_VARS * 4     # top A64_REG_VARS hottest scala
 a64_fn_is_leaf:     .quad 0                     # 1 if function makes zero calls
 a64_fn_has_ext:     .quad 0                     # 1 if function calls extern or target is Windows/UEFI
 a64_used_int_mask:  .quad 0                     # bits 0..9 => x19..x28
-a64_used_fp_mask:   .quad 0                     # bits 0..11 => d8..d19
+a64_used_fp_mask:   .quad 0                     # bits 0..7 => d8..d15
 a64_save_bytes:     .quad 0                     # bytes pushed by callee-saved stp pairs
 a64_has_frame:      .quad 0                     # 0 only for true zero-frame leaf functions
 a64_has_spill_params: .quad 0                   # 1 if function receives >7 int/slice or >7 f64 params on stack
@@ -1251,20 +1251,16 @@ a64_analyze_fn:
 
     # --- Interval-Coloring Register Allocation: FP (f64) pool ---
     # Picks highest-weight unallocated f64 var and assigns the first pool dReg with no live-interval overlap!
+    # Non-leaf functions restrict to strict AAPCS64 callee-saved d8..d15 on all targets because
+    # runtime blobs and transitive C calls may clobber caller-saved d16..d31.
     cmp qword ptr [rip + a64_fn_is_leaf], 0
     jne .Laaf_fp_leaf
-    cmp qword ptr [rip + a64_fn_has_ext], 0
-    jne .Laaf_fp_std
-    lea r14, [rip + .La64_fp_pool_all]
-    mov r15d, 12                            # d8..d19 (Luma callee-saved)
-    jmp .Laaf_fp_loop_init
-.Laaf_fp_std:
     lea r14, [rip + .La64_fp_pool_std]
-    mov r15d, 8                             # d8..d15 (strict AAPCS64)
+    mov r15d, 8                             # d8..d15 (strict AAPCS64 callee-saved)
     jmp .Laaf_fp_loop_init
 .Laaf_fp_leaf:
     lea r14, [rip + .La64_fp_pool_leaf]
-    mov r15d, 24                            # d20..d31 (free) then d8..d19 (callee-saved)
+    mov r15d, 24                            # d16..d31 (free) then d8..d15 (callee-saved)
 .Laaf_fp_loop_init:
 .Laaf_fpl:
     # Find highest-weight untried f64 scalar var
@@ -1319,7 +1315,7 @@ a64_analyze_fn:
 .Laaf_fp_assign:
     mov rdx, qword ptr [rip + a64_var_loc]
     mov dword ptr [rdx + r8 * 4], ecx
-    cmp eax, 20
+    cmp eax, 16
     jae .Laaf_fpl
     sub eax, 8
     bts qword ptr [rip + a64_used_fp_mask], rax
@@ -2461,10 +2457,8 @@ a64_emit_branch_false:
 
 SEC_RODATA
 .La64_fp_pool_leaf:
-    .byte 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
-    .byte 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
-.La64_fp_pool_all:
-    .byte 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
+    .byte 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    .byte 8, 9, 10, 11, 12, 13, 14, 15
 .La64_fp_pool_std:
     .byte 8, 9, 10, 11, 12, 13, 14, 15
 .La64_int_pool_leaf:
@@ -3681,7 +3675,7 @@ a64_can_unroll_range:
 # --- Depth-3 register-space function inliner (x10..x15 + d20..d31) ---
 # Inlines small functions directly at call sites using the free scratch pool
 # (x10..x15, d20..d31) with zero stack frame and zero register conflict with
-# non-leaf callers (which only use x19..x28 and d8..d19).
+# non-leaf callers (which only use x19..x28 and d8..d15).
 #
 # InlCtx struct (64 bytes on host stack):
 #   [0..31]  u8  used_mask[32]

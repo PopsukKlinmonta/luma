@@ -35,7 +35,9 @@ m_tmp_obj_path: .space 128
 m_tmp_exe_path: .space 128
 m_tmp_argv:     .space 8 * 8
 m_test_list_buf:.space 65536
-m_test_list_path:.space 64
+m_test_list_dir:.space 64
+m_test_list_path:.space 80
+m_test_list_seq:.quad 0
 m_proj_path_buf:.space 320
 m_test_base_tgt:.quad 0
 m_test_base_sc: .quad 0
@@ -2788,18 +2790,27 @@ is_dir_path:
 # list_dir_lm_files(rdi=dir_path) -> rax=byte length in m_test_list_buf (0 if none) (#294)
 list_dir_lm_files:
 .if HOST_WIN64 == 0
+    push rbp
+    mov rbp, rsp
     push rbx
     push r12
-    mov r12, rdi
-    # Build /tmp/luma_tlist_<pid>
-    lea rdi, [rip + m_test_list_path]
-    lea rsi, [rip + .Ltmp_tlist_pref]
-    mov edx, 16
-    call mem_copy
-    call sys_getpid
-    lea rcx, [rip + m_test_list_path + 16]
+    push r13
+    push r14
     sub rsp, 32
+    mov r12, rdi
+    call sys_getpid
+    mov r14d, eax
+    xor r13d, r13d                          # mkdir retry counter (0..63)
+
+.Lldlf_mkdir:
+    # Create private 0700 temp directory /tmp/luma_td_<pid>_<seq> (atomic, no symlink follow)
+    lea rdi, [rip + m_test_list_dir]
+    lea rsi, [rip + .Ltmp_tdir_pref]
+    mov edx, 13
+    call mem_copy
+    lea rcx, [rip + m_test_list_dir + 13]
     lea r8, [rsp + 31]
+    mov eax, r14d
     xor r9d, r9d
 1:  xor edx, edx
     mov r10d, 10
@@ -2816,39 +2827,107 @@ list_dir_lm_files:
     inc rcx
     dec r9d
     jnz 2b
-    add rsp, 32
+    mov byte ptr [rcx], '_'
+    inc rcx
+    mov rax, qword ptr [rip + m_test_list_seq]
+    inc qword ptr [rip + m_test_list_seq]
+    lea r8, [rsp + 31]
+    xor r9d, r9d
+    mov r10, 10
+3:  xor edx, edx
+    div r10
+    add dl, '0'
+    dec r8
+    mov byte ptr [r8], dl
+    inc r9d
+    test rax, rax
+    jnz 3b
+4:  mov al, byte ptr [r8]
+    mov byte ptr [rcx], al
+    inc r8
+    inc rcx
+    dec r9d
+    jnz 4b
     mov byte ptr [rcx], 0
+
+    lea rdi, [rip + m_test_list_dir]
+    mov esi, 0700
+    call sys_mkdir
+    test rax, rax
+    jz .Lldlf_dir_ok
+    cmp rax, -17                            # -EEXIST
+    jne .Lldlf_fail
+    inc r13d
+    cmp r13d, 64
+    jb .Lldlf_mkdir
+    jmp .Lldlf_fail
+
+.Lldlf_dir_ok:
+    lea rdi, [rip + m_test_list_path]
+    lea rsi, [rip + m_test_list_dir]
+    lea rdx, [rip + .Ltmp_tlist_sub]
+    call cstr_concat
 
     mov rbx, qword ptr [rip + g_run_argv]
     lea rdi, [rip + m_tmp_argv]
-    lea rax, [rip + .Lsh_exe];    mov qword ptr [rdi + 0],  rax
-    lea rax, [rip + .Lsh_c];      mov qword ptr [rdi + 8],  rax
-    lea rax, [rip + .Lsh_listlm]; mov qword ptr [rdi + 16], rax
-    lea rax, [rip + .Lsh_under];  mov qword ptr [rdi + 24], rax
+    lea rax, [rip + .Lsh_exe];          mov qword ptr [rdi + 0],  rax
+    lea rax, [rip + .Lsh_c];            mov qword ptr [rdi + 8],  rax
+    lea rax, [rip + .Lsh_listlm];       mov qword ptr [rdi + 16], rax
+    lea rax, [rip + .Lsh_under];        mov qword ptr [rdi + 24], rax
     mov qword ptr [rdi + 32], r12
-    lea rax, [rip + m_test_list_path]; mov qword ptr [rdi + 40], rax
+    lea rax, [rip + m_test_list_path];  mov qword ptr [rdi + 40], rax
     mov qword ptr [rdi + 48], 0
     mov qword ptr [rip + g_run_argv], rdi
     lea rdi, [rip + .Lsh_exe]
     call sys_spawn_path
     mov qword ptr [rip + g_run_argv], rbx
+    test eax, eax
+    jnz .Lldlf_fail_cleanup
 
     lea rdi, [rip + m_test_list_path]
     lea rsi, [rip + m_test_list_buf]
     mov edx, 65535
     call read_entire_file
-    push rax
+    mov r13, rax
     lea rdi, [rip + m_test_list_path]
     call sys_unlink
-    pop rax
-    test rax, rax
-    jns 3f
-    xor eax, eax
-3:  lea rcx, [rip + m_test_list_buf]
+    call .Lldlf_rmdir
+    test r13, r13
+    js .Lldlf_fail
+    mov rax, r13
+    lea rcx, [rip + m_test_list_buf]
     mov byte ptr [rcx + rax], 0
+    add rsp, 32
+    pop r14
+    pop r13
     pop r12
     pop rbx
+    leave
     ret
+
+.Lldlf_rmdir:
+    lea rdi, [rip + m_test_list_dir]
+.if HOST_DARWIN
+    jmp sys_rmdir
+.elseif HOST_FREEBSD
+    mov eax, 137                            # FreeBSD SYS_rmdir
+    syscall
+    ret
+.else
+    mov eax, SYS_RMDIR                      # Linux x86_64/ARM64 SYS_rmdir
+    syscall
+    ret
+.endif
+
+.Lldlf_fail_cleanup:
+    lea rdi, [rip + m_test_list_path]
+    call sys_unlink
+    call .Lldlf_rmdir
+.Lldlf_fail:
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lerr_test_enum]
+    call write_cstr
+    jmp .Lexit_fail
 .else
     lea rsi, [rip + m_test_list_buf]
     call win64_list_lm_files
@@ -3144,11 +3223,12 @@ SEC_RODATA
 .Lf_stdin:      .asciz "--stdin"
 .Ltmp_obj_pref: .asciz "/tmp/luma_link_"
 .Ltmp_exe_pref: .asciz "/tmp/luma_run_"
-.Ltmp_tlist_pref: .asciz "/tmp/luma_tlist_"
+.Ltmp_tdir_pref:.asciz "/tmp/luma_td_"
+.Ltmp_tlist_sub:.asciz "/list"
 .Lsh_exe:       .asciz "/bin/sh"
 .Lsh_c:         .asciz "-c"
 .Lsh_under:     .asciz "_"
-.Lsh_listlm:    .asciz "for f in \"$1\"/*.lm; do [ -f \"$f\" ] && printf \"%s\\n\" \"$f\"; done > \"$2\""
+.Lsh_listlm:    .asciz "for f in \"$1\"/*.lm; do if [ -f \"$f\" ]; then printf \"%s\\n\" \"$f\" || exit 1; fi; done > \"$2\""
 .Ldef_tests_dir:.asciz "tests"
 .Ls_main_name:  .asciz "main"
 .Ls_orig_main:  .asciz "__luma_orig_main"
@@ -3202,9 +3282,7 @@ SEC_RODATA
 .Lhelp_check_opts: .asciz "\nOptions:\n    --target <target>    target platform to validate against\n    --release            check with release mode settings\n    --no-overflow-checks disable integer overflow traps\n    --no-bounds-checks   disable array bounds checks (ARM64 targets only; unsafe)\n    --fast               shorthand for --release --no-overflow-checks --no-bounds-checks (ARM64 only)\n    --single-core        single-core mode\n    --multi-core         multi-core mode\n    --cores 1, -j 1      single-core mode\n    --tcp-spin N|auto    TCP poll setting (standalone Linux x86_64)\n"
 .Lhelp_test_opts: .asciz "\nOptions:\n    --target <target>    target platform (must be runnable on host)\n    --release            compile tests in release mode\n    --no-overflow-checks disable integer overflow traps\n    --no-bounds-checks   disable array bounds checks (ARM64 targets only; unsafe)\n    --fast               shorthand for --release --no-overflow-checks --no-bounds-checks (ARM64 only)\n    --single-core        run tests in single-core mode\n    --multi-core         run tests in multi-core mode\n    --cores 1, -j 1      single-core mode\n    --tcp-spin N|auto    TCP poll setting (standalone Linux x86_64)\n    -l<lib>, -L<dir>, -Wl,<arg>, --link <file>  native linker flags (Linux x86_64)\n"
 .Lhelp_install_rm: .asciz "To remove a package, run 'luma remove <name>' (or delete its entry under [dependencies] in luma.toml and run 'luma install').\n"
-.if HOST_WIN64
 .Lerr_test_enum: .asciz "error: cannot enumerate test files or the file list exceeds 65535 bytes\n"
-.endif
 .Lerr_test_sig1:.asciz "error[E0104]: @test function '"
 .Lerr_test_sig2:.asciz "' cannot take parameters or type parameters\n  help / what you can do: remove parameters from '@test' functions, or remove '@test' from helper functions\n"
 .Lerr_test_native: .asciz "error[E0501]: luma test with extern \"C\" or native libraries requires a Linux x86_64 host and target\n"

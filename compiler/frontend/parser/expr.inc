@@ -117,6 +117,7 @@ p_pipe_apply:
     mov rax, rsi
     mov ebx, edx
     mov r13d, ecx                   # rhs_paren (0 = bare, 1 = outer `(...)`, 2 = `(...)?`)
+    cmp r12, -1; je .Lppa_ret_lhs
     cmp rax, -1; je .Lppa_ret_lhs
     mov rcx, rax
     shl rcx, NODE_SHIFT

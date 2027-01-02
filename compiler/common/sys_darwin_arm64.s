@@ -198,6 +198,16 @@ sys_mkdir:
     neg x0, x0
 1:  ret
 
+// sys_rmdir(x1=path) -> x0 (direct XNU rmdir #137)
+.global sys_rmdir
+sys_rmdir:
+    mov x0, x1
+    movz x16, #137
+    svc #0x80
+    b.cc 1f
+    neg x0, x0
+1:  ret
+
 // sys_chmod(x1=path, x2=mode) -> x0 (direct XNU chmod #15)
 .global sys_chmod
 sys_chmod:
@@ -295,7 +305,8 @@ sys_stat_dev_ino:
 
 // C-ABI signal handler (invoked on hardware sp): forwards SIGINT/SIGTERM/SIGHUP to child (#97)
 .section __DATA,__bss
-.p2align 2
+.p2align 3
+g_dar_run_seq:   .quad 0
 g_dar_child_pid: .long 0
 g_dar_got_sig:   .long 0
 
@@ -317,15 +328,15 @@ darwin_fwd_sig:
     ret
 
 // run_elf_in_memory(x1=bin_buf, x2=bin_len) -> x0 (child exit code or -1)
-// Writes ad-hoc signed Mach-O to /tmp/luma_run_<pid>, installs signal forwarding,
-// forks/execs, waits across EINTR, and always unlinks the temp file (#97, #297, #298).
+// Creates a private O_CREAT|O_EXCL 0700 Mach-O in /tmp/luma_run_<pid>_<seq>, installs
+// signal forwarding, forks/execs, waits across EINTR, and always unlinks it (#97, #297, #298).
 .global run_elf_in_memory
 run_elf_in_memory:
     stp x19, x20, [x28, #-16]!
     stp x21, x22, [x28, #-16]!
     str x30, [x28, #-8]!
     // Frame on x28 (192 bytes):
-    //   +0..63:    path "/tmp/luma_run_<pid>"
+    //   +0..63:    path "/tmp/luma_run_<pid>_<seq>"
     //   +64..79:   argv[2]
     //   +80..83:   status
     //   +88..103:  new struct sigaction (16B)
@@ -340,7 +351,9 @@ run_elf_in_memory:
     movz x16, #20                     // getpid
     svc #0x80
     mov w22, w0
+    mov w19, #0                       // attempt counter (0..63)
 
+.Lrem_mktemp:
     // Copy "/tmp/luma_run_" (14 bytes) into [x28]
     adrp x9, .Ldtmp_pref@PAGE
     add x9, x9, .Ldtmp_pref@PAGEOFF
@@ -366,21 +379,73 @@ run_elf_in_memory:
     strb w14, [x13], #1
     subs w12, w12, #1
     b.ne 2b
+    mov w14, #'_'
+    strb w14, [x13], #1
+
+    // Format monotonic seq into [x13..]
+    adrp x9, g_dar_run_seq@PAGE
+    add x9, x9, g_dar_run_seq@PAGEOFF
+    ldr x10, [x9]
+    add x14, x10, #1
+    str x14, [x9]
+    add x9, x28, #191
+    mov x11, #10
+    mov w12, #0
+4:  udiv x15, x10, x11
+    msub x14, x15, x11, x10
+    add w14, w14, #'0'
+    strb w14, [x9, #-1]!
+    add w12, w12, #1
+    mov x10, x15
+    cbnz x10, 4b
+5:  ldrb w14, [x9], #1
+    strb w14, [x13], #1
+    subs w12, w12, #1
+    b.ne 5b
     strb wzr, [x13]
 
-    // Unlink any stale file (macOS caches code signature per vnode)
+    // Create exclusively with O_WRONLY|O_CREAT|O_EXCL mode 0700 (no symlink following, fresh vnode)
     mov x0, x28
-    movz x16, #10
+    movz w1, #DARWIN_O_WCX
+    movz w2, #0700
+    movz x16, #398                    // open_nocancel
     svc #0x80
+    b.cc .Lrem_opened
+    cmp x0, #17                       // EEXIST
+    b.ne .Lrem_open_err
+    add w19, w19, #1
+    cmp w19, #64
+    b.lo .Lrem_mktemp
+    b .Lrem_open_err
 
-    // write_entire_file(path, bin_buf, bin_len, 0755)
-    mov x1, x28
-    mov x2, x20
-    mov x3, x21
-    movz x4, #0755
-    bl write_entire_file
-    cmp x0, #0
-    b.lt .Lrem_write_err
+.Lrem_opened:
+    mov w22, w0                       // fd
+    mov x19, #0                       // bytes written
+.Lrem_wloop:
+    cmp x19, x21
+    b.hs .Lrem_wclose
+    mov w0, w22
+    add x1, x20, x19
+    sub x2, x21, x19
+    movz x16, #397                    // write_nocancel
+    svc #0x80
+    b.cc 6f
+    cmp x0, #4                        // EINTR
+    b.eq .Lrem_wloop
+    b .Lrem_wclose_err
+6:  cbz x0, .Lrem_wclose_err
+    add x19, x19, x0
+    b .Lrem_wloop
+.Lrem_wclose_err:
+    mov w0, w22
+    movz x16, #399                    // close_nocancel
+    svc #0x80
+    b .Lrem_write_err
+.Lrem_wclose:
+    mov w0, w22
+    movz x16, #399                    // close_nocancel
+    svc #0x80
+    b.cs .Lrem_write_err
 
     // Reset signal-forwarding state and install handlers for SIGINT(2), SIGTERM(15), SIGHUP(1)
     adrp x9, g_dar_child_pid@PAGE
@@ -556,10 +621,11 @@ run_elf_in_memory:
     b .Lrem_ret
 
 .Lrem_write_err:
-    // Remove any partial file and print error naming the temp path (#297, #298)
+    // Remove any partial file we created, then report error (#297, #298)
     mov x0, x28
     movz x16, #10
     svc #0x80
+.Lrem_open_err:
     mov x1, #STDERR_FD
     adrp x2, .Lderr_write@PAGE
     add x2, x2, .Lderr_write@PAGEOFF

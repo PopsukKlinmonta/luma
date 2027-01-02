@@ -172,6 +172,12 @@ sema_expr:
     cmp eax, TY_STR
     je .Lse_index_str
     movzx ecx, al
+    cmp ecx, TY_ARRAY_BASE
+    jb 9f
+    cmp ecx, TY_ARRAY_BASE + 16
+    jb 10f
+9:  test eax, TY_FUTURE_FLAG
+    jnz .Lse_noindex
     cmp ecx, TY_VEC_BASE + 1
     jb .Lse_noindex
     cmp ecx, TY_MAP
@@ -203,6 +209,12 @@ sema_expr:
     cmp r13d, TY_STR
     je .Lse_ieb_str
     movzx ecx, r13b
+    cmp ecx, TY_ARRAY_BASE
+    jb 0f
+    cmp ecx, TY_ARRAY_BASE + 16
+    jb .Lse_ieb_chk_slice
+0:  test r13d, TY_FUTURE_FLAG
+    jnz .Lse_noindex
     cmp ecx, TY_VEC_BASE + 1
     jb .Lse_ieb_chk_slice
     cmp ecx, TY_MAP
@@ -296,6 +308,12 @@ sema_expr:
     mov r13d, eax                           # base_ty
     mov dword ptr [r12 + NODE_OFF_AUX], r13d
     movzx ecx, r13b
+    cmp ecx, TY_ARRAY_BASE
+    jb 0f
+    cmp ecx, TY_ARRAY_BASE + 16
+    jb .Lse_sl_chk_var_mut
+0:  test r13d, TY_FUTURE_FLAG
+    jnz .Lse_noindex
     cmp ecx, TY_VEC_BASE + 1
     jb .Lse_noindex
     cmp ecx, TY_MAP
@@ -306,9 +324,7 @@ sema_expr:
     jb .Lse_sl_ro
     cmp ecx, TY_ARRAY_BASE
     jb .Lse_sl_mut
-    cmp ecx, TY_ARRAY_BASE + 16
-    jae .Lse_noindex
-    jmp .Lse_sl_chk_var_mut
+    jmp .Lse_noindex
 .Lse_sl_vec:
     cmp ecx, TY_VEC_AGG
     je .Lse_noindex

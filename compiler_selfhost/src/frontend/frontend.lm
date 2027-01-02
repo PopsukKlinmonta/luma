@@ -2176,6 +2176,7 @@ function registerTemplate(ir: i64[], mem: u8[], start: i64): i64 {
     const g = genericState(ir);
     if (ir[g + 7] == g - 32) { compilerLimit(ir, "generics on a 32-bit host"); return ir[ST_TOK_CNT()]; }
     const row = genericStorage(ir, 5);
+    if (ir[ST_ERR_CNT()] != 0) { return ir[ST_TOK_CNT()]; }
     ir[row] = start;
     ir[row + 4] = ir[g];
     ir[g] = row;
@@ -8553,10 +8554,9 @@ function parseVarDecl(ir: i64[], mem: u8[], isMutIn: i64, isUnsafe: i64) {
         ir[sb + 6] = 0;
         ir[sb + 7] = elemTy;
         const vc = ir[ST_VEC_CNT()];
-        if (vc < 14) {
-            ir[ST_VEC_SLOT0() + vc] = (elemShift << 24) | (baseSlot & 0xFFFFFF);
-            ir[ST_VEC_CNT()] = vc + 1;
-        }
+        if (vc >= 14) { compilerLimit(ir, "owned vectors in scope"); return; }
+        ir[ST_VEC_SLOT0() + vc] = (elemShift << 24) | (baseSlot & 0xFFFFFF);
+        ir[ST_VEC_CNT()] = vc + 1;
         return;
     }
 
@@ -8579,10 +8579,9 @@ function parseVarDecl(ir: i64[], mem: u8[], isMutIn: i64, isUnsafe: i64) {
             ir[sb + 6] = 0;
             ir[sb + 7] = TY_U8();
             const vc = ir[ST_VEC_CNT()];
-            if (vc < 14) {
-                ir[ST_VEC_SLOT0() + vc] = baseSlot & 0xFFFFFF; // elemShift=0
-                ir[ST_VEC_CNT()] = vc + 1;
-            }
+            if (vc >= 14) { compilerLimit(ir, "owned vectors in scope"); return; }
+            ir[ST_VEC_SLOT0() + vc] = baseSlot & 0xFFFFFF; // elemShift=0
+            ir[ST_VEC_CNT()] = vc + 1;
             if (ir[ST_TARGET()] == TGT_LINUX_X64() || ir[ST_TARGET()] == TGT_MACOS_X64()) {
                 emitIR(ir, OP_VEC_NEW(), baseSlot, 0);
                 return;
@@ -8955,7 +8954,7 @@ function safeLambdaBody(ir: i64[], fid: i64, allowCall: bool): bool {
 // Reject calls (which can set another mark) and all forms of pointer
 // publication. Stores to older slots must target a known scalar variable.
 function armTextBody(ir: i64[], start: i64, first: i64, cond: i64) {
-    if (ir[ST_TARGET()] != TGT_LINUX_A64() || ir[ST_LOOP_DEP()] != 1) { return; }
+    if ((ir[ST_TARGET()] != TGT_LINUX_A64() && ir[ST_TARGET()] != TGT_MACOS_A64()) || ir[ST_LOOP_DEP()] != 1) { return; }
     const end = ir[ST_IR_CNT()];
     if (end + 3 >= IR_MAX(ir) || ir[ST_LBL_CNT()] >= LBL_MAX(ir)) { return; }
     let alloc = false;
@@ -9600,51 +9599,6 @@ function parseStmtOpt(ir: i64[], mem: u8[], needSemi: bool) {
                     checkLoopMoves(ir, mem, movBefore, loopSymMark);
                 }
                 mergeMoves(ir, movBefore, ir[resultTable(ir) + 42], false);
-                const bodyIrEnd = ir[ST_IR_CNT()];
-                // Linux checks the complete body below, including stores to containers.
-                if (ir[ST_LOOP_DEP()] == 1 && ir[ST_TARGET()] == TGT_MACOS_A64()) {
-                    let hasAlloc = false;
-                    let canRewind = true;
-                    for (let bi = bodyIrStart; bi < bodyIrEnd; bi = bi + 1) {
-                        const bop = ir[IR_BASE(ir) + bi * 3];
-                        const ba = ir[IR_BASE(ir) + bi * 3 + 1];
-                        if (bop == OP_SB_TO_STR() || bop == OP_PROD_EXT()) { hasAlloc = true; }
-                        if (bop == OP_RET()) { canRewind = false; }
-                        if (bop == OP_CALL()) {
-                            if (ba < 0 || ba >= ir[ST_FN_CNT()] || (ir[FN_BASE(ir) + ba * 6 + 5] & 1073741824) == 0) { canRewind = false; }
-                        }
-                        if (bop == OP_STORE() && ba < markSlot) {
-                            // Reject only if storing to an outer str/unknown slot
-                            let isOuterStr = false;
-                            const sc = ir[ST_SYM_CNT()];
-                            for (let si2: i64 = 0; si2 < sc; si2 = si2 + 1) {
-                                const sb2 = SYM_BASE(ir) + si2 * 8;
-                                if (ir[sb2 + 4] == ba && (ir[sb2 + 3] == TY_STR() || ir[sb2 + 3] > TY_F64())) { isOuterStr = true; }
-                            }
-                            if (isOuterStr) { canRewind = false; }
-                        }
-                    }
-                    if (hasAlloc && canRewind) {
-                        // Insert OP_ALLOC_MARK before loopIrStart and OP_ALLOC_REWIND before step + after end
-                        emitIR(ir, OP_ALLOC_REWIND(), 0, 0);
-                        // Shift [loopIrStart .. end) right by 1 to insert OP_ALLOC_MARK at loopIrStart
-                        const endNow = ir[ST_IR_CNT()];
-                        if (endNow < IR_MAX(ir)) {
-                            ir[ST_IR_CNT()] = endNow + 1;
-                            for (let sh = endNow; sh > loopIrStart; sh = sh - 1) {
-                                const dp = IR_BASE(ir) + sh * 3;
-                                const sp = IR_BASE(ir) + (sh - 1) * 3;
-                                ir[dp + 0] = ir[sp + 0];
-                                ir[dp + 1] = ir[sp + 1];
-                                ir[dp + 2] = ir[sp + 2];
-                            }
-                            const mp = IR_BASE(ir) + loopIrStart * 3;
-                            ir[mp + 0] = OP_ALLOC_MARK();
-                            ir[mp + 1] = 0;
-                            ir[mp + 2] = 0;
-                        }
-                    }
-                }
                 emitIR(ir, OP_LABEL(), lStep, 0);
                 armTextBody(ir, bodyIrStart, markSlot, -1);
                 for (let si: i64 = 0; si < stepCnt; si = si + 1) {

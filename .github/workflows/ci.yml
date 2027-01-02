@@ -338,10 +338,14 @@ jobs:
           persist-credentials: false
       - name: Install pinned Espressif Xtensa ESP32-S3 toolchain
         run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/xtensa-esp-elf.tar.xz"
+          digest="e3e6dcf3d275c3c9ab0e4c8a9d93fd10e7efc035d435460576c9d95b4140c676"
           curl -fsSL "https://github.com/espressif/crosstool-NG/releases/download/esp-14.2.0_20241119/xtensa-esp-elf-14.2.0_20241119-x86_64-linux-gnu.tar.xz" \
-            -o "$RUNNER_TEMP/xtensa-esp-elf.tar.xz"
+            -o "$archive"
+          printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/xtensa"
-          tar -xf "$RUNNER_TEMP/xtensa-esp-elf.tar.xz" -C "$RUNNER_TEMP/xtensa"
+          tar -xf "$archive" -C "$RUNNER_TEMP/xtensa"
           echo "$RUNNER_TEMP/xtensa/xtensa-esp-elf/bin" >> "$GITHUB_PATH"
       - name: Build Luma and verify 6 Xtensa clamps instructions (debug & release)
         run: |

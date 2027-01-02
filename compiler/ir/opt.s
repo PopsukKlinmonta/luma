@@ -21,6 +21,7 @@ opt_vconst_val:  .quad 0                        # i64 constant value
 opt_pstate:      .quad 0                        # 0=unseen, 1=const, 2=varying
 opt_pval:        .quad 0                        # i64 constant arg value
 opt_cur_fn:      .quad 0
+opt_cur_addr_taken: .quad 0
 opt_call_cnt:    .quad 0
 opt_tre_add_cnt: .quad 0
 opt_tre_dir_cnt: .quad 0
@@ -156,6 +157,10 @@ opt_run:
 2:  mov rax, r12
     shl rax, FN_SHIFT
     add rax, qword ptr [rip + g_fns]
+    xor ecx, ecx
+    test dword ptr [rax + FN_OFF_FLAGS], FLAG_FN_ADDR_TAKEN
+    setnz cl
+    mov qword ptr [rip + opt_cur_addr_taken], rcx
     mov eax, dword ptr [rax + FN_OFF_NODE]
     shl rax, NODE_SHIFT
     add rax, qword ptr [rip + g_nodes]
@@ -250,6 +255,7 @@ opt_run:
 .Lo2_p_done:
     test ecx, ecx
     jz .Lo2_fn_next
+    mov qword ptr [rip + opt_cur_addr_taken], 0
     mov eax, dword ptr [r13 + FN_OFF_NODE]
     shl rax, NODE_SHIFT
     add rax, qword ptr [rip + g_nodes]
@@ -428,7 +434,9 @@ opt_fold_prop:
 .Lofp_let:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call opt_fold_prop
-    # If immutable & safe & init is NODE_INT -> record constant for propagation
+    # If immutable & safe & no addrOf in function & init is NODE_INT -> record constant for propagation
+    cmp qword ptr [rip + opt_cur_addr_taken], 0
+    jne .Lofp_ret
     test dword ptr [r12 + NODE_OFF_FLAGS], FLAG_MUT | FLAG_UNSAFE
     jnz .Lofp_ret
     mov rax, qword ptr [r12 + NODE_OFF_A]
@@ -3070,7 +3078,11 @@ opt_inline_leaf_calls:
     jz 3f
     mov rdi, qword ptr [rip + opt_vconst_flag]
     call mem_zero
-3:  mov eax, dword ptr [r13 + FN_OFF_NODE]
+3:  xor ecx, ecx
+    test dword ptr [r13 + FN_OFF_FLAGS], FLAG_FN_ADDR_TAKEN
+    setnz cl
+    mov qword ptr [rip + opt_cur_addr_taken], rcx
+    mov eax, dword ptr [r13 + FN_OFF_NODE]
     shl rax, NODE_SHIFT
     add rax, qword ptr [rip + g_nodes]
     mov rdi, qword ptr [rax + NODE_OFF_B]

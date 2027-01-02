@@ -131,7 +131,7 @@ sys_rename:
     leave
     ret
 
-# sys_open(rdi=path, rsi=flags, rdx=mode) -> rax (translates Linux O_WCT -> Darwin O_WCT)
+# sys_open(rdi=path, rsi=flags, rdx=mode) -> rax (translates Linux O_WCT/O_WCX; returns -errno on error)
 .global sys_open
 sys_open:
     push rbp
@@ -147,7 +147,15 @@ sys_open:
 1:  xor eax, eax                        # variadic ABI: 0 XMM args
     call _open
     cdqe                                # sign-extend the 32-bit file descriptor or -1
-    leave
+    test rax, rax
+    jns 3f
+    call ___error
+    movsxd rax, dword ptr [rax]
+    neg rax
+    test rax, rax
+    js 3f
+    mov rax, -1
+3:  leave
     ret
 
 # sys_close(rdi=fd) -> rax
@@ -191,13 +199,32 @@ sys_release_mem:
 1:  xor eax, eax
     ret
 
-# sys_mkdir(rdi=path, rsi=mode) -> rax
+# sys_mkdir(rdi=path, rsi=mode) -> rax (0 or -errno)
 .global sys_mkdir
 sys_mkdir:
     push rbp
     mov rbp, rsp
     and rsp, -16
     call _mkdir
+    cdqe
+    test rax, rax
+    jns 1f
+    call ___error
+    movsxd rax, dword ptr [rax]
+    neg rax
+    test rax, rax
+    js 1f
+    mov rax, -1
+1:  leave
+    ret
+
+# sys_rmdir(rdi=path) -> rax
+.global sys_rmdir
+sys_rmdir:
+    push rbp
+    mov rbp, rsp
+    and rsp, -16
+    call _rmdir
     cdqe
     leave
     ret
@@ -280,7 +307,8 @@ multicore_detect:
     ret
 
 SEC_BSS
-.p2align 2
+.p2align 3
+g_dar_run_seq:   .quad 0
 g_dar_child_pid: .long 0
 g_dar_got_sig:   .long 0
 
@@ -301,8 +329,8 @@ darwin_fwd_sig:
     ret
 
 # run_elf_in_memory(rdi=bin_buf, rsi=bin_len) -> rax (child exit code or -1)
-# On macOS, writes a signed temp Mach-O executable to /tmp/luma_run_<pid>, installs
-# signal forwarding, runs it, waits across EINTR, and always unlinks it (#97, #297, #298).
+# On macOS, creates a private O_CREAT|O_EXCL 0700 Mach-O in /tmp/luma_run_<pid>_<seq>,
+# installs signal forwarding, runs it, waits across EINTR, and always unlinks it (#97, #297, #298).
 .global run_elf_in_memory
 run_elf_in_memory:
     push rbp
@@ -311,9 +339,10 @@ run_elf_in_memory:
     push r12
     push r13
     push r14
-    # [rbp-96]: tmp path, [rbp-112]: argv[2], [rbp-116]: status,
-    # [rbp-136]: new sigaction (16B), [rbp-152]: old SIGINT, [rbp-168]: old SIGTERM, [rbp-184]: old SIGHUP
-    sub rsp, 208
+    # [rbp-96..rbp-49]: tmp path, [rbp-112]: argv[2], [rbp-116]: status,
+    # [rbp-136]: new sigaction (16B), [rbp-152]: old SIGINT, [rbp-168]: old SIGTERM,
+    # [rbp-184]: old SIGHUP, [rbp-192]: attempt/written, [rbp-224..rbp-193]: digit scratch
+    sub rsp, 240
     and rsp, -16
 
     mov r12, rdi                        # bin_buf
@@ -321,14 +350,16 @@ run_elf_in_memory:
 
     call _getpid
     mov r14d, eax                       # pid
+    mov qword ptr [rbp - 192], 0        # attempt counter (0..63)
 
-    # Build "/tmp/luma_run_<pid>"
+.Ldrem_mktemp:
+    # Build "/tmp/luma_run_<pid>_<seq>"
     lea rdi, [rbp - 96]
     lea rsi, [rip + .Ldtmp_pref]
     mov edx, 14
     call mem_copy
     lea rcx, [rbp - 96 + 14]
-    lea r8, [rbp - 48]                  # reverse digit scratch
+    lea r8, [rbp - 193]                 # reverse digit scratch
     mov eax, r14d
     xor r9d, r9d
 1:  xor edx, edx
@@ -346,17 +377,72 @@ run_elf_in_memory:
     inc rcx
     dec r9d
     jnz 2b
+    mov byte ptr [rcx], '_'
+    inc rcx
+    mov rax, qword ptr [rip + g_dar_run_seq]
+    inc qword ptr [rip + g_dar_run_seq]
+    lea r8, [rbp - 193]
+    xor r9d, r9d
+    mov r10, 10
+3:  xor edx, edx
+    div r10
+    add dl, '0'
+    dec r8
+    mov byte ptr [r8], dl
+    inc r9d
+    test rax, rax
+    jnz 3b
+4:  mov al, byte ptr [r8]
+    mov byte ptr [rcx], al
+    inc r8
+    inc rcx
+    dec r9d
+    jnz 4b
     mov byte ptr [rcx], 0
 
-    # Remove any stale file first (macOS caches code signatures by vnode)
+    # Create exclusively with O_CREAT|O_EXCL mode 0700 (never follows symlinks, fresh vnode)
     lea rdi, [rbp - 96]
-    call sys_unlink
+    mov esi, O_WCX
+    mov edx, 0700
+    call sys_open
+    test rax, rax
+    jns .Ldrem_opened
+    cmp rax, -17                        # -EEXIST
+    jne .Ldrem_open_err
+    inc qword ptr [rbp - 192]
+    cmp qword ptr [rbp - 192], 64
+    jb .Ldrem_mktemp
+    jmp .Ldrem_open_err
 
-    lea rdi, [rbp - 96]
-    mov rsi, r12
+.Ldrem_opened:
+    mov rbx, rax                        # fd
+    mov qword ptr [rbp - 192], 0        # bytes written
+.Ldrem_wloop:
+    mov rcx, qword ptr [rbp - 192]
+    cmp rcx, r13
+    jae .Ldrem_wclose
+    mov rdi, rbx
+    lea rsi, [r12 + rcx]
     mov rdx, r13
-    mov ecx, 0755
-    call write_entire_file
+    sub rdx, rcx
+    call sys_write
+    test rax, rax
+    jg .Ldrem_wadv
+    jz .Ldrem_wclose_err
+    call ___error
+    cmp dword ptr [rax], 4              # EINTR
+    je .Ldrem_wloop
+    jmp .Ldrem_wclose_err
+.Ldrem_wadv:
+    add qword ptr [rbp - 192], rax
+    jmp .Ldrem_wloop
+.Ldrem_wclose_err:
+    mov rdi, rbx
+    call sys_close
+    jmp .Ldrem_write_err
+.Ldrem_wclose:
+    mov rdi, rbx
+    call sys_close
     test rax, rax
     js .Ldrem_write_err
 
@@ -476,6 +562,7 @@ run_elf_in_memory:
 .Ldrem_write_err:
     lea rdi, [rbp - 96]
     call sys_unlink
+.Ldrem_open_err:
     mov edi, STDERR_FD; lea rsi, [rip + .Lderr_write]; call write_cstr
     mov edi, STDERR_FD; lea rsi, [rbp - 96]; call write_cstr
     mov edi, STDERR_FD; lea rsi, [rip + .Lderr_nl]; call write_cstr

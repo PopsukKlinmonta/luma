@@ -26,6 +26,7 @@ export function parsePositiveInt(buf: readonly u8[], start: i64, end: i64): i64 
     for (const i of start..end) {
         const d = (buf[i] as i64) - 48;
         if (d < 0 || d > 9) { return -1; }
+        if (v > 922337203685477580 || (v == 922337203685477580 && d > 7)) { return -1; }
         v = v * 10 + d;
     }
     return v;
@@ -63,6 +64,11 @@ export function handleApiAt(inBuf: readonly u8[], outBuf: u8[], meta: i64[]): i6
                 if (c == 63) { break; }
                 const d = c - 48;
                 if (d < 0 || d > 9) { qPos = idStart; break; }
+                // Guard uid * 2 + 100 against i64 overflow (max uid = 4611686018427387853).
+                if (uid > 461168601842738785 || (uid == 461168601842738785 && d > 3)) {
+                    qPos = idStart;
+                    break;
+                }
                 uid = uid * 10 + d;
                 qPos += 1;
             }
@@ -75,7 +81,8 @@ export function handleApiAt(inBuf: readonly u8[], outBuf: u8[], meta: i64[]): i6
             }
             let roleOff = 0;
             let roleLen = 0;
-            if (qPos + 6 <= pEnd) {
+            let badRole = false;
+            if (qPos < pEnd && inBuf[qPos] == 63 && qPos + 6 <= pEnd) {
                 let qp = qPos + 1;
                 while (qp + 5 <= pEnd) {
                     if (net.readU32BE(inBuf, qp) == 0x726F6C65 && inBuf[qp + 4] == 61) {
@@ -83,12 +90,27 @@ export function handleApiAt(inBuf: readonly u8[], outBuf: u8[], meta: i64[]): i6
                         let re = roleOff;
                         while (re < pEnd && inBuf[re] != 38) { re += 1; }
                         roleLen = re - roleOff;
-                        if (roleLen > 32) { roleLen = 32; }
+                        if (roleLen > 32) {
+                            badRole = true;
+                        } else {
+                            for (const rk of 0..roleLen) {
+                                const rc = inBuf[roleOff + rk] as i64;
+                                const okChar = (rc >= 97 && rc <= 122) || (rc >= 65 && rc <= 90)
+                                    || (rc >= 48 && rc <= 57) || rc == 95 || rc == 45;
+                                if (!okChar) { badRole = true; break; }
+                            }
+                        }
                         break;
                     }
                     while (qp < pEnd && inBuf[qp] != 38) { qp += 1; }
                     qp += 1;
                 }
+            }
+            if (badRole) {
+                net.writeU64BE(outBuf, o, 0x7B226572726F7222);
+                net.writeU64BE(outBuf, o + 8, 0x3A226261645F726F);
+                net.writeU32BE(outBuf, o + 16, 0x6C65227D);
+                return (400 << 32) | 20;
             }
             // Serialize: {"id":<uid>,"role":"<role>","name":"user_<uid>","active":true,"score":<uid*2+100>}
             let idRaw = 0;
@@ -185,10 +207,14 @@ export function handleApiAt(inBuf: readonly u8[], outBuf: u8[], meta: i64[]): i6
                         while (i < bEnd) {
                             const d = (inBuf[i] as i64) - 48;
                             if (d < 0 || d > 9) { break; }
+                            if (v > 922337203685477580 || (v == 922337203685477580 && d > 7)) {
+                                valid = false;
+                                break;
+                            }
                             v = v * 10 + d;
                             i += 1;
                         }
-                        if (i == dStart) { valid = false; break; }
+                        if (!valid || i == dStart) { valid = false; break; }
                         if (i < bEnd) {
                             const nb = inBuf[i];
                             if (nb != 32 && nb != 9 && nb != 10 && nb != 13 && nb != 44 && nb != 125) {
@@ -254,7 +280,7 @@ export function handleApiAt(inBuf: readonly u8[], outBuf: u8[], meta: i64[]): i6
                     }
                 }
             }
-            if (!valid || userId < 0 || qty <= 0 || price <= 0) {
+            if (!valid || userId < 0 || qty <= 0 || price <= 0 || qty > 9223372036854775807 / price) {
                 net.writeU64BE(outBuf, o, 0x7B226572726F7222);
                 net.writeU64BE(outBuf, o + 8, 0x3A22696E76616C69);
                 net.writeU32BE(outBuf, o + 16, 0x64227D00);

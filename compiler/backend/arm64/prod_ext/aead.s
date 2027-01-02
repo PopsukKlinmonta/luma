@@ -22,6 +22,8 @@ pe_need_aes:
 1:  ret
 .Laes_missing:
     // There is no software version. A table would leak the key through its timing.
+    cmp x22, #3
+    b.hs 2f
     mov x0, #2
     adr x1, .Laes_missing_text
     mov x2, #79
@@ -30,6 +32,7 @@ pe_need_aes:
     mov x0, #101
     mov x8, #94                 // exit_group
     svc #0
+2:  brk #1
 .Laes_missing_text:
     .ascii "error: this processor has no AES instructions, which AES and TLS need on ARM64\n"
 .Laes_missing_end:

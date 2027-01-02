@@ -18,22 +18,37 @@ export function tileBytes(dst: u8[], src: readonly u8[], unitLen: i64, copies: i
 
 // Slow-path partial write finisher (keeps the 64 KiB scratch buffer off the full-write fast path).
 function sendRest(fd: i64, buf: readonly u8[], sent0: i64, len: i64): bool {
-    if (sent0 <= 0) { return false; }
     let sent = sent0;
+    let retries = 0;
+    if (sent0 == -4 || sent0 == -11 || sent0 == -35) {
+        sent = 0;
+        retries = 1;
+    } else if (sent0 <= 0) {
+        return false;
+    }
     let rem: u8[65500] = [0; 65500];
     while (sent < len) {
-        const left = len - sent;
-        for (const k of 0..left) { rem[k] = buf[sent + k]; }
-        const m = net.sendBytes(fd, rem, left);
-        if (m == -4 || m == -11 || m == -35) { continue; }
+        let chunk = len - sent;
+        if (chunk > 65500) { chunk = 65500; }
+        for (const k of 0..chunk) { rem[k] = buf[sent + k]; }
+        const m = net.sendBytes(fd, rem, chunk);
+        if (m == -4 || m == -11 || m == -35) {
+            retries += 1;
+            if (retries > 10000) { return false; }
+            continue;
+        }
         if (m <= 0) { return false; }
         sent += m;
+        retries = 0;
     }
     return true;
 }
 
 export function flushBuf(fd: i64, buf: readonly u8[], len: i64): bool {
-    const n = net.sendBytes(fd, buf, len);
+    if (len <= 0) { return true; }
+    let first = len;
+    if (first > 65500) { first = 65500; }
+    const n = net.sendBytes(fd, buf, first);
     if (n == len) { return true; }
     return sendRest(fd, buf, n, len);
 }

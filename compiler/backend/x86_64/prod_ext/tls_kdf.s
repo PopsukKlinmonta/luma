@@ -82,6 +82,9 @@
 .equ XTLS_S_HS_SEC48,      72904    # 48B: TLS 1.3 s_hs_secret (SHA-384, #683)
 .equ XTLS_C_AP_SEC48,      72952    # 48B: TLS 1.3 c_ap_secret (SHA-384, #683)
 .equ XTLS_S_AP_SEC48,      73000    # 48B: TLS 1.3 s_ap_secret (SHA-384, #683)
+.equ XTLS_DTLS_REPLAY_EPOCH, 73048  # 8B: DTLS anti-replay window epoch (H10)
+.equ XTLS_DTLS_REPLAY_MAX,   73056  # 8B: DTLS anti-replay max_seq + 1 (0=empty)
+.equ XTLS_DTLS_REPLAY_MASK,  73064  # 8B: DTLS 64-bit sliding anti-replay bitmap
 
 # AES cached context internal offsets (#538)
 .equ XTLS_AES_CTX_KEY,     304      # 32B: cached key bytes
@@ -753,16 +756,16 @@ xpe_ed25519_sign_raw:
     mov rdi, r12; mov rsi, rsp; mov edx, 32; call xpe_memcpy
     add rsp, 64; pop r12; pop rbx; pop rbp; ret
 
-# xpe_ecdsa_p256_sign_der(rdi=priv_be32, rsi=msg, rdx=mlen, rcx=der_out) -> rax=der_len
+# xpe_ecdsa_p256_sign_der(rdi=priv_be32, rsi=msg, rdx=mlen, rcx=der_out) -> rax=der_len | -1
 xpe_ecdsa_p256_sign_der:
     push rbp; mov rbp, rsp
     push rbx; push r12
-    sub rsp, 480
+    sub rsp, 496
     # [rsp+0..31]:   z_le,   [rsp+32..63]:  d_le,   [rsp+64..95]:  k_be
     # [rsp+96..127]: k_le,   [rsp+128..159]: r_le,  [rsp+160..191]: s_le
     # [rsp+192..223]: tmp32, [rsp+224..255]: zero32
     # [rsp+256..327]: G(72B), [rsp+336..407]: R(72B)
-    # [rsp+416..447]: r_be,  [rsp+448..479]: s_be
+    # [rsp+416..447]: r_be,  [rsp+448..479]: s_be,  [rsp+480]: retries
     mov rbx, rdi                    # priv_be32
     mov r12, rcx                    # der_out
     mov rdi, rsi; mov rsi, rdx; lea rdx, [rsp+192]; call xpe_sha256_raw
@@ -772,18 +775,29 @@ xpe_ecdsa_p256_sign_der:
     lea rdi, [rsp+32]; mov rsi, rbx; call xp256_swap32
     lea rdi, [rsp+256]; lea rsi, [rip + .Lxp256_base_g]; mov edx, 64; call xpe_memcpy
     mov qword ptr [rsp+320], 0
+    mov qword ptr [rsp+480], 64     # max rejection-sampling attempts (C8)
 
 .Lxecdsa_retry:
+    # Unbiased rejection sampling in [1, n-1] (C8: no bit masking/forcing, verify CSPRNG!)
+    cmp qword ptr [rsp+480], 0; je .Lxecdsa_fail
+    dec qword ptr [rsp+480]
     lea rdi, [rsp+64]; mov esi, 32; call xpe_getrandom
-    and byte ptr [rsp+64], 0x7f
-    or  byte ptr [rsp+95], 1
+    test rax, rax; jnz .Lxecdsa_fail
+    lea rdi, [rsp+96]; lea rsi, [rsp+64]; call xp256_swap32
+    mov rax, qword ptr [rsp+96];  or rax, qword ptr [rsp+104]
+    or  rax, qword ptr [rsp+112]; or rax, qword ptr [rsp+120]
+    test rax, rax; jz .Lxecdsa_retry        # reject k == 0
+    mov rax, qword ptr [rsp+96];  sub rax, qword ptr [rip + .Lxp256_n + 0]
+    mov rax, qword ptr [rsp+104]; sbb rax, qword ptr [rip + .Lxp256_n + 8]
+    mov rax, qword ptr [rsp+112]; sbb rax, qword ptr [rip + .Lxp256_n + 16]
+    mov rax, qword ptr [rsp+120]; sbb rax, qword ptr [rip + .Lxp256_n + 24]
+    jae .Lxecdsa_retry                      # reject k >= n
     lea rdi, [rsp+336]; lea rsi, [rsp+256]; lea rdx, [rsp+64]; call xp256_scalarmult
     cmp qword ptr [rsp+400], 0; jne .Lxecdsa_retry
     lea rdi, [rsp+128]; lea rsi, [rsp+336]; lea rdx, [rsp+224]; call .Lxp256_add_n
     mov rax, qword ptr [rsp+128]; or rax, qword ptr [rsp+136]
     or  rax, qword ptr [rsp+144]; or rax, qword ptr [rsp+152]
     test rax, rax; jz .Lxecdsa_retry
-    lea rdi, [rsp+96];  lea rsi, [rsp+64];  call xp256_swap32
     lea rdi, [rsp+160]; lea rsi, [rsp+96];  call .Lxp256_inv_n
     lea rdi, [rsp+192]; lea rsi, [rsp+128]; lea rdx, [rsp+32];  call .Lxp256_mul_n
     lea rdi, [rsp+192]; mov rsi, rsp;       lea rdx, [rsp+192]; call .Lxp256_add_n
@@ -821,7 +835,118 @@ xpe_ecdsa_p256_sign_der:
     lea eax, [ecx - 2]
     mov byte ptr [r12 + 1], al
     mov rax, rcx
-    add rsp, 480; pop r12; pop rbx; pop rbp; ret
+    jmp .Lxecdsa_exit
+.Lxecdsa_fail:
+    mov rax, -1
+.Lxecdsa_exit:
+    add rsp, 496; pop r12; pop rbx; pop rbp; ret
+
+# xpe_ecdsa_p256_verify_der(rdi=pub65, rsi=msg, rdx=mlen, rcx=der, r8=dlen) -> rax=1 ok, 0 fail (C7)
+xpe_ecdsa_p256_verify_der:
+    push rbp; mov rbp, rsp
+    push rbx; push r12; push r14
+    sub rsp, 648
+    # [0..31]: z_le, [32..63]: r_le, [64..95]: s_le, [96..127]: w_le,
+    # [128..159]: u1_le, [160..191]: u2_le, [192..223]: u1_be, [224..255]: u2_be,
+    # [256..287]: tmp32/zero32, [288..359]: Q(72), [368..439]: P1(72),
+    # [448..519]: P2(72), [528..599]: G(72), [608]: msg, [616]: mlen, [624]: der, [632]: dlen
+    mov rbx, rdi                    # pub65
+    mov qword ptr [rsp+608], rsi
+    mov qword ptr [rsp+616], rdx
+    mov r12, rcx                    # der
+    mov r14, r8                     # dlen
+
+    # 1. Validate uncompressed P-256 public key Q on curve
+    cmp byte ptr [rbx], 4; jne .Lxev_fail
+    lea rdi, [rsp+288]; lea rsi, [rbx+1];  call xp256_swap32
+    lea rdi, [rsp+320]; lea rsi, [rbx+33]; call xp256_swap32
+    mov qword ptr [rsp+352], 0
+    lea rdi, [rsp+288]; call xp256_point_valid
+    test eax, eax; jz .Lxev_fail
+
+    # 2. Strictly parse DER SEQUENCE { INTEGER r, INTEGER s }
+    cmp r14, 8; jb .Lxev_fail
+    cmp byte ptr [r12+0], 0x30; jne .Lxev_fail
+    movzx eax, byte ptr [r12+1]; add eax, 2
+    cmp rax, r14; jne .Lxev_fail
+    mov ebx, 2                      # pos in der
+    xor r8d, r8d                    # 0=r, 1=s
+.Lxev_int_lp:
+    lea rax, [rbx + 2]; cmp rax, r14; ja .Lxev_fail
+    cmp byte ptr [r12 + rbx], 0x02; jne .Lxev_fail
+    inc rbx
+    movzx ecx, byte ptr [r12 + rbx]; inc rbx
+    test ecx, ecx; jz .Lxev_fail
+    lea rax, [rbx + rcx]; cmp rax, r14; ja .Lxev_fail
+    movzx edx, byte ptr [r12 + rbx]
+    test edx, 0x80; jnz .Lxev_fail  # reject negative ASN.1 integer
+    test edx, edx; jnz 1f
+    cmp ecx, 1; jbe 1f
+    inc rbx; dec ecx
+1:  cmp ecx, 32; ja .Lxev_fail
+    push rcx; push r8
+    lea rdi, [rsp+16+256]; xor esi, esi; mov edx, 32; call xpe_memset
+    mov rcx, qword ptr [rsp+8]
+    mov eax, 32; sub eax, ecx
+    lea rdi, [rsp+16+256+rax]; lea rsi, [r12 + rbx]; mov rdx, rcx; call xpe_memcpy
+    pop r8; pop rcx
+    add rbx, rcx
+    lea rdi, [rsp+32]; lea rax, [rsp+64]; test r8d, r8d; cmovnz rdi, rax
+    lea rsi, [rsp+256]
+    push r8; call xp256_swap32; pop r8
+    test r8d, r8d; jnz 2f
+    mov r8d, 1; jmp .Lxev_int_lp
+2:  cmp rbx, r14; jne .Lxev_fail
+
+    # 3. Validate 1 <= r_le < n and 1 <= s_le < n
+    mov rax, qword ptr [rsp+32]; or rax, qword ptr [rsp+40]
+    or  rax, qword ptr [rsp+48]; or rax, qword ptr [rsp+56]
+    test rax, rax; jz .Lxev_fail
+    mov rax, qword ptr [rsp+32]; sub rax, qword ptr [rip + .Lxp256_n + 0]
+    mov rax, qword ptr [rsp+40]; sbb rax, qword ptr [rip + .Lxp256_n + 8]
+    mov rax, qword ptr [rsp+48]; sbb rax, qword ptr [rip + .Lxp256_n + 16]
+    mov rax, qword ptr [rsp+56]; sbb rax, qword ptr [rip + .Lxp256_n + 24]
+    jae .Lxev_fail
+    mov rax, qword ptr [rsp+64]; or rax, qword ptr [rsp+72]
+    or  rax, qword ptr [rsp+80]; or rax, qword ptr [rsp+88]
+    test rax, rax; jz .Lxev_fail
+    mov rax, qword ptr [rsp+64]; sub rax, qword ptr [rip + .Lxp256_n + 0]
+    mov rax, qword ptr [rsp+72]; sbb rax, qword ptr [rip + .Lxp256_n + 8]
+    mov rax, qword ptr [rsp+80]; sbb rax, qword ptr [rip + .Lxp256_n + 16]
+    mov rax, qword ptr [rsp+88]; sbb rax, qword ptr [rip + .Lxp256_n + 24]
+    jae .Lxev_fail
+
+    # 4. z_le = swap32(SHA256(msg, mlen)) mod n
+    mov rdi, qword ptr [rsp+608]; mov rsi, qword ptr [rsp+616]
+    lea rdx, [rsp+256]; call xpe_sha256_raw
+    mov rdi, rsp; lea rsi, [rsp+256]; call xp256_swap32
+    lea rdi, [rsp+256]; xor esi, esi; mov edx, 32; call xpe_memset
+    mov rdi, rsp; mov rsi, rsp; lea rdx, [rsp+256]; call .Lxp256_add_n
+
+    # 5. w = s^-1 mod n, u1 = z*w mod n, u2 = r*w mod n
+    lea rdi, [rsp+96];  lea rsi, [rsp+64]; call .Lxp256_inv_n
+    lea rdi, [rsp+128]; mov rsi, rsp;      lea rdx, [rsp+96]; call .Lxp256_mul_n
+    lea rdi, [rsp+160]; lea rsi, [rsp+32]; lea rdx, [rsp+96]; call .Lxp256_mul_n
+    lea rdi, [rsp+192]; lea rsi, [rsp+128]; call xp256_swap32
+    lea rdi, [rsp+224]; lea rsi, [rsp+160]; call xp256_swap32
+
+    # 6. R = u1*G + u2*Q
+    lea rdi, [rsp+528]; lea rsi, [rip + .Lxp256_base_g]; mov edx, 64; call xpe_memcpy
+    mov qword ptr [rsp+592], 0
+    lea rdi, [rsp+368]; lea rsi, [rsp+528]; lea rdx, [rsp+192]; call xp256_scalarmult
+    lea rdi, [rsp+448]; lea rsi, [rsp+288]; lea rdx, [rsp+224]; call xp256_scalarmult
+    lea rdi, [rsp+368]; lea rsi, [rsp+368]; lea rdx, [rsp+448]; call xp256_pt_add
+    cmp qword ptr [rsp+432], 0; jne .Lxev_fail
+
+    # 7. v = R.x mod n; valid iff v == r_le
+    lea rdi, [rsp+256]; xor esi, esi; mov edx, 32; call xpe_memset
+    lea rdi, [rsp+256]; lea rsi, [rsp+368]; lea rdx, [rsp+256]; call .Lxp256_add_n
+    lea rdi, [rsp+256]; lea rsi, [rsp+32]; mov edx, 32; call xpe_ct_memcmp
+    test eax, eax; sete al; movzx eax, al; jmp .Lxev_ret
+.Lxev_fail:
+    xor eax, eax
+.Lxev_ret:
+    add rsp, 648; pop r14; pop r12; pop rbx; pop rbp; ret
 
 # xpe_pem_decode_next(rdi=pem_cstr, rsi=out, rdx=max_len) -> rax=decoded_len, rdx=next_pem_ptr (#89)
 # xpe_pem_decode(rdi=pem_cstr, rsi=out, rdx=max_len) -> rax=decoded_len
@@ -936,6 +1061,7 @@ xpe_tls_setup_cert:
 
 .Lxsc_rand_ed:
     lea rdi, [rbx+XTLS_KEY_PRIV]; mov esi, 32; call xpe_getrandom
+    test rax, rax; jnz .Lxsc_err
     lea rdi, [rbx+XTLS_KEY_PRIV]; lea rsi, [rbx+XTLS_ED_PUB]; call xpe_ed25519_pub_raw
 
 .Lxsc_certs:
@@ -983,6 +1109,7 @@ xpe_tls_setup_cert:
     mov byte ptr [r12+2], 0x01; mov byte ptr [r12+3], 0x3c
     lea rdi, [r12+4]; lea rsi, [rip + .Lx509_tbs_tmpl]; mov edx, 242; call xpe_memcpy
     lea rdi, [r12+14]; mov esi, 20; call xpe_getrandom
+    test rax, rax; jnz .Lxsc_err
     and byte ptr [r12+14], 0x3f; or byte ptr [r12+14], 0x40
     lea rdi, [r12+119]; lea rsi, [rbx+XTLS_ED_PUB]; mov edx, 32; call xpe_memcpy
     lea rdi, [rbx+XTLS_ED_PUB]; mov esi, 32; lea rdx, [r12+166]; call xpe_sha1_raw

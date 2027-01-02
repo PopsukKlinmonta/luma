@@ -285,7 +285,14 @@
     jmp .Lae_ret
 
 .Lac_os_str_mark:
-    mov rdi, qword ptr [r12 + NODE_OFF_A]; call .Lac_load_u8buf_ptr_x0
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; call .Lac_load_u8buf_x0_x1
+    mov rdi, r12; call a64_set_loc
+    WORDS
+    .long 0xAA0103E2         # mov x2, x1 (len -> x2 for TRAP_INDEX)
+    .long 0xD2800061         # mov x1, #3 (last accessed index -> x1 for TRAP_INDEX)
+    .long 0xF100105F         # cmp x2, #4
+    WORDS_END
+    mov edi, 3; mov esi, TRAP_INDEX; call a64_emit_bcond_trap   # b.lo trap_index
     or qword ptr [rip + g_used_helpers2], HBIT2_STR_SCOPE
     mov r14, qword ptr [rip + g_code_len]
     call a64_adrp_x8    # adrp x8, bss_page
@@ -303,7 +310,14 @@
     cmp qword ptr [rip + g_bss_size], 0x61000
     jae 91f
     mov qword ptr [rip + g_bss_size], 0x61000
-91: mov rdi, qword ptr [r12 + NODE_OFF_A]; call .Lac_load_u8buf_ptr_x0
+91: mov rdi, qword ptr [r12 + NODE_OFF_A]; call .Lac_load_u8buf_x0_x1
+    mov rdi, r12; call a64_set_loc
+    WORDS
+    .long 0xAA0103E2         # mov x2, x1 (len -> x2 for TRAP_INDEX)
+    .long 0xD2800061         # mov x1, #3 (last accessed index -> x1 for TRAP_INDEX)
+    .long 0xF100105F         # cmp x2, #4
+    WORDS_END
+    mov edi, 3; mov esi, TRAP_INDEX; call a64_emit_bcond_trap   # b.lo trap_index
     # Restore a nonempty mark inline while its slab is still active.
     WORDS
     .long 0xA9402809         # ldp x9, x10, [x0] (saved cur, rem)
@@ -354,6 +368,14 @@
 
 .Lac_os_str_alloc:
     call a64_expr_a
+    mov rdi, r12
+    call a64_set_loc
+    # Trap with source location if size < 0 or size > 0x7FFFFFFFFFFFFFF0 (#742)
+    mov edi, 2; movabs rsi, 0x7FFFFFFFFFFFFFF0; call a64_mov_imm64 # x2 = max valid size (len for TRAP_INDEX)
+    WORD_PAIR 0xAA0003E1, 0xEB02001F        # mov x1, x0 (index for TRAP_INDEX) ; cmp x0, x2
+    mov edi, 8; mov esi, TRAP_INDEX; call a64_emit_bcond_trap     # b.hi trap_index
+    # Map size 0 -> 1 so os.strAlloc(0) returns a valid nonzero pointer (#742)
+    WORD_PAIR 0xB5000040, 0xD2800020        # cbnz x0, +8 ; mov x0, #1
     mov edi, HELPER_STR_ALLOC
     call a64_helper_direct
     jmp .Lae_ret

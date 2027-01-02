@@ -14,6 +14,8 @@
 # ============================================================================
 xpe_realtime_ms:
     sub rsp, 24
+    cmp r15, 3
+    jae .Lxrtm_fail
     test r15, r15
     jz .Lxrtm_linux
     # Darwin and FreeBSD: gettimeofday(tv, NULL) = syscall 116

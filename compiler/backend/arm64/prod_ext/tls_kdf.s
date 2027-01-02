@@ -73,6 +73,9 @@
 .equ TLS_TX_PEND_APP,      34800   // 8B: app payload bytes of pending frame (#156)
 .equ TLS_ALPN_LEN,         34808   // 8B: negotiated ALPN protocol length (#683)
 .equ TLS_ALPN_BUF,         34816   // 32B: negotiated ALPN protocol bytes (#683)
+.equ TLS_DTLS_REPLAY_EPOCH, 34848  // 8B: DTLS anti-replay window epoch (H10)
+.equ TLS_DTLS_REPLAY_MAX,   34856  // 8B: DTLS anti-replay max_seq + 1 (0=empty)
+.equ TLS_DTLS_REPLAY_MASK,  34864  // 8B: DTLS 64-bit sliding anti-replay bitmap
 
 // Connection flags (TLS_FLAGS)
 .equ TLS_FLAG_SHARED_FD,   1       // bit 0: DTLS conn shares listener fd (#539)
@@ -1309,6 +1312,7 @@ pe_rsa_pss_sha256_sign:
     add x0, sp, #616            // salt(32B)
     mov x1, #32
     bl pe_getrandom
+    cbnz x0, .Lpss_err
     // H = SHA256(M', 72) -> [sp+648..679]
     add x0, sp, #576
     mov x1, #72
@@ -1815,6 +1819,7 @@ pe_tls_setup_cert:
     add x0, x23, #TLS_KEY_PRIV
     mov x1, #32
     bl pe_getrandom
+    cbnz x0, .Lsc_key_err
     add x0, x23, #TLS_KEY_PRIV
     add x1, x23, #TLS_ED_PUB
     bl pe_ed25519_pub_raw
@@ -1891,6 +1896,7 @@ pe_tls_setup_cert:
     add x0, x26, #14
     mov x1, #20
     bl pe_getrandom
+    cbnz x0, .Lsc_key_err
     ldrb w9, [x26, #14]
     and w9, w9, #0x3f
     orr w9, w9, #0x40

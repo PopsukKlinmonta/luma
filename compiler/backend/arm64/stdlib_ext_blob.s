@@ -188,9 +188,11 @@ _luma_a64_stdlib_ext_start:
 
 .Lse_time_now_ns_leaf:
     // macOS and Linux let programs read the counter. On Linux a system call here also made the next
-    // 15 us of vector code slower.
-    cmp x7, #1
-    b.hi .Lse_now_ns_freebsd
+    // 15 us of vector code slower. UEFI/Windows (os_flag >= 3) must never execute POSIX svc.
+    cmp x7, #3
+    b.hs .Lse_now_ns_unavail
+    cmp x7, #2
+    b.eq .Lse_now_ns_freebsd
     mrs x0, cntvct_el0
     mrs x9, cntfrq_el0
     movz x10, #0xca00
@@ -236,6 +238,9 @@ _luma_a64_stdlib_ext_start:
     movz x11, #0xca00
     movk x11, #0x3b9a, lsl #16      // 1,000,000,000
     madd x0, x9, x11, x10
+    ret
+.Lse_now_ns_unavail:
+    mov x0, #0
     ret
 
 // WyRand seed: mixes with golden-ratio constant so even/odd seeds stay distinct; avoids 0 (#530)
@@ -2130,6 +2135,8 @@ HWCAP .Lse_hwcap, x26
 // CRYPTO CSPRNG: op 3 (randomBytes) & op 16 (secureU64)
 // ============================================================================
 .Lse_rand_bytes:
+    cmp x26, #3
+    b.hs .Lse_rb_err
     cmp x21, #0
     b.le .Lse_rb_zero
     mov x27, x20                    // cur ptr
@@ -2193,6 +2200,9 @@ HWCAP .Lse_hwcap, x26
 
 .Lse_rand_secure_u64:
     sub sp, sp, #16
+    str xzr, [sp]
+    cmp x26, #3
+    b.hs .Lse_rsu_out
     cmp x26, #1
     b.ne .Lse_rsu_lin
     mov x0, sp
@@ -2208,6 +2218,13 @@ HWCAP .Lse_hwcap, x26
     cbz x26, 1f
     mov x8, #563                    // FreeBSD SYS_getrandom
 1:  svc #0
+    cbz x26, 2f
+    b.cc .Lse_rsu_out
+    cmp x0, #4
+    b.eq .Lse_rsu_lin
+    b .Lse_rsu_out
+2:  cmn x0, #4
+    b.eq .Lse_rsu_lin
 .Lse_rsu_out:
     ldr x0, [sp]
     add sp, sp, #16
@@ -2871,6 +2888,8 @@ HWCAP .Lse_hwcap, x26
 // TIME: unixMs (op 9), unixSec (op 10), sleepUs (op 11)
 // ============================================================================
 .Lse_time_unix_ms:
+    cmp x26, #3
+    b.hs .Ltu_ms_unavail
     sub sp, sp, #32
     cmp x26, #1
     b.ne .Ltu_ms_lin
@@ -2902,8 +2921,13 @@ HWCAP .Lse_hwcap, x26
     udiv x9, x9, x11
     madd x0, x8, x10, x9
     b .Lse_ret
+.Ltu_ms_unavail:
+    mov x0, #0
+    b .Lse_ret
 
 .Lse_time_unix_sec:
+    cmp x26, #3
+    b.hs .Ltu_s_unavail
     sub sp, sp, #32
     cmp x26, #1
     b.ne .Ltu_s_lin
@@ -2925,8 +2949,13 @@ HWCAP .Lse_hwcap, x26
     ldr x0, [sp, #0]
     add sp, sp, #32
     b .Lse_ret
+.Ltu_s_unavail:
+    mov x0, #0
+    b .Lse_ret
 
 .Lse_time_sleep_us:
+    cmp x26, #3
+    b.hs .Lse_sleep_done
     cmp x20, #0
     b.le .Lse_sleep_done
     sub sp, sp, #32
@@ -3809,6 +3838,8 @@ HWCAP .Lse_hwcap, x26
 // OS: op 21 os.cpuCount() -> i64
 // ============================================================================
 .Lse_os_cpucount:
+    cmp x26, #3
+    b.hs .Lcpu_unavail
     sub sp, sp, #144
     cbz x26, .Lcpu_lin
     // macOS sysctl([CTL_HW=6, HW_NCPU=3], 2, &val, &sz, NULL, 0) -> syscall 202
@@ -3870,6 +3901,7 @@ HWCAP .Lse_hwcap, x26
     b .Lse_ret
 .Lcpu_fallback:
     add sp, sp, #144
+.Lcpu_unavail:
     mov x0, #1
     b .Lse_ret
 

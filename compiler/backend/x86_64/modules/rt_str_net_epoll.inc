@@ -163,9 +163,25 @@
     .endr
 .Lx64_path_reset_end:
 
-# Invalidate stdlib_ext str-len/path caches on x86_64 strRewind (esi != 0; preserves ALL regs!)
+# Bounds check prefix for x86_64 HELPER_STR_SCOPE:
+# User calls (os.strMark / os.strRewind) pass esi=0/1 and rcx=element_len.
+# Compiler-internal calls (cg_emit_str_scope_op) pass esi=2/3 (guaranteed 24B stack slot).
+.Lx64_sscope_chk_start:
+    test esi, 2
+    jnz .Lx64_sscope_chk_end
+    cmp rcx, 4
+    jae .Lx64_sscope_chk_end
+    mov edi, (TRAP_INDEX - 1) << TRAP_KIND_SHIFT
+    mov edx, 3
+.Lxss_path:
+    lea r9, [rip + 0]                       # patched -> rodata src path (safe for g_mod_count > 1)
+    .byte 0xE8; .long 0                     # call HELPER_TRAP
+.Lxss_trap:
+.Lx64_sscope_chk_end:
+
+# Invalidate stdlib_ext str-len/path caches on x86_64 strRewind (esi & 1 != 0; preserves ALL regs!)
 .Lx64_sscope_clr_start:
-    test esi, esi
+    test esi, 1
     jz .Lx64_sscope_clr_end
     push rax; push rcx; push rdx; push r8
 .Lxssr_se:
@@ -193,7 +209,7 @@
 3:  pop r8; pop rdx; pop rcx; pop rax
 .Lx64_sscope_clr_end:
 
-# __rt_str_scope(rdi=&mark_24b, esi=op: 0=mark, 1=rewind)
+# __rt_str_scope(rdi=&mark_24b, esi=op: bit0 0=mark/1=rewind, bit1 1=internal trusted slot)
 # Preserves all GPRs and xmm0 (on Windows/UEFI, slab free via VirtualFree/FreePool may clobber xmm1..xmm5).
 .Lrt_str_scope_start:
     push rax
@@ -213,7 +229,7 @@
     lea rax, [r8 + 64]
     mov qword ptr [r8 + 8], rax
     mov qword ptr [r8 + 16], 0x100000 - 64
-3:  test esi, esi
+3:  test esi, 1
     jnz 4f
     mov qword ptr [rdi], rax
     mov rcx, qword ptr [r8 + 16]

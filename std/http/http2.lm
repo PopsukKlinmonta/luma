@@ -9,6 +9,7 @@ import * as net from "net";
 export function h2DynMetaStride(): i64 { return 517; }
 export function h2DynBufStride(): i64 { return 512; }
 export function h2PendingEntryStride(): i64 { return 7; }
+export function h2PendingParamStride(): i64 { return 256; }
 
 export function h2ResetDynTable(dtMeta: i64[], dtBase: i64) {
     dtMeta[dtBase + 0] = 0;
@@ -376,6 +377,29 @@ function h2DecodeRouteSlow(
                         const idLen = paramOut[255] as i64;
                         if (dtBufPos + idLen > 512) { dtBufPos = 0; }
                         const poff = dtBufPos;
+                        // Evict oldest live entries whose dtBuf bytes overlap [poff .. poff + idLen).
+                        if (idLen > 0) {
+                            while (dtCount > 0) {
+                                let overlaps = false;
+                                for (const di of 0..dtCount) {
+                                    const eslot = (dtHead - 1 - di) & 127;
+                                    const esb = dtBase + 5 + eslot * 4;
+                                    if (dtMeta[esb + 1] == 2 && dtMeta[esb + 2] == 3) {
+                                        const epacked = dtMeta[esb + 3];
+                                        const eoff = (epacked >> 16) & 65535;
+                                        const elen = (epacked >> 8) & 255;
+                                        if (elen > 0 && eoff < poff + idLen && poff < eoff + elen) {
+                                            overlaps = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (!overlaps) { break; }
+                                const oldSlot = (dtHead - dtCount) & 127;
+                                dtSize -= dtMeta[dtBase + 5 + oldSlot * 4];
+                                dtCount -= 1;
+                            }
+                        }
                         for (const k of 0..idLen) { dtBuf[dtBufBase + poff + k] = paramOut[k]; }
                         dtBufPos += idLen;
                         packed = (poff << 16) | (idLen << 8) | nameByte;
@@ -583,22 +607,20 @@ function h2EnqueuePending(
     for (let idx = 0; idx < maxUsed; idx += 1) {
         if (pqData[idx * 7] == -1) { slot = idx; break; }
     }
+    let grew = false;
     if (slot < 0) {
         if (maxUsed >= pqCap) { return false; }
         slot = maxUsed;
-        pqState[1] = maxUsed + 1;
+        grew = true;
     }
     let pOff = 0;
     if (sr == 3) {
-        const pCap = pqParamBuf.len();
-        let cur = pqState[2];
-        if (cur + bodyLen > pCap) { cur = 0; }
-        if (bodyLen <= pCap) {
-            pOff = cur;
-            for (const k of 0..bodyLen) { pqParamBuf[pOff + k] = paramOut[k]; }
-            pqState[2] = cur + bodyLen;
-        }
+        const pStride = h2PendingParamStride();
+        pOff = slot * pStride;
+        if (bodyLen > pStride || pOff + bodyLen > pqParamBuf.len()) { return false; }
+        for (const k of 0..bodyLen) { pqParamBuf[pOff + k] = paramOut[k]; }
     }
+    if (grew) { pqState[1] = maxUsed + 1; }
     const eb = slot * 7;
     pqData[eb + 0] = owner;
     pqData[eb + 1] = sid;
@@ -688,22 +710,28 @@ export function h2ProcessFramesConn(
             let hStart = pos + 9;
             let hEnd = frameEnd;
             if ((fflags & 40) != 0) {
-                if ((fflags & 8) != 0 && hStart < hEnd) {
+                if ((fflags & 8) != 0) {
+                    if (hStart >= hEnd) {
+                        wpos = h2WriteGoaway(wbuf, wpos, lastSid, 1);
+                        meta[0] = frameEnd; meta[1] = wpos;
+                        if (hasLastSid) { meta[3] = lastSid; }
+                        return 0;
+                    }
                     const padLen = rbuf[hStart] as i64;
                     hStart += 1;
                     hEnd -= padLen;
                 }
                 if ((fflags & 32) != 0) { hStart += 5; }
             }
+            if (hEnd < hStart) {
+                wpos = h2WriteGoaway(wbuf, wpos, lastSid, 1);
+                meta[0] = frameEnd; meta[1] = wpos;
+                if (hasLastSid) { meta[3] = lastSid; }
+                return 0;
+            }
 
             if ((fflags & 4) == 0) {
                 // Missing END_HEADERS: assemble following CONTINUATION frames up to 4096 bytes.
-                if (hEnd < hStart) {
-                    wpos = h2WriteGoaway(wbuf, wpos, lastSid, 1);
-                    meta[0] = frameEnd; meta[1] = wpos;
-                    if (hasLastSid) { meta[3] = lastSid; }
-                    return 0;
-                }
                 let hdrBlock: u8[4096] = [0; 4096];
                 let hdrLen = hEnd - hStart;
                 if (hdrLen > 4096) {
@@ -983,8 +1011,8 @@ export function h2ProcessFrames(rbuf: readonly u8[], wbuf: u8[], meta: i64[]): i
     let dtMeta: i64[517] = [0; 517];
     h2ResetDynTable(dtMeta, 0);
     let dtBuf: u8[512] = [0; 512];
-    let pqData: i64[896] = [-1; 896]; // 128 pending entries * 7
-    let pqState: i64[4] = [0, 0, 0, 128];
-    let pqParamBuf: u8[1024] = [0; 1024];
+    let pqData: i64[224] = [-1; 224]; // 32 pending entries * 7
+    let pqState: i64[4] = [0, 0, 0, 32];
+    let pqParamBuf: u8[8192] = [0; 8192]; // 32 * 256B per-slot param buffer
     return h2ProcessFramesConn(rbuf, wbuf, meta, 0, connState, dtMeta, 0, dtBuf, 0, pqData, pqState, pqParamBuf);
 }

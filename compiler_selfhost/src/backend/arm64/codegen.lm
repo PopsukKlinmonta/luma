@@ -1231,8 +1231,6 @@ function emitA64Helpers(ir: i64[], mem: u8[], tgt: i64) {
     }
     a64EmitExtHelpers(ir, mem, tgt);
 
-    ir[ST_H_TRAP()] = a64ErrorStub(ir, mem, HLP_TRAP(), "error: index out of bounds\n");
-
     // HLP_ALLOC(x0 = sz) -> x0 = 16B-aligned zeroed ptr (uses bss+0x2000 [cur, end] + mmap refill)
     // PROD_EXT passes the allocator directly. Other uses are tracked by PAT_HELPER.
     if ((ir[ST_NEED_EXTRA()] & EXTRA_PROD_EXT()) != 0 || usesHelper(ir, HLP_ALLOC())) {
@@ -1265,6 +1263,9 @@ function emitA64Helpers(ir: i64[], mem: u8[], tgt: i64) {
             emit32(ir, mem, 0xD2A00020);                                      // mov x0, #65536
             a64MovImm(ir, mem, 9, 100);
             a64BlHelper(ir, mem, HLP_OS_EXEC());
+            const jWAllocOk = ir[ST_CODE_LEN()]; emit32(ir, mem, 0xB5000000); // cbnz x0, ok
+            a64BHelper(ir, mem, HLP_TRAP());
+            a64PatchB19(mem, jWAllocOk, ir[ST_CODE_LEN()]);
             emit32(ir, mem, 0x8B130009);                                      // add x9, x0, x19
             emit32(ir, mem, 0x9140400A);                                      // add x10, x0, #65536
             emit32(ir, mem, 0xA9002A89);                                      // stp x9, x10, [x20]
@@ -1305,6 +1306,10 @@ function emitA64Helpers(ir: i64[], mem: u8[], tgt: i64) {
             emit32(ir, mem, 0xD2800005);                                      // x5 = 0
             if (tgt == TGT_MACOS_A64()) { a64MacSvc(ir, mem, 197); }
             else { a64MovImm(ir, mem, 8, 222); emit32(ir, mem, 0xD4000001); }
+            emit32(ir, mem, 0xF100001F);                                      // cmp x0, #0
+            const jMmapOk = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x5400000C);   // b.gt ok
+            a64BHelper(ir, mem, HLP_TRAP());
+            a64PatchB19(mem, jMmapOk, ir[ST_CODE_LEN()]);
             // Chain slab header: [x0+0]=prev_head, [x0+8]=chunk_sz, [bss+0x2010]=x0
             emit32(ir, mem, 0xF9400A8B);                                      // ldr x11, [x20, #16] (prev_head)
             emit32(ir, mem, 0xA900300B);                                      // stp x11, x12, [x0]
@@ -1318,6 +1323,8 @@ function emitA64Helpers(ir: i64[], mem: u8[], tgt: i64) {
             emit32(ir, mem, 0xD65F03C0);                                      // ret
         }
     }
+
+    ir[ST_H_TRAP()] = a64ErrorStub(ir, mem, HLP_TRAP(), "error: index out of bounds\n");
 
     // HLP_PROD_EXT: trampoline setting x5=&HLP_ALLOC, x6=&bss[0x1000], x7=os_flag -> pure ARM64 prod_ext blob!
     if ((ir[ST_NEED_EXTRA()] & EXTRA_PROD_EXT()) != 0) {

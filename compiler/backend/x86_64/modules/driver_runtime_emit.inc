@@ -279,7 +279,11 @@ x86_64_codegen:
 
 .Lcg_emit_helpers:
     mov rbx, qword ptr [rip + g_used_helpers]
-    lea r12, [rip + g_helper_offs]
+    test qword ptr [rip + g_used_helpers2], HBIT2_STR_SCOPE
+    jz 1f
+    or rbx, HBIT_TRAP
+    mov qword ptr [rip + g_used_helpers], rbx
+1:  lea r12, [rip + g_helper_offs]
 
     bt qword ptr [rip + g_used_helpers2], SUM_PREFIX_BIT
     jnc .Lcg_sum_done
@@ -2239,8 +2243,22 @@ x86_64_codegen:
     jz 21f
     mov r13, qword ptr [rip + g_code_len]
     mov qword ptr [rip + g_helper_offs + HELPER_STR_SCOPE * 8], r13
+    lea rdi, [rip + .Lx64_sscope_chk_start]
+    mov esi, .Lx64_sscope_chk_end - .Lx64_sscope_chk_start
+    call emit_bytes
+    mov rdi, qword ptr [rip + g_src_path]
+    call cstr_len
+    mov rsi, rax
+    mov rdi, qword ptr [rip + g_src_path]
+    call add_rodata_cstr
+    mov rdx, rax
+    lea edi, [r13 + .Lxss_path - .Lx64_sscope_chk_start + 3]
+    mov esi, PATCH_RODATA; call patch_add_plain
+    lea edi, [r13 + .Lxss_trap - .Lx64_sscope_chk_start - 4]
+    mov esi, PATCH_HELPER; mov edx, HELPER_TRAP; call patch_add_plain
     bt qword ptr [rip + g_used_helpers2], STDLIB_EXT_BIT
     jnc 201f
+    mov r13, qword ptr [rip + g_code_len]
     lea rdi, [rip + .Lx64_sscope_clr_start]
     mov esi, .Lx64_sscope_clr_end - .Lx64_sscope_clr_start
     call emit_bytes
@@ -2250,8 +2268,8 @@ x86_64_codegen:
     mov esi, PATCH_BSS; call patch_add_plain
     lea edi, [r13 + .Lxssr_ar - .Lx64_sscope_clr_start + 3]
     mov esi, PATCH_BSS; mov rdx, qword ptr [rip + cg_str_arena_bss_off]; call patch_add_plain
-    mov r13, qword ptr [rip + g_code_len]
 201:
+    mov r13, qword ptr [rip + g_code_len]
     lea rdi, [rip + .Lrt_str_scope_start]
     mov esi, .Lrt_str_scope_end - .Lrt_str_scope_start
     call emit_bytes
@@ -2447,10 +2465,16 @@ x86_64_codegen:
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
     je 22043f
     cmp qword ptr [rip + g_target], TARGET_FREEBSD_X64
+    je 22044f
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je 22045f
+    cmp qword ptr [rip + g_target], TARGET_UEFI
     jne 22041f
-    mov edi, 2
+22045: mov edi, 3                           # Windows / UEFI: no POSIX syscalls
     jmp 22041f
-22043: mov edi, 1
+22044: mov edi, 2                           # FreeBSD
+    jmp 22041f
+22043: mov edi, 1                           # macOS
 22041: call emit_u32
     cmp qword ptr [rip + cg_str_reset_shared], 0
     je 1f
@@ -2491,10 +2515,16 @@ x86_64_codegen:
     cmp qword ptr [rip + g_target], TARGET_MACOS_X64
     je 22050f
     cmp qword ptr [rip + g_target], TARGET_FREEBSD_X64
+    je 22052f
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    je 22053f
+    cmp qword ptr [rip + g_target], TARGET_UEFI
     jne 22051f
-    mov edi, 2
+22053: mov edi, 3                           # Windows / UEFI: no POSIX syscalls
     jmp 22051f
-22050: mov edi, 1
+22052: mov edi, 2                           # FreeBSD
+    jmp 22051f
+22050: mov edi, 1                           # macOS
 22051: call emit_u32
     lea rdi, [rip + .Lx64_prod_ext_blob]
     mov esi, .Lx64_prod_ext_blob_end - .Lx64_prod_ext_blob

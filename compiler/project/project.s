@@ -869,7 +869,35 @@ project_load_manifest:
     jc .Lplm_bad_field
     test rsi, rsi; jz .Lplm_bad_field
     cmp rsi, 240; ja .Lplm_bad_field
-    mov rcx, rsi
+    # Reject ".", "..", path separators, ':', and control characters in package name
+    cmp rsi, 1
+    jne 1f
+    cmp byte ptr [rdi], '.'
+    je .Lplm_bad_field
+    jmp 2f
+1:  cmp rsi, 2
+    jne 2f
+    cmp byte ptr [rdi], '.'
+    jne 2f
+    cmp byte ptr [rdi + 1], '.'
+    je .Lplm_bad_field
+2:  xor ecx, ecx
+3:  cmp rcx, rsi
+    jae 4f
+    movzx eax, byte ptr [rdi + rcx]
+    cmp al, 0x20
+    jb .Lplm_bad_field
+    cmp al, 0x7f
+    je .Lplm_bad_field
+    cmp al, '/'
+    je .Lplm_bad_field
+    cmp al, 92
+    je .Lplm_bad_field
+    cmp al, ':'
+    je .Lplm_bad_field
+    inc rcx
+    jmp 3b
+4:  mov rcx, rsi
     mov rsi, rdi
     lea rdi, [rip + g_proj_name]
     rep movsb

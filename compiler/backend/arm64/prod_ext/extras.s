@@ -12,6 +12,8 @@
 pe_realtime_ms:
     sub sp, sp, #16                 // {seconds, nanoseconds or microseconds}
     stp xzr, xzr, [sp]
+    cmp x22, #3
+    b.hs 4f
     mov x11, #1000
     cmp x22, #1
     b.eq 2f
@@ -34,6 +36,9 @@ pe_realtime_ms:
     ldr w10, [sp, #8]
 3:  udiv x10, x10, x11
     madd x0, x9, x11, x10           // zero if the clock failed
+    add sp, sp, #16
+    ret
+4:  mov x0, #0
     add sp, sp, #16
     ret
 

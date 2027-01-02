@@ -762,6 +762,91 @@ tls_cbc_mac:
 //    tls_send_record(x0=conn, x1=rtype, x2=payload, x3=len) -> x0=0 | TLS_ERR_AGAIN(-11) | TLS_ERR_IO(-1)
 //    Reuses conn->tx_buf (20480B) and encrypts TLS 1.3 records in-place (#687, #156).
 // ============================================================================
+// tls_check_write_seq(x0=conn) -> x0=0 ok, -1 wrap (H10: prevent 48b DTLS / 64b TLS nonce reuse!)
+tls_check_write_seq:
+    ldr x9, [x0, #TLS_WRITE_SEQ]
+    ldr x10, [x0, #TLS_IS_DTLS]
+    cbnz x10, 1f
+    cmn x9, #1
+    b.eq 8f
+    mov x0, #0
+    ret
+1:  mov x11, #0xFFFFFFFFFFFF
+    cmp x9, x11
+    b.hs 8f
+    mov x0, #0
+    ret
+8:  mov x0, #-1
+    ret
+
+// tls_dtls_replay_check(x0=conn, x1=epoch_seq64) -> x0=1 ok, 0 reject (H10: RFC 6347 §4.1.2.6)
+tls_dtls_replay_check:
+    lsr x9, x1, #48                     // epoch
+    and x10, x1, #0xFFFFFFFFFFFF        // seq48
+    mov x11, #0xFFFFFFFFFFFF
+    cmp x10, x11
+    b.hs 8f                             // reject 48-bit wrap
+    ldr x12, [x0, #TLS_READ_EPOCH]
+    cmp x9, x12
+    b.ne 8f                             // wrong epoch
+    add x14, x0, #TLS_HI_BASE
+    ldr x12, [x14, #(TLS_DTLS_REPLAY_MAX - TLS_HI_BASE)]
+    cbz x12, 7f                         // empty window
+    ldr x13, [x14, #(TLS_DTLS_REPLAY_EPOCH - TLS_HI_BASE)]
+    cmp x9, x13
+    b.ne 7f                             // new epoch
+    sub x12, x12, #1                    // max_seq
+    cmp x10, x12
+    b.hi 7f                             // newer than max_seq
+    sub x13, x12, x10                   // diff = max_seq - seq48
+    cmp x13, #64
+    b.hs 8f                             // too old
+    ldr x15, [x14, #(TLS_DTLS_REPLAY_MASK - TLS_HI_BASE)]
+    lsr x15, x15, x13
+    tbnz x15, #0, 8f                    // duplicate
+7:  mov x0, #1
+    ret
+8:  mov x0, #0
+    ret
+
+// tls_dtls_replay_update(x0=conn, x1=epoch_seq64) — call ONLY after AEAD/MAC verification succeeds!
+tls_dtls_replay_update:
+    lsr x9, x1, #48                     // epoch
+    and x10, x1, #0xFFFFFFFFFFFF        // seq48
+    add x14, x0, #TLS_HI_BASE
+    ldr x11, [x14, #(TLS_DTLS_REPLAY_MAX - TLS_HI_BASE)]
+    cbz x11, 1f
+    ldr x12, [x14, #(TLS_DTLS_REPLAY_EPOCH - TLS_HI_BASE)]
+    cmp x9, x12
+    b.ne 1f
+    sub x11, x11, #1                    // max_seq
+    cmp x10, x11
+    b.hi 2f
+    sub x12, x11, x10                   // diff (< 64)
+    mov x13, #1
+    lsl x13, x13, x12
+    ldr x15, [x14, #(TLS_DTLS_REPLAY_MASK - TLS_HI_BASE)]
+    orr x15, x15, x13
+    str x15, [x14, #(TLS_DTLS_REPLAY_MASK - TLS_HI_BASE)]
+    ret
+2:  sub x12, x10, x11                   // shift = seq48 - max_seq
+    mov x13, #1
+    cmp x12, #64
+    b.hs 3f
+    ldr x15, [x14, #(TLS_DTLS_REPLAY_MASK - TLS_HI_BASE)]
+    lsl x15, x15, x12
+    orr x13, x15, #1
+3:  add x10, x10, #1
+    str x10, [x14, #(TLS_DTLS_REPLAY_MAX - TLS_HI_BASE)]
+    str x13, [x14, #(TLS_DTLS_REPLAY_MASK - TLS_HI_BASE)]
+    ret
+1:  str x9, [x14, #(TLS_DTLS_REPLAY_EPOCH - TLS_HI_BASE)]
+    add x10, x10, #1
+    str x10, [x14, #(TLS_DTLS_REPLAY_MAX - TLS_HI_BASE)]
+    mov x13, #1
+    str x13, [x14, #(TLS_DTLS_REPLAY_MASK - TLS_HI_BASE)]
+    ret
+
 tls_send_record:
     stp x29, x30, [sp, #-192]!
     mov x29, sp
@@ -853,6 +938,10 @@ tls_send_record:
     b .Lsr_ret
 
 .Lsr_plain_dtls:
+    mov x0, x23
+    bl tls_check_write_seq
+    cbnz x0, .Lsr_err
+    ldr x9, [x23, #TLS_NEG_VER]
     mov w12, w9
     mov w13, #0xFEFC
     cmp w12, w13
@@ -895,6 +984,10 @@ tls_send_record:
 
     // --- ENCRYPTED RECORD (ALL 9 VERSIONS!) ---
 .Lsr_enc:
+    mov x0, x23
+    bl tls_check_write_seq
+    cbnz x0, .Lsr_err
+    ldr x9, [x23, #TLS_NEG_VER]
     cmp x9, #0x0304
     b.eq .Lsr_enc_tls13
     mov x11, #0xFEFC
@@ -1140,6 +1233,7 @@ tls_send_record:
     add x0, sp, #64
     mov x1, #16
     bl pe_getrandom
+    cbnz x0, .Lsr_err
     mov x10, #16
     b 3f
 2:  mov x10, #0
@@ -1315,6 +1409,7 @@ tls_recv_record:
     mov x23, x0             // conn
     mov x24, x1             // out_buf
     mov x25, x2             // max_len
+    str xzr, [sp, #160]     // ccs_cnt = 0 (H10: bound consecutive CCS records)
 
 .Lrr_again:
     ldr x9, [x23, #TLS_NEG_VER]
@@ -1492,8 +1587,13 @@ tls_recv_record:
     cmp x9, x11
     b.ne 2f
 1:  cmp x26, #0x14
-    b.eq .Lrr_again
-    b .Lrr_dec_tls13
+    b.ne .Lrr_dec_tls13
+    ldr x9, [sp, #160]
+    add x9, x9, #1
+    cmp x9, #2
+    b.hi .Lrr_err_unexp
+    str x9, [sp, #160]
+    b .Lrr_again
 2:  cmp x9, #0x0303
     b.eq .Lrr_dec_tls12
     mov x11, #0xFEFD
@@ -1512,12 +1612,22 @@ tls_recv_record:
     cmp x11, x25
     b.hi .Lrr_err_ovf
     ldr x12, [x23, #TLS_IS_DTLS]
+    cbnz x12, 10f
     ldr x13, [x23, #TLS_READ_SEQ]
+    cmn x13, #1             // guard 64-bit seq wrap (H10)
+    b.eq .Lrr_err_mac
     add x14, x13, #1
     str x14, [x23, #TLS_READ_SEQ]
-    cbz x12, 1f
-    ldr x13, [sp, #83]
+    b 1f
+10: ldr x13, [sp, #83]
     rev x13, x13
+    str x13, [sp, #168]     // dtls_eseq
+    mov x0, x23
+    mov x1, x13
+    bl tls_dtls_replay_check
+    cbz x0, .Lrr_err_mac
+    ldr x13, [sp, #168]
+    sub x11, x27, #16
 1:  ldr x14, [x23, #TLS_READ_IV]
     ldr w15, [x23, #(TLS_READ_IV + 8)]
     str x14, [sp, #64]
@@ -1571,12 +1681,25 @@ tls_recv_record:
     add sp, sp, #48
 3:  cmp x0, #0
     b.lt .Lrr_err_mac
+    // Update DTLS anti-replay window ONLY after AEAD authentication succeeds (H10)
+    ldr x12, [x23, #TLS_IS_DTLS]
+    cbz x12, 4f
+    str x0, [sp, #176]
+    mov x0, x23
+    ldr x1, [sp, #168]
+    bl tls_dtls_replay_update
+    ldr x0, [sp, #176]
     // Strip trailing zero padding + extract real inner content type
-4:  cbz x0, .Lrr_err_mac
+4:  cbz x0, 41f
     sub x0, x0, #1
     ldrb w1, [x24, x0]
     cbz w1, 4b
     b 9f
+41: mov x0, x24
+    mov w1, #0
+    sub x2, x27, #16
+    bl pe_memset
+    b .Lrr_err_mac
 
 .Lrr_dec_tls12:
     cmp x27, #24
@@ -1585,12 +1708,22 @@ tls_recv_record:
     cmp x11, x25
     b.hi .Lrr_err_ovf
     ldr x12, [x23, #TLS_IS_DTLS]
+    cbnz x12, 10f
     ldr x13, [x23, #TLS_READ_SEQ]
+    cmn x13, #1             // guard 64-bit seq wrap (H10)
+    b.eq .Lrr_err_mac
     add x14, x13, #1
     str x14, [x23, #TLS_READ_SEQ]
-    cbz x12, 1f
-    ldr x13, [sp, #83]
+    b 1f
+10: ldr x13, [sp, #83]
     rev x13, x13
+    str x13, [sp, #168]
+    mov x0, x23
+    mov x1, x13
+    bl tls_dtls_replay_check
+    cbz x0, .Lrr_err_mac
+    ldr x13, [sp, #168]
+    sub x11, x27, #24
 1:  ldr w14, [x23, #TLS_READ_IV]
     str w14, [sp, #64]
     ldr x14, [x28, #0]
@@ -1628,17 +1761,33 @@ tls_recv_record:
     add sp, sp, #48
     cmp x0, #0
     b.lt .Lrr_err_mac
-    mov x1, x26
+    ldr x12, [x23, #TLS_IS_DTLS]
+    cbz x12, 11f
+    str x0, [sp, #176]
+    mov x0, x23
+    ldr x1, [sp, #168]
+    bl tls_dtls_replay_update
+    ldr x0, [sp, #176]
+11: mov x1, x26
     b 9f
 
 .Lrr_dec_cbc:
     ldr x12, [x23, #TLS_IS_DTLS]
+    cbnz x12, 10f
     ldr x13, [x23, #TLS_READ_SEQ]
+    cmn x13, #1             // guard 64-bit seq wrap (H10)
+    b.eq .Lrr_err_mac
     add x14, x13, #1
     str x14, [x23, #TLS_READ_SEQ]
-    cbz x12, 1f
-    ldr x13, [sp, #83]
+    b 1f
+10: ldr x13, [sp, #83]
     rev x13, x13
+    str x13, [sp, #168]
+    mov x0, x23
+    mov x1, x13
+    bl tls_dtls_replay_check
+    cbz x0, .Lrr_err_mac
+    ldr x13, [sp, #168]
 1:  str x13, [sp, #128]
     ldr x9, [x23, #TLS_NEG_VER]
     cmp x9, #0x0301
@@ -1660,6 +1809,7 @@ tls_recv_record:
     b.ne .Lrr_err_mac
     cmp x27, x25
     b.hi .Lrr_err_ovf
+    str x27, [sp, #184]     // save cbc_total_len for zero-on-fail (H7)
     add x0, x23, #TLS_READ_KEY
     mov x1, #0
     mov x3, x28
@@ -1669,29 +1819,66 @@ tls_recv_record:
     mov x7, #TLS_READ_AES_CTX
     add x7, x23, x7         // read_aes_ctx (#538)
     bl pe_aes_cbc_tls_cached
+    // H7: Constant-time full padding validation + unconditional HMAC + zero output on fail
     sub x9, x27, #1
-    ldrb w10, [x24, x9]
-    add x10, x10, #1
-    add x11, x10, #20
+    ldrb w10, [x24, x9]     // pad_val (0..255)
+    add x11, x10, #21       // pad_bytes + 20 = pad_val + 1 + 20
     cmp x11, x27
-    b.hi .Lrr_err_mac
-    sub x27, x27, x11
+    cset x12, hi            // pad_err = (pad_val + 21 > cbc_len) ? 1 : 0
+    sub x13, x27, x11       // candidate pt_len
+    cmp x11, x27
+    csel x13, xzr, x13, hi  // eff_pt_len = valid ? (cbc_len - pad_val - 21) : 0
+    str x13, [sp, #192]
+    // Constant-time scan over min(256, cbc_len) trailing bytes
+    mov x14, #256
+    cmp x27, x14
+    csel x14, x27, x14, lo  // scan_len = min(256, cbc_len)
+    mov x15, #0             // k = 0..scan_len-1
+.Lcbc_pad_lp:
+    cmp x15, x14
+    b.hs .Lcbc_pad_done
+    sub x16, x9, x15        // idx = cbc_len - 1 - k
+    ldrb w17, [x24, x16]
+    eor w17, w17, w10       // b ^ pad_val
+    cmp x15, x10
+    csetm w0, ls            // mask = (k <= pad_val) ? 0xFFFFFFFF : 0
+    and w17, w17, w0
+    orr x12, x12, x17
+    add x15, x15, #1
+    b .Lcbc_pad_lp
+.Lcbc_pad_done:
+    str x12, [sp, #176]     // save pad_err
+    // Always compute HMAC over clamped eff_pt_len (never branch before HMAC!)
     add x0, x23, #TLS_READ_MAC
     ldr x1, [sp, #128]
     mov x2, x26
     ldr x3, [x23, #TLS_NEG_VER]
     mov x4, x24
-    mov x5, x27
+    ldr x5, [sp, #192]
     add x6, sp, #96
     bl tls_cbc_mac
+    ldr x27, [sp, #192]     // eff_pt_len
     add x0, sp, #96
     add x1, x24, x27
     mov x2, #20
     bl pe_ct_memcmp
-    cbnz x0, .Lrr_err_mac
-    mov x0, x27
+    ldr x12, [sp, #176]     // pad_err
+    orr x0, x0, x12
+    cbnz x0, .Lcbc_fail_zero
+    ldr x12, [x23, #TLS_IS_DTLS]
+    cbz x12, 12f
+    mov x0, x23
+    ldr x1, [sp, #168]
+    bl tls_dtls_replay_update
+12: mov x0, x27
     mov x1, x26
     b 9f
+.Lcbc_fail_zero:
+    mov x0, x24
+    mov w1, #0
+    ldr x2, [sp, #184]
+    bl pe_memset
+    b .Lrr_err_mac
 
 .Lrr_dec_ssl3:
     cmp x27, #20
@@ -1784,6 +1971,10 @@ tls_recv_record:
 
 .Lrr_err_ovf:
     mov x0, #TLS_ERR_OVERFLOW
+    mov x1, #0
+    b 9f
+.Lrr_err_unexp:
+    mov x0, #TLS_ERR_UNEXPECTED
     mov x1, #0
     b 9f
 .Lrr_err_mac:

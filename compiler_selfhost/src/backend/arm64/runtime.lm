@@ -1269,13 +1269,19 @@ export function a64EmitExtOp(ir: i64[], mem: u8[], opIdx: i64) {
             a64PatchB26(mem, rwKeepBk, rwKeepLoop);
             a64PatchB19(mem, rwKeepOne, ir[ST_CODE_LEN()]);
             // x0 = bottom slab, x1 = slab_sz; set cur=x0+16, end=x0+x1, head=x0 AND update saved mark!
+            emit32(ir, mem, 0xF940012D);                                      // ldr x13, [x9, #0] (old_cur)
             emit32(ir, mem, 0x9100400A);                                      // add x10, x0, #16
             emit32(ir, mem, 0x8B01000B);                                      // add x11, x0, x1
-            emit32(ir, mem, 0xA9002D2A);                                      // stp x10, x11, [x9, #0]
             emit32(ir, mem, 0xF9000D2A);                                      // str x10, [x9, #24]
             emit32(ir, mem, 0xF900112B);                                      // str x11, [x9, #32]
             emit32(ir, mem, 0xF9001520);                                      // str x0,  [x9, #40]
-            const rwKeepDone = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x14000000);
+            emit32(ir, mem, 0xEB0A01BF);                                      // cmp x13, x10
+            const rwKeepAll = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x54000003); // b.lo keep_zero_end
+            emit32(ir, mem, 0xEB0B01BF);                                      // cmp x13, x11
+            const rwKeepOk = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x54000009);  // b.ls zero_range
+            a64PatchB19(mem, rwKeepAll, ir[ST_CODE_LEN()]);
+            emit32(ir, mem, 0xAA0B03ED);                                      // mov x13, x11
+            const rwKeepZero = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x14000000);// b zero_range
             const rwPopLoop = ir[ST_CODE_LEN()];
             a64PatchB19(mem, rwHasSaved, rwPopLoop);
             emit32(ir, mem, 0xA940040B);                                      // ldp x11, x1, [x0]
@@ -1288,11 +1294,30 @@ export function a64EmitExtOp(ir: i64[], mem: u8[], opIdx: i64) {
             emit32(ir, mem, 0xEB0A001F);                                      // cmp x0, x10
             const rwPopBk = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x54000001);   // b.ne rwPopLoop
             a64PatchB19(mem, rwPopBk, rwPopLoop);
-            a64PatchB19(mem, rwFast, ir[ST_CODE_LEN()]);
+            // Newer slabs were unmapped; zero [saved_cur .. saved_end) in the retained slab.
             emit32(ir, mem, 0xF9400D2A);                                      // ldr x10, [x9, #24]
             emit32(ir, mem, 0xF940112B);                                      // ldr x11, [x9, #32]
+            emit32(ir, mem, 0xAA0B03ED);                                      // mov x13, x11
+            const rwPopZero = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x14000000); // b zero_range
+            a64PatchB19(mem, rwFast, ir[ST_CODE_LEN()]);
+            // Same slab as mark; zero [saved_cur .. old_cur).
+            emit32(ir, mem, 0xF940012D);                                      // ldr x13, [x9, #0] (old_cur)
+            emit32(ir, mem, 0xF9400D2A);                                      // ldr x10, [x9, #24]
+            emit32(ir, mem, 0xF940112B);                                      // ldr x11, [x9, #32]
+            const rwZeroStart = ir[ST_CODE_LEN()];
+            a64PatchB19(mem, rwKeepOk, rwZeroStart);
+            a64PatchB26(mem, rwKeepZero, rwZeroStart);
+            a64PatchB26(mem, rwPopZero, rwZeroStart);
+            // Zero reclaimed range [x10 .. x13) in 16B steps before updating the cursor.
+            emit32(ir, mem, 0xAA0A03EC);                                      // mov x12, x10
+            const rwZeroLoop = ir[ST_CODE_LEN()];
+            emit32(ir, mem, 0xEB0D019F);                                      // cmp x12, x13
+            const rwZeroDone = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x54000002);// b.hs done
+            emit32(ir, mem, 0xA8817D9F);                                      // stp xzr, xzr, [x12], #16
+            const rwZeroBk = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x14000000);  // b rwZeroLoop
+            a64PatchB26(mem, rwZeroBk, rwZeroLoop);
+            a64PatchB19(mem, rwZeroDone, ir[ST_CODE_LEN()]);
             emit32(ir, mem, 0xA9002D2A);                                      // stp x10, x11, [x9, #0]
-            a64PatchB26(mem, rwKeepDone, ir[ST_CODE_LEN()]);
         }
         return;
     }

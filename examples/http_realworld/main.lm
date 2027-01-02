@@ -8,28 +8,60 @@ import { handleApiAt } from "../../std/http/api";
 import { h2IsPreface, hpackDecodeHuffman } from "../../std/http/http2";
 import { quicEncodeVarint, quicDecodeVarint } from "../../std/http/http3";
 
+function matchHeaderNameCI(buf: readonly u8[], off: i64, len: i64, target: str): bool {
+    if (len != target.len()) { return false; }
+    for (const k of 0..len) {
+        let c = buf[off + k] as i64;
+        if (c >= 65 && c <= 90) { c += 32; }
+        if (c != (target[k] as i64)) { return false; }
+    }
+    return true;
+}
+
+// Parse Content-Length across all header lines starting after the first '\n' in [start..end).
+// Returns 0..32768 on success, or -1 on malformed headers, Transfer-Encoding, duplicate Content-Length,
+// non-digit values, or Content-Length > 32768.
 function findContentLength(buf: readonly u8[], start: i64, end: i64): i64 {
     let i = start;
-    const stop = end - 16;
-    while (i < stop) {
-        if (buf[i] == 10 && (net.readU32BE(buf, i) | 0x00202020) == 0x0A636F6E) {
-            const c8 = buf[i + 9];
-            if (buf[i + 8] == 45 && (c8 == 76 || c8 == 108) && buf[i + 15] == 58) {
-                let v = i + 16;
-                while (v < end && buf[v] == 32) { v += 1; }
-                let cl = 0;
-                while (v < end) {
-                    const d = (buf[v] as i64) - 48;
-                    if (d < 0 || d > 9) { break; }
-                    cl = cl * 10 + d;
-                    v += 1;
-                }
-                return cl;
-            }
+    while (i < end && buf[i] != 10) { i += 1; }
+    let cl = 0;
+    let foundCL = false;
+    while (i + 1 < end) {
+        const h = i + 1;
+        if (buf[h] == 13 || buf[h] == 10) { break; }
+        let le = h;
+        while (le < end && buf[le] != 13 && buf[le] != 10) { le += 1; }
+        let colon = h;
+        while (colon < le && buf[colon] != 58) { colon += 1; }
+        if (colon == h || colon >= le) { return -1; }
+        for (const k of h..colon) {
+            if (buf[k] == 32 || buf[k] == 9) { return -1; }
         }
-        i += 1;
+        const nameLen = colon - h;
+        if (nameLen == 17 && matchHeaderNameCI(buf, h, 17, "transfer-encoding")) { return -1; }
+        if (nameLen == 14 && matchHeaderNameCI(buf, h, 14, "content-length")) {
+            if (foundCL) { return -1; }
+            foundCL = true;
+            let v = colon + 1;
+            while (v < le && (buf[v] == 32 || buf[v] == 9)) { v += 1; }
+            let ve = le;
+            while (ve > v && (buf[ve - 1] == 32 || buf[ve - 1] == 9)) { ve -= 1; }
+            if (v >= ve) { return -1; }
+            let val = 0;
+            while (v < ve) {
+                const d = (buf[v] as i64) - 48;
+                if (d < 0 || d > 9) { return -1; }
+                if (val > 3276 || (val == 3276 && d > 8)) { return -1; }
+                val = val * 10 + d;
+                v += 1;
+            }
+            cl = val;
+        }
+        i = le;
+        if (i < end && buf[i] == 13) { i += 1; }
+        if (i >= end || buf[i] != 10) { break; }
     }
-    return 0;
+    return cl;
 }
 
 // Unified HTTP/1.1 header backfill (fast 71B path for 200 OK + 2-digit Content-Length, compact fallback for 400/404)
@@ -856,6 +888,7 @@ function main() {
 
             let pos = 0;
             let shouldClose = false;
+            let writeFailed = false;
             while (pos < total) {
                 const hdrEnd = net.findHeaderEnd(rbuf, pos, total);
                 if (hdrEnd == 0) {
@@ -864,31 +897,43 @@ function main() {
                     else { saveCarry(carry, fd, slotSize, rbuf, pos, rem); used[fd] = rem; }
                     break;
                 }
-                const m4 = net.readU32BE(rbuf, pos);
-                let method = 0; let pOff = pos; let cl = 0;
-                if (m4 == 0x47455420) { method = 1; pOff = pos + 4; }
-                else if (m4 == 0x504F5354 && rbuf[pos + 4] == 32) { method = 2; pOff = pos + 5; }
+                let method = 0; let pOff = pos;
+                if (pos + 4 <= hdrEnd) {
+                    const m4 = net.readU32BE(rbuf, pos);
+                    if (m4 == 0x47455420) { method = 1; pOff = pos + 4; }
+                    else if (pos + 5 <= hdrEnd && m4 == 0x504F5354 && rbuf[pos + 4] == 32) { method = 2; pOff = pos + 5; }
+                }
                 let pe = pOff;
-                while (pe < hdrEnd && rbuf[pe] != 32 && rbuf[pe] != 13) { pe += 1; }
-                if (method == 2) {
-                    cl = findContentLength(rbuf, pe + 9, hdrEnd);
-                    if (hdrEnd + cl > total) {
-                        const rem = total - pos;
-                        if (rem > slotSize) { shouldClose = true; }
-                        else { saveCarry(carry, fd, slotSize, rbuf, pos, rem); used[fd] = rem; }
-                        break;
+                while (pe < hdrEnd && rbuf[pe] != 32 && rbuf[pe] != 13 && rbuf[pe] != 10) { pe += 1; }
+                const cl = findContentLength(rbuf, pos, hdrEnd);
+                if (cl < 0) {
+                    if (wpos > 60000) {
+                        if (!flushBuf(fd, wbuf, wpos)) { writeFailed = true; shouldClose = true; break; }
+                        wpos = 0;
                     }
+                    net.writeU64BE(wbuf, wpos + 71, 0x7B226572726F7222);
+                    net.writeU64BE(wbuf, wpos + 79, 0x3A226261645F7265);
+                    net.writeU32BE(wbuf, wpos + 87, 0x71227D00);
+                    wpos = finalizeH1Resp(wbuf, wpos, (400 << 32) | 19);
+                    shouldClose = true;
+                    break;
+                }
+                if (cl > 0 && hdrEnd + cl > total) {
+                    const rem = total - pos;
+                    if (rem > slotSize) { shouldClose = true; }
+                    else { saveCarry(carry, fd, slotSize, rbuf, pos, rem); used[fd] = rem; }
+                    break;
                 }
                 apiMeta[0] = method; apiMeta[1] = pOff; apiMeta[2] = pe - pOff;
                 apiMeta[3] = hdrEnd; apiMeta[4] = cl;   apiMeta[5] = wpos + 71;
                 wpos = finalizeH1Resp(wbuf, wpos, handleApiAt(rbuf, wbuf, apiMeta));
                 pos = hdrEnd + cl;
                 if (wpos > 60000) {
-                    if (!flushBuf(fd, wbuf, wpos)) { shouldClose = true; break; }
+                    if (!flushBuf(fd, wbuf, wpos)) { writeFailed = true; shouldClose = true; break; }
                     wpos = 0;
                 }
             }
-            if (wpos > 0 && !shouldClose && !flushBuf(fd, wbuf, wpos)) { shouldClose = true; }
+            if (wpos > 0 && !writeFailed && !flushBuf(fd, wbuf, wpos)) { shouldClose = true; }
             if (shouldClose) { used[fd] = 0; proto[fd] = 0; net.epollDel(ep, fd); net.close(fd); }
         }
     }

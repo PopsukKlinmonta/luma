@@ -517,14 +517,9 @@ cg_emit_switch:
     push r13
     push r14
     push r15
-    # Touch each Windows stack guard page before moving past it (#887).
-    sub rsp, 2048
-    mov qword ptr [rsp], 0
-    sub rsp, 2136
-    mov qword ptr [rsp], 0
-    # [rbp-48]=end_cnt, [rbp-56]=is_tagged_enum, [rbp-64]=saved cg_fact_n, [rbp-72]=skip_off,
+    sub rsp, 72
+    # [rbp-48]=end_head (intrusive rel32 chain; 0 = empty), [rbp-56]=is_tagged_enum, [rbp-64]=saved cg_fact_n, [rbp-72]=skip_off,
     # [rbp-80]=jt_tbl_off (-1 if linear), [rbp-88]=jt_min, [rbp-96]=jt_span, [rbp-104]=jt_def_ph
-    # [rsp+0..4095]=u32 end_jmp_offs[1024]
     mov r12, rdi
     mov qword ptr [rbp - 48], 0
     mov qword ptr [rbp - 80], -1
@@ -755,15 +750,12 @@ cg_emit_switch:
     test eax, eax
     jnz .Lcsw_after_end_jmp
 .Lcsw_emit_end_jmp:
-    # jmp switch_end (E9 <rel32>)
+    # jmp switch_end (E9 <rel32>); link rel32 offset into [rbp - 48]
     call emit_jmp_op
     mov rax, qword ptr [rip + g_code_len]
-    mov rcx, qword ptr [rbp - 48]
-    cmp rcx, 1024
-    jae 1f
-    mov dword ptr [rsp + rcx * 4], eax
-    inc qword ptr [rbp - 48]
-1:  call emit_zero32
+    mov edi, dword ptr [rbp - 48]
+    mov qword ptr [rbp - 48], rax
+    call emit_u32
 .Lcsw_after_end_jmp:
 
     cmp qword ptr [rbp - 80], -1
@@ -810,19 +802,10 @@ cg_emit_switch:
     call cg_bchk_clear
 
 .Lcsw_patch_ends:
-    mov r13, qword ptr [rip + g_code_len]
-    mov r14, qword ptr [rip + g_code_buf]
-    xor rbx, rbx
-.Lcsw_pe_loop:
-    cmp rbx, qword ptr [rbp - 48]
-    jae .Lcsw_done
-    mov edx, dword ptr [rsp + rbx * 4]
-    mov rax, r13
-    sub rax, rdx
-    sub rax, 4
-    mov dword ptr [r14 + rdx], eax
-    inc rbx
-    jmp .Lcsw_pe_loop
+    mov edi, dword ptr [rbp - 48]
+    test edi, edi
+    jz .Lcsw_done
+    call cg_patch_guard
 
 .Lcsw_done:
     cmp dword ptr [r12 + NODE_OFF_KIND], NODE_SWITCH
@@ -871,7 +854,7 @@ cg_emit_switch:
     mov esi, eax
     xor edi, edi
     call cg_emit_lea_rbp                    # rax = &result_slot
-4:  add rsp, 4184
+4:  add rsp, 72
     pop r15
     pop r14
     pop r13
@@ -1847,9 +1830,9 @@ cg_emit_str_scope_op:
 4:  call cg_emit_lea_rbp
     test ebx, ebx
     jnz 1f
-    mov edi, 0xF631; call emit_u16
+    mov edi, 0xBE; call emit_u8; mov edi, 2; call emit_u32 # esi=2: internal mark (skip user len check)
     jmp 2f
-1:  mov edi, 0xBE; call emit_u8; mov edi, 1; call emit_u32
+1:  mov edi, 0xBE; call emit_u8; mov edi, 3; call emit_u32 # esi=3: internal rewind (skip user len check)
 2:  mov edi, HELPER_STR_SCOPE
     mov esi, HBIT2_STR_SCOPE
     call emit_call_helper2
