@@ -2123,6 +2123,7 @@ function registerTemplate(ir: i64[], mem: u8[], start: i64): i64 {
     const g = genericState(ir);
     if (ir[g + 7] == g - 32) { compilerLimit(ir, "generics on a 32-bit host"); return ir[ST_TOK_CNT()]; }
     const row = genericStorage(ir, 5);
+    if (ir[ST_ERR_CNT()] != 0) { return ir[ST_TOK_CNT()]; }
     ir[row] = start;
     ir[row + 4] = ir[g];
     ir[g] = row;
@@ -8388,9 +8389,13 @@ function ownVector(ir: i64[], sb: i64, elem: i64, slot: i64) {
     ir[sb + 4] = slot;
     ir[sb + 7] = elem;
     if (elem == TY_SB()) { ir[sb + 7] = TY_U8(); }
+    recordVectorDrop(ir, slot, shift);
+}
+
+function recordVectorDrop(ir: i64[], slot: i64, shift: i64) {
     const vc = ir[ST_VEC_CNT()];
     if (vc >= 14) { compilerLimit(ir, "owned vectors in scope"); return; }
-    ir[ST_VEC_SLOT0() + vc] = (shift << 24) | slot;
+    ir[ST_VEC_SLOT0() + vc] = (shift << 24) | (slot & 0xFFFFFF);
     ir[ST_VEC_CNT()] = vc + 1;
 }
 
@@ -8504,11 +8509,7 @@ function parseVarDecl(ir: i64[], mem: u8[], isMutIn: i64, isUnsafe: i64) {
         ir[sb + 5] = ln;
         ir[sb + 6] = 0;
         ir[sb + 7] = elemTy;
-        const vc = ir[ST_VEC_CNT()];
-        if (vc < 14) {
-            ir[ST_VEC_SLOT0() + vc] = (elemShift << 24) | (baseSlot & 0xFFFFFF);
-            ir[ST_VEC_CNT()] = vc + 1;
-        }
+        recordVectorDrop(ir, baseSlot, elemShift);
         return;
     }
 
@@ -8530,11 +8531,7 @@ function parseVarDecl(ir: i64[], mem: u8[], isMutIn: i64, isUnsafe: i64) {
             ir[sb + 5] = ln;
             ir[sb + 6] = 0;
             ir[sb + 7] = TY_U8();
-            const vc = ir[ST_VEC_CNT()];
-            if (vc < 14) {
-                ir[ST_VEC_SLOT0() + vc] = baseSlot & 0xFFFFFF; // elemShift=0
-                ir[ST_VEC_CNT()] = vc + 1;
-            }
+            recordVectorDrop(ir, baseSlot, 0);
             if (ir[ST_TARGET()] == TGT_LINUX_X64() || ir[ST_TARGET()] == TGT_MACOS_X64()) {
                 emitIR(ir, OP_VEC_NEW(), baseSlot, 0);
                 return;
