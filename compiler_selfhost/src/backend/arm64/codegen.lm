@@ -2464,23 +2464,31 @@ export function codegenA64(ir: i64[], mem: u8[], release: bool) {
             const nwords = b * 2;
             const sp = ir[ST_VSP()];
             vsFlushPrefix(ir, mem, sp - nwords);
-            a64AdrpBss(ir, mem, 15, 0x2040);                                  // x15 = staging ProdArgs[96B]
+            emit32(ir, mem, 0xD10183FF);                                      // sub sp, sp, #96
+            let stkOff: i64 = 96;
             for (let pi: i64 = b - 1; pi >= 0; pi = pi - 1) {
-                vsMatTo(ir, mem, sp - nwords + pi * 2 + 1, 1);                // x1 = len
-                vsMatTo(ir, mem, sp - nwords + pi * 2, 0);                    // x0 = val
-                emit32(ir, mem, 0xA90005E0 | ((pi * 2) << 15));               // stp x0, x1, [x15, #(pi*16)]
+                const lenIdx = sp - nwords + pi * 2 + 1;
+                if (ir[VS_BASE(ir) + lenIdx * 2] == VK_STK()) {
+                    emit32(ir, mem, 0xF94003E1 | ((stkOff >> 3) << 10));      // ldr x1, [sp, #stkOff]
+                    stkOff = stkOff + 16;
+                } else {
+                    vsMatTo(ir, mem, lenIdx, 1);                              // x1 = len
+                }
+                const valIdx = sp - nwords + pi * 2;
+                if (ir[VS_BASE(ir) + valIdx * 2] == VK_STK()) {
+                    emit32(ir, mem, 0xF94003E0 | ((stkOff >> 3) << 10));      // ldr x0, [sp, #stkOff]
+                    stkOff = stkOff + 16;
+                } else {
+                    vsMatTo(ir, mem, valIdx, 0);                              // x0 = val
+                }
+                emit32(ir, mem, 0xA90007E0 | ((pi * 2) << 15));               // stp x0, x1, [sp, #(pi*16)]
             }
             ir[ST_VSP()] = sp - nwords;
-            emit32(ir, mem, 0xD10183FF);                                      // sub sp, sp, #96
-            for (let qi: i64 = 0; qi < b; qi = qi + 1) {
-                emit32(ir, mem, 0xA94005E0 | ((qi * 2) << 15));               // ldp x0, x1, [x15, #(qi*16)]
-                emit32(ir, mem, 0xA90007E0 | ((qi * 2) << 15));               // stp x0, x1, [sp, #(qi*16)]
-            }
             a64MovImm(ir, mem, 0, a);                                         // x0 = op
             emit32(ir, mem, 0x910003E1);                                      // mov x1, sp
             a64BlHelper(ir, mem, HLP_PROD_EXT());
             if (tgt == TGT_LINUX_A64()) { a64ForgetLength(ir, mem); }
-            emit32(ir, mem, 0x910183FF);                                      // add sp, sp, #96
+            emit32(ir, mem, 0x910003FF | (stkOff << 10));                     // add sp, sp, #stkOff
             const t = vsAllocTmp(ir, mem);
             emit32(ir, mem, 0xAA0003E0 | t);
             vsPush(ir, VK_TMP(), t);
