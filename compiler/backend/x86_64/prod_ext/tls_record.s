@@ -216,7 +216,8 @@ xtls_io_udp_recv:
     cmp qword ptr [rbx+144], 0; je 1f
     lea r8, [rsp+8]; mov dword ptr [rsp+0], 28
 1:  mov eax, 45; mov ecx, 29; call xpe_syscall6
-    test rax, rax; jle 8f
+    test rax, rax; js 8f
+    jz 9f
     cmp qword ptr [rbx+144], 0; jne 9f
     mov ecx, dword ptr [rsp+0]; mov qword ptr [rbx+144], rcx; jmp 9f
 8:  mov rax, -1
@@ -546,11 +547,13 @@ xtls_recv_record:
 
 .Lxrr_read_dtls:
     # Multi-record UDP datagram reader using conn+28792 (udp_len), +28800 (udp_pos), +28808 (udp_buf[4080B])
+    mov r9, qword ptr [rbx+144]; mov qword ptr [rsp+144], r9
     mov rax, qword ptr [rbx+28792]; mov rcx, qword ptr [rbx+28800]
     mov rdx, rax; sub rdx, rcx
     cmp rdx, 13; jae 1f
     mov rdi, rbx; lea rsi, [rbx+28808]; mov edx, 4080; call xtls_io_udp_recv
-    cmp rax, 13; jl .Lxrr_err
+    test rax, rax; js .Lxrr_err
+    cmp rax, 13; jl .Lxrr_dtls_drop
     mov qword ptr [rbx+28792], rax; mov qword ptr [rbx+28800], 0
     xor ecx, ecx
 1:  lea r12, [rbx+28808+rcx]
@@ -562,8 +565,14 @@ xtls_recv_record:
     movzx r8d, byte ptr [rsp+28]; or edx, r8d
     mov qword ptr [rsp+104], rdx
     lea r8, [rcx + rdx + 13]
-    cmp r8, rax; jb 2f
+    cmp r8, rax
+    ja .Lxrr_dtls_drop
+    jb 2f
     mov qword ptr [rbx+28792], 0; mov qword ptr [rbx+28800], 0; jmp 3f
+.Lxrr_dtls_drop:
+    mov qword ptr [rbx+28792], 0; mov qword ptr [rbx+28800], 0
+    cmp qword ptr [rsp+144], 0; jne .Lxrr_read_dtls
+    mov qword ptr [rbx+144], 0; jmp .Lxrr_read_dtls
 2:  mov qword ptr [rbx+28800], r8
 3:  lea rdi, [rdx + 32]; call r13
     push rax
