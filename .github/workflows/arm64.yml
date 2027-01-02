@@ -22,6 +22,7 @@ jobs:
       - name: Cross-build release archives with the full compiler
         run: |
           make
+          python3 -B tests/cli/freebsd_regressions.py ./build/luma --compile-dir build/win-arm64-probes --target windows-arm64
           cd examples/healthcheck
           ../../build/luma package --all-targets
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -31,6 +32,12 @@ jobs:
             examples/healthcheck/build/release/healthcheck-linux-arm64.tar
             examples/healthcheck/build/release/healthcheck-windows-arm64.exe.tar
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: win-arm64-probes
+          path: build/win-arm64-probes/
+          if-no-files-found: error
+          retention-days: 1
       - name: Build all compiler images with a verified Luma seed
         run: |
           make bootstrap BOOTSTRAP_SEED=build/luma
@@ -107,6 +114,13 @@ jobs:
           tar -xf packages/healthcheck-windows-arm64.exe.tar -C packages
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python examples/healthcheck/tests/integration.py --binary packages/healthcheck-windows-arm64.exe
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: win-arm64-probes
+          path: win-arm64-probes
+      - name: Run Windows ARM64 buffered readLine, Vec slab, and listDir regressions
+        shell: pwsh
+        run: python -B tests/cli/freebsd_regressions.py --run-dir win-arm64-probes --target windows-arm64
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: selfhost-compilers
