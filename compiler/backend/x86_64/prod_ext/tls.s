@@ -1021,6 +1021,7 @@ xtls_app_recv:
     mov rdx, qword ptr [rsp]; mov qword ptr [rdx+8], rax
     mov rdi, rdx; mov rsi, qword ptr [r12+32]; mov rdx, qword ptr [r12+48]
     call xpe_tls_setup_cert
+    test rax, rax; js .Lxpe_tc_fail_fd
     pop rdx; pop rax; jmp .Lxpe_ret
 
 .Lxpe_op_tls_accept:
@@ -1074,6 +1075,7 @@ xtls_app_recv:
     test rbx, rbx; jnz 3f
     mov rdi, rdx; mov rsi, qword ptr [r12+32]; call xtls_handshake_client; jmp 4f
 3:  mov rdi, rdx; mov rsi, qword ptr [r12+32]; mov rdx, qword ptr [r12+48]; call xpe_tls_setup_cert
+    test rax, rax; js .Lxpe_tc_fail
     mov rdi, qword ptr [rsp]; call xtls_handshake_server
 4:  test rax, rax; js .Lxpe_tc_fail
     pop rdx; pop rax; jmp .Lxpe_ret
