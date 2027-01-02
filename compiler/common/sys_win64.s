@@ -478,7 +478,7 @@ sys_rename:
     test eax, eax; jz 1f
     xor eax, eax
     leave; ret
-1:  mov eax, -1
+1:  mov rax, -1
     leave; ret
 
 # sys_open(rdi=path, rsi=flags, rdx=mode) -> rax (fd 3..63 or -1)

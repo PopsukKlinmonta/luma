@@ -93,6 +93,117 @@ def check_module_sizes(compiler, root, failures):
         failures.append(f"check {main.name} (>16 MiB multi-module): exit {result.returncode}\n{result.stdout}")
 
 
+def check_windows_locked_replace(compiler, root, failures):
+    # Native Windows regression for sys_rename error return width:
+    # Hold a writable destination open with read/write sharing but without
+    # FILE_SHARE_DELETE so sys_replace_mode succeeds and MoveFileExW fails.
+    import ctypes
+    from ctypes import wintypes
+
+    GENERIC_READ = 0x80000000
+    GENERIC_WRITE = 0x40000000
+    FILE_SHARE_READ = 0x00000001
+    FILE_SHARE_WRITE = 0x00000002
+    OPEN_EXISTING = 3
+    FILE_ATTRIBUTE_NORMAL = 0x00000080
+    INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_file = kernel32.CreateFileW
+    create_file.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    create_file.restype = wintypes.HANDLE
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = [wintypes.HANDLE]
+    close_handle.restype = wintypes.BOOL
+
+    main = root / "main.lm"
+    out = root / "locked.exe"
+    old_binary = b"\x00\xffold binary"
+    main.write_bytes(b'function main() { println("replaced ok"); }\n')
+    out.write_bytes(old_binary)
+
+    handle = create_file(
+        str(out),
+        GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        None,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        None,
+    )
+    if not handle or handle == INVALID_HANDLE_VALUE:
+        err = ctypes.get_last_error()
+        failures.append(f"locked replace setup: CreateFileW failed with Win32 error {err}")
+        return
+
+    try:
+        result = subprocess.run(
+            [compiler, "build", main.name, "-o", out.name],
+            cwd=root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=15,
+        )
+        log = result.stdout.decode(errors="replace")
+        leftover = sorted(p.name for p in root.iterdir() if p.name not in (main.name, out.name))
+        preserved = out.is_file() and out.read_bytes() == old_binary
+        if (result.returncode != 1
+                or "failed to write output binary file" not in log.lower()
+                or not preserved
+                or leftover):
+            failures.append(
+                f"locked Windows replace: exit {result.returncode}, "
+                f"preserved={preserved}, leftover={leftover}\n{log}"
+            )
+    finally:
+        if not close_handle(handle):
+            err = ctypes.get_last_error()
+            failures.append(f"locked replace teardown: CloseHandle failed with Win32 error {err}")
+
+    after = subprocess.run(
+        [compiler, "build", main.name, "-o", out.name],
+        cwd=root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        timeout=15,
+    )
+    after_log = after.stdout.decode(errors="replace")
+    after_leftover = sorted(p.name for p in root.iterdir() if p.name not in (main.name, out.name))
+    if (after.returncode != 0
+            or not out.is_file()
+            or out.read_bytes() in (b"", old_binary)
+            or after_leftover):
+        failures.append(
+            f"unlocked Windows replace: exit {after.returncode}, "
+            f"leftover={after_leftover}\n{after_log}"
+        )
+        return
+
+    run_out = subprocess.run(
+        [str(out)],
+        cwd=root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+    )
+    if run_out.returncode != 0 or run_out.stdout != "replaced ok\n":
+        failures.append(
+            f"unlocked Windows replace executable: exit {run_out.returncode}, "
+            f"stdout={run_out.stdout!r}"
+        )
+
+
 def run(luma):
     compiler = str(Path(luma).resolve())
     default = "a.exe" if os.name == "nt" else "a.out"
@@ -159,6 +270,9 @@ def run(luma):
         check_new(compiler, Path(tmp), failures)
     with tempfile.TemporaryDirectory() as tmp:
         check_module_sizes(compiler, Path(tmp), failures)
+    if sys.platform == "win32":
+        with tempfile.TemporaryDirectory() as tmp:
+            check_windows_locked_replace(compiler, Path(tmp), failures)
     if failures:
         raise AssertionError("\n".join(failures))
 
