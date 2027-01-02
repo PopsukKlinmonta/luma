@@ -6,7 +6,7 @@
 // ============================================================================
 // 1. Handle Table (bss_ptr[0..2047] = 256 slots x 8B, handles 1..255)
 // ============================================================================
-// tls_alloc_obj(x0=magic) -> x0=handle(1..255 or -1), x1=obj_ptr(32768B zeroed)
+// tls_alloc_obj(x0=magic) -> x0=handle(1..255 or -1), x1=obj_ptr(36864B zeroed)
 tls_alloc_obj:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
@@ -19,12 +19,12 @@ tls_alloc_obj:
     cbz x9, 2f
     add x24, x24, #1
     b 1b
-2:  mov x0, #32768
-    blr x20                 // alloc_fn(32768)
+2:  mov x0, #36864
+    blr x20                 // alloc_fn(36864)
     cbz x0, 8f
     str x0, [sp, #32]
     mov w1, #0
-    mov x2, #32768
+    mov x2, #36864
     bl pe_memset
     ldr x1, [sp, #32]
     str x23, [x1, #0]       // magic
@@ -385,37 +385,122 @@ tls_io_read_exact:
     ldp x29, x30, [sp], #48
     ret
 
-// tls_io_udp_recv(x0=conn, x1=buf, x2=max_len) -> x0=nread|-1
+// tls_dtls_next_wseq(x0=conn) -> x0=seq48 (preserves x1..x13, x16..x28)
+tls_dtls_next_wseq:
+    ldr x14, [x0, #152]     // dtls_st
+    cbz x14, 1f
+    ldr x15, [x0, #80]      // write_epoch
+    and x15, x15, #3
+    add x14, x14, #64       // &dtls_st->epoch_wseq[0]
+    add x14, x14, x15, lsl #3
+    ldr x0, [x14]
+    add x15, x0, #1
+    str x15, [x14]
+    ret
+1:  ldr x14, [x0, #64]
+    add x15, x14, #1
+    str x15, [x0, #64]
+    mov x0, x14
+    ret
+
+// tls_io_udp_recv(x0=conn, x1=buf, x2=max_len) -> x0=nread|-1(err)|-2(timeout)
 tls_io_udp_recv:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-112]!
     mov x29, sp
     stp x23, x24, [sp, #16]
-    mov x23, x0
+    stp x25, x26, [sp, #32]
+    mov x23, x0             // conn
+    mov x24, x1             // buf
+    mov x25, x2             // max_len
+    // If DTLS handshake active with poll_timeout_ms > 0, poll(POLLIN) first
+    ldr x9, [x23, #152]     // dtls_st
+    cbz x9, .Liur_recv
+    ldr x10, [x9, #32]      // in_handshake
+    cbz x10, .Liur_recv
+    ldr x26, [x9, #40]      // poll_timeout_ms
+    cmp x26, #0
+    b.le .Liur_recv
+.Liur_poll:
+    ldr w9, [x23, #8]       // fd
+    str w9, [sp, #48]       // pollfd.fd
+    mov w9, #1
+    strh w9, [sp, #52]      // pollfd.events = POLLIN
+    strh wzr, [sp, #54]     // pollfd.revents = 0
+    cbz x22, .Liur_ppoll
+    // Darwin (230) / FreeBSD (mapped to 209 in pe_syscall6) poll(&pfd, 1, timeout_ms)
+    add x0, sp, #48
+    mov x1, #1
+    mov x2, x26
+    mov x3, #0
+    mov x4, #0
+    mov x5, #0
+    mov x16, #230
+    bl pe_syscall6
+    b .Liur_poll_chk
+.Liur_ppoll:
+    // Linux ARM64 ppoll(&pfd, 1, &ts, NULL, 8), syscall 73
+    mov x9, #1000
+    udiv x10, x26, x9       // tv_sec
+    msub x11, x10, x9, x26  // rem_ms
+    mov x12, #0x4240
+    movk x12, #0x000F, lsl #16 // 1_000_000
+    mul x11, x11, x12       // tv_nsec
+    str x10, [sp, #56]
+    str x11, [sp, #64]
+    add x0, sp, #48
+    mov x1, #1
+    add x2, sp, #56
+    mov x3, #0
+    mov x4, #8
+    mov x5, #0
+    mov x8, #73
+    bl pe_syscall6
+.Liur_poll_chk:
+    cmn x0, #4              // -EINTR?
+    b.eq .Liur_poll
+    cbz x0, .Liur_timeout
+    cmp x0, #0
+    b.lt .Liur_err
+    ldrh w9, [sp, #54]      // revents
+    tst w9, #0x20           // POLLNVAL
+    b.ne .Liur_err
+.Liur_recv:
     mov w9, #32
-    str w9, [sp, #32]
+    str w9, [sp, #72]
     ldr x0, [x23, #8]
+    mov x1, x24
+    mov x2, x25
     mov x3, #0
     add x4, x23, #112       // peer_sa
-    add x5, sp, #32         // &salen
+    add x5, sp, #72         // &salen
     ldr x10, [x23, #144]
     cbz x10, 1f
     // Already have peer_sa: still pass temp sa so we don't clobber
-    add x4, sp, #36
+    add x4, sp, #76
     mov w9, #28
-    str w9, [sp, #32]
+    str w9, [sp, #72]
 1:  mov x8, #207
     mov x16, #29
     bl pe_syscall6
+    cmn x0, #4              // -EINTR?
+    b.eq .Liur_recv
     cmp x0, #0
-    b.le 8f
+    b.lt .Liur_err
+    cmp x0, #13
+    b.lt 9f                 // do not latch peer_sa on 0-byte/short bogus datagrams
     ldr x10, [x23, #144]
     cbnz x10, 9f
-    ldr w9, [sp, #32]
+    ldr w9, [sp, #72]
     str x9, [x23, #144]
     b 9f
-8:  mov x0, #-1
-9:  ldp x23, x24, [sp, #16]
-    ldp x29, x30, [sp], #64
+.Liur_timeout:
+    mov x0, #-2
+    b 9f
+.Liur_err:
+    mov x0, #-1
+9:  ldp x25, x26, [sp, #32]
+    ldp x23, x24, [sp, #16]
+    ldp x29, x30, [sp], #112
     ret
 
 // ============================================================================
@@ -620,9 +705,9 @@ tls_send_record:
     lsr w14, w13, #8
     strb w14, [x27, #3]
     strb w13, [x27, #4]
-    ldr x14, [x23, #64]     // write_seq
-    add x15, x14, #1
-    str x15, [x23, #64]
+    mov x0, x23
+    bl tls_dtls_next_wseq
+    mov x14, x0             // per-epoch write_seq
     lsr x15, x14, #40
     strb w15, [x27, #5]
     lsr x15, x14, #32
@@ -681,11 +766,14 @@ tls_send_record:
     add x11, x10, #16       // ct_with_tag_len
     // Header (5B for TLS 1.3, 13B for DTLS 1.3)
     ldr x12, [x23, #24]     // is_dtls
+    cbnz x12, 10f
     ldr x13, [x23, #64]     // write_seq
     add x14, x13, #1
     str x14, [x23, #64]
-    // Nonce12 = write_iv ^ (0..0 || seq64BE) (for DTLS 1.3, seq64 = (epoch<<48)|seq48)
-    cbz x12, 1f
+    b 1f
+10: mov x0, x23
+    bl tls_dtls_next_wseq
+    mov x13, x0
     ldr x14, [x23, #80]
     orr x13, x13, x14, lsl #48
 1:  ldr x14, [x23, #288]
@@ -774,10 +862,14 @@ tls_send_record:
 .Lsr_enc_tls12:
     // TLS 1.2 (0x0303) & DTLS 1.2 (0xFEFD): AES-128-GCM with 4B implicit IV + 8B explicit nonce
     ldr x12, [x23, #24]     // is_dtls
+    cbnz x12, 10f
     ldr x13, [x23, #64]     // write_seq
     add x14, x13, #1
     str x14, [x23, #64]
-    cbz x12, 1f
+    b 1f
+10: mov x0, x23
+    bl tls_dtls_next_wseq
+    mov x13, x0
     ldr x14, [x23, #80]
     orr x13, x13, x14, lsl #48
 1:  // nonce12 = write_iv[0..3] || seq64BE
@@ -851,10 +943,14 @@ tls_send_record:
 .Lsr_enc_cbc:
     // TLS 1.0 (0x0301, chained IV), TLS 1.1 (0x0302, explicit IV), DTLS 1.0 (0xFEFF, explicit IV)
     ldr x12, [x23, #24]     // is_dtls
+    cbnz x12, 10f
     ldr x13, [x23, #64]     // seq
     add x14, x13, #1
     str x14, [x23, #64]
-    cbz x12, 1f
+    b 1f
+10: mov x0, x23
+    bl tls_dtls_next_wseq
+    mov x13, x0
     ldr x14, [x23, #80]
     orr x13, x13, x14, lsl #48
 1:  str x13, [sp, #128]     // save seq64
@@ -1076,10 +1172,11 @@ tls_recv_record:
     stp x23, x24, [sp, #16]
     stp x25, x26, [sp, #32]
     stp x27, x28, [sp, #48]
-    // [sp+64..79]: nonce12/iv16, [sp+80..95]: aad13/hdr13, [sp+96..127]: mac/tag
+    // [sp+64..79]: nonce12/iv16, [sp+80..95]: aad13/hdr13, [sp+96..127]: mac/tag, [sp+176]: dtls skip_cnt
     mov x23, x0             // conn
     mov x24, x1             // out_buf
     mov x25, x2             // max_len
+    str xzr, [sp, #176]     // skip_cnt = 0
 
 .Lrr_again:
     ldr x9, [x23, #48]      // neg_ver
@@ -1155,8 +1252,12 @@ tls_recv_record:
     add x1, x15, #16
     mov x2, #4080
     bl tls_io_udp_recv
-    cmp x0, #13
+    cmn x0, #2              // timeout (-2)?
+    b.eq .Lrr_timeout
+    cmp x0, #0
     b.lt .Lrr_err
+    cmp x0, #13
+    b.lt .Lrr_dtls_skip     // short bogus datagram: discard
     mov x14, #28792
     add x15, x23, x14
     str x0, [x15, #0]       // udp_len = nread
@@ -1177,8 +1278,17 @@ tls_recv_record:
     ldrb w11, [sp, #91]
     ldrb w12, [sp, #92]
     orr w27, w12, w11, lsl #8 // rec_len
+    // Bounds-check record against remaining datagram bytes!
     add x13, x27, #13
-    add x10, x10, x13
+    sub x14, x9, x10        // avail = udp_len - udp_pos
+    cmp x13, x14
+    b.ls 15f
+    mov x14, #28792
+    add x15, x23, x14
+    str xzr, [x15, #0]
+    str xzr, [x15, #8]
+    b .Lrr_dtls_skip
+15: add x10, x10, x13
     mov x14, #28792
     add x15, x23, x14
     cmp x10, x9
@@ -1187,7 +1297,40 @@ tls_recv_record:
     str xzr, [x15, #8]
     b 3f
 2:  str x10, [x15, #8]
-3:  // Copy body out of udp_buf into fresh buffer so subsequent records/writes don't alias
+3:  // Check DTLS record epoch against conn->read_epoch!
+    ldrb w11, [sp, #83]
+    ldrb w12, [sp, #84]
+    orr w11, w12, w11, lsl #8 // rec_epoch
+    ldr x12, [x23, #88]       // conn->read_epoch
+    cmp x11, x12
+    b.eq 4f
+    // Epoch mismatch: in DTLS 1.3 FINISHED state (read_epoch=3, rec_epoch=2), peer is retransmitting
+    // server flight because client Finished was lost -> retransmit saved final flight once!
+    cmp x12, #3
+    b.ne .Lrr_dtls_skip
+    cmp x11, #2
+    b.ne .Lrr_dtls_skip
+    ldr x13, [x23, #48]
+    mov x14, #0xFEFC
+    cmp x13, x14
+    b.ne .Lrr_dtls_skip
+    ldr x13, [x23, #152]    // dtls_st
+    cbz x13, .Lrr_dtls_skip
+    ldr x14, [x13, #32]     // in_handshake
+    cbnz x14, .Lrr_dtls_skip
+    ldr x14, [x13, #24]     // flight_rx_started
+    cbnz x14, .Lrr_dtls_skip
+    ldr x14, [x13, #8]      // flight_cnt
+    cbz x14, .Lrr_dtls_skip
+    ldr x14, [x13, #48]     // fin_rtx_cnt
+    cmp x14, #8
+    b.hs .Lrr_dtls_skip
+    add x14, x14, #1
+    str x14, [x13, #48]
+    mov x0, x23
+    bl dtls_retransmit_flight
+    b .Lrr_dtls_skip
+4:  // Copy body out of udp_buf into fresh buffer so subsequent records/writes don't alias
     add x0, x27, #32
     blr x20
     mov x15, x0
@@ -1238,7 +1381,7 @@ tls_recv_record:
 
 .Lrr_dec_tls13:
     cmp x27, #17
-    b.lo .Lrr_err
+    b.lo .Lrr_dec_fail
     sub x11, x27, #16       // inner_len
     cmp x11, x25
     b.hi .Lrr_err
@@ -1295,9 +1438,9 @@ tls_recv_record:
     bl pe_chacha_poly_raw
     add sp, sp, #48
 3:  cmp x0, #0
-    b.lt .Lrr_err
+    b.lt .Lrr_dec_fail
     // Strip trailing zero padding + extract real inner content type
-4:  cbz x0, .Lrr_err
+4:  cbz x0, .Lrr_dec_fail
     sub x0, x0, #1
     ldrb w1, [x24, x0]
     cbz w1, 4b
@@ -1305,7 +1448,7 @@ tls_recv_record:
 
 .Lrr_dec_tls12:
     cmp x27, #24
-    b.lo .Lrr_err
+    b.lo .Lrr_dec_fail
     sub x11, x27, #24       // pt_len
     cmp x11, x25
     b.hi .Lrr_err
@@ -1349,7 +1492,7 @@ tls_recv_record:
     bl pe_aes_gcm_raw
     add sp, sp, #48
     cmp x0, #0
-    b.lt .Lrr_err
+    b.lt .Lrr_dec_fail
     mov x1, x26
     b 9f
 
@@ -1368,7 +1511,7 @@ tls_recv_record:
     b.eq 2f
     // Explicit 16B IV at start of body
     cmp x27, #48
-    b.lo .Lrr_err
+    b.lo .Lrr_dec_fail
     add x0, sp, #64
     mov x1, x28
     mov x2, #16
@@ -1381,7 +1524,7 @@ tls_recv_record:
     b.lo .Lrr_err
     add x2, x23, #304       // chained conn->read_iv
 3:  tst x27, #15
-    b.ne .Lrr_err
+    b.ne .Lrr_dec_fail
     cmp x27, x25
     b.hi .Lrr_err
     add x0, x23, #256       // read_key
@@ -1397,7 +1540,7 @@ tls_recv_record:
     add x10, x10, #1
     add x11, x10, #20
     cmp x11, x27
-    b.hi .Lrr_err
+    b.hi .Lrr_dec_fail
     sub x27, x27, x11       // pt_len!
     // Verify HMAC-SHA1
     add x0, x23, #352       // read_mac
@@ -1412,7 +1555,7 @@ tls_recv_record:
     add x1, x24, x27
     mov x2, #20
     bl pe_ct_memcmp
-    cbnz x0, .Lrr_err
+    cbnz x0, .Lrr_dec_fail
     mov x0, x27
     mov x1, x26
     b 9f
@@ -1507,6 +1650,21 @@ tls_recv_record:
     mov x1, #0x17
     b 9f
 
+.Lrr_dec_fail:
+    // RFC 6347 Section 4.1.2.7: invalid DTLS records are silently discarded
+    ldr x9, [x23, #24]
+    cbz x9, .Lrr_err
+.Lrr_dtls_skip:
+    ldr x9, [sp, #176]
+    add x9, x9, #1
+    str x9, [sp, #176]
+    cmp x9, #64
+    b.lo .Lrr_again
+    b .Lrr_err
+.Lrr_timeout:
+    mov x0, #-2
+    mov x1, #0
+    b 9f
 .Lrr_err:
     mov x0, #-1
     mov x1, #0
