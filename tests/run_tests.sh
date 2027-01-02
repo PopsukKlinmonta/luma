@@ -4361,6 +4361,19 @@ else
     fail "prod_tls_test"
 fi
 
+if timeout 60s python3 -B "$ROOT/tests/net/dtls_record_bounds.py" "$LUMA"; then
+    ok "DTLS record length bounds"
+else
+    fail "dtls_record_bounds"
+fi
+if command -v qemu-aarch64 >/dev/null 2>&1; then
+    if timeout 60s python3 -B "$ROOT/tests/net/dtls_record_bounds.py" "$LUMA" --target linux-arm64 --runner qemu-aarch64; then
+        ok "ARM64 DTLS record length bounds"
+    else
+        fail "ARM64 dtls_record_bounds"
+    fi
+fi
+
 # Functional programming compile-time memory safety & formatter checks
 FP_OK=1
 cat << 'EOF' > "$TMP/fp_mut_cap.lm"

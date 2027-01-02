@@ -407,7 +407,8 @@ tls_io_udp_recv:
     mov x16, #29
     bl pe_syscall6
     cmp x0, #0
-    b.le 8f
+    b.lt 8f
+    cbz x0, 9f
     ldr x10, [x23, #144]
     cbnz x10, 9f
     ldr w9, [sp, #32]
@@ -1142,7 +1143,9 @@ tls_recv_record:
 
 .Lrr_read_dtls:
     // Multi-record UDP datagram aware reader (OpenSSL DTLS 1.2 packs CKE+CCS+Finished in 1 UDP datagram!)
-    // Uses conn+28792 (udp_len), conn+28800 (udp_pos), conn+28808 (udp_buf[4080B])
+    // Uses conn+28792 (udp_len), conn+28800 (udp_pos), conn+28808 (udp_buf[3960B], fits within 32768B conn)
+    ldr x12, [x23, #144]    // remember whether peer_sa was already latched
+    str x12, [sp, #160]
     mov x14, #28792
     add x15, x23, x14
     ldr x9, [x15, #0]       // udp_len
@@ -1150,20 +1153,21 @@ tls_recv_record:
     sub x11, x9, x10
     cmp x11, #13
     b.hs 1f
-    // Read next UDP datagram into conn+28808
+    // Read next UDP datagram into conn+28808 (32768 - 28808 = 3960 bytes)
     mov x0, x23
     add x1, x15, #16
-    mov x2, #4080
+    mov x2, #3960
     bl tls_io_udp_recv
-    cmp x0, #13
+    cmp x0, #0
     b.lt .Lrr_err
+    cmp x0, #13
+    b.lt .Lrr_dtls_drop
     mov x14, #28792
     add x15, x23, x14
     str x0, [x15, #0]       // udp_len = nread
     str xzr, [x15, #8]      // udp_pos = 0
     mov x9, x0
     mov x10, #0
-    sub x11, x9, x10
 1:  add x28, x15, #16
     add x28, x28, x10       // cur record ptr in udp_buf
     // Copy 13B header to [sp+80..92]
@@ -1182,10 +1186,20 @@ tls_recv_record:
     mov x14, #28792
     add x15, x23, x14
     cmp x10, x9
+    b.hi .Lrr_dtls_drop
     b.lo 2f
     str xzr, [x15, #0]
     str xzr, [x15, #8]
     b 3f
+.Lrr_dtls_drop:
+    mov x14, #28792
+    add x15, x23, x14
+    str xzr, [x15, #0]
+    str xzr, [x15, #8]
+    ldr x12, [sp, #160]
+    cbnz x12, .Lrr_read_dtls
+    str xzr, [x23, #144]
+    b .Lrr_read_dtls
 2:  str x10, [x15, #8]
 3:  // Copy body out of udp_buf into fresh buffer so subsequent records/writes don't alias
     add x0, x27, #32
