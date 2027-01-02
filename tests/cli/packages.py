@@ -17,6 +17,40 @@ def test_packages(compiler, root):
             assert proc.returncode in (1, 2) and error in proc.stdout, (args, proc.stdout)
         return proc.stdout.strip()
 
+    # Specializations must use the defining module, even when another
+    # file has a private template with the same name and type arguments.
+    modules = root / "templates"
+    modules.mkdir()
+    (modules / "helper.lm").write_text("""
+function pick<T>(x: T, y: T): T { return x; }
+export function first(x: i64, y: i64): i64 { return pick<i64>(x, y); }
+export function select<T>(x: T, y: T): T { return pick<T>(x, y); }
+""")
+    entry = modules / "main.lm"
+    entry.write_text("""
+import { first, select as remote } from "./helper.lm";
+import * as helper from "./helper.lm";
+function pick<T>(x: T, y: T): T { return y; }
+function main() {
+    println(pick<i64>(1, 2));
+    println(first(1, 2));
+    println(remote<i64>(3, 4));
+    println(remote(5, 6));
+    println(helper.select(7, 8));
+    println(helper.select<i64>(9, 10));
+}
+""")
+    for flags in ([], ["--release"]):
+        assert invoke(modules, "run", "main.lm", *flags).splitlines()[-6:] == ["2", "1", "3", "5", "7", "9"]
+    for invalid, code in (
+        ('import { first } from "./helper.lm"; function main() { pick<i64>(1, 2); }', "E0302"),
+        ('import * as h from "./helper.lm"; function main() { h.pick(1, 2); }', "E0302"),
+        ('import { pick } from "./helper.lm"; function main() {}', "E0306"),
+        ('import { select, select } from "./helper.lm"; function main() {}', "E0202"),
+    ):
+        entry.write_text(invalid)
+        invoke(modules, "check", "main.lm", error=code)
+
     app = root / "viewer"
     library = root / "geometry"
     manifest = app / "luma.toml"

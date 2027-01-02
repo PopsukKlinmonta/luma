@@ -1034,6 +1034,15 @@ parse_primary:                 # eax = current token kind
     call advance
     mov r14, rax            # member ident tok idx
     call peek_kind
+    cmp eax, TOK_LT
+    jne .Lpp_dot_paren
+    call p_is_generic_call
+    test eax, eax
+    jz .Lpp_field_from_ident
+    lea r15, [rbx + 1]
+    mov rbx, r14
+    jmp .Lpp_do_gfn_call
+.Lpp_dot_paren:
     cmp eax, TOK_LPAREN
     jne .Lpp_field_from_ident
     # Has '(' -> either `xs.len()` or `ns.method(args...)`

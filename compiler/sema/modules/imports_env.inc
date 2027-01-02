@@ -197,7 +197,8 @@ sema_find_fn:
     shl rax, IMP_SHIFT
     mov rcx, qword ptr [rip + g_imp_tab]
     movsxd rax, dword ptr [rcx + rax + IMP_OFF_FN]
-    jmp .Lff_ret
+    test rax, rax
+    jns .Lff_ret
 .Lff_none:
     mov rax, -1
 .Lff_ret:
@@ -229,8 +230,10 @@ sema_find_import:
     shl rax, IMP_SHIFT
     mov rcx, qword ptr [rip + g_imp_tab]
     add rax, rcx
-    cmp dword ptr [rax + IMP_OFF_FN], 0
-    jl .Lfi_next
+    cmp dword ptr [rax + IMP_OFF_FN], -1
+    je .Lfi_next
+    cmp dword ptr [rax + IMP_OFF_FN], -2
+    je .Lfi_next
     mov eax, dword ptr [rax + IMP_OFF_LOCAL]
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
@@ -406,7 +409,7 @@ resolve_imports:
     mov eax, dword ptr [r12 + IMP_OFF_MOD]
     mov qword ptr [rip + g_cur_mod], rax
     test r13, r13
-    js .Lri_missing
+    js .Lri_template
     cmp r13, 0x10000
     jae .Lri_missing
     mov rax, r13
@@ -415,26 +418,57 @@ resolve_imports:
     movzx ecx, byte ptr [rax + FN_OFF_MOD]
     cmp ecx, dword ptr [r12 + IMP_OFF_TARGET]
     jne .Lri_missing                        # imported there, not defined there
+    mov r14d, dword ptr [rax + FN_OFF_DEF_TOK]
     test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXPORT
     jz .Lri_private
+    jmp .Lri_bind
+.Lri_template:
+    # Only a declaration in the named target can be imported. Do not
+    # follow that module's own imports or expose its private helpers.
+    mov eax, dword ptr [r12 + IMP_OFF_REMOTE]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    mov edx, dword ptr [r12 + IMP_OFF_TARGET]
+    call sema_local_gfn
+    test rax, rax
+    js .Lri_missing
+    mov r13d, IMP_GFN_BASE
+    sub r13d, eax
+    shl rax, 5
+    lea rcx, [rip + s_gfns]
+    mov r14d, dword ptr [rcx + rax + 20]
+    mov eax, dword ptr [rcx + rax]
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    test dword ptr [rax + NODE_OFF_FLAGS], FLAG_EXPORT
+    jz .Lri_private
+.Lri_bind:
     mov eax, dword ptr [r12 + IMP_OFF_LOCAL]
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
     mov rdi, qword ptr [rax + TOK_OFF_PTR]
     mov esi, dword ptr [rax + TOK_OFF_LEN]
+    push rdi
+    push rsi
     call sema_find_fn
+    pop rsi
+    pop rdi
     test rax, rax
     jns .Lri_dup
+    call sema_find_gfn
+    test rax, rax
+    jns .Lri_dup_template
     mov dword ptr [r12 + IMP_OFF_FN], r13d
+    cmp r14d, -1
+    je .Lri_next
     cmp qword ptr [rip + g_lsp_mode], 0; je .Lri_next
-    mov rax, r13
-    shl rax, FN_SHIFT
-    add rax, qword ptr [rip + g_fns]
     mov edi, dword ptr [r12 + IMP_OFF_REMOTE]
-    mov esi, dword ptr [rax + FN_OFF_DEF_TOK]
+    mov esi, r14d
     call sema_lsp_bind
     mov edi, dword ptr [r12 + IMP_OFF_LOCAL]
-    mov esi, dword ptr [rax + FN_OFF_DEF_TOK]
+    mov esi, r14d
     call sema_lsp_bind
     jmp .Lri_next
 
@@ -477,20 +511,18 @@ resolve_imports:
     test eax, eax
     jz .Lri_missing
     mov r13d, eax                           # BUILTIN_*
-    mov eax, dword ptr [r12 + IMP_OFF_LOCAL]
-    shl rax, TOK_SHIFT
-    add rax, qword ptr [rip + g_toks]
-    mov rdi, qword ptr [rax + TOK_OFF_PTR]
-    mov esi, dword ptr [rax + TOK_OFF_LEN]
-    call sema_find_fn
-    test rax, rax
-    jns .Lri_dup
-    mov dword ptr [r12 + IMP_OFF_FN], r13d
-    jmp .Lri_next
+    mov r14d, -1                           # no source declaration for a builtin
+    jmp .Lri_bind
+.Lri_dup_template:
+    shl rax, 5
+    lea rcx, [rip + s_gfns]
+    mov eax, dword ptr [rcx + rax + 20]
+    jmp .Lri_dup_tok
 .Lri_dup:
     mov r13, rax
     mov edi, dword ptr [r12 + IMP_OFF_LOCAL]
     call sema_def_tok_of
+.Lri_dup_tok:
     lea r9, [rax + 1]
     mov edi, dword ptr [r12 + IMP_OFF_LOCAL]
     lea rsi, [rip + .Le_dup_code]
@@ -507,7 +539,7 @@ resolve_imports:
     xor r9d, r9d
     jmp .Lri_report
 .Lri_private:
-    mov r9d, dword ptr [rax + FN_OFF_DEF_TOK]
+    mov r9d, r14d
     inc r9
     mov edi, dword ptr [r12 + IMP_OFF_REMOTE]
     lea rsi, [rip + .Le_imp_code]

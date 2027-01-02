@@ -952,6 +952,7 @@ sema_expr:
     call sema_find_gfn
     cmp rax, -1
     je .Lse_c_maybe_await
+.Lse_c_use_gfn:
     mov edi, eax
     mov rsi, r12
     call sema_call_gfn
@@ -1039,15 +1040,17 @@ sema_expr:
     cmp eax, MOD_BUILTIN_TLS
     je .Lse_c_ns_tls
     # User file module namespace: look up exported function in target module
+    mov ebx, eax
+    cmp qword ptr [r12 + NODE_OFF_C], 0
+    jne .Lse_c_ns_gfn
     push qword ptr [rip + g_cur_mod]
     mov qword ptr [rip + g_cur_mod], rax
-    mov ebx, eax
     mov rdi, r14
     mov rsi, r15
     call sema_find_fn
     pop qword ptr [rip + g_cur_mod]
     test rax, rax
-    js .Lse_c_undef
+    js .Lse_c_ns_gfn
     cmp rax, 0x10000
     jae .Lse_c_undef
     mov rcx, rax
@@ -1058,6 +1061,22 @@ sema_expr:
     jne .Lse_c_undef
     test dword ptr [rcx + FN_OFF_FLAGS], FLAG_EXPORT
     jnz .Lse_c_user
+    jmp .Lse_c_undef
+.Lse_c_ns_gfn:
+    mov rdi, r14
+    mov rsi, r15
+    mov edx, ebx
+    call sema_local_gfn
+    test rax, rax
+    js .Lse_c_undef
+    mov rcx, rax
+    shl rcx, 5
+    lea rdx, [rip + s_gfns]
+    mov ecx, dword ptr [rdx + rcx]
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    test dword ptr [rcx + NODE_OFF_FLAGS], FLAG_EXPORT
+    jnz .Lse_c_use_gfn
     jmp .Lse_c_undef
 .Lse_c_ns_net:
     mov rdi, r14

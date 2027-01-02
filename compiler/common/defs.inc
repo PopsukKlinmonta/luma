@@ -164,7 +164,8 @@
 .equ IMP_OFF_LOCAL,         4    # u32: token of the local name
 .equ IMP_OFF_REMOTE,        8    # u32: token of the imported function's name
 .equ IMP_OFF_TARGET,        12   # u32: module imported from
-.equ IMP_OFF_FN,            16   # i32: resolved function, -1 until sema resolves it
+.equ IMP_OFF_FN,            16   # i32: function, -1 unresolved, -2 namespace, or IMP_GFN_BASE - index
+.equ IMP_GFN_BASE,          -3
 
 # --- Token Kinds ---
 .equ TOK_EOF,               0

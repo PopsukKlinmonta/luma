@@ -1,7 +1,33 @@
 # compiler/sema/modules/generics_closures.inc — Generics, indirect calls, lambdas & FP
 # --- Generic Function Monomorphization (compile-time specialization) ---
-# sema_find_gfn(rdi=ptr, rsi=len) -> rax (gfn_idx 0..31 or -1)
+# Resolve a template in the caller's module or through a named import.
 sema_find_gfn:
+    push rdi
+    push rsi
+    mov edx, dword ptr [rip + g_cur_mod]
+    call sema_local_gfn
+    pop rsi
+    pop rdi
+    test rax, rax
+    jns .Lgfn_done
+    call sema_find_import
+    test rax, rax
+    js .Lgfn_done
+    shl rax, IMP_SHIFT
+    add rax, qword ptr [rip + g_imp_tab]
+    mov ecx, dword ptr [rax + IMP_OFF_FN]
+    mov rax, -1
+    cmp ecx, IMP_GFN_BASE
+    jg .Lgfn_done
+    mov eax, IMP_GFN_BASE
+    sub eax, ecx
+.Lgfn_done:
+    ret
+
+# sema_local_gfn(rdi=name, esi=len, edx=defining module) -> template index or -1
+sema_local_gfn:
+    push r14
+    mov r14d, edx
     push rbx
     push r12
     push r13
@@ -14,6 +40,8 @@ sema_find_gfn:
     shl rax, 5
     lea r8, [rip + s_gfns]
     add r8, rax
+    cmp dword ptr [r8 + 24], r14d
+    jne .Lgfn_next
     mov rdi, qword ptr [r8 + 8]
     mov esi, dword ptr [r8 + 16]
     mov rdx, r12
@@ -21,6 +49,7 @@ sema_find_gfn:
     call slice_eq
     test eax, eax
     jnz 3f
+.Lgfn_next:
     inc rbx
     jmp 1b
 2:  mov rax, -1
@@ -29,6 +58,7 @@ sema_find_gfn:
 4:  pop r13
     pop r12
     pop rbx
+    pop r14
     ret
 
 # sema_clone_list(rdi=head_node_idx, rsi=targs_ptr) -> rax (new_head_idx or -1)
