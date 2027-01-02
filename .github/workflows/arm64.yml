@@ -83,6 +83,15 @@ jobs:
           python3 tests/cli/arm64_strings.py build/luma
           python3 tests/cli/selfhost_runtime.py build/arm64 --full build/luma
           python3 tests/sync/request_lifetime.py build/arm64 --selfhost
+      - name: Run and test a new project with the full compiler on ARM64
+        run: |
+          compiler="$PWD/build/luma"
+          cd "$RUNNER_TEMP"
+          "$compiler" new first
+          cd first
+          grep -Fx 'target = "linux-arm64"' luma.toml
+          "$compiler" run
+          "$compiler" test
       - name: Verify matching results across eleven kernels on Linux ARM64
         run: bash bench/race/compare_base.sh build/arm64 build/linux-arm64.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

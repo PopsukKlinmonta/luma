@@ -124,6 +124,8 @@ project_new:
     lea r14, [rip + .Lsrc_lib]
 .Lpn_host:
     call project_host_target_str
+    test rax, rax
+    jz .Lpn_bad_host
     mov rbx, rax
 
 .Lpn_write_files:
@@ -245,6 +247,9 @@ project_new:
     pop rbx
     leave
     ret
+.Lpn_bad_host:
+    lea rsi, [rip + .Lpn_host_err]
+    jmp .Lpn_usage
 .Lpn_bad_template:
     lea rsi, [rip + .Lpn_template_err]
     jmp .Lpn_usage
@@ -720,7 +725,15 @@ project_host_target_str:
     je 4f
     cmp eax, TARGET_FREEBSD_ARM64
     je 5f
-    lea rax, [rip + .Ltn_x64]
+    cmp eax, TARGET_LINUX_ARM64
+    je 6f
+    cmp eax, TARGET_X86_64
+    je 7f
+    xor eax, eax
+    ret
+6:  lea rax, [rip + .Ltn_linux_arm64]
+    ret
+7:  lea rax, [rip + .Ltn_x64]
     ret
 1:  lea rax, [rip + .Ltn_mac_arm]
     ret
@@ -742,6 +755,7 @@ SEC_RODATA
 .Ltpl_kernel:   .asciz "kernel"
 .Ltpl_embedded: .asciz "embedded"
 
+.Ltn_linux_arm64: .asciz "linux-arm64"
 .Ltn_x64:       .asciz "x86_64"
 .Ltn_win_x64:   .asciz "windows-x86_64"
 .Ltn_mac_x64:   .asciz "macos-x86_64"
@@ -844,6 +858,7 @@ g_manifest_path: .asciz "luma.toml"
     .ascii "In the new directory, run luma install and then luma run.\n"
     .asciz "Try curl http://127.0.0.1:8080/health in another terminal.\n"
 .Lpn_ok1:       .asciz "Created Luma project '"
+.Lpn_host_err: .asciz "error: no default project target for this host\n"
 .Lpn_template_err: .asciz "error: unknown template; choose app, http, lib, mbr, uefi, kernel or embedded\n"
 .Lpn_path_err: .asciz "error: invalid project directory or project name too long\n"
 .Lpn_create_err: .asciz "error: cannot create project directory (choose a new path under an existing directory): "

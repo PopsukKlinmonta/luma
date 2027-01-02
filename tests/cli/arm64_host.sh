@@ -18,6 +18,21 @@ assert code.count("\n1:") == 1 and "b.eq 1f" in code, code
 PYTHON
 make -j4 HOST_ARCH=aarch64 AS="clang -c --target=aarch64-linux-gnu" LD=ld.lld
 compiler=(qemu-aarch64 ./build/luma)
+for template in app lib http; do
+    project="sample_$template"
+    "${compiler[@]}" new "$project" --template "$template"
+    grep -Fx 'target = "linux-arm64"' "$project/luma.toml"
+    # The HTTP template imports an external package. Keep this check offline.
+    if [[ $template == http ]]; then continue; fi
+    (cd "$project" && qemu-aarch64 ../build/luma build)
+    python3 - "$project/build/debug/$project" <<'PYTHON'
+from pathlib import Path
+import sys
+
+image = Path(sys.argv[1]).read_bytes()
+assert image[:4] == b"\x7fELF" and int.from_bytes(image[18:20], "little") == 183
+PYTHON
+done
 python3 "$root/tests/cli/host_parity.py" --write reference.json "$root/build/luma"
 python3 "$root/tests/cli/host_parity.py" --compare reference.json "${compiler[@]}"
 python3 "$root/tests/cli/arm64_runtime.py" ./build/luma
