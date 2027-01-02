@@ -594,7 +594,7 @@ xtls_send_alert:
 .Lxstr_sfin:     .asciz "server finished"
 .Lxch_ciphers:   .byte 0x13,0x01, 0x13,0x03, 0xC0,0x2B, 0xC0,0x2F, 0x00,0x2F, 0x00,0x05
 .Lx_x25519_g9:   .byte 9,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0
-.Lxext_groups:   .byte 0x00,0x0A, 0x00,0x06, 0x00,0x04, 0x00,0x1D, 0x00,0x17
+.Lxext_groups:   .byte 0x00,0x0A, 0x00,0x04, 0x00,0x02, 0x00,0x1D
 .Lxext_sigalgs:  .byte 0x00,0x0D, 0x00,0x0A, 0x00,0x08, 0x08,0x07, 0x04,0x03, 0x08,0x04, 0x04,0x01
 .Lxext_ecpf:     .byte 0x00,0x0B, 0x00,0x02, 0x01,0x00
 .p2align 4
@@ -923,7 +923,7 @@ xtls_handshake_client:
     cmp qword ptr [rbx+40], 0x0300; je .Lxhc_ch_go
     mov qword ptr [rsp+208], rcx; add rcx, 2
     push rcx                                        # ext_start on stack
-    push rcx; lea rdi, [r12+rcx]; lea rsi, [rip+.Lxext_groups]; mov edx, 10; call xpe_memcpy; pop rcx; add rcx, 10
+    push rcx; lea rdi, [r12+rcx]; lea rsi, [rip+.Lxext_groups]; mov edx, 8; call xpe_memcpy; pop rcx; add rcx, 8
     push rcx; lea rdi, [r12+rcx]; lea rsi, [rip+.Lxext_sigalgs]; mov edx, 14; call xpe_memcpy; pop rcx; add rcx, 14
     push rcx; lea rdi, [r12+rcx]; lea rsi, [rip+.Lxext_ecpf]; mov edx, 6; call xpe_memcpy; pop rcx; add rcx, 6
     mov rax, qword ptr [rbx+40]

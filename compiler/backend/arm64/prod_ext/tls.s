@@ -2031,12 +2031,12 @@ tls_handshake_client:
     add x25, x25, #2
     mov x27, x25            // ext_start
 
-    // Ext 0x000A: supported_groups (x25519 = 0x001D, secp256r1 = 0x0017) -> 10B
+    // Ext 0x000A: supported_groups (x25519 = 0x001D only; client implements X25519) -> 8B
     adr x1, .Lext_groups
     add x0, x24, x25
-    mov x2, #10
+    mov x2, #8
     bl pe_memcpy
-    add x25, x25, #10
+    add x25, x25, #8
 
     // Ext 0x000D: signature_algorithms (ed25519 0807, ecdsa_p256 0403, rsa_pss 0804, rsa_pkcs1 0401) -> 14B
     adr x1, .Lext_sigalgs
@@ -2502,7 +2502,7 @@ tls_handshake_client:
 .Ltls_x25519_g9:
     .byte 9,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0
 .Lext_groups:
-    .byte 0x00,0x0A, 0x00,0x06, 0x00,0x04, 0x00,0x1D, 0x00,0x17
+    .byte 0x00,0x0A, 0x00,0x04, 0x00,0x02, 0x00,0x1D
 .Lext_sigalgs:
     .byte 0x00,0x0D, 0x00,0x0A, 0x00,0x08, 0x08,0x07, 0x04,0x03, 0x08,0x04, 0x04,0x01
 .Lext_ecpf:
