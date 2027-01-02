@@ -276,6 +276,36 @@ function main() {{
     print("[PASS] 500 local vars + 600 struct fields + 600 enum variants verified!")
 
 
+def test_many_switch_arms(tmp):
+    # Every arm jumps to a common exit, including those beyond the old 1024 limit.
+    cases = "".join(f"case {i}: y = {i + 1};\n" for i in range(1026))
+    arms = "".join(f"{i} => {i + 1},\n" for i in range(1026))
+    src = f"""
+function choose(x: i64): i64 {{
+    let y = 0;
+    switch (x) {{ {cases} default: y = -1; }}
+    return y;
+}}
+function value(x: i64): i64 {{
+    return match (x) {{ {arms} _ => -1 }};
+}}
+function main() {{
+    for (const i of 1023..1027) {{
+        println(choose(i));
+        println(value(i));
+    }}
+}}
+"""
+    targets = [([], ())]
+    if sys.platform == "linux" and platform.machine() == "x86_64" and shutil.which("qemu-aarch64"):
+        targets.append((["--target", "linux-arm64"], ("qemu-aarch64",)))
+    for flags, runner in targets:
+        for profile in ([], ["--release"]):
+            out, _ = compile_and_run(src, "many_switch_arms", tmp, flags + profile, runner)
+            assert out.splitlines() == ["1024", "1024", "1025", "1025", "1026", "1026", "-1", "-1"], out
+    print("[PASS] Large switch and match arms join before the default")
+
+
 def main():
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
@@ -285,7 +315,8 @@ def main():
         test_large_arm64_binary_rodata_gt_1mb(tmp)
         test_large_source_gt_10mb(tmp)
         test_many_locals_fields_enums(tmp)
-    print("\nALL 6 UNLOCKED COMPILER STRESS TESTS PASSED!")
+        test_many_switch_arms(tmp)
+    print("\nALL 7 UNLOCKED COMPILER STRESS TESTS PASSED!")
 
 
 if __name__ == "__main__":
