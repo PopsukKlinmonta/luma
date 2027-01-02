@@ -134,11 +134,11 @@ cg_emit_stmt:
     cmp r14, -1; je .Lcs_as_chk_wrap
     mov rcx, r14; shl rcx, NODE_SHIFT; add rcx, qword ptr [rip + g_nodes]
     cmp dword ptr [rcx + NODE_OFF_KIND], NODE_METHOD; jne .Lcs_as_chk_wrap
-    mov r15d, dword ptr [rcx + NODE_OFF_SYM]
+    mov r9d, dword ptr [rcx + NODE_OFF_SYM]
     xor r8d, r8d
-    cmp r15d, BUILTIN_STR_LOWER; je 10f
+    cmp r9d, BUILTIN_STR_LOWER; je 10f
     mov r8d, 1
-    cmp r15d, BUILTIN_STR_UPPER; jne .Lcs_as_chk_wrap
+    cmp r9d, BUILTIN_STR_UPPER; jne .Lcs_as_chk_wrap
 10: push rax                                # var loc (unused, cg_store_var_rax uses ebx)
     push rdx                                # negative Vec<u8> stack offset
     push r8                                 # mode (0=lower, 1=upper)

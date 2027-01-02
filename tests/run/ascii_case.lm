@@ -1,4 +1,34 @@
+enum Color { Red, Green, Blue }
+
+function initial(kind: Color, text: str): i64 {
+    switch (kind) {
+        case Color.Red: {
+            const upper = text.toUpper();
+            println(upper[0]);
+        }
+        default: { println("other"); }
+    }
+    return 0;
+}
+
+function label(kind: i64, text: str): i64 {
+    switch (kind) {
+        case 1: {
+            const low = text.toLower();
+            println(low.len());
+        }
+        case 2: { println("two"); }
+        default: { println("other"); }
+    }
+    return 0;
+}
+
 function main() {
+    initial(Color.Red, "abc");
+    initial(Color.Blue, "abc");
+    label(1, "AbC");
+    label(2, "AbC");
+    label(3, "AbC");
     const mixed = "@AZ[az`{!09_~+-=Éß中Zz";
     const lower = mixed.toLower();
     const upper = mixed.toUpper();

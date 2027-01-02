@@ -19,7 +19,7 @@ MACOS_REJECTIONS = (
     ("E0401", "unknown property or method access",
      "float_select vec_sort_boundaries"),
     ("E0501", "enum declarations",
-     "enums_switch optionals_result structs tail_aggregates vec_opt_agg"),
+     "ascii_case enums_switch optionals_result structs tail_aggregates vec_opt_agg"),
     ("E0501", "mutable vector parameter on this target",
      "borrowed_containers string_scan vec_append vec_sb"),
     ("E0501", "numeric runtime on this target",
@@ -36,7 +36,7 @@ MACOS_REJECTIONS = (
      "addr_of frame_copy frame_operands inline_alias large_fixed_arrays memory_intrinsics"
      " register_pressure string_mutation"),
     ("E0501", "unsupported string conversion on this target",
-     "ascii_case str_range_copy string_lifetime"),
+     "str_range_copy string_lifetime"),
 )
 
 MACOS_GROUPS = {
