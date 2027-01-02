@@ -546,12 +546,12 @@ xtls_recv_record:
     mov qword ptr [rsp+96], 0x17; jmp .Lxrr_have
 
 .Lxrr_read_dtls:
-    # Multi-record UDP datagram reader using conn+28792 (udp_len), +28800 (udp_pos), +28808 (udp_buf[4080B])
+    # Multi-record UDP datagram reader using conn+28792 (udp_len), +28800 (udp_pos), +28808 (udp_buf[3960B], fits within 32768B conn)
     mov r9, qword ptr [rbx+144]; mov qword ptr [rsp+144], r9
     mov rax, qword ptr [rbx+28792]; mov rcx, qword ptr [rbx+28800]
     mov rdx, rax; sub rdx, rcx
     cmp rdx, 13; jae 1f
-    mov rdi, rbx; lea rsi, [rbx+28808]; mov edx, 4080; call xtls_io_udp_recv
+    mov rdi, rbx; lea rsi, [rbx+28808]; mov edx, 3960; call xtls_io_udp_recv
     test rax, rax; js .Lxrr_err
     cmp rax, 13; jl .Lxrr_dtls_drop
     mov qword ptr [rbx+28792], rax; mov qword ptr [rbx+28800], 0

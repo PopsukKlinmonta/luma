@@ -1143,7 +1143,7 @@ tls_recv_record:
 
 .Lrr_read_dtls:
     // Multi-record UDP datagram aware reader (OpenSSL DTLS 1.2 packs CKE+CCS+Finished in 1 UDP datagram!)
-    // Uses conn+28792 (udp_len), conn+28800 (udp_pos), conn+28808 (udp_buf[4080B])
+    // Uses conn+28792 (udp_len), conn+28800 (udp_pos), conn+28808 (udp_buf[3960B], fits within 32768B conn)
     ldr x12, [x23, #144]    // remember whether peer_sa was already latched
     str x12, [sp, #160]
     mov x14, #28792
@@ -1153,10 +1153,10 @@ tls_recv_record:
     sub x11, x9, x10
     cmp x11, #13
     b.hs 1f
-    // Read next UDP datagram into conn+28808
+    // Read next UDP datagram into conn+28808 (32768 - 28808 = 3960 bytes)
     mov x0, x23
     add x1, x15, #16
-    mov x2, #4080
+    mov x2, #3960
     bl tls_io_udp_recv
     cmp x0, #0
     b.lt .Lrr_err

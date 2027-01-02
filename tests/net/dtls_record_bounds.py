@@ -130,7 +130,8 @@ def run_case(srv_cmd, cli_cmd, tmp: Path, tag: str, ver: int, send_oversized: bo
             att.sendto(b"\x17\xfe\xfd\x00", addr)                                      # < 13B
             att.sendto(dtls_hdr(0x17, ver, 1, 90, 1), addr)                            # 13B claiming 1B body
             att.sendto(dtls_hdr(0x17, ver, 1, 91, 200) + b"ABCD", addr)                # claims 200B, has 4B
-            att.sendto(dtls_hdr(0x17, ver, 1, 92, 4068) + (b"A" * 4067), addr)         # 4080B claiming 4068B (off-by-one)
+            att.sendto(dtls_hdr(0x17, ver, 1, 92, 3948) + (b"A" * 3947), addr)         # 3960B claiming 3948B (off-by-one at udp_buf cap)
+            att.sendto(dtls_hdr(0x17, ver, 1, 96, 4068) + (b"B" * 4067), addr)         # 4080B datagram exceeding 3960B udp_buf (must truncate+drop safely without OOB write)
             att.sendto(dtls_hdr(0x17, ver, 1, 93, 65535) + b"WXYZ", addr)              # claims 65535B, has 4B
             if ver == 0xFEFC:
                 # Multi-record datagrams: valid 14B CCS followed by trailing 1..12 bytes
