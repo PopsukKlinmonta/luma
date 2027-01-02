@@ -107,6 +107,6 @@ function main() {
         }
         println(total);
     } catch (e) {
-        panic("cannot read input");
+        panic("cannot read input, error " + e.toString());
     }
 }
