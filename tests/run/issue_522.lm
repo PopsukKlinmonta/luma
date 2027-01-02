@@ -1,0 +1,30 @@
+// Regression test for issue #522: array literal assignment reading the same array.
+function main() {
+    let v = [10, 20, 30];
+    v = [v[2], v[0], v[1]];
+    println(v[0]);
+    println(v[1]);
+    println(v[2]);
+
+    let s = [7, 9];
+    s = [s[1], s[0]];
+    println(s[0]);
+    println(s[1]);
+
+    let f = [0, 1];
+    for (let i = 0; i < 10; i += 1) {
+        f = [f[1], f[0] + f[1]];
+    }
+    println(f[0]);
+    println(f[1]);
+
+    let b: u8[2] = [1, 2];
+    b = [b[1], b[0]];
+    println(b[0]);
+    println(b[1]);
+
+    let d: f64[2] = [1.5, 2.5];
+    d = [d[1], d[0]];
+    println(d[0]);
+    println(d[1]);
+}

@@ -17,6 +17,7 @@
 .equ CM_NE, 1
 .equ CM_HS, 2
 .equ CM_LO, 3
+.equ CM_VS, 6
 .equ CM_GE, 10
 .equ CM_LT, 11
 .equ CM_GT, 12
@@ -336,6 +337,56 @@ cm_emit_wrap:
 3:  mov edi, 0xB2C0; jmp cm_emit16              # uxtb r0, r0
 4:  mov edi, 0xB280; jmp cm_emit16              # uxth r0, r0
 
+# cm_emit_narrow_ovf(edi=type): traps with TRAP_OVERFLOW if r0 does not fit in i8/i16/u8/u16 (#762)
+cm_emit_narrow_ovf:
+    cmp edi, TY_I8;  je 1f
+    cmp edi, TY_I16; je 2f
+    cmp edi, TY_U8;  je 3f
+    cmp edi, TY_U16; je 4f
+    ret
+1:  mov edi, 0xB242; call cm_emit16; jmp 5f     # sxtb r2, r0
+2:  mov edi, 0xB202; call cm_emit16; jmp 5f     # sxth r2, r0
+3:  mov edi, 0xB2C2; call cm_emit16; jmp 5f     # uxtb r2, r0
+4:  mov edi, 0xB282; call cm_emit16             # uxth r2, r0
+5:  mov edi, 0x4290; call cm_emit16             # cmp r0, r2
+    mov edi, CM_NE; mov esi, TRAP_OVERFLOW; jmp cm_emit_bc_trap
+
+# cm_emit_shift_chk(edi=type): traps with TRAP_SHIFT if unsigned r1 >= bit width (#762)
+cm_emit_shift_chk:
+    cmp edi, TY_I8;  je 1f
+    cmp edi, TY_U8;  je 1f
+    cmp edi, TY_I16; je 2f
+    cmp edi, TY_U16; je 2f
+    mov edi, 0x2920; call cm_emit16; jmp 3f     # cmp r1, #32
+1:  mov edi, 0x2908; call cm_emit16; jmp 3f     # cmp r1, #8
+2:  mov edi, 0x2910; call cm_emit16             # cmp r1, #16
+3:  mov edi, CM_HS; mov esi, TRAP_SHIFT; jmp cm_emit_bc_trap
+
+# cm_emit_sdiv_ovf(edi=type): traps with TRAP_OVERFLOW on signed MIN / -1 (#762)
+cm_emit_sdiv_ovf:
+    cmp qword ptr [rip + g_no_ovf_checks], 0
+    jne 9f
+    push rbx; push r12
+    mov ebx, edi
+    mov edi, 0x1C4B; call cm_emit16             # adds r3, r1, #1
+    mov edi, CM_NE; call cm_emit_bc_long; mov r12, rax
+    cmp ebx, TY_I8;  je 1f
+    cmp ebx, TY_I16; je 2f
+    # i32/i64: rsbs r3, r0, #0 sets V=1 iff r0 == -2147483648
+    mov edi, 0x4243; call cm_emit16             # rsbs r3, r0, #0
+    mov edi, CM_VS; mov esi, TRAP_OVERFLOW; call cm_emit_bc_trap
+    jmp 3f
+1:  mov edi, 3; mov esi, -128; call cm_mov_imm
+    mov edi, 0x4298; call cm_emit16             # cmp r0, r3
+    mov edi, CM_EQ; mov esi, TRAP_OVERFLOW; call cm_emit_bc_trap
+    jmp 3f
+2:  mov edi, 3; mov esi, -32768; call cm_mov_imm
+    mov edi, 0x4298; call cm_emit16             # cmp r0, r3
+    mov edi, CM_EQ; mov esi, TRAP_OVERFLOW; call cm_emit_bc_trap
+3:  mov edi, r12d; mov rsi, qword ptr [rip + g_code_len]; xor edx, edx; call cm_patch_branch
+    pop r12; pop rbx
+9:  ret
+
 cm_is_unsigned:
     xor eax, eax
     cmp edi, TY_U8; jb 1f
@@ -398,10 +449,10 @@ cm_load_r2:
     cmp edi, TY_BOOL; je 3f
     cmp edi, TY_U16;  je 4f
     mov edi, 0x6810; jmp cm_emit16              # ldr r0, [r2, #0]
-1:  mov edi, 0x2100; call cm_emit16             # movs r1, #0
-    mov edi, 0x5650; jmp cm_emit16              # ldrsb r0, [r2, r1]
-2:  mov edi, 0x2100; call cm_emit16             # movs r1, #0
-    mov edi, 0x5E50; jmp cm_emit16              # ldrsh r0, [r2, r1]
+1:  mov edi, 0x2300; call cm_emit16             # movs r3, #0 (preserve r1 RHS for a[i] += x, issue #754)
+    mov edi, 0x56D0; jmp cm_emit16              # ldrsb r0, [r2, r3]
+2:  mov edi, 0x2300; call cm_emit16             # movs r3, #0
+    mov edi, 0x5ED0; jmp cm_emit16              # ldrsh r0, [r2, r3]
 3:  mov edi, 0x7810; jmp cm_emit16              # ldrb r0, [r2, #0]
 4:  mov edi, 0x8810; jmp cm_emit16              # ldrh r0, [r2, #0]
 
@@ -915,11 +966,11 @@ cm_emit_binop:
     mov ebx, edi; mov r12d, esi
     SWITCH_SMALL ebx
     CASE ebx, TOK_PLUS, .Lcmb_add
-    CASE ebx, TOK_PLUS_WRAP, .Lcmb_add
+    CASE ebx, TOK_PLUS_WRAP, .Lcmb_addw
     CASE ebx, TOK_MINUS, .Lcmb_sub
-    CASE ebx, TOK_MINUS_WRAP, .Lcmb_sub
+    CASE ebx, TOK_MINUS_WRAP, .Lcmb_subw
     CASE ebx, TOK_STAR, .Lcmb_mul
-    CASE ebx, TOK_STAR_WRAP, .Lcmb_mul
+    CASE ebx, TOK_STAR_WRAP, .Lcmb_mulw
     CASE ebx, TOK_SLASH, .Lcmb_div
     CASE ebx, TOK_PERCENT, .Lcmb_rem
     CASE ebx, TOK_AMP, .Lcmb_and
@@ -936,19 +987,56 @@ cm_emit_binop:
     SWITCH_END
     jmp .Lcmb_ret
 
-.Lcmb_add:
+.Lcmb_addw:
     mov edi, 0x1840; call cm_emit16             # adds r0, r0, r1
     mov edi, r12d; call cm_emit_wrap; jmp .Lcmb_ret
-.Lcmb_sub:
+.Lcmb_subw:
     mov edi, 0x1A40; call cm_emit16             # subs r0, r0, r1
     mov edi, r12d; call cm_emit_wrap; jmp .Lcmb_ret
-.Lcmb_mul:
+.Lcmb_mulw:
     mov edi, 0x4348; call cm_emit16             # muls r0, r1, r0
     mov edi, r12d; call cm_emit_wrap; jmp .Lcmb_ret
+
+.Lcmb_add:
+    cmp qword ptr [rip + g_no_ovf_checks], 0; jne .Lcmb_addw
+    mov edi, 0x1840; call cm_emit16             # adds r0, r0, r1
+    cmp r12d, TY_I32; je 1f
+    cmp r12d, TY_I64; jne 2f
+1:  mov edi, CM_VS; mov esi, TRAP_OVERFLOW; call cm_emit_bc_trap; jmp .Lcmb_ret
+2:  cmp r12d, TY_U32; je 3f
+    cmp r12d, TY_U64; jne 4f
+3:  mov edi, CM_HS; mov esi, TRAP_OVERFLOW; call cm_emit_bc_trap; jmp .Lcmb_ret
+4:  mov edi, r12d; call cm_emit_narrow_ovf; jmp .Lcmb_ret
+.Lcmb_sub:
+    cmp qword ptr [rip + g_no_ovf_checks], 0; jne .Lcmb_subw
+    mov edi, 0x1A40; call cm_emit16             # subs r0, r0, r1
+    cmp r12d, TY_I32; je 1f
+    cmp r12d, TY_I64; jne 2f
+1:  mov edi, CM_VS; mov esi, TRAP_OVERFLOW; call cm_emit_bc_trap; jmp .Lcmb_ret
+2:  cmp r12d, TY_U32; je 3f
+    cmp r12d, TY_U64; jne 4f
+3:  mov edi, CM_LO; mov esi, TRAP_OVERFLOW; call cm_emit_bc_trap; jmp .Lcmb_ret
+4:  mov edi, r12d; call cm_emit_narrow_ovf; jmp .Lcmb_ret
+.Lcmb_mul:
+    cmp qword ptr [rip + g_no_ovf_checks], 0; jne .Lcmb_mulw
+    cmp r12d, TY_I32; je 1f
+    cmp r12d, TY_I64; jne 2f
+1:  mov edi, 0xFB80; mov esi, 0x0201; call cm_emit_t2 # smull r0, r2, r0, r1
+    mov edi, 0x17C3; call cm_emit16             # asrs r3, r0, #31
+    mov edi, 0x429A; call cm_emit16             # cmp r2, r3
+    mov edi, CM_NE; mov esi, TRAP_OVERFLOW; call cm_emit_bc_trap; jmp .Lcmb_ret
+2:  cmp r12d, TY_U32; je 3f
+    cmp r12d, TY_U64; jne 4f
+3:  mov edi, 0xFBA0; mov esi, 0x0201; call cm_emit_t2 # umull r0, r2, r0, r1
+    mov edi, 0x2A00; call cm_emit16             # cmp r2, #0
+    mov edi, CM_NE; mov esi, TRAP_OVERFLOW; call cm_emit_bc_trap; jmp .Lcmb_ret
+4:  mov edi, 0x4348; call cm_emit16             # muls r0, r1, r0
+    mov edi, r12d; call cm_emit_narrow_ovf; jmp .Lcmb_ret
 .Lcmb_div:
     mov edi, 0x2900; call cm_emit16             # cmp r1, #0
     mov edi, CM_EQ; mov esi, TRAP_DIV0; call cm_emit_bc_trap
     mov edi, r12d; call cm_is_unsigned; test eax, eax; jnz 1f
+    mov edi, r12d; call cm_emit_sdiv_ovf
     mov edi, 0xFB90; mov esi, 0xF0F1; call cm_emit_t2 # sdiv r0, r0, r1
     jmp .Lcmb_ret
 1:  mov edi, 0xFBB0; mov esi, 0xF0F1; call cm_emit_t2 # udiv r0, r0, r1
@@ -957,6 +1045,7 @@ cm_emit_binop:
     mov edi, 0x2900; call cm_emit16             # cmp r1, #0
     mov edi, CM_EQ; mov esi, TRAP_DIV0; call cm_emit_bc_trap
     mov edi, r12d; call cm_is_unsigned; test eax, eax; jnz 1f
+    mov edi, r12d; call cm_emit_sdiv_ovf
     mov edi, 0xFB90; mov esi, 0xF2F1; call cm_emit_t2 # sdiv r2, r0, r1
     jmp 2f
 1:  mov edi, 0xFBB0; mov esi, 0xF2F1; call cm_emit_t2 # udiv r2, r0, r1
@@ -970,9 +1059,11 @@ cm_emit_binop:
 .Lcmb_xor:
     mov edi, 0x4048; call cm_emit16; jmp .Lcmb_ret # eors r0, r1
 .Lcmb_shl:
+    mov edi, r12d; call cm_emit_shift_chk
     mov edi, 0x4088; call cm_emit16             # lsls r0, r1
     mov edi, r12d; call cm_emit_wrap; jmp .Lcmb_ret
 .Lcmb_shr:
+    mov edi, r12d; call cm_emit_shift_chk
     mov edi, r12d; call cm_is_unsigned; test eax, eax; jnz 1f
     mov edi, 0x4108; call cm_emit16; jmp .Lcmb_ret # asrs r0, r1
 1:  mov edi, 0x40C8; call cm_emit16; jmp .Lcmb_ret # lsrs r0, r1
@@ -1034,7 +1125,20 @@ cm_emit_expr:
     jmp .Lcme_ret
 
 .Lcme_int:
-    xor edi, edi; mov esi, dword ptr [r12 + NODE_OFF_A]; call cm_mov_imm; jmp .Lcme_ret
+    # Cortex-M keeps every scalar in a single 32-bit register; reject 64-bit
+    # constants that would silently truncate or flip sign in 32 bits (issue #753).
+    mov edi, dword ptr [r12 + NODE_OFF_TYPE]
+    call cm_is_unsigned
+    mov rcx, qword ptr [r12 + NODE_OFF_A]
+    test eax, eax; jnz 1f
+    movsxd rdx, ecx
+    cmp rcx, rdx; jne .Lcme_int_bad
+    jmp 2f
+1:  mov edx, ecx
+    cmp rcx, rdx; jne .Lcme_int_bad
+2:  xor edi, edi; mov esi, ecx; call cm_mov_imm; jmp .Lcme_ret
+.Lcme_int_bad:
+    mov rdi, r12; call backend_unsupported_expr; jmp .Lcme_ret
 
 .Lcme_str:
     mov rdi, qword ptr [r12 + NODE_OFF_A]; mov rsi, qword ptr [r12 + NODE_OFF_B]
@@ -1050,7 +1154,13 @@ cm_emit_expr:
     cmp eax, TOK_BANG;  je 1f
     cmp eax, TOK_TILDE; je 2f
     mov edi, 0x4240; call cm_emit16             # rsbs r0, r0, #0
-    mov edi, dword ptr [r12 + NODE_OFF_TYPE]; call cm_emit_wrap; jmp .Lcme_ret
+    cmp qword ptr [rip + g_no_ovf_checks], 0; jne 3f
+    mov eax, dword ptr [r12 + NODE_OFF_TYPE]
+    cmp eax, TY_I32; je 4f
+    cmp eax, TY_I64; jne 5f
+4:  mov edi, CM_VS; mov esi, TRAP_OVERFLOW; call cm_emit_bc_trap; jmp .Lcme_ret
+5:  mov edi, eax; call cm_emit_narrow_ovf; jmp .Lcme_ret
+3:  mov edi, dword ptr [r12 + NODE_OFF_TYPE]; call cm_emit_wrap; jmp .Lcme_ret
 1:  mov edi, 0x2800; call cm_emit16             # cmp r0, #0
     mov edi, 0xD001; call cm_emit16             # beq +2
     mov edi, 0x2000; call cm_emit16             # movs r0, #0
@@ -1132,8 +1242,8 @@ cm_emit_expr:
     CASE ebx, BUILTIN_PRINTLN, .Lcmc_println
     CASE ebx, BUILTIN_PANIC, .Lcmc_panic
     CASE ebx, BUILTIN_ASSERT, .Lcmc_assert
-    CASE ebx, BUILTIN_MEM_READ, .Lcmc_mread32
-    CASE ebx, BUILTIN_MEM_WRITE, .Lcmc_mwrite32
+    CASE ebx, BUILTIN_MEM_READ, .Lcmc_unsup_expr
+    CASE ebx, BUILTIN_MEM_WRITE, .Lcmc_unsup_expr
     CASE ebx, BUILTIN_MEM_READ8, .Lcmc_mread8
     CASE ebx, BUILTIN_MEM_READ16, .Lcmc_mread16
     CASE ebx, BUILTIN_MEM_READ32, .Lcmc_mread32
@@ -1289,6 +1399,9 @@ cm_emit_expr:
 9:  add rsp, 16
     mov edi, TEXT_ERR_ASM_CORTEX_M; call text_err
     inc qword ptr [rip + g_err_count]; jmp .Lcme_ret
+
+.Lcmc_unsup_expr:
+    mov rdi, r12; call backend_unsupported_expr; jmp .Lcme_ret
 
 .Lcmc_unsup:
     mov edi, STDERR_FD; lea rsi, [rip + .Lcm_unsup]; call write_cstr
@@ -1459,13 +1572,42 @@ cm_emit_runtime_helpers:
     mov edi, 0xBF30; call cm_emit16             # wfi
     mov edi, 0xE7FD; call cm_emit16             # b -4
 
-    # HELPER_TRAP(r0=trap_kind): prints trap message over UART0 and halts
+    # HELPER_TRAP(r0=trap_kind): prints specific trap message over UART0 and halts (#762)
 .Lcmh_trap:
     bt rbx, HELPER_TRAP; jnc .Lcmh_done
-    lea rdi, [rip + .Lcm_t_msg]; mov esi, 20; call cm_add_rodata; mov r14d, eax
+    lea rdi, [rip + .Lcm_t_ovf];   mov esi, 24; call cm_add_rodata; push rax
+    lea rdi, [rip + .Lcm_t_idx];   mov esi, 27; call cm_add_rodata; push rax
+    lea rdi, [rip + .Lcm_t_div];   mov esi, 24; call cm_add_rodata; push rax
+    lea rdi, [rip + .Lcm_t_shf];   mov esi, 33; call cm_add_rodata; push rax
+    lea rdi, [rip + .Lcm_t_msg];   mov esi, 20; call cm_add_rodata; mov r14d, eax
     call cm_align4
     mov rax, qword ptr [rip + g_code_len]; mov qword ptr [r12 + HELPER_TRAP * 8], rax
+    mov edi, 0x4604; call cm_emit16             # mov r4, r0 (trap_kind)
     xor edi, edi; mov esi, PATCH_RODATA; mov edx, r14d; call cm_emit_adr
+    # Check TRAP_SHIFT (4)
+    pop r15
+    mov edi, 0x2C04; call cm_emit16             # cmp r4, #4
+    mov edi, CM_NE; call cm_emit_bc_long; mov r13, rax
+    xor edi, edi; mov esi, PATCH_RODATA; mov edx, r15d; call cm_emit_adr
+    mov edi, r13d; mov rsi, qword ptr [rip + g_code_len]; xor edx, edx; call cm_patch_branch
+    # Check TRAP_DIV0 (3)
+    pop r15
+    mov edi, 0x2C03; call cm_emit16             # cmp r4, #3
+    mov edi, CM_NE; call cm_emit_bc_long; mov r13, rax
+    xor edi, edi; mov esi, PATCH_RODATA; mov edx, r15d; call cm_emit_adr
+    mov edi, r13d; mov rsi, qword ptr [rip + g_code_len]; xor edx, edx; call cm_patch_branch
+    # Check TRAP_INDEX (2)
+    pop r15
+    mov edi, 0x2C02; call cm_emit16             # cmp r4, #2
+    mov edi, CM_NE; call cm_emit_bc_long; mov r13, rax
+    xor edi, edi; mov esi, PATCH_RODATA; mov edx, r15d; call cm_emit_adr
+    mov edi, r13d; mov rsi, qword ptr [rip + g_code_len]; xor edx, edx; call cm_patch_branch
+    # Check TRAP_OVERFLOW (1)
+    pop r15
+    mov edi, 0x2C01; call cm_emit16             # cmp r4, #1
+    mov edi, CM_NE; call cm_emit_bc_long; mov r13, rax
+    xor edi, edi; mov esi, PATCH_RODATA; mov edx, r15d; call cm_emit_adr
+    mov edi, r13d; mov rsi, qword ptr [rip + g_code_len]; xor edx, edx; call cm_patch_branch
     mov edi, HELPER_PRINT_STR; call cm_emit_bl_helper
     mov edi, 0xBF30; call cm_emit16
     mov edi, 0xE7FD; call cm_emit16
@@ -1483,6 +1625,10 @@ SEC_RODATA
 .Lcm_s_false:  .ascii "false"
 .Lcm_s_panic:  .ascii "error: panic: "
 .Lcm_s_assert: .ascii "assertion failed"
+.Lcm_t_ovf:    .ascii "error: integer overflow\n"
+.Lcm_t_idx:    .ascii "error: index out of bounds\n"
+.Lcm_t_div:    .ascii "error: division by zero\n"
+.Lcm_t_shf:    .ascii "error: shift amount out of range\n"
 .Lcm_t_msg:    .ascii "error: runtime trap\n"
 .Lcm_unsup:    .asciz "error[E0501]: builtin or feature not yet supported on --target arm-cortex-m\n"
 

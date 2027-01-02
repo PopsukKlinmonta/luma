@@ -233,6 +233,10 @@ rv_emit_stmt:
     mov edi, dword ptr [r12 + NODE_OFF_SYM]; mov esi, RV_A0; call rv_load_var
     mov rax, qword ptr [r12 + NODE_OFF_D]; shr rax, 32
     mov edi, eax; mov esi, RV_A1; call rv_load_var
+    mov edi, dword ptr [r12 + NODE_OFF_SYM]; call rv_var_type
+    movzx edi, al; call rv_is_unsigned
+    test eax, eax
+    jnz 10f
     cmp dword ptr [r12 + NODE_OFF_EXTRA], 0
     jne 1f
     # exclusive: exit if a0 >= a1 (bge a0, a1)
@@ -240,16 +244,36 @@ rv_emit_stmt:
     jmp 2f
 1:  # inclusive: exit if a0 > a1 (blt a1, a0)
     mov edi, 4; mov esi, RV_A1; mov edx, RV_A0; call rv_emit_b_long
+    jmp 2f
+10: cmp dword ptr [r12 + NODE_OFF_EXTRA], 0
+    jne 11f
+    # exclusive unsigned: exit if a0 >=u a1 (bgeu a0, a1)
+    mov edi, 7; mov esi, RV_A0; mov edx, RV_A1; call rv_emit_b_long
+    jmp 2f
+11: # inclusive unsigned: exit if a0 >u a1 (bltu a1, a0)
+    mov edi, 6; mov esi, RV_A1; mov edx, RV_A0; call rv_emit_b_long
 2:  mov r14, rax
     mov rdi, qword ptr [r12 + NODE_OFF_C]; call rv_emit_block
     mov r15, qword ptr [rip + g_code_len]
     mov edi, dword ptr [r12 + NODE_OFF_SYM]; mov esi, RV_A0; call rv_load_var
-    RV_I 0x13, 0, RV_A0, RV_A0, 1
+    mov rbx, -1
+    cmp dword ptr [r12 + NODE_OFF_EXTRA], 0
+    je 5f
+    mov rax, qword ptr [r12 + NODE_OFF_D]; shr rax, 32
+    mov edi, eax; mov esi, RV_A1; call rv_load_var
+    mov edi, 0; mov esi, RV_A0; mov edx, RV_A1; call rv_emit_b_long # beq a0, a1, exit
+    mov rbx, rax
+5:  RV_I 0x13, 0, RV_A0, RV_A0, 1
     mov edi, dword ptr [r12 + NODE_OFF_SYM]; mov esi, RV_A0; call rv_store_var
     cmp qword ptr [rsp], 0; je 6f
     mov edi, HELPER_STR_SCOPE; call rv_emit_call_helper
 6:  call rv_j_to_r13
-    mov rbx, qword ptr [rip + g_code_len]
+    mov rax, qword ptr [rip + g_code_len]
+    cmp rbx, -1; je 7f
+    push rax
+    mov edi, ebx; mov esi, eax; call rv_patch_j
+    pop rax
+7:  mov rbx, rax
     mov edi, r14d; mov esi, ebx; call rv_patch_j
     mov rdi, r15; call rv_patch_continues
     mov rdi, rbx; call rv_patch_breaks
@@ -319,7 +343,14 @@ rv_emit_stmt:
     mov rcx, qword ptr [rip + rv_brk_cnt]
     cmp rcx, RV_MAX_JUMPS; jae .Lrvs_too_many_jumps
     mov rdx, qword ptr [rip + rv_brk_offs]; mov dword ptr [rdx + rcx * 4], eax
-    mov rdx, qword ptr [rip + rv_brk_depths]; mov r8, qword ptr [rip + rv_loop_depth]; mov dword ptr [rdx + rcx * 4], r8d
+    mov r8d, dword ptr [rip + rv_loop_depth]
+    mov r9, qword ptr [rip + rv_sw_depth]
+    test r9, r9; jz 1f
+    cmp r9, 64; jae 1f
+    lea r10, [rip + rv_sw_lstack]
+    cmp dword ptr [r10 + r9 * 4], r8d; jne 1f
+    mov r8d, r9d; or r8d, 0x40000000
+1:  mov rdx, qword ptr [rip + rv_brk_depths]; mov dword ptr [rdx + rcx * 4], r8d
     inc qword ptr [rip + rv_brk_cnt]
     jmp .Lrvs_ret
 
@@ -373,9 +404,11 @@ rv_emit_stmt:
     ret
 
 rv_patch_breaks:
+    mov esi, dword ptr [rip + rv_loop_depth]
+rv_patch_breaks_tag:
     push rbx; push r12
     mov rbx, rdi
-    mov r12, qword ptr [rip + rv_loop_depth]
+    mov r12d, esi
     xor ecx, ecx
 1:  cmp rcx, qword ptr [rip + rv_brk_cnt]; jae 3f
     mov rdx, qword ptr [rip + rv_brk_depths]
@@ -469,7 +502,14 @@ rv_emit_switch:
     mov edi, r13d; call ty_agg_size
     mov r14d, eax                               # is_agg_scrut
 
-    mov rbx, qword ptr [r12 + NODE_OFF_B]
+    mov rax, qword ptr [rip + rv_sw_depth]
+    inc rax
+    mov qword ptr [rip + rv_sw_depth], rax
+    cmp rax, 64; jae 10f
+    lea rcx, [rip + rv_sw_lstack]
+    mov edx, dword ptr [rip + rv_loop_depth]
+    mov dword ptr [rcx + rax * 4], edx
+10: mov rbx, qword ptr [r12 + NODE_OFF_B]
 .Lrvsw_loop:
     cmp rbx, -1; je .Lrvsw_def
     mov r15, rbx; shl r15, NODE_SHIFT; add r15, qword ptr [rip + g_nodes]
@@ -531,6 +571,11 @@ rv_emit_switch:
     call rv_emit_block
 .Lrvsw_end:
     mov edi, dword ptr [rbp - 8]; call riscv_patch_exits
+    mov rdi, qword ptr [rip + g_code_len]
+    mov esi, dword ptr [rip + rv_sw_depth]
+    or esi, 0x40000000
+    call rv_patch_breaks_tag
+    dec qword ptr [rip + rv_sw_depth]
     pop r15; pop r14; pop r13; pop r12; pop rbx
     leave; ret
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {
-    ST_CODE_LEN, ST_PATCH_CNT, ST_USED_HELPERS, ST_TARGET, TGT_LINUX_A64,
+    ST_CODE_LEN, ST_PATCH_CNT, ST_USED_HELPERS, ST_TARGET, TGT_LINUX_A64, TGT_MACOS_A64, TGT_WIN_A64,
     ST_TOK_POS, IR_BASE, IR_MAX, TOK_BASE, PAT_BASE, PAT_INDEX, PAT_HELPER, PAT_RO,
     HLP_OVERFLOW, HLP_INDEX_DETAIL, HLP_PANIC, emit8, emit32, addPatch, addRodataStr
 } from "./defs.lm";
@@ -41,7 +41,8 @@ export function emitTrapStubs(ir: i64[], mem: u8[], handler: i64) {
     let lastKind: i64[128] = [0; 128];
     let lastSuffix: i64[128] = [0; 128];
     let offsets: i64[128] = [0; 128];
-    const arm = ir[ST_TARGET()] == TGT_LINUX_A64();
+    const tgt = ir[ST_TARGET()];
+    const arm = tgt == TGT_LINUX_A64() || tgt == TGT_MACOS_A64() || tgt == TGT_WIN_A64();
     const count = ir[ST_PATCH_CNT()];
     let fallback = -1;
     for (let i = 0; i < count; i += 1) {

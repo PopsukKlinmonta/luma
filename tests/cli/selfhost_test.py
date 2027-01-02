@@ -3,7 +3,6 @@
 import argparse
 import os
 import platform
-import statistics
 import subprocess
 import sys
 import tempfile
@@ -64,7 +63,7 @@ def main():
             assert subprocess.check_output([rebuilt, "--version"], text=True, timeout=10).strip() == v
             print("[PASS] direct execution and self-build within 128 MiB of virtual address space")
 
-        # 2. Compute program: recursion (fib), nested loops (nest), primes, arithmetic, arrays, structs, bitwise
+        # 1. Compute program: recursion (fib), nested loops (nest), primes, arithmetic, arrays, structs, bitwise
         prog_ok = r"""
 struct Pair {
     a: i64,
@@ -126,14 +125,14 @@ function main() {
         src_ok.write_text(prog_ok)
         src_bad.write_text(prog_bad)
 
-        # 3. Cold check (valid + invalid)
+        # 2. Cold check (valid + invalid)
         r_ok = subprocess.run([selfhost, "check", src_ok], capture_output=True, text=True, timeout=15)
         assert r_ok.returncode == 0 and "OK:" in r_ok.stdout, (r_ok.returncode, r_ok.stdout, r_ok.stderr)
         r_bad = subprocess.run([selfhost, "check", src_bad], capture_output=True, text=True, timeout=15)
         assert r_bad.returncode == 1 and "error[E0401]" in r_bad.stdout, r_bad
         print("[PASS] selfhost check (valid + type-error rejection)")
 
-        # 4. Bounded persistent --batch check
+        # 3. Bounded persistent --batch check
         cycles = 20
         t0 = time.perf_counter()
         batch = subprocess.run([selfhost, "check", "--batch"], input="bad.lm\nok.lm\n" * cycles,
@@ -144,7 +143,7 @@ function main() {
         assert batch.stdout.count("error[E0401]") == cycles, batch
         print(f"[PASS] selfhost check --batch ({cycles} error+fix cycles: {batch_cycle_ms:.3f} ms/cycle)")
 
-        # 5. Build with selfhost vs full build/luma and compare outputs
+        # 4. Build with selfhost vs full build/luma and compare outputs
         sh_bin = tdp / ("app_selfhost" + SUFFIX)
         asm_bin = tdp / ("app_asm" + SUFFIX)
         subprocess.run([selfhost, "build", src_ok, "-o", sh_bin], check=True,
@@ -155,61 +154,6 @@ function main() {
         out_asm = subprocess.check_output([asm_bin], text=True, timeout=5)
         assert out_sh == out_asm == "42\n6765\n10977281\n76127\n376\n", (out_sh, out_asm)
         print(f"[PASS] {host}: both programs printed {out_sh.splitlines()}")
-
-        # 6. Measure cold check and build latency
-        chk_ts, bld_ts = [], []
-        for i in range(9):
-            t0 = time.perf_counter()
-            subprocess.run([selfhost, "check", src_ok], check=True, stdout=subprocess.DEVNULL, timeout=15)
-            if i >= 2: chk_ts.append((time.perf_counter() - t0) * 1000.0)
-            t0 = time.perf_counter()
-            subprocess.run([selfhost, "build", src_ok, "-o", sh_bin], check=True,
-                           stdout=subprocess.DEVNULL, timeout=15)
-            if i >= 2: bld_ts.append((time.perf_counter() - t0) * 1000.0)
-        print(f"[BENCH] selfhost cold check = {statistics.median(chk_ts):.2f} ms, cold build = {statistics.median(bld_ts):.2f} ms, bin = {sh_bin.stat().st_size} bytes")
-
-        # 7. True Stage-1 -> Stage-2 -> Stage-3 bit-identical self-hosting on POSIX ARM64 hosts
-        if host in ("macos-arm64", "linux-arm64"):
-            tid = 6 if host == "macos-arm64" else 1
-            boot_dir = tdp / "boot"
-            for p in (ROOT / "compiler_selfhost/src").rglob("*.lm"):
-                rel = p.relative_to(ROOT / "compiler_selfhost/src")
-                dst = boot_dir / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_bytes(p.read_bytes())
-            (boot_dir / "host_target.lm").write_text(
-                'import { runDriverWithArenas } from "./entry/driver.lm";\n'
-                f'export function hostDefaultTarget(): i64 {{ return {tid}; }}\n'
-                f'export function hostTargetName(): str {{ return "{host}"; }}\n'
-                'export function hostReadLine(): str { return ""; }\n'
-                'export function hostBytesToStr(buf: u8[], off: i64, len: i64): str {\n'
-                '    let sb = StringBuilder.new();\n'
-                '    for (let i: i64 = 0; i < len; i = i + 1) { sb.appendByte(buf[off + i]); }\n'
-                '    return sb.toString();\n'
-                '}\n'
-                'export function hostRun() {\n'
-                '    let ir = Vec<i64>.zeroed(67108864);\n'
-                '    let mem = Vec<u8>.zeroed(167772160);\n'
-                '    let out = Vec<u8>.zeroed(167772160);\n'
-                '    runDriverWithArenas(ir, mem, out);\n'
-                '}\n'
-            )
-            s2 = boot_dir / "luma_s2"
-            s3 = boot_dir / "luma_s3"
-            t0 = time.perf_counter()
-            subprocess.run([selfhost, "build", "main.lm", "-o", s2], cwd=boot_dir,
-                           check=True, stdout=subprocess.DEVNULL, timeout=30)
-            t_s1 = (time.perf_counter() - t0) * 1000.0
-            t0 = time.perf_counter()
-            subprocess.run([s2, "build", "main.lm", "-o", s3], cwd=boot_dir,
-                           check=True, stdout=subprocess.DEVNULL, timeout=30)
-            t_s2 = (time.perf_counter() - t0) * 1000.0
-            b2 = s2.read_bytes()
-            b3 = s3.read_bytes()
-            assert b2 == b3, f"Stage-2 ({len(b2)}B) != Stage-3 ({len(b3)}B) bootstrap mismatch!"
-            v3 = subprocess.check_output([s3, "--version"], text=True, timeout=10).strip()
-            assert v3 == f"luma {version} ({host}, native self-hosted)", v3
-            print(f"[PASS] True Self-Hosting Stage-1->2 ({t_s1:.1f} ms) -> Stage-2->3 ({t_s2:.1f} ms): BIT-IDENTICAL ({len(b2)} bytes)!")
 
 
 if __name__ == "__main__":

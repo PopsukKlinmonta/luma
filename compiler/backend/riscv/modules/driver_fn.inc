@@ -18,6 +18,7 @@ riscv64_codegen:
     mov qword ptr [rip + g_used_helpers], 0
     mov qword ptr [rip + g_used_helpers2], 0
     mov qword ptr [rip + rv_loop_depth], 0
+    mov qword ptr [rip + rv_sw_depth], 0
     mov qword ptr [rip + rv_brk_cnt], 0
     mov qword ptr [rip + rv_cnt_cnt], 0
     call cg_detect_prog_mt
@@ -35,9 +36,8 @@ riscv64_codegen:
     cmp rax, -1
     jne .Lrv_has_main
 
-    mov edi, STDERR_FD
-    lea rsi, [rip + .Lrv_no_main]
-    call write_cstr
+    mov edi, TEXT_ERR_NO_MAIN
+    call text_err
     inc qword ptr [rip + g_err_count]
     mov rax, -1
     jmp .Lrv_ret

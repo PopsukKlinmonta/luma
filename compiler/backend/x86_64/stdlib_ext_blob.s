@@ -3,7 +3,11 @@
 #
 # Entry: (rdi=op, rsi=a1, rdx=a2, rcx=a3, r8=out_opt, r9=alloc_fn, r10=bss_ptr, r11=os_flag)
 #   os_flag: 0 = Linux x86_64, 1 = macOS x86_64, 2 = FreeBSD x86_64
-#   bss_ptr: 64-byte aligned BSS block: [0..7] = WyRand u64 state
+#   bss_ptr: 64-byte aligned BSS block:
+#     [0x00..0x07] WyRand u64 state
+#     [0x08..0x0F] time.nowNs TSC mode (0=uncalibrated, 1=sys, 2=1GHz, >2=32.32 ns/tick scale)
+#     [0x10..0x17] cached CPUID caps (bit0=probed, bit1=SSSE3+SHA-NI, bit2=OSXSAVE+AVX2+YMM)
+#     [0x40..0xA8] path and string length cache slots (0x40..0x9F ptr/len pairs, 0xA0/0xA8 last-slash)
 .intel_syntax noprefix
 .text
 .p2align 4
@@ -47,8 +51,6 @@ _luma_x64_stdlib_ext_start:
     cmp rdi, 10; je Lxe_time_unix_sec
     cmp rdi, 11; je Lxe_time_sleep_us
     cmp rdi, 16; je Lxe_rand_secure_u64
-    cmp rdi, 17; je Lxe_path_join
-    cmp rdi, 19; je Lxe_path_dirname
     cmp rdi, 21; je Lxe_os_cpucount
     cmp rdi, 24; je Lxe_md5_str
     cmp rdi, 25; je Lxe_md5_bytes
@@ -104,21 +106,46 @@ Lxe_now_sys:
     add rsp, 32
     ret
 Lxe_now_mac:
+    mov qword ptr [rsp + 16], 0
     mov rdi, rsp
     xor esi, esi
-    xor edx, edx
-    mov eax, 0x2000074              # Darwin gettimeofday
+    lea rdx, [rsp + 16]             # Darwin gettimeofday 3rd arg: monotonic mach_absolute_time (ns on x86_64)
+    mov eax, 0x2000074              # Darwin SYS_gettimeofday
     syscall
+    mov rax, qword ptr [rsp + 16]
+    test rax, rax
+    jnz 2f
     mov rax, qword ptr [rsp]
     imul rax, rax, 1000000000
     mov ecx, dword ptr [rsp + 8]
     imul rcx, rcx, 1000
     add rax, rcx
-    add rsp, 32
+2:  add rsp, 32
     ret
-# One-time invariant TSC calibration (250 us spin once per process; snaps exact 1 GHz / 24 MHz)
+# Bracketed clock sample: (r13=os_flag) -> rax=ns, rdx=tsc_mid, rcx=tsc_gap (clobbers rdi, rsi, r8, r9, r11)
+Lxe_cal_sample:
+    rdtsc
+    shl rdx, 32
+    or rax, rdx
+    push rax                        # save tsc_a across Lxe_now_sys
+    mov r11, r13
+    call Lxe_now_sys                # rax = ns
+    mov r9, rax
+    rdtsc
+    shl rdx, 32
+    or rax, rdx                     # tsc_b
+    pop r8                          # tsc_a
+    mov rcx, rax
+    sub rcx, r8                     # gap = tsc_b - tsc_a
+    mov rdx, rcx
+    shr rdx, 1
+    add rdx, r8                     # tsc_mid = tsc_a + (gap >> 1)
+    mov rax, r9                     # ns
+    ret
+# One-time invariant TSC calibration (bracketed samples reject preemptions; snaps within <0.1% of 1 GHz / 24 MHz)
 Lxe_now_cal:
     push rbx; push r12; push r13; push r14; push r15
+    sub rsp, 32                     # [rsp+0]=attempts, [rsp+8]=gap0, [rsp+16]=init_count
     mov r12, r10                    # save bss_ptr
     mov r13, r11                    # save os_flag
     mov eax, 0x80000000
@@ -129,20 +156,51 @@ Lxe_now_cal:
     cpuid
     test edx, 0x100                 # bit 8: Invariant TSC
     jz Lxe_cal_fail
-    mov r11, r13; call Lxe_now_sys
+    mov qword ptr [rsp], 8          # up to 8 outer calibration attempts
+Lxe_cal_retry:
+    # Take 3 initial bracketed samples and keep the one with the tightest tsc_gap
+    call Lxe_cal_sample
     mov r14, rax                    # ns0
-    rdtsc; shl rdx, 32; or rax, rdx
-    mov r15, rax                    # tsc0
+    mov r15, rdx                    # tsc0
+    mov qword ptr [rsp + 8], rcx    # gap0
+    mov qword ptr [rsp + 16], 2
+Lxe_cal_init:
+    call Lxe_cal_sample
+    cmp rcx, qword ptr [rsp + 8]
+    jae 1f
+    mov r14, rax
+    mov r15, rdx
+    mov qword ptr [rsp + 8], rcx
+1:  dec qword ptr [rsp + 16]
+    jnz Lxe_cal_init
 Lxe_cal_spin:
-    mov r11, r13; call Lxe_now_sys
+    call Lxe_cal_sample             # rax=ns1, rdx=tsc1, rcx=gap1
     mov rbx, rax
-    sub rbx, r14                    # d_ns
+    sub rbx, r14                    # d_ns = ns1 - ns0
+    jb Lxe_cal_next                 # reject backward clock
     cmp rbx, 250000                 # wait >= 250 us
     jb Lxe_cal_spin
-    rdtsc; shl rdx, 32; or rax, rdx
-    sub rax, r15                    # d_tsc
-    jz Lxe_cal_fail
-    mov rcx, rax                    # divisor = d_tsc
+    mov r8, rdx
+    sub r8, r15                     # d_tsc = tsc1 - tsc0
+    jbe Lxe_cal_next
+    mov r9, qword ptr [rsp + 8]     # gap0
+    add r9, rcx                     # gap0 + gap1
+    jc Lxe_cal_next
+    mov r10, r9
+    shr r10, 54
+    jnz Lxe_cal_too_wide
+    shl r9, 9                       # 512 * (gap0 + gap1) => max rel error <= (gap0+gap1)/(2*d_tsc) <= 1/1024 (<0.1%)
+    cmp r8, r9
+    jae Lxe_cal_compute
+Lxe_cal_too_wide:
+    cmp rbx, 8000000                # keep spinning up to 8 ms before restarting start sample
+    jb Lxe_cal_spin
+Lxe_cal_next:
+    dec qword ptr [rsp]
+    jnz Lxe_cal_retry
+    jmp Lxe_cal_fail
+Lxe_cal_compute:
+    mov rcx, r8                     # divisor = d_tsc
     mov rax, rbx
     mov rdx, rbx
     shl rax, 32
@@ -150,24 +208,23 @@ Lxe_cal_spin:
     cmp rdx, rcx
     jae Lxe_cal_fail
     div rcx                         # rax = (d_ns << 32) / d_tsc (32.32 fixed point)
-    # Snap 1 GHz (0x100000000 +/- 3%) -> mode 2 (exact ns = tsc, 4 insns!)
+    # Snap 1 GHz (0x100000000 +/- 1/1024 = 0.098%) -> mode 2 (exact ns = tsc, 4 insns!)
     mov rcx, 0x100000000
     mov rdx, rax
     sub rdx, rcx
     jns 1f
     neg rdx
-1:  cmp rdx, 0x8000000              # 1/32 = 3.125%
+1:  cmp rdx, 0x400000               # 1/1024 = 0.0977% (< 0.1%)
     ja 2f
     mov qword ptr [r12 + 8], 2
     jmp Lxe_cal_done
-2:  # Snap 24 MHz (125/3 * 2^32 = 0x29AAAAAAAAAB +/- 3%)
-    mov rcx, 0x29AAAAAAAAAB
+2:  # Snap 24 MHz (125/3 * 2^32 = 0x29AAAAAAAB +/- 1/1024 = 0.098%)
+    mov rcx, 0x29AAAAAAAB
     mov rdx, rax
     sub rdx, rcx
     jns 3f
     neg rdx
-3:  mov r8, 0x1400000000
-    cmp rdx, r8
+3:  cmp rdx, 0xA6AAAAA              # 1/1024 = 0.0977% (< 0.1%)
     ja 4f
     mov rax, rcx
 4:  cmp rax, 4
@@ -177,14 +234,18 @@ Lxe_cal_spin:
 Lxe_cal_fail:
     mov qword ptr [r12 + 8], 1
 Lxe_cal_done:
+    add rsp, 32
     mov r10, r12
     mov r11, r13
     pop r15; pop r14; pop r13; pop r12; pop rbx
     jmp Lxe_time_now_ns_leaf
 
 Lxe_rand_seed_leaf:
-    or rsi, 1
-    mov qword ptr [r10], rsi
+    mov rax, 0x9E3779B97F4A7C15
+    xor rsi, rax
+    jnz 1f
+    mov esi, 1
+1:  mov qword ptr [r10], rsi
     xor eax, eax
     ret
 
@@ -206,8 +267,9 @@ Lxe_rand_u64_leaf:
     mov rax, qword ptr [r10]
 Lxe_wy_step:
     mov rcx, 0xa0761d6478bd642f
-    add rax, rcx
-    mov qword ptr [r10], rax
+    mov rax, rcx
+    lock xadd qword ptr [r10], rax          # atomic WyRand state advance (#116)
+    add rax, rcx                            # rax = new_state = old_state + C
     mov rcx, 0xe7037ed1a0b428db
     xor rcx, rax
     mul rcx                         # rdx:rax = s * (s ^ c)
@@ -215,15 +277,38 @@ Lxe_wy_step:
     ret
 
 Lxe_rand_range_leaf:
-    mov rdi, rdx
-    sub rdi, rsi
+    cmp rdx, rsi
     jle Lxe_rr_bad
-    push rsi
-    push rdi
+    mov rdi, rdx
+    sub rdi, rsi                    # unsigned span = (u64)max - (u64)min
+    push rsi                        # [rsp+8] = min
+    push rdi                        # [rsp+0] = span
     call Lxe_rand_u64_leaf
-    pop rdi
-    pop rsi
+    mov rdi, qword ptr [rsp]
+    mul rdi                         # rdx:rax = r * span
+    cmp rax, rdi
+    jae Lxe_rr_done                 # fast path: lo >= span (no division!)
+    mov r8, rdx                     # save hi
+    mov r9, rax                     # save lo
+    mov rax, rdi
+    neg rax
+    xor edx, edx
+    div rdi                         # rdx = t = (-span) % span
+    mov r11, rdx                    # r11 = threshold t
+    mov rdx, r8
+    cmp r9, r11
+    jae Lxe_rr_done
+Lxe_rr_rej:
+    push r11
+    call Lxe_rand_u64_leaf
+    pop r11
+    mov rdi, qword ptr [rsp]
     mul rdi
+    cmp rax, r11
+    jb Lxe_rr_rej
+Lxe_rr_done:
+    add rsp, 8                      # drop span
+    pop rsi                         # min
     lea rax, [rsi + rdx]
     ret
 Lxe_rr_bad:
@@ -411,9 +496,119 @@ Lxe_strlen_cached:
 2:  mov rax, qword ptr [rsi + 0x98]; ret
 3:  mov rax, qword ptr [rsi + 0x48]; ret
 
+# Cached CPUID feature probe: Lxe_cpu_caps(rdi=bss_ptr) -> eax
+# bit 0: probed, bit 1: SSSE3 + SHA-NI (leaf 7 EBX[29]), bit 2: OSXSAVE + AVX2 + XCR0 YMM
+Lxe_cpu_caps:
+    mov eax, dword ptr [rdi + 0x10]
+    test eax, 1
+    jnz 9f
+    push rbx
+    push rdi
+    mov r8d, 1
+    xor eax, eax; cpuid
+    cmp eax, 7; jb 8f
+    mov eax, 1; cpuid
+    mov r9d, ecx
+    mov eax, 7; xor ecx, ecx; cpuid
+    mov r10d, ebx
+    bt r9d, 9; jnc 1f
+    bt r10d, 29; jnc 1f
+    or r8d, 2
+1:  bt r9d, 27; jnc 8f
+    bt r10d, 5; jnc 8f
+    xor ecx, ecx
+    xgetbv
+    and eax, 6
+    cmp eax, 6; jne 8f
+    or r8d, 4
+8:  pop rdi
+    pop rbx
+    mov eax, r8d
+    mov dword ptr [rdi + 0x10], eax
+9:  ret
+
 # ============================================================================
 # CRYPTO: Fully-Unrolled 64-Round x86_64 SHA-256 + SSSE3 Hex Digest + HMAC
 # ============================================================================
+# Macro definitions for SHA-256 schedule/rounds, MD5 rounds, and SSSE3 hex encoding
+.macro XSHA_SCHED off
+    mov eax, dword ptr [rsp + (\off) - 60]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
+    mov eax, dword ptr [rsp + (\off) - 8];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
+    add edx, dword ptr [rsp + (\off) - 64]; add edx, dword ptr [rsp + (\off) - 28]; add edx, edi; mov dword ptr [rsp + (\off)], edx
+.endm
+
+.macro XSHA_ROUND a, b, c, d, e, f, g, h, h64, woff, k
+    add \h, dword ptr [rsp + (\woff)]
+    lea \h, [\h64 + (\k)]
+    mov eax, \e; ror eax, 6; mov edx, \e; ror edx, 11; xor eax, edx; mov edx, \e; ror edx, 25; xor eax, edx
+    mov edx, \f; xor edx, \g; and edx, \e; xor edx, \g
+    add \h, eax; add \h, edx; add \d, \h
+    mov eax, \a; ror eax, 2; mov edx, \a; ror edx, 13; xor eax, edx; mov edx, \a; ror edx, 22; xor eax, edx
+    mov edx, \a; mov ebx, \a; or edx, \b; and ebx, \b; and edx, \c; or edx, ebx
+    add \h, eax; add \h, edx
+.endm
+
+.macro XSHA256_NI_R4 m0, m1, m2, m3, koff, do_msg
+    movdqa xmm0, \m0
+    paddd  xmm0, xmmword ptr [r8 + \koff]
+    sha256rnds2 xmm6, xmm5
+    .if \do_msg
+    sha256msg1 \m0, \m1
+    movdqa xmm7, \m3
+    palignr xmm7, \m2, 4
+    paddd \m0, xmm7
+    sha256msg2 \m0, \m3
+    .endif
+    pshufd xmm0, xmm0, 0x0E
+    sha256rnds2 xmm5, xmm6
+.endm
+
+.macro XMD5_F a, a64, b, c, d, next_moff, k, s
+    lea \a, [\a64 + rax + (\k)]
+    mov eax, dword ptr [rsi + (\next_moff)]
+    mov edx, \c; xor edx, \d; and edx, \b; xor edx, \d
+    add \a, edx; rol \a, \s; add \a, \b
+.endm
+
+.macro XMD5_G a, a64, b, c, d, next_moff, k, s
+    lea \a, [\a64 + rax + (\k)]
+    mov eax, dword ptr [rsi + (\next_moff)]
+    mov edx, \d; not edx; and edx, \c; add \a, edx
+    mov edx, \d; and edx, \b
+    add \a, edx; rol \a, \s; add \a, \b
+.endm
+
+.macro XMD5_H a, a64, b, c, d, next_moff, k, s
+    lea \a, [\a64 + rax + (\k)]
+    mov eax, dword ptr [rsi + (\next_moff)]
+    mov edx, \c; xor edx, \d; xor edx, \b
+    add \a, edx; rol \a, \s; add \a, \b
+.endm
+
+.macro XMD5_I a, a64, b, c, d, next_moff, k, s
+    lea \a, [\a64 + rax + (\k)]
+    mov eax, dword ptr [rsi + (\next_moff)]
+    mov edx, \d; not edx; or edx, \b; xor edx, \c
+    add \a, edx; rol \a, \s; add \a, \b
+.endm
+
+.macro XMD5_I_LAST a, a64, b, c, d, k, s
+    lea \a, [\a64 + rax + (\k)]
+    mov edx, \d; not edx; or edx, \b; xor edx, \c
+    add \a, edx; rol \a, \s; add \a, \b
+.endm
+
+.macro XHEX16 src, dst, lut, mask
+    movdqu xmm0, xmmword ptr [\src]
+    movdqa xmm1, xmm0; psrlw xmm1, 4; pand xmm1, \mask
+    pand xmm0, \mask
+    movdqa xmm2, \lut; pshufb xmm2, xmm1
+    movdqa xmm3, \lut; pshufb xmm3, xmm0
+    movdqa xmm6, xmm2; punpcklbw xmm6, xmm3
+    movdqa xmm7, xmm2; punpckhbw xmm7, xmm3
+    movdqu xmmword ptr [\dst], xmm6
+    movdqu xmmword ptr [\dst + 16], xmm7
+.endm
 Lxsha_init:
     lea rax, [rip + Lxsha_iv]
     movdqu xmm0, xmmword ptr [rax]
@@ -422,11 +617,21 @@ Lxsha_init:
     movdqu xmmword ptr [rdi + 16], xmm1
     ret
 
-# Lxsha_blocks(rdi=state32, rsi=data, rdx=num_blocks) — 64-round unrolled, 0 reg-shift movs, immediate K!
+# Lxsha_blocks(rdi=state32, rsi=data, rdx=num_blocks, rcx=bss_ptr)
+# Runtime-dispatches to SHA-NI (CPUID leaf 7 EBX[29] & SSSE3), fallback to 64-round unrolled scalar!
 .p2align 4
 Lxsha_blocks:
     test rdx, rdx
     jz Lxsb_done
+    mov eax, dword ptr [rcx + 0x10]
+    test eax, 1
+    jnz 1f
+    push rdi; push rsi; push rdx; push rcx
+    mov rdi, rcx
+    call Lxe_cpu_caps
+    pop rcx; pop rdx; pop rsi; pop rdi
+1:  test eax, 2
+    jnz Lxsha_blocks_ni
     push rbp; mov rbp, rsp
     push rbx; push r12; push r13; push r14; push r15
     sub rsp, 296
@@ -451,150 +656,54 @@ Lxsb_blk:
     movdqu xmmword ptr [rsp + 16], xmm1
     movdqu xmmword ptr [rsp + 32], xmm2
     movdqu xmmword ptr [rsp + 48], xmm3
-    mov eax, dword ptr [rsp + 4]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 56];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 0]; add edx, dword ptr [rsp + 36]; add edx, edi; mov dword ptr [rsp + 64], edx
-    mov eax, dword ptr [rsp + 8]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 60];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 4]; add edx, dword ptr [rsp + 40]; add edx, edi; mov dword ptr [rsp + 68], edx
-    mov eax, dword ptr [rsp + 12]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 64];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 8]; add edx, dword ptr [rsp + 44]; add edx, edi; mov dword ptr [rsp + 72], edx
-    mov eax, dword ptr [rsp + 16]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 68];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 12]; add edx, dword ptr [rsp + 48]; add edx, edi; mov dword ptr [rsp + 76], edx
-    mov eax, dword ptr [rsp + 20]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 72];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 16]; add edx, dword ptr [rsp + 52]; add edx, edi; mov dword ptr [rsp + 80], edx
-    mov eax, dword ptr [rsp + 24]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 76];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 20]; add edx, dword ptr [rsp + 56]; add edx, edi; mov dword ptr [rsp + 84], edx
-    mov eax, dword ptr [rsp + 28]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 80];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 24]; add edx, dword ptr [rsp + 60]; add edx, edi; mov dword ptr [rsp + 88], edx
-    mov eax, dword ptr [rsp + 32]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 84];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 28]; add edx, dword ptr [rsp + 64]; add edx, edi; mov dword ptr [rsp + 92], edx
-    mov eax, dword ptr [rsp + 36]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 88];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 32]; add edx, dword ptr [rsp + 68]; add edx, edi; mov dword ptr [rsp + 96], edx
-    mov eax, dword ptr [rsp + 40]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 92];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 36]; add edx, dword ptr [rsp + 72]; add edx, edi; mov dword ptr [rsp + 100], edx
-    mov eax, dword ptr [rsp + 44]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 96];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 40]; add edx, dword ptr [rsp + 76]; add edx, edi; mov dword ptr [rsp + 104], edx
-    mov eax, dword ptr [rsp + 48]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 100];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 44]; add edx, dword ptr [rsp + 80]; add edx, edi; mov dword ptr [rsp + 108], edx
-    mov eax, dword ptr [rsp + 52]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 104];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 48]; add edx, dword ptr [rsp + 84]; add edx, edi; mov dword ptr [rsp + 112], edx
-    mov eax, dword ptr [rsp + 56]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 108];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 52]; add edx, dword ptr [rsp + 88]; add edx, edi; mov dword ptr [rsp + 116], edx
-    mov eax, dword ptr [rsp + 60]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 112];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 56]; add edx, dword ptr [rsp + 92]; add edx, edi; mov dword ptr [rsp + 120], edx
-    mov eax, dword ptr [rsp + 64]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 116];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 60]; add edx, dword ptr [rsp + 96]; add edx, edi; mov dword ptr [rsp + 124], edx
-    mov eax, dword ptr [rsp + 68]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 120];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 64]; add edx, dword ptr [rsp + 100]; add edx, edi; mov dword ptr [rsp + 128], edx
-    mov eax, dword ptr [rsp + 72]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 124];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 68]; add edx, dword ptr [rsp + 104]; add edx, edi; mov dword ptr [rsp + 132], edx
-    mov eax, dword ptr [rsp + 76]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 128];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 72]; add edx, dword ptr [rsp + 108]; add edx, edi; mov dword ptr [rsp + 136], edx
-    mov eax, dword ptr [rsp + 80]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 132];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 76]; add edx, dword ptr [rsp + 112]; add edx, edi; mov dword ptr [rsp + 140], edx
-    mov eax, dword ptr [rsp + 84]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 136];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 80]; add edx, dword ptr [rsp + 116]; add edx, edi; mov dword ptr [rsp + 144], edx
-    mov eax, dword ptr [rsp + 88]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 140];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 84]; add edx, dword ptr [rsp + 120]; add edx, edi; mov dword ptr [rsp + 148], edx
-    mov eax, dword ptr [rsp + 92]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 144];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 88]; add edx, dword ptr [rsp + 124]; add edx, edi; mov dword ptr [rsp + 152], edx
-    mov eax, dword ptr [rsp + 96]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 148];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 92]; add edx, dword ptr [rsp + 128]; add edx, edi; mov dword ptr [rsp + 156], edx
-    mov eax, dword ptr [rsp + 100]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 152];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 96]; add edx, dword ptr [rsp + 132]; add edx, edi; mov dword ptr [rsp + 160], edx
-    mov eax, dword ptr [rsp + 104]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 156];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 100]; add edx, dword ptr [rsp + 136]; add edx, edi; mov dword ptr [rsp + 164], edx
-    mov eax, dword ptr [rsp + 108]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 160];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 104]; add edx, dword ptr [rsp + 140]; add edx, edi; mov dword ptr [rsp + 168], edx
-    mov eax, dword ptr [rsp + 112]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 164];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 108]; add edx, dword ptr [rsp + 144]; add edx, edi; mov dword ptr [rsp + 172], edx
-    mov eax, dword ptr [rsp + 116]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 168];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 112]; add edx, dword ptr [rsp + 148]; add edx, edi; mov dword ptr [rsp + 176], edx
-    mov eax, dword ptr [rsp + 120]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 172];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 116]; add edx, dword ptr [rsp + 152]; add edx, edi; mov dword ptr [rsp + 180], edx
-    mov eax, dword ptr [rsp + 124]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 176];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 120]; add edx, dword ptr [rsp + 156]; add edx, edi; mov dword ptr [rsp + 184], edx
-    mov eax, dword ptr [rsp + 128]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 180];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 124]; add edx, dword ptr [rsp + 160]; add edx, edi; mov dword ptr [rsp + 188], edx
-    mov eax, dword ptr [rsp + 132]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 184];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 128]; add edx, dword ptr [rsp + 164]; add edx, edi; mov dword ptr [rsp + 192], edx
-    mov eax, dword ptr [rsp + 136]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 188];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 132]; add edx, dword ptr [rsp + 168]; add edx, edi; mov dword ptr [rsp + 196], edx
-    mov eax, dword ptr [rsp + 140]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 192];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 136]; add edx, dword ptr [rsp + 172]; add edx, edi; mov dword ptr [rsp + 200], edx
-    mov eax, dword ptr [rsp + 144]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 196];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 140]; add edx, dword ptr [rsp + 176]; add edx, edi; mov dword ptr [rsp + 204], edx
-    mov eax, dword ptr [rsp + 148]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 200];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 144]; add edx, dword ptr [rsp + 180]; add edx, edi; mov dword ptr [rsp + 208], edx
-    mov eax, dword ptr [rsp + 152]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 204];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 148]; add edx, dword ptr [rsp + 184]; add edx, edi; mov dword ptr [rsp + 212], edx
-    mov eax, dword ptr [rsp + 156]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 208];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 152]; add edx, dword ptr [rsp + 188]; add edx, edi; mov dword ptr [rsp + 216], edx
-    mov eax, dword ptr [rsp + 160]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 212];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 156]; add edx, dword ptr [rsp + 192]; add edx, edi; mov dword ptr [rsp + 220], edx
-    mov eax, dword ptr [rsp + 164]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 216];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 160]; add edx, dword ptr [rsp + 196]; add edx, edi; mov dword ptr [rsp + 224], edx
-    mov eax, dword ptr [rsp + 168]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 220];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 164]; add edx, dword ptr [rsp + 200]; add edx, edi; mov dword ptr [rsp + 228], edx
-    mov eax, dword ptr [rsp + 172]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 224];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 168]; add edx, dword ptr [rsp + 204]; add edx, edi; mov dword ptr [rsp + 232], edx
-    mov eax, dword ptr [rsp + 176]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 228];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 172]; add edx, dword ptr [rsp + 208]; add edx, edi; mov dword ptr [rsp + 236], edx
-    mov eax, dword ptr [rsp + 180]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 232];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 176]; add edx, dword ptr [rsp + 212]; add edx, edi; mov dword ptr [rsp + 240], edx
-    mov eax, dword ptr [rsp + 184]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 236];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 180]; add edx, dword ptr [rsp + 216]; add edx, edi; mov dword ptr [rsp + 244], edx
-    mov eax, dword ptr [rsp + 188]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 240];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 184]; add edx, dword ptr [rsp + 220]; add edx, edi; mov dword ptr [rsp + 248], edx
-    mov eax, dword ptr [rsp + 192]; mov edx, eax; ror edx, 7; mov edi, eax; ror edi, 18; xor edx, edi; shr eax, 3; xor edx, eax
-    mov eax, dword ptr [rsp + 244];  mov edi, eax; ror edi, 17; mov r8d, eax; ror r8d, 19; xor edi, r8d; shr eax, 10; xor edi, eax
-    add edx, dword ptr [rsp + 188]; add edx, dword ptr [rsp + 224]; add edx, edi; mov dword ptr [rsp + 252], edx
+    XSHA_SCHED 64
+    XSHA_SCHED 68
+    XSHA_SCHED 72
+    XSHA_SCHED 76
+    XSHA_SCHED 80
+    XSHA_SCHED 84
+    XSHA_SCHED 88
+    XSHA_SCHED 92
+    XSHA_SCHED 96
+    XSHA_SCHED 100
+    XSHA_SCHED 104
+    XSHA_SCHED 108
+    XSHA_SCHED 112
+    XSHA_SCHED 116
+    XSHA_SCHED 120
+    XSHA_SCHED 124
+    XSHA_SCHED 128
+    XSHA_SCHED 132
+    XSHA_SCHED 136
+    XSHA_SCHED 140
+    XSHA_SCHED 144
+    XSHA_SCHED 148
+    XSHA_SCHED 152
+    XSHA_SCHED 156
+    XSHA_SCHED 160
+    XSHA_SCHED 164
+    XSHA_SCHED 168
+    XSHA_SCHED 172
+    XSHA_SCHED 176
+    XSHA_SCHED 180
+    XSHA_SCHED 184
+    XSHA_SCHED 188
+    XSHA_SCHED 192
+    XSHA_SCHED 196
+    XSHA_SCHED 200
+    XSHA_SCHED 204
+    XSHA_SCHED 208
+    XSHA_SCHED 212
+    XSHA_SCHED 216
+    XSHA_SCHED 220
+    XSHA_SCHED 224
+    XSHA_SCHED 228
+    XSHA_SCHED 232
+    XSHA_SCHED 236
+    XSHA_SCHED 240
+    XSHA_SCHED 244
+    XSHA_SCHED 248
+    XSHA_SCHED 252
 
     mov rdi, qword ptr [rsp + 256]
     mov r8d,  dword ptr [rdi + 0]
@@ -605,518 +714,70 @@ Lxsb_blk:
     mov r13d, dword ptr [rdi + 20]
     mov r14d, dword ptr [rdi + 24]
     mov r15d, dword ptr [rdi + 28]
-    add r15d, dword ptr [rsp + 0]
-    lea r15d, [r15 + 1116352408]
-    mov eax, r12d; ror eax, 6; mov edx, r12d; ror edx, 11; xor eax, edx; mov edx, r12d; ror edx, 25; xor eax, edx
-    mov edx, r13d; xor edx, r14d; and edx, r12d; xor edx, r14d
-    add r15d, eax; add r15d, edx; add r11d, r15d
-    mov eax, r8d; ror eax, 2; mov edx, r8d; ror edx, 13; xor eax, edx; mov edx, r8d; ror edx, 22; xor eax, edx
-    mov edx, r8d; mov ebx, r8d; or edx, r9d; and ebx, r9d; and edx, r10d; or edx, ebx
-    add r15d, eax; add r15d, edx
-    add r14d, dword ptr [rsp + 4]
-    lea r14d, [r14 + 1899447441]
-    mov eax, r11d; ror eax, 6; mov edx, r11d; ror edx, 11; xor eax, edx; mov edx, r11d; ror edx, 25; xor eax, edx
-    mov edx, r12d; xor edx, r13d; and edx, r11d; xor edx, r13d
-    add r14d, eax; add r14d, edx; add r10d, r14d
-    mov eax, r15d; ror eax, 2; mov edx, r15d; ror edx, 13; xor eax, edx; mov edx, r15d; ror edx, 22; xor eax, edx
-    mov edx, r15d; mov ebx, r15d; or edx, r8d; and ebx, r8d; and edx, r9d; or edx, ebx
-    add r14d, eax; add r14d, edx
-    add r13d, dword ptr [rsp + 8]
-    lea r13d, [r13 + -1245643825]
-    mov eax, r10d; ror eax, 6; mov edx, r10d; ror edx, 11; xor eax, edx; mov edx, r10d; ror edx, 25; xor eax, edx
-    mov edx, r11d; xor edx, r12d; and edx, r10d; xor edx, r12d
-    add r13d, eax; add r13d, edx; add r9d, r13d
-    mov eax, r14d; ror eax, 2; mov edx, r14d; ror edx, 13; xor eax, edx; mov edx, r14d; ror edx, 22; xor eax, edx
-    mov edx, r14d; mov ebx, r14d; or edx, r15d; and ebx, r15d; and edx, r8d; or edx, ebx
-    add r13d, eax; add r13d, edx
-    add r12d, dword ptr [rsp + 12]
-    lea r12d, [r12 + -373957723]
-    mov eax, r9d; ror eax, 6; mov edx, r9d; ror edx, 11; xor eax, edx; mov edx, r9d; ror edx, 25; xor eax, edx
-    mov edx, r10d; xor edx, r11d; and edx, r9d; xor edx, r11d
-    add r12d, eax; add r12d, edx; add r8d, r12d
-    mov eax, r13d; ror eax, 2; mov edx, r13d; ror edx, 13; xor eax, edx; mov edx, r13d; ror edx, 22; xor eax, edx
-    mov edx, r13d; mov ebx, r13d; or edx, r14d; and ebx, r14d; and edx, r15d; or edx, ebx
-    add r12d, eax; add r12d, edx
-    add r11d, dword ptr [rsp + 16]
-    lea r11d, [r11 + 961987163]
-    mov eax, r8d; ror eax, 6; mov edx, r8d; ror edx, 11; xor eax, edx; mov edx, r8d; ror edx, 25; xor eax, edx
-    mov edx, r9d; xor edx, r10d; and edx, r8d; xor edx, r10d
-    add r11d, eax; add r11d, edx; add r15d, r11d
-    mov eax, r12d; ror eax, 2; mov edx, r12d; ror edx, 13; xor eax, edx; mov edx, r12d; ror edx, 22; xor eax, edx
-    mov edx, r12d; mov ebx, r12d; or edx, r13d; and ebx, r13d; and edx, r14d; or edx, ebx
-    add r11d, eax; add r11d, edx
-    add r10d, dword ptr [rsp + 20]
-    lea r10d, [r10 + 1508970993]
-    mov eax, r15d; ror eax, 6; mov edx, r15d; ror edx, 11; xor eax, edx; mov edx, r15d; ror edx, 25; xor eax, edx
-    mov edx, r8d; xor edx, r9d; and edx, r15d; xor edx, r9d
-    add r10d, eax; add r10d, edx; add r14d, r10d
-    mov eax, r11d; ror eax, 2; mov edx, r11d; ror edx, 13; xor eax, edx; mov edx, r11d; ror edx, 22; xor eax, edx
-    mov edx, r11d; mov ebx, r11d; or edx, r12d; and ebx, r12d; and edx, r13d; or edx, ebx
-    add r10d, eax; add r10d, edx
-    add r9d, dword ptr [rsp + 24]
-    lea r9d, [r9 + -1841331548]
-    mov eax, r14d; ror eax, 6; mov edx, r14d; ror edx, 11; xor eax, edx; mov edx, r14d; ror edx, 25; xor eax, edx
-    mov edx, r15d; xor edx, r8d; and edx, r14d; xor edx, r8d
-    add r9d, eax; add r9d, edx; add r13d, r9d
-    mov eax, r10d; ror eax, 2; mov edx, r10d; ror edx, 13; xor eax, edx; mov edx, r10d; ror edx, 22; xor eax, edx
-    mov edx, r10d; mov ebx, r10d; or edx, r11d; and ebx, r11d; and edx, r12d; or edx, ebx
-    add r9d, eax; add r9d, edx
-    add r8d, dword ptr [rsp + 28]
-    lea r8d, [r8 + -1424204075]
-    mov eax, r13d; ror eax, 6; mov edx, r13d; ror edx, 11; xor eax, edx; mov edx, r13d; ror edx, 25; xor eax, edx
-    mov edx, r14d; xor edx, r15d; and edx, r13d; xor edx, r15d
-    add r8d, eax; add r8d, edx; add r12d, r8d
-    mov eax, r9d; ror eax, 2; mov edx, r9d; ror edx, 13; xor eax, edx; mov edx, r9d; ror edx, 22; xor eax, edx
-    mov edx, r9d; mov ebx, r9d; or edx, r10d; and ebx, r10d; and edx, r11d; or edx, ebx
-    add r8d, eax; add r8d, edx
-    add r15d, dword ptr [rsp + 32]
-    lea r15d, [r15 + -670586216]
-    mov eax, r12d; ror eax, 6; mov edx, r12d; ror edx, 11; xor eax, edx; mov edx, r12d; ror edx, 25; xor eax, edx
-    mov edx, r13d; xor edx, r14d; and edx, r12d; xor edx, r14d
-    add r15d, eax; add r15d, edx; add r11d, r15d
-    mov eax, r8d; ror eax, 2; mov edx, r8d; ror edx, 13; xor eax, edx; mov edx, r8d; ror edx, 22; xor eax, edx
-    mov edx, r8d; mov ebx, r8d; or edx, r9d; and ebx, r9d; and edx, r10d; or edx, ebx
-    add r15d, eax; add r15d, edx
-    add r14d, dword ptr [rsp + 36]
-    lea r14d, [r14 + 310598401]
-    mov eax, r11d; ror eax, 6; mov edx, r11d; ror edx, 11; xor eax, edx; mov edx, r11d; ror edx, 25; xor eax, edx
-    mov edx, r12d; xor edx, r13d; and edx, r11d; xor edx, r13d
-    add r14d, eax; add r14d, edx; add r10d, r14d
-    mov eax, r15d; ror eax, 2; mov edx, r15d; ror edx, 13; xor eax, edx; mov edx, r15d; ror edx, 22; xor eax, edx
-    mov edx, r15d; mov ebx, r15d; or edx, r8d; and ebx, r8d; and edx, r9d; or edx, ebx
-    add r14d, eax; add r14d, edx
-    add r13d, dword ptr [rsp + 40]
-    lea r13d, [r13 + 607225278]
-    mov eax, r10d; ror eax, 6; mov edx, r10d; ror edx, 11; xor eax, edx; mov edx, r10d; ror edx, 25; xor eax, edx
-    mov edx, r11d; xor edx, r12d; and edx, r10d; xor edx, r12d
-    add r13d, eax; add r13d, edx; add r9d, r13d
-    mov eax, r14d; ror eax, 2; mov edx, r14d; ror edx, 13; xor eax, edx; mov edx, r14d; ror edx, 22; xor eax, edx
-    mov edx, r14d; mov ebx, r14d; or edx, r15d; and ebx, r15d; and edx, r8d; or edx, ebx
-    add r13d, eax; add r13d, edx
-    add r12d, dword ptr [rsp + 44]
-    lea r12d, [r12 + 1426881987]
-    mov eax, r9d; ror eax, 6; mov edx, r9d; ror edx, 11; xor eax, edx; mov edx, r9d; ror edx, 25; xor eax, edx
-    mov edx, r10d; xor edx, r11d; and edx, r9d; xor edx, r11d
-    add r12d, eax; add r12d, edx; add r8d, r12d
-    mov eax, r13d; ror eax, 2; mov edx, r13d; ror edx, 13; xor eax, edx; mov edx, r13d; ror edx, 22; xor eax, edx
-    mov edx, r13d; mov ebx, r13d; or edx, r14d; and ebx, r14d; and edx, r15d; or edx, ebx
-    add r12d, eax; add r12d, edx
-    add r11d, dword ptr [rsp + 48]
-    lea r11d, [r11 + 1925078388]
-    mov eax, r8d; ror eax, 6; mov edx, r8d; ror edx, 11; xor eax, edx; mov edx, r8d; ror edx, 25; xor eax, edx
-    mov edx, r9d; xor edx, r10d; and edx, r8d; xor edx, r10d
-    add r11d, eax; add r11d, edx; add r15d, r11d
-    mov eax, r12d; ror eax, 2; mov edx, r12d; ror edx, 13; xor eax, edx; mov edx, r12d; ror edx, 22; xor eax, edx
-    mov edx, r12d; mov ebx, r12d; or edx, r13d; and ebx, r13d; and edx, r14d; or edx, ebx
-    add r11d, eax; add r11d, edx
-    add r10d, dword ptr [rsp + 52]
-    lea r10d, [r10 + -2132889090]
-    mov eax, r15d; ror eax, 6; mov edx, r15d; ror edx, 11; xor eax, edx; mov edx, r15d; ror edx, 25; xor eax, edx
-    mov edx, r8d; xor edx, r9d; and edx, r15d; xor edx, r9d
-    add r10d, eax; add r10d, edx; add r14d, r10d
-    mov eax, r11d; ror eax, 2; mov edx, r11d; ror edx, 13; xor eax, edx; mov edx, r11d; ror edx, 22; xor eax, edx
-    mov edx, r11d; mov ebx, r11d; or edx, r12d; and ebx, r12d; and edx, r13d; or edx, ebx
-    add r10d, eax; add r10d, edx
-    add r9d, dword ptr [rsp + 56]
-    lea r9d, [r9 + -1680079193]
-    mov eax, r14d; ror eax, 6; mov edx, r14d; ror edx, 11; xor eax, edx; mov edx, r14d; ror edx, 25; xor eax, edx
-    mov edx, r15d; xor edx, r8d; and edx, r14d; xor edx, r8d
-    add r9d, eax; add r9d, edx; add r13d, r9d
-    mov eax, r10d; ror eax, 2; mov edx, r10d; ror edx, 13; xor eax, edx; mov edx, r10d; ror edx, 22; xor eax, edx
-    mov edx, r10d; mov ebx, r10d; or edx, r11d; and ebx, r11d; and edx, r12d; or edx, ebx
-    add r9d, eax; add r9d, edx
-    add r8d, dword ptr [rsp + 60]
-    lea r8d, [r8 + -1046744716]
-    mov eax, r13d; ror eax, 6; mov edx, r13d; ror edx, 11; xor eax, edx; mov edx, r13d; ror edx, 25; xor eax, edx
-    mov edx, r14d; xor edx, r15d; and edx, r13d; xor edx, r15d
-    add r8d, eax; add r8d, edx; add r12d, r8d
-    mov eax, r9d; ror eax, 2; mov edx, r9d; ror edx, 13; xor eax, edx; mov edx, r9d; ror edx, 22; xor eax, edx
-    mov edx, r9d; mov ebx, r9d; or edx, r10d; and ebx, r10d; and edx, r11d; or edx, ebx
-    add r8d, eax; add r8d, edx
-    add r15d, dword ptr [rsp + 64]
-    lea r15d, [r15 + -459576895]
-    mov eax, r12d; ror eax, 6; mov edx, r12d; ror edx, 11; xor eax, edx; mov edx, r12d; ror edx, 25; xor eax, edx
-    mov edx, r13d; xor edx, r14d; and edx, r12d; xor edx, r14d
-    add r15d, eax; add r15d, edx; add r11d, r15d
-    mov eax, r8d; ror eax, 2; mov edx, r8d; ror edx, 13; xor eax, edx; mov edx, r8d; ror edx, 22; xor eax, edx
-    mov edx, r8d; mov ebx, r8d; or edx, r9d; and ebx, r9d; and edx, r10d; or edx, ebx
-    add r15d, eax; add r15d, edx
-    add r14d, dword ptr [rsp + 68]
-    lea r14d, [r14 + -272742522]
-    mov eax, r11d; ror eax, 6; mov edx, r11d; ror edx, 11; xor eax, edx; mov edx, r11d; ror edx, 25; xor eax, edx
-    mov edx, r12d; xor edx, r13d; and edx, r11d; xor edx, r13d
-    add r14d, eax; add r14d, edx; add r10d, r14d
-    mov eax, r15d; ror eax, 2; mov edx, r15d; ror edx, 13; xor eax, edx; mov edx, r15d; ror edx, 22; xor eax, edx
-    mov edx, r15d; mov ebx, r15d; or edx, r8d; and ebx, r8d; and edx, r9d; or edx, ebx
-    add r14d, eax; add r14d, edx
-    add r13d, dword ptr [rsp + 72]
-    lea r13d, [r13 + 264347078]
-    mov eax, r10d; ror eax, 6; mov edx, r10d; ror edx, 11; xor eax, edx; mov edx, r10d; ror edx, 25; xor eax, edx
-    mov edx, r11d; xor edx, r12d; and edx, r10d; xor edx, r12d
-    add r13d, eax; add r13d, edx; add r9d, r13d
-    mov eax, r14d; ror eax, 2; mov edx, r14d; ror edx, 13; xor eax, edx; mov edx, r14d; ror edx, 22; xor eax, edx
-    mov edx, r14d; mov ebx, r14d; or edx, r15d; and ebx, r15d; and edx, r8d; or edx, ebx
-    add r13d, eax; add r13d, edx
-    add r12d, dword ptr [rsp + 76]
-    lea r12d, [r12 + 604807628]
-    mov eax, r9d; ror eax, 6; mov edx, r9d; ror edx, 11; xor eax, edx; mov edx, r9d; ror edx, 25; xor eax, edx
-    mov edx, r10d; xor edx, r11d; and edx, r9d; xor edx, r11d
-    add r12d, eax; add r12d, edx; add r8d, r12d
-    mov eax, r13d; ror eax, 2; mov edx, r13d; ror edx, 13; xor eax, edx; mov edx, r13d; ror edx, 22; xor eax, edx
-    mov edx, r13d; mov ebx, r13d; or edx, r14d; and ebx, r14d; and edx, r15d; or edx, ebx
-    add r12d, eax; add r12d, edx
-    add r11d, dword ptr [rsp + 80]
-    lea r11d, [r11 + 770255983]
-    mov eax, r8d; ror eax, 6; mov edx, r8d; ror edx, 11; xor eax, edx; mov edx, r8d; ror edx, 25; xor eax, edx
-    mov edx, r9d; xor edx, r10d; and edx, r8d; xor edx, r10d
-    add r11d, eax; add r11d, edx; add r15d, r11d
-    mov eax, r12d; ror eax, 2; mov edx, r12d; ror edx, 13; xor eax, edx; mov edx, r12d; ror edx, 22; xor eax, edx
-    mov edx, r12d; mov ebx, r12d; or edx, r13d; and ebx, r13d; and edx, r14d; or edx, ebx
-    add r11d, eax; add r11d, edx
-    add r10d, dword ptr [rsp + 84]
-    lea r10d, [r10 + 1249150122]
-    mov eax, r15d; ror eax, 6; mov edx, r15d; ror edx, 11; xor eax, edx; mov edx, r15d; ror edx, 25; xor eax, edx
-    mov edx, r8d; xor edx, r9d; and edx, r15d; xor edx, r9d
-    add r10d, eax; add r10d, edx; add r14d, r10d
-    mov eax, r11d; ror eax, 2; mov edx, r11d; ror edx, 13; xor eax, edx; mov edx, r11d; ror edx, 22; xor eax, edx
-    mov edx, r11d; mov ebx, r11d; or edx, r12d; and ebx, r12d; and edx, r13d; or edx, ebx
-    add r10d, eax; add r10d, edx
-    add r9d, dword ptr [rsp + 88]
-    lea r9d, [r9 + 1555081692]
-    mov eax, r14d; ror eax, 6; mov edx, r14d; ror edx, 11; xor eax, edx; mov edx, r14d; ror edx, 25; xor eax, edx
-    mov edx, r15d; xor edx, r8d; and edx, r14d; xor edx, r8d
-    add r9d, eax; add r9d, edx; add r13d, r9d
-    mov eax, r10d; ror eax, 2; mov edx, r10d; ror edx, 13; xor eax, edx; mov edx, r10d; ror edx, 22; xor eax, edx
-    mov edx, r10d; mov ebx, r10d; or edx, r11d; and ebx, r11d; and edx, r12d; or edx, ebx
-    add r9d, eax; add r9d, edx
-    add r8d, dword ptr [rsp + 92]
-    lea r8d, [r8 + 1996064986]
-    mov eax, r13d; ror eax, 6; mov edx, r13d; ror edx, 11; xor eax, edx; mov edx, r13d; ror edx, 25; xor eax, edx
-    mov edx, r14d; xor edx, r15d; and edx, r13d; xor edx, r15d
-    add r8d, eax; add r8d, edx; add r12d, r8d
-    mov eax, r9d; ror eax, 2; mov edx, r9d; ror edx, 13; xor eax, edx; mov edx, r9d; ror edx, 22; xor eax, edx
-    mov edx, r9d; mov ebx, r9d; or edx, r10d; and ebx, r10d; and edx, r11d; or edx, ebx
-    add r8d, eax; add r8d, edx
-    add r15d, dword ptr [rsp + 96]
-    lea r15d, [r15 + -1740746414]
-    mov eax, r12d; ror eax, 6; mov edx, r12d; ror edx, 11; xor eax, edx; mov edx, r12d; ror edx, 25; xor eax, edx
-    mov edx, r13d; xor edx, r14d; and edx, r12d; xor edx, r14d
-    add r15d, eax; add r15d, edx; add r11d, r15d
-    mov eax, r8d; ror eax, 2; mov edx, r8d; ror edx, 13; xor eax, edx; mov edx, r8d; ror edx, 22; xor eax, edx
-    mov edx, r8d; mov ebx, r8d; or edx, r9d; and ebx, r9d; and edx, r10d; or edx, ebx
-    add r15d, eax; add r15d, edx
-    add r14d, dword ptr [rsp + 100]
-    lea r14d, [r14 + -1473132947]
-    mov eax, r11d; ror eax, 6; mov edx, r11d; ror edx, 11; xor eax, edx; mov edx, r11d; ror edx, 25; xor eax, edx
-    mov edx, r12d; xor edx, r13d; and edx, r11d; xor edx, r13d
-    add r14d, eax; add r14d, edx; add r10d, r14d
-    mov eax, r15d; ror eax, 2; mov edx, r15d; ror edx, 13; xor eax, edx; mov edx, r15d; ror edx, 22; xor eax, edx
-    mov edx, r15d; mov ebx, r15d; or edx, r8d; and ebx, r8d; and edx, r9d; or edx, ebx
-    add r14d, eax; add r14d, edx
-    add r13d, dword ptr [rsp + 104]
-    lea r13d, [r13 + -1341970488]
-    mov eax, r10d; ror eax, 6; mov edx, r10d; ror edx, 11; xor eax, edx; mov edx, r10d; ror edx, 25; xor eax, edx
-    mov edx, r11d; xor edx, r12d; and edx, r10d; xor edx, r12d
-    add r13d, eax; add r13d, edx; add r9d, r13d
-    mov eax, r14d; ror eax, 2; mov edx, r14d; ror edx, 13; xor eax, edx; mov edx, r14d; ror edx, 22; xor eax, edx
-    mov edx, r14d; mov ebx, r14d; or edx, r15d; and ebx, r15d; and edx, r8d; or edx, ebx
-    add r13d, eax; add r13d, edx
-    add r12d, dword ptr [rsp + 108]
-    lea r12d, [r12 + -1084653625]
-    mov eax, r9d; ror eax, 6; mov edx, r9d; ror edx, 11; xor eax, edx; mov edx, r9d; ror edx, 25; xor eax, edx
-    mov edx, r10d; xor edx, r11d; and edx, r9d; xor edx, r11d
-    add r12d, eax; add r12d, edx; add r8d, r12d
-    mov eax, r13d; ror eax, 2; mov edx, r13d; ror edx, 13; xor eax, edx; mov edx, r13d; ror edx, 22; xor eax, edx
-    mov edx, r13d; mov ebx, r13d; or edx, r14d; and ebx, r14d; and edx, r15d; or edx, ebx
-    add r12d, eax; add r12d, edx
-    add r11d, dword ptr [rsp + 112]
-    lea r11d, [r11 + -958395405]
-    mov eax, r8d; ror eax, 6; mov edx, r8d; ror edx, 11; xor eax, edx; mov edx, r8d; ror edx, 25; xor eax, edx
-    mov edx, r9d; xor edx, r10d; and edx, r8d; xor edx, r10d
-    add r11d, eax; add r11d, edx; add r15d, r11d
-    mov eax, r12d; ror eax, 2; mov edx, r12d; ror edx, 13; xor eax, edx; mov edx, r12d; ror edx, 22; xor eax, edx
-    mov edx, r12d; mov ebx, r12d; or edx, r13d; and ebx, r13d; and edx, r14d; or edx, ebx
-    add r11d, eax; add r11d, edx
-    add r10d, dword ptr [rsp + 116]
-    lea r10d, [r10 + -710438585]
-    mov eax, r15d; ror eax, 6; mov edx, r15d; ror edx, 11; xor eax, edx; mov edx, r15d; ror edx, 25; xor eax, edx
-    mov edx, r8d; xor edx, r9d; and edx, r15d; xor edx, r9d
-    add r10d, eax; add r10d, edx; add r14d, r10d
-    mov eax, r11d; ror eax, 2; mov edx, r11d; ror edx, 13; xor eax, edx; mov edx, r11d; ror edx, 22; xor eax, edx
-    mov edx, r11d; mov ebx, r11d; or edx, r12d; and ebx, r12d; and edx, r13d; or edx, ebx
-    add r10d, eax; add r10d, edx
-    add r9d, dword ptr [rsp + 120]
-    lea r9d, [r9 + 113926993]
-    mov eax, r14d; ror eax, 6; mov edx, r14d; ror edx, 11; xor eax, edx; mov edx, r14d; ror edx, 25; xor eax, edx
-    mov edx, r15d; xor edx, r8d; and edx, r14d; xor edx, r8d
-    add r9d, eax; add r9d, edx; add r13d, r9d
-    mov eax, r10d; ror eax, 2; mov edx, r10d; ror edx, 13; xor eax, edx; mov edx, r10d; ror edx, 22; xor eax, edx
-    mov edx, r10d; mov ebx, r10d; or edx, r11d; and ebx, r11d; and edx, r12d; or edx, ebx
-    add r9d, eax; add r9d, edx
-    add r8d, dword ptr [rsp + 124]
-    lea r8d, [r8 + 338241895]
-    mov eax, r13d; ror eax, 6; mov edx, r13d; ror edx, 11; xor eax, edx; mov edx, r13d; ror edx, 25; xor eax, edx
-    mov edx, r14d; xor edx, r15d; and edx, r13d; xor edx, r15d
-    add r8d, eax; add r8d, edx; add r12d, r8d
-    mov eax, r9d; ror eax, 2; mov edx, r9d; ror edx, 13; xor eax, edx; mov edx, r9d; ror edx, 22; xor eax, edx
-    mov edx, r9d; mov ebx, r9d; or edx, r10d; and ebx, r10d; and edx, r11d; or edx, ebx
-    add r8d, eax; add r8d, edx
-    add r15d, dword ptr [rsp + 128]
-    lea r15d, [r15 + 666307205]
-    mov eax, r12d; ror eax, 6; mov edx, r12d; ror edx, 11; xor eax, edx; mov edx, r12d; ror edx, 25; xor eax, edx
-    mov edx, r13d; xor edx, r14d; and edx, r12d; xor edx, r14d
-    add r15d, eax; add r15d, edx; add r11d, r15d
-    mov eax, r8d; ror eax, 2; mov edx, r8d; ror edx, 13; xor eax, edx; mov edx, r8d; ror edx, 22; xor eax, edx
-    mov edx, r8d; mov ebx, r8d; or edx, r9d; and ebx, r9d; and edx, r10d; or edx, ebx
-    add r15d, eax; add r15d, edx
-    add r14d, dword ptr [rsp + 132]
-    lea r14d, [r14 + 773529912]
-    mov eax, r11d; ror eax, 6; mov edx, r11d; ror edx, 11; xor eax, edx; mov edx, r11d; ror edx, 25; xor eax, edx
-    mov edx, r12d; xor edx, r13d; and edx, r11d; xor edx, r13d
-    add r14d, eax; add r14d, edx; add r10d, r14d
-    mov eax, r15d; ror eax, 2; mov edx, r15d; ror edx, 13; xor eax, edx; mov edx, r15d; ror edx, 22; xor eax, edx
-    mov edx, r15d; mov ebx, r15d; or edx, r8d; and ebx, r8d; and edx, r9d; or edx, ebx
-    add r14d, eax; add r14d, edx
-    add r13d, dword ptr [rsp + 136]
-    lea r13d, [r13 + 1294757372]
-    mov eax, r10d; ror eax, 6; mov edx, r10d; ror edx, 11; xor eax, edx; mov edx, r10d; ror edx, 25; xor eax, edx
-    mov edx, r11d; xor edx, r12d; and edx, r10d; xor edx, r12d
-    add r13d, eax; add r13d, edx; add r9d, r13d
-    mov eax, r14d; ror eax, 2; mov edx, r14d; ror edx, 13; xor eax, edx; mov edx, r14d; ror edx, 22; xor eax, edx
-    mov edx, r14d; mov ebx, r14d; or edx, r15d; and ebx, r15d; and edx, r8d; or edx, ebx
-    add r13d, eax; add r13d, edx
-    add r12d, dword ptr [rsp + 140]
-    lea r12d, [r12 + 1396182291]
-    mov eax, r9d; ror eax, 6; mov edx, r9d; ror edx, 11; xor eax, edx; mov edx, r9d; ror edx, 25; xor eax, edx
-    mov edx, r10d; xor edx, r11d; and edx, r9d; xor edx, r11d
-    add r12d, eax; add r12d, edx; add r8d, r12d
-    mov eax, r13d; ror eax, 2; mov edx, r13d; ror edx, 13; xor eax, edx; mov edx, r13d; ror edx, 22; xor eax, edx
-    mov edx, r13d; mov ebx, r13d; or edx, r14d; and ebx, r14d; and edx, r15d; or edx, ebx
-    add r12d, eax; add r12d, edx
-    add r11d, dword ptr [rsp + 144]
-    lea r11d, [r11 + 1695183700]
-    mov eax, r8d; ror eax, 6; mov edx, r8d; ror edx, 11; xor eax, edx; mov edx, r8d; ror edx, 25; xor eax, edx
-    mov edx, r9d; xor edx, r10d; and edx, r8d; xor edx, r10d
-    add r11d, eax; add r11d, edx; add r15d, r11d
-    mov eax, r12d; ror eax, 2; mov edx, r12d; ror edx, 13; xor eax, edx; mov edx, r12d; ror edx, 22; xor eax, edx
-    mov edx, r12d; mov ebx, r12d; or edx, r13d; and ebx, r13d; and edx, r14d; or edx, ebx
-    add r11d, eax; add r11d, edx
-    add r10d, dword ptr [rsp + 148]
-    lea r10d, [r10 + 1986661051]
-    mov eax, r15d; ror eax, 6; mov edx, r15d; ror edx, 11; xor eax, edx; mov edx, r15d; ror edx, 25; xor eax, edx
-    mov edx, r8d; xor edx, r9d; and edx, r15d; xor edx, r9d
-    add r10d, eax; add r10d, edx; add r14d, r10d
-    mov eax, r11d; ror eax, 2; mov edx, r11d; ror edx, 13; xor eax, edx; mov edx, r11d; ror edx, 22; xor eax, edx
-    mov edx, r11d; mov ebx, r11d; or edx, r12d; and ebx, r12d; and edx, r13d; or edx, ebx
-    add r10d, eax; add r10d, edx
-    add r9d, dword ptr [rsp + 152]
-    lea r9d, [r9 + -2117940946]
-    mov eax, r14d; ror eax, 6; mov edx, r14d; ror edx, 11; xor eax, edx; mov edx, r14d; ror edx, 25; xor eax, edx
-    mov edx, r15d; xor edx, r8d; and edx, r14d; xor edx, r8d
-    add r9d, eax; add r9d, edx; add r13d, r9d
-    mov eax, r10d; ror eax, 2; mov edx, r10d; ror edx, 13; xor eax, edx; mov edx, r10d; ror edx, 22; xor eax, edx
-    mov edx, r10d; mov ebx, r10d; or edx, r11d; and ebx, r11d; and edx, r12d; or edx, ebx
-    add r9d, eax; add r9d, edx
-    add r8d, dword ptr [rsp + 156]
-    lea r8d, [r8 + -1838011259]
-    mov eax, r13d; ror eax, 6; mov edx, r13d; ror edx, 11; xor eax, edx; mov edx, r13d; ror edx, 25; xor eax, edx
-    mov edx, r14d; xor edx, r15d; and edx, r13d; xor edx, r15d
-    add r8d, eax; add r8d, edx; add r12d, r8d
-    mov eax, r9d; ror eax, 2; mov edx, r9d; ror edx, 13; xor eax, edx; mov edx, r9d; ror edx, 22; xor eax, edx
-    mov edx, r9d; mov ebx, r9d; or edx, r10d; and ebx, r10d; and edx, r11d; or edx, ebx
-    add r8d, eax; add r8d, edx
-    add r15d, dword ptr [rsp + 160]
-    lea r15d, [r15 + -1564481375]
-    mov eax, r12d; ror eax, 6; mov edx, r12d; ror edx, 11; xor eax, edx; mov edx, r12d; ror edx, 25; xor eax, edx
-    mov edx, r13d; xor edx, r14d; and edx, r12d; xor edx, r14d
-    add r15d, eax; add r15d, edx; add r11d, r15d
-    mov eax, r8d; ror eax, 2; mov edx, r8d; ror edx, 13; xor eax, edx; mov edx, r8d; ror edx, 22; xor eax, edx
-    mov edx, r8d; mov ebx, r8d; or edx, r9d; and ebx, r9d; and edx, r10d; or edx, ebx
-    add r15d, eax; add r15d, edx
-    add r14d, dword ptr [rsp + 164]
-    lea r14d, [r14 + -1474664885]
-    mov eax, r11d; ror eax, 6; mov edx, r11d; ror edx, 11; xor eax, edx; mov edx, r11d; ror edx, 25; xor eax, edx
-    mov edx, r12d; xor edx, r13d; and edx, r11d; xor edx, r13d
-    add r14d, eax; add r14d, edx; add r10d, r14d
-    mov eax, r15d; ror eax, 2; mov edx, r15d; ror edx, 13; xor eax, edx; mov edx, r15d; ror edx, 22; xor eax, edx
-    mov edx, r15d; mov ebx, r15d; or edx, r8d; and ebx, r8d; and edx, r9d; or edx, ebx
-    add r14d, eax; add r14d, edx
-    add r13d, dword ptr [rsp + 168]
-    lea r13d, [r13 + -1035236496]
-    mov eax, r10d; ror eax, 6; mov edx, r10d; ror edx, 11; xor eax, edx; mov edx, r10d; ror edx, 25; xor eax, edx
-    mov edx, r11d; xor edx, r12d; and edx, r10d; xor edx, r12d
-    add r13d, eax; add r13d, edx; add r9d, r13d
-    mov eax, r14d; ror eax, 2; mov edx, r14d; ror edx, 13; xor eax, edx; mov edx, r14d; ror edx, 22; xor eax, edx
-    mov edx, r14d; mov ebx, r14d; or edx, r15d; and ebx, r15d; and edx, r8d; or edx, ebx
-    add r13d, eax; add r13d, edx
-    add r12d, dword ptr [rsp + 172]
-    lea r12d, [r12 + -949202525]
-    mov eax, r9d; ror eax, 6; mov edx, r9d; ror edx, 11; xor eax, edx; mov edx, r9d; ror edx, 25; xor eax, edx
-    mov edx, r10d; xor edx, r11d; and edx, r9d; xor edx, r11d
-    add r12d, eax; add r12d, edx; add r8d, r12d
-    mov eax, r13d; ror eax, 2; mov edx, r13d; ror edx, 13; xor eax, edx; mov edx, r13d; ror edx, 22; xor eax, edx
-    mov edx, r13d; mov ebx, r13d; or edx, r14d; and ebx, r14d; and edx, r15d; or edx, ebx
-    add r12d, eax; add r12d, edx
-    add r11d, dword ptr [rsp + 176]
-    lea r11d, [r11 + -778901479]
-    mov eax, r8d; ror eax, 6; mov edx, r8d; ror edx, 11; xor eax, edx; mov edx, r8d; ror edx, 25; xor eax, edx
-    mov edx, r9d; xor edx, r10d; and edx, r8d; xor edx, r10d
-    add r11d, eax; add r11d, edx; add r15d, r11d
-    mov eax, r12d; ror eax, 2; mov edx, r12d; ror edx, 13; xor eax, edx; mov edx, r12d; ror edx, 22; xor eax, edx
-    mov edx, r12d; mov ebx, r12d; or edx, r13d; and ebx, r13d; and edx, r14d; or edx, ebx
-    add r11d, eax; add r11d, edx
-    add r10d, dword ptr [rsp + 180]
-    lea r10d, [r10 + -694614492]
-    mov eax, r15d; ror eax, 6; mov edx, r15d; ror edx, 11; xor eax, edx; mov edx, r15d; ror edx, 25; xor eax, edx
-    mov edx, r8d; xor edx, r9d; and edx, r15d; xor edx, r9d
-    add r10d, eax; add r10d, edx; add r14d, r10d
-    mov eax, r11d; ror eax, 2; mov edx, r11d; ror edx, 13; xor eax, edx; mov edx, r11d; ror edx, 22; xor eax, edx
-    mov edx, r11d; mov ebx, r11d; or edx, r12d; and ebx, r12d; and edx, r13d; or edx, ebx
-    add r10d, eax; add r10d, edx
-    add r9d, dword ptr [rsp + 184]
-    lea r9d, [r9 + -200395387]
-    mov eax, r14d; ror eax, 6; mov edx, r14d; ror edx, 11; xor eax, edx; mov edx, r14d; ror edx, 25; xor eax, edx
-    mov edx, r15d; xor edx, r8d; and edx, r14d; xor edx, r8d
-    add r9d, eax; add r9d, edx; add r13d, r9d
-    mov eax, r10d; ror eax, 2; mov edx, r10d; ror edx, 13; xor eax, edx; mov edx, r10d; ror edx, 22; xor eax, edx
-    mov edx, r10d; mov ebx, r10d; or edx, r11d; and ebx, r11d; and edx, r12d; or edx, ebx
-    add r9d, eax; add r9d, edx
-    add r8d, dword ptr [rsp + 188]
-    lea r8d, [r8 + 275423344]
-    mov eax, r13d; ror eax, 6; mov edx, r13d; ror edx, 11; xor eax, edx; mov edx, r13d; ror edx, 25; xor eax, edx
-    mov edx, r14d; xor edx, r15d; and edx, r13d; xor edx, r15d
-    add r8d, eax; add r8d, edx; add r12d, r8d
-    mov eax, r9d; ror eax, 2; mov edx, r9d; ror edx, 13; xor eax, edx; mov edx, r9d; ror edx, 22; xor eax, edx
-    mov edx, r9d; mov ebx, r9d; or edx, r10d; and ebx, r10d; and edx, r11d; or edx, ebx
-    add r8d, eax; add r8d, edx
-    add r15d, dword ptr [rsp + 192]
-    lea r15d, [r15 + 430227734]
-    mov eax, r12d; ror eax, 6; mov edx, r12d; ror edx, 11; xor eax, edx; mov edx, r12d; ror edx, 25; xor eax, edx
-    mov edx, r13d; xor edx, r14d; and edx, r12d; xor edx, r14d
-    add r15d, eax; add r15d, edx; add r11d, r15d
-    mov eax, r8d; ror eax, 2; mov edx, r8d; ror edx, 13; xor eax, edx; mov edx, r8d; ror edx, 22; xor eax, edx
-    mov edx, r8d; mov ebx, r8d; or edx, r9d; and ebx, r9d; and edx, r10d; or edx, ebx
-    add r15d, eax; add r15d, edx
-    add r14d, dword ptr [rsp + 196]
-    lea r14d, [r14 + 506948616]
-    mov eax, r11d; ror eax, 6; mov edx, r11d; ror edx, 11; xor eax, edx; mov edx, r11d; ror edx, 25; xor eax, edx
-    mov edx, r12d; xor edx, r13d; and edx, r11d; xor edx, r13d
-    add r14d, eax; add r14d, edx; add r10d, r14d
-    mov eax, r15d; ror eax, 2; mov edx, r15d; ror edx, 13; xor eax, edx; mov edx, r15d; ror edx, 22; xor eax, edx
-    mov edx, r15d; mov ebx, r15d; or edx, r8d; and ebx, r8d; and edx, r9d; or edx, ebx
-    add r14d, eax; add r14d, edx
-    add r13d, dword ptr [rsp + 200]
-    lea r13d, [r13 + 659060556]
-    mov eax, r10d; ror eax, 6; mov edx, r10d; ror edx, 11; xor eax, edx; mov edx, r10d; ror edx, 25; xor eax, edx
-    mov edx, r11d; xor edx, r12d; and edx, r10d; xor edx, r12d
-    add r13d, eax; add r13d, edx; add r9d, r13d
-    mov eax, r14d; ror eax, 2; mov edx, r14d; ror edx, 13; xor eax, edx; mov edx, r14d; ror edx, 22; xor eax, edx
-    mov edx, r14d; mov ebx, r14d; or edx, r15d; and ebx, r15d; and edx, r8d; or edx, ebx
-    add r13d, eax; add r13d, edx
-    add r12d, dword ptr [rsp + 204]
-    lea r12d, [r12 + 883997877]
-    mov eax, r9d; ror eax, 6; mov edx, r9d; ror edx, 11; xor eax, edx; mov edx, r9d; ror edx, 25; xor eax, edx
-    mov edx, r10d; xor edx, r11d; and edx, r9d; xor edx, r11d
-    add r12d, eax; add r12d, edx; add r8d, r12d
-    mov eax, r13d; ror eax, 2; mov edx, r13d; ror edx, 13; xor eax, edx; mov edx, r13d; ror edx, 22; xor eax, edx
-    mov edx, r13d; mov ebx, r13d; or edx, r14d; and ebx, r14d; and edx, r15d; or edx, ebx
-    add r12d, eax; add r12d, edx
-    add r11d, dword ptr [rsp + 208]
-    lea r11d, [r11 + 958139571]
-    mov eax, r8d; ror eax, 6; mov edx, r8d; ror edx, 11; xor eax, edx; mov edx, r8d; ror edx, 25; xor eax, edx
-    mov edx, r9d; xor edx, r10d; and edx, r8d; xor edx, r10d
-    add r11d, eax; add r11d, edx; add r15d, r11d
-    mov eax, r12d; ror eax, 2; mov edx, r12d; ror edx, 13; xor eax, edx; mov edx, r12d; ror edx, 22; xor eax, edx
-    mov edx, r12d; mov ebx, r12d; or edx, r13d; and ebx, r13d; and edx, r14d; or edx, ebx
-    add r11d, eax; add r11d, edx
-    add r10d, dword ptr [rsp + 212]
-    lea r10d, [r10 + 1322822218]
-    mov eax, r15d; ror eax, 6; mov edx, r15d; ror edx, 11; xor eax, edx; mov edx, r15d; ror edx, 25; xor eax, edx
-    mov edx, r8d; xor edx, r9d; and edx, r15d; xor edx, r9d
-    add r10d, eax; add r10d, edx; add r14d, r10d
-    mov eax, r11d; ror eax, 2; mov edx, r11d; ror edx, 13; xor eax, edx; mov edx, r11d; ror edx, 22; xor eax, edx
-    mov edx, r11d; mov ebx, r11d; or edx, r12d; and ebx, r12d; and edx, r13d; or edx, ebx
-    add r10d, eax; add r10d, edx
-    add r9d, dword ptr [rsp + 216]
-    lea r9d, [r9 + 1537002063]
-    mov eax, r14d; ror eax, 6; mov edx, r14d; ror edx, 11; xor eax, edx; mov edx, r14d; ror edx, 25; xor eax, edx
-    mov edx, r15d; xor edx, r8d; and edx, r14d; xor edx, r8d
-    add r9d, eax; add r9d, edx; add r13d, r9d
-    mov eax, r10d; ror eax, 2; mov edx, r10d; ror edx, 13; xor eax, edx; mov edx, r10d; ror edx, 22; xor eax, edx
-    mov edx, r10d; mov ebx, r10d; or edx, r11d; and ebx, r11d; and edx, r12d; or edx, ebx
-    add r9d, eax; add r9d, edx
-    add r8d, dword ptr [rsp + 220]
-    lea r8d, [r8 + 1747873779]
-    mov eax, r13d; ror eax, 6; mov edx, r13d; ror edx, 11; xor eax, edx; mov edx, r13d; ror edx, 25; xor eax, edx
-    mov edx, r14d; xor edx, r15d; and edx, r13d; xor edx, r15d
-    add r8d, eax; add r8d, edx; add r12d, r8d
-    mov eax, r9d; ror eax, 2; mov edx, r9d; ror edx, 13; xor eax, edx; mov edx, r9d; ror edx, 22; xor eax, edx
-    mov edx, r9d; mov ebx, r9d; or edx, r10d; and ebx, r10d; and edx, r11d; or edx, ebx
-    add r8d, eax; add r8d, edx
-    add r15d, dword ptr [rsp + 224]
-    lea r15d, [r15 + 1955562222]
-    mov eax, r12d; ror eax, 6; mov edx, r12d; ror edx, 11; xor eax, edx; mov edx, r12d; ror edx, 25; xor eax, edx
-    mov edx, r13d; xor edx, r14d; and edx, r12d; xor edx, r14d
-    add r15d, eax; add r15d, edx; add r11d, r15d
-    mov eax, r8d; ror eax, 2; mov edx, r8d; ror edx, 13; xor eax, edx; mov edx, r8d; ror edx, 22; xor eax, edx
-    mov edx, r8d; mov ebx, r8d; or edx, r9d; and ebx, r9d; and edx, r10d; or edx, ebx
-    add r15d, eax; add r15d, edx
-    add r14d, dword ptr [rsp + 228]
-    lea r14d, [r14 + 2024104815]
-    mov eax, r11d; ror eax, 6; mov edx, r11d; ror edx, 11; xor eax, edx; mov edx, r11d; ror edx, 25; xor eax, edx
-    mov edx, r12d; xor edx, r13d; and edx, r11d; xor edx, r13d
-    add r14d, eax; add r14d, edx; add r10d, r14d
-    mov eax, r15d; ror eax, 2; mov edx, r15d; ror edx, 13; xor eax, edx; mov edx, r15d; ror edx, 22; xor eax, edx
-    mov edx, r15d; mov ebx, r15d; or edx, r8d; and ebx, r8d; and edx, r9d; or edx, ebx
-    add r14d, eax; add r14d, edx
-    add r13d, dword ptr [rsp + 232]
-    lea r13d, [r13 + -2067236844]
-    mov eax, r10d; ror eax, 6; mov edx, r10d; ror edx, 11; xor eax, edx; mov edx, r10d; ror edx, 25; xor eax, edx
-    mov edx, r11d; xor edx, r12d; and edx, r10d; xor edx, r12d
-    add r13d, eax; add r13d, edx; add r9d, r13d
-    mov eax, r14d; ror eax, 2; mov edx, r14d; ror edx, 13; xor eax, edx; mov edx, r14d; ror edx, 22; xor eax, edx
-    mov edx, r14d; mov ebx, r14d; or edx, r15d; and ebx, r15d; and edx, r8d; or edx, ebx
-    add r13d, eax; add r13d, edx
-    add r12d, dword ptr [rsp + 236]
-    lea r12d, [r12 + -1933114872]
-    mov eax, r9d; ror eax, 6; mov edx, r9d; ror edx, 11; xor eax, edx; mov edx, r9d; ror edx, 25; xor eax, edx
-    mov edx, r10d; xor edx, r11d; and edx, r9d; xor edx, r11d
-    add r12d, eax; add r12d, edx; add r8d, r12d
-    mov eax, r13d; ror eax, 2; mov edx, r13d; ror edx, 13; xor eax, edx; mov edx, r13d; ror edx, 22; xor eax, edx
-    mov edx, r13d; mov ebx, r13d; or edx, r14d; and ebx, r14d; and edx, r15d; or edx, ebx
-    add r12d, eax; add r12d, edx
-    add r11d, dword ptr [rsp + 240]
-    lea r11d, [r11 + -1866530822]
-    mov eax, r8d; ror eax, 6; mov edx, r8d; ror edx, 11; xor eax, edx; mov edx, r8d; ror edx, 25; xor eax, edx
-    mov edx, r9d; xor edx, r10d; and edx, r8d; xor edx, r10d
-    add r11d, eax; add r11d, edx; add r15d, r11d
-    mov eax, r12d; ror eax, 2; mov edx, r12d; ror edx, 13; xor eax, edx; mov edx, r12d; ror edx, 22; xor eax, edx
-    mov edx, r12d; mov ebx, r12d; or edx, r13d; and ebx, r13d; and edx, r14d; or edx, ebx
-    add r11d, eax; add r11d, edx
-    add r10d, dword ptr [rsp + 244]
-    lea r10d, [r10 + -1538233109]
-    mov eax, r15d; ror eax, 6; mov edx, r15d; ror edx, 11; xor eax, edx; mov edx, r15d; ror edx, 25; xor eax, edx
-    mov edx, r8d; xor edx, r9d; and edx, r15d; xor edx, r9d
-    add r10d, eax; add r10d, edx; add r14d, r10d
-    mov eax, r11d; ror eax, 2; mov edx, r11d; ror edx, 13; xor eax, edx; mov edx, r11d; ror edx, 22; xor eax, edx
-    mov edx, r11d; mov ebx, r11d; or edx, r12d; and ebx, r12d; and edx, r13d; or edx, ebx
-    add r10d, eax; add r10d, edx
-    add r9d, dword ptr [rsp + 248]
-    lea r9d, [r9 + -1090935817]
-    mov eax, r14d; ror eax, 6; mov edx, r14d; ror edx, 11; xor eax, edx; mov edx, r14d; ror edx, 25; xor eax, edx
-    mov edx, r15d; xor edx, r8d; and edx, r14d; xor edx, r8d
-    add r9d, eax; add r9d, edx; add r13d, r9d
-    mov eax, r10d; ror eax, 2; mov edx, r10d; ror edx, 13; xor eax, edx; mov edx, r10d; ror edx, 22; xor eax, edx
-    mov edx, r10d; mov ebx, r10d; or edx, r11d; and ebx, r11d; and edx, r12d; or edx, ebx
-    add r9d, eax; add r9d, edx
-    add r8d, dword ptr [rsp + 252]
-    lea r8d, [r8 + -965641998]
-    mov eax, r13d; ror eax, 6; mov edx, r13d; ror edx, 11; xor eax, edx; mov edx, r13d; ror edx, 25; xor eax, edx
-    mov edx, r14d; xor edx, r15d; and edx, r13d; xor edx, r15d
-    add r8d, eax; add r8d, edx; add r12d, r8d
-    mov eax, r9d; ror eax, 2; mov edx, r9d; ror edx, 13; xor eax, edx; mov edx, r9d; ror edx, 22; xor eax, edx
-    mov edx, r9d; mov ebx, r9d; or edx, r10d; and ebx, r10d; and edx, r11d; or edx, ebx
-    add r8d, eax; add r8d, edx
+    XSHA_ROUND r8d , r9d , r10d, r11d, r12d, r13d, r14d, r15d, r15,   0, 1116352408
+    XSHA_ROUND r15d, r8d , r9d , r10d, r11d, r12d, r13d, r14d, r14,   4, 1899447441
+    XSHA_ROUND r14d, r15d, r8d , r9d , r10d, r11d, r12d, r13d, r13,   8, -1245643825
+    XSHA_ROUND r13d, r14d, r15d, r8d , r9d , r10d, r11d, r12d, r12,  12, -373957723
+    XSHA_ROUND r12d, r13d, r14d, r15d, r8d , r9d , r10d, r11d, r11,  16, 961987163
+    XSHA_ROUND r11d, r12d, r13d, r14d, r15d, r8d , r9d , r10d, r10,  20, 1508970993
+    XSHA_ROUND r10d, r11d, r12d, r13d, r14d, r15d, r8d , r9d , r9 ,  24, -1841331548
+    XSHA_ROUND r9d , r10d, r11d, r12d, r13d, r14d, r15d, r8d , r8 ,  28, -1424204075
+    XSHA_ROUND r8d , r9d , r10d, r11d, r12d, r13d, r14d, r15d, r15,  32, -670586216
+    XSHA_ROUND r15d, r8d , r9d , r10d, r11d, r12d, r13d, r14d, r14,  36, 310598401
+    XSHA_ROUND r14d, r15d, r8d , r9d , r10d, r11d, r12d, r13d, r13,  40, 607225278
+    XSHA_ROUND r13d, r14d, r15d, r8d , r9d , r10d, r11d, r12d, r12,  44, 1426881987
+    XSHA_ROUND r12d, r13d, r14d, r15d, r8d , r9d , r10d, r11d, r11,  48, 1925078388
+    XSHA_ROUND r11d, r12d, r13d, r14d, r15d, r8d , r9d , r10d, r10,  52, -2132889090
+    XSHA_ROUND r10d, r11d, r12d, r13d, r14d, r15d, r8d , r9d , r9 ,  56, -1680079193
+    XSHA_ROUND r9d , r10d, r11d, r12d, r13d, r14d, r15d, r8d , r8 ,  60, -1046744716
+    XSHA_ROUND r8d , r9d , r10d, r11d, r12d, r13d, r14d, r15d, r15,  64, -459576895
+    XSHA_ROUND r15d, r8d , r9d , r10d, r11d, r12d, r13d, r14d, r14,  68, -272742522
+    XSHA_ROUND r14d, r15d, r8d , r9d , r10d, r11d, r12d, r13d, r13,  72, 264347078
+    XSHA_ROUND r13d, r14d, r15d, r8d , r9d , r10d, r11d, r12d, r12,  76, 604807628
+    XSHA_ROUND r12d, r13d, r14d, r15d, r8d , r9d , r10d, r11d, r11,  80, 770255983
+    XSHA_ROUND r11d, r12d, r13d, r14d, r15d, r8d , r9d , r10d, r10,  84, 1249150122
+    XSHA_ROUND r10d, r11d, r12d, r13d, r14d, r15d, r8d , r9d , r9 ,  88, 1555081692
+    XSHA_ROUND r9d , r10d, r11d, r12d, r13d, r14d, r15d, r8d , r8 ,  92, 1996064986
+    XSHA_ROUND r8d , r9d , r10d, r11d, r12d, r13d, r14d, r15d, r15,  96, -1740746414
+    XSHA_ROUND r15d, r8d , r9d , r10d, r11d, r12d, r13d, r14d, r14, 100, -1473132947
+    XSHA_ROUND r14d, r15d, r8d , r9d , r10d, r11d, r12d, r13d, r13, 104, -1341970488
+    XSHA_ROUND r13d, r14d, r15d, r8d , r9d , r10d, r11d, r12d, r12, 108, -1084653625
+    XSHA_ROUND r12d, r13d, r14d, r15d, r8d , r9d , r10d, r11d, r11, 112, -958395405
+    XSHA_ROUND r11d, r12d, r13d, r14d, r15d, r8d , r9d , r10d, r10, 116, -710438585
+    XSHA_ROUND r10d, r11d, r12d, r13d, r14d, r15d, r8d , r9d , r9 , 120, 113926993
+    XSHA_ROUND r9d , r10d, r11d, r12d, r13d, r14d, r15d, r8d , r8 , 124, 338241895
+    XSHA_ROUND r8d , r9d , r10d, r11d, r12d, r13d, r14d, r15d, r15, 128, 666307205
+    XSHA_ROUND r15d, r8d , r9d , r10d, r11d, r12d, r13d, r14d, r14, 132, 773529912
+    XSHA_ROUND r14d, r15d, r8d , r9d , r10d, r11d, r12d, r13d, r13, 136, 1294757372
+    XSHA_ROUND r13d, r14d, r15d, r8d , r9d , r10d, r11d, r12d, r12, 140, 1396182291
+    XSHA_ROUND r12d, r13d, r14d, r15d, r8d , r9d , r10d, r11d, r11, 144, 1695183700
+    XSHA_ROUND r11d, r12d, r13d, r14d, r15d, r8d , r9d , r10d, r10, 148, 1986661051
+    XSHA_ROUND r10d, r11d, r12d, r13d, r14d, r15d, r8d , r9d , r9 , 152, -2117940946
+    XSHA_ROUND r9d , r10d, r11d, r12d, r13d, r14d, r15d, r8d , r8 , 156, -1838011259
+    XSHA_ROUND r8d , r9d , r10d, r11d, r12d, r13d, r14d, r15d, r15, 160, -1564481375
+    XSHA_ROUND r15d, r8d , r9d , r10d, r11d, r12d, r13d, r14d, r14, 164, -1474664885
+    XSHA_ROUND r14d, r15d, r8d , r9d , r10d, r11d, r12d, r13d, r13, 168, -1035236496
+    XSHA_ROUND r13d, r14d, r15d, r8d , r9d , r10d, r11d, r12d, r12, 172, -949202525
+    XSHA_ROUND r12d, r13d, r14d, r15d, r8d , r9d , r10d, r11d, r11, 176, -778901479
+    XSHA_ROUND r11d, r12d, r13d, r14d, r15d, r8d , r9d , r10d, r10, 180, -694614492
+    XSHA_ROUND r10d, r11d, r12d, r13d, r14d, r15d, r8d , r9d , r9 , 184, -200395387
+    XSHA_ROUND r9d , r10d, r11d, r12d, r13d, r14d, r15d, r8d , r8 , 188, 275423344
+    XSHA_ROUND r8d , r9d , r10d, r11d, r12d, r13d, r14d, r15d, r15, 192, 430227734
+    XSHA_ROUND r15d, r8d , r9d , r10d, r11d, r12d, r13d, r14d, r14, 196, 506948616
+    XSHA_ROUND r14d, r15d, r8d , r9d , r10d, r11d, r12d, r13d, r13, 200, 659060556
+    XSHA_ROUND r13d, r14d, r15d, r8d , r9d , r10d, r11d, r12d, r12, 204, 883997877
+    XSHA_ROUND r12d, r13d, r14d, r15d, r8d , r9d , r10d, r11d, r11, 208, 958139571
+    XSHA_ROUND r11d, r12d, r13d, r14d, r15d, r8d , r9d , r10d, r10, 212, 1322822218
+    XSHA_ROUND r10d, r11d, r12d, r13d, r14d, r15d, r8d , r9d , r9 , 216, 1537002063
+    XSHA_ROUND r9d , r10d, r11d, r12d, r13d, r14d, r15d, r8d , r8 , 220, 1747873779
+    XSHA_ROUND r8d , r9d , r10d, r11d, r12d, r13d, r14d, r15d, r15, 224, 1955562222
+    XSHA_ROUND r15d, r8d , r9d , r10d, r11d, r12d, r13d, r14d, r14, 228, 2024104815
+    XSHA_ROUND r14d, r15d, r8d , r9d , r10d, r11d, r12d, r13d, r13, 232, -2067236844
+    XSHA_ROUND r13d, r14d, r15d, r8d , r9d , r10d, r11d, r12d, r12, 236, -1933114872
+    XSHA_ROUND r12d, r13d, r14d, r15d, r8d , r9d , r10d, r11d, r11, 240, -1866530822
+    XSHA_ROUND r11d, r12d, r13d, r14d, r15d, r8d , r9d , r10d, r10, 244, -1538233109
+    XSHA_ROUND r10d, r11d, r12d, r13d, r14d, r15d, r8d , r9d , r9 , 248, -1090935817
+    XSHA_ROUND r9d , r10d, r11d, r12d, r13d, r14d, r15d, r8d , r8 , 252, -965641998
     mov rdi, qword ptr [rsp + 256]
     add dword ptr [rdi + 0],  r8d
     add dword ptr [rdi + 4],  r9d
@@ -1135,43 +796,101 @@ Lxsb_blk:
     pop rbp
 Lxsb_done:
     ret
+.p2align 4
+Lxsha_blocks_ni:
+    movdqu xmm5, xmmword ptr [rdi]
+    movdqu xmm6, xmmword ptr [rdi + 16]
+    pshufd xmm5, xmm5, 0x1B
+    pshufd xmm6, xmm6, 0x1B
+    movdqa xmm7, xmm6
+    punpckhqdq xmm7, xmm5                   # STATE0 = (F, E, B, A)
+    punpcklqdq xmm6, xmm5                   # STATE1 = (H, G, D, C)
+    movdqa xmm5, xmm7
+    movdqa xmm10, xmmword ptr [rip + Lxbswap32_mask]
+.p2align 4
+1:  movdqa xmm8, xmm5; movdqa xmm9, xmm6
+    movdqu xmm1, xmmword ptr [rsi];      pshufb xmm1, xmm10
+    movdqu xmm2, xmmword ptr [rsi + 16]; pshufb xmm2, xmm10
+    movdqu xmm3, xmmword ptr [rsi + 32]; pshufb xmm3, xmm10
+    movdqu xmm4, xmmword ptr [rsi + 48]; pshufb xmm4, xmm10
+    lea r8, [rip + Lxsha_k]
+    mov ecx, 3
+2:  XSHA256_NI_R4 xmm1, xmm2, xmm3, xmm4,  0, 1
+    XSHA256_NI_R4 xmm2, xmm3, xmm4, xmm1, 16, 1
+    XSHA256_NI_R4 xmm3, xmm4, xmm1, xmm2, 32, 1
+    XSHA256_NI_R4 xmm4, xmm1, xmm2, xmm3, 48, 1
+    add r8, 64
+    dec ecx; jnz 2b
+    XSHA256_NI_R4 xmm1, xmm2, xmm3, xmm4,  0, 0
+    XSHA256_NI_R4 xmm2, xmm3, xmm4, xmm1, 16, 0
+    XSHA256_NI_R4 xmm3, xmm4, xmm1, xmm2, 32, 0
+    XSHA256_NI_R4 xmm4, xmm1, xmm2, xmm3, 48, 0
+    paddd xmm5, xmm8
+    paddd xmm6, xmm9
+    add rsi, 64
+    dec rdx; jnz 1b
+    movdqa xmm7, xmm6
+    punpckhqdq xmm7, xmm5                   # (D, C, B, A)
+    punpcklqdq xmm6, xmm5                   # (H, G, F, E)
+    pshufd xmm7, xmm7, 0x1B                 # (A, B, C, D)
+    pshufd xmm6, xmm6, 0x1B                 # (E, F, G, H)
+    movdqu xmmword ptr [rdi], xmm7
+    movdqu xmmword ptr [rdi + 16], xmm6
+    ret
 
+# Lxsha_pad_finish(rdi=state32, rsi=tail_ptr, rdx=tail_len, rcx=total_bytes, r8=bss_ptr)
+# Pads the final <64-byte tail with 0x80 + big-endian bit length and runs Lxsha_blocks.
+Lxsha_pad_finish:
+    push rbx; push r12
+    sub rsp, 136
+    mov rbx, rdi                    # save state32
+    mov r12, r8                     # save bss_ptr
+    pxor xmm0, xmm0
+    movdqu xmmword ptr [rsp],       xmm0
+    movdqu xmmword ptr [rsp + 16],  xmm0
+    movdqu xmmword ptr [rsp + 32],  xmm0
+    movdqu xmmword ptr [rsp + 48],  xmm0
+    movdqu xmmword ptr [rsp + 64],  xmm0
+    movdqu xmmword ptr [rsp + 80],  xmm0
+    movdqu xmmword ptr [rsp + 96],  xmm0
+    movdqu xmmword ptr [rsp + 112], xmm0
+    mov r8, rcx                     # total_bytes
+    mov r9, rdx                     # tail_len
+    mov rdi, rsp
+    mov rcx, r9
+    cld; rep movsb
+    mov byte ptr [rsp + r9], 0x80
+    mov rax, r8; shl rax, 3; bswap rax
+    cmp r9, 56; jae Lxspf_two
+    mov qword ptr [rsp + 56], rax
+    mov edx, 1; jmp Lxspf_fin
+Lxspf_two:
+    mov qword ptr [rsp + 120], rax
+    mov edx, 2
+Lxspf_fin:
+    mov rdi, rbx; mov rsi, rsp; mov rcx, r12; call Lxsha_blocks
+    add rsp, 136
+    pop r12; pop rbx
+    ret
+
+# Lxsha_raw(rdi=in, rsi=len, rdx=out32, rcx=bss_ptr)
 Lxsha_raw:
     push rbp; mov rbp, rsp
-    push rbx; push r12; push r13
-    sub rsp, 168
-    mov r12, rdi; mov r13, rsi; mov rbx, rdx
+    push rbx; push r12; push r13; push r14
+    sub rsp, 32
+    mov r12, rdi; mov r13, rsi; mov rbx, rdx; mov r14, rcx
     mov rdi, rsp; call Lxsha_init
     mov rdx, r13; shr rdx, 6
     test rdx, rdx; jz Lxsr_pad
-    mov rdi, rsp; mov rsi, r12; call Lxsha_blocks
+    mov rdi, rsp; mov rsi, r12; mov rcx, r14; call Lxsha_blocks
     mov rax, r13; and rax, -64; add r12, rax
 Lxsr_pad:
-    pxor xmm0, xmm0
-    movdqu xmmword ptr [rsp + 32], xmm0
-    movdqu xmmword ptr [rsp + 48], xmm0
-    movdqu xmmword ptr [rsp + 64], xmm0
-    movdqu xmmword ptr [rsp + 80], xmm0
-    movdqu xmmword ptr [rsp + 96], xmm0
-    movdqu xmmword ptr [rsp + 112], xmm0
-    movdqu xmmword ptr [rsp + 128], xmm0
-    movdqu xmmword ptr [rsp + 144], xmm0
-    mov rcx, r13; and rcx, 63
-    lea rdi, [rsp + 32]
+    mov rdi, rsp
     mov rsi, r12
-    push rcx
-    cld; rep movsb
-    pop rcx
-    mov byte ptr [rsp + 32 + rcx], 0x80
-    mov rax, r13; shl rax, 3; bswap rax
-    cmp rcx, 56; jae Lxsr_two
-    mov qword ptr [rsp + 32 + 56], rax
-    mov edx, 1; jmp Lxsr_fin
-Lxsr_two:
-    mov qword ptr [rsp + 32 + 120], rax
-    mov edx, 2
-Lxsr_fin:
-    mov rdi, rsp; lea rsi, [rsp + 32]; call Lxsha_blocks
+    mov rdx, r13; and rdx, 63
+    mov rcx, r13
+    mov r8, r14
+    call Lxsha_pad_finish
     lea rax, [rip + Lxbswap32_mask]
     movdqa xmm2, xmmword ptr [rax]
     movdqu xmm0, xmmword ptr [rsp]
@@ -1180,8 +899,8 @@ Lxsr_fin:
     pshufb xmm1, xmm2
     movdqu xmmword ptr [rbx], xmm0
     movdqu xmmword ptr [rbx + 16], xmm1
-    add rsp, 168
-    pop r13; pop r12; pop rbx
+    add rsp, 32
+    pop r14; pop r13; pop r12; pop rbx
     pop rbp
     ret
 
@@ -1196,26 +915,8 @@ Lxdigest_hex:
     movdqu xmm4, xmmword ptr [r8]
     lea r8, [rip + Lxmask_0f]
     movdqa xmm5, xmmword ptr [r8]
-    # First 16B -> 32 hex chars
-    movdqu xmm0, xmmword ptr [r12]
-    movdqa xmm1, xmm0; psrlw xmm1, 4; pand xmm1, xmm5
-    pand xmm0, xmm5
-    movdqa xmm2, xmm4; pshufb xmm2, xmm1
-    movdqa xmm3, xmm4; pshufb xmm3, xmm0
-    movdqa xmm6, xmm2; punpcklbw xmm6, xmm3
-    movdqa xmm7, xmm2; punpckhbw xmm7, xmm3
-    movdqu xmmword ptr [rbx], xmm6
-    movdqu xmmword ptr [rbx + 16], xmm7
-    # Next 16B -> 32 hex chars
-    movdqu xmm0, xmmword ptr [r12 + 16]
-    movdqa xmm1, xmm0; psrlw xmm1, 4; pand xmm1, xmm5
-    pand xmm0, xmm5
-    movdqa xmm2, xmm4; pshufb xmm2, xmm1
-    movdqa xmm3, xmm4; pshufb xmm3, xmm0
-    movdqa xmm6, xmm2; punpcklbw xmm6, xmm3
-    movdqa xmm7, xmm2; punpckhbw xmm7, xmm3
-    movdqu xmmword ptr [rbx + 32], xmm6
-    movdqu xmmword ptr [rbx + 48], xmm7
+    XHEX16 r12,        rbx,        xmm4, xmm5
+    XHEX16 "r12 + 16", "rbx + 32", xmm4, xmm5
     mov byte ptr [rbx + 64], 0
     mov rax, rbx
     pop r12; pop rbx
@@ -1230,6 +931,7 @@ Lxe_sha256_bytes:
     mov rdi, qword ptr [rbp - 56]
     mov rsi, qword ptr [rbp - 64]
     mov rdx, rsp
+    mov rcx, qword ptr [rbp - 88]
     call Lxsha_raw
     mov rdi, rsp
     mov rsi, qword ptr [rbp - 80]
@@ -1241,6 +943,7 @@ Lxe_sha256_bytes:
 # CRYPTO: Fully-Unrolled 64-Round x86_64 MD5 (op 24 & op 25) + SSSE3 Hex!
 # ============================================================================
 # Lxmd5_blocks(rdi=state16, rsi=data, rdx=num_blocks) -> rsi=advanced data ptr
+# Clobbers: rax, rcx, rdx, r8-r15 (including callee-saved r12-r15).
 .p2align 4
 Lxmd5_blocks:
     test rdx, rdx
@@ -1256,198 +959,71 @@ Lxmd5_blk:
     mov r13d, r9d
     mov r14d, r10d
     mov r15d, r11d
-    mov eax, dword ptr [rsi + 0]; lea r8d, [r8 + rax + -680876936]
-    mov edx, r10d; xor edx, r11d; and edx, r9d; xor edx, r11d
-    add r8d, edx; rol r8d, 7; add r8d, r9d
-    mov eax, dword ptr [rsi + 4]; lea r11d, [r11 + rax + -389564586]
-    mov edx, r9d; xor edx, r10d; and edx, r8d; xor edx, r10d
-    add r11d, edx; rol r11d, 12; add r11d, r8d
-    mov eax, dword ptr [rsi + 8]; lea r10d, [r10 + rax + 606105819]
-    mov edx, r8d; xor edx, r9d; and edx, r11d; xor edx, r9d
-    add r10d, edx; rol r10d, 17; add r10d, r11d
-    mov eax, dword ptr [rsi + 12]; lea r9d, [r9 + rax + -1044525330]
-    mov edx, r11d; xor edx, r8d; and edx, r10d; xor edx, r8d
-    add r9d, edx; rol r9d, 22; add r9d, r10d
-    mov eax, dword ptr [rsi + 16]; lea r8d, [r8 + rax + -176418897]
-    mov edx, r10d; xor edx, r11d; and edx, r9d; xor edx, r11d
-    add r8d, edx; rol r8d, 7; add r8d, r9d
-    mov eax, dword ptr [rsi + 20]; lea r11d, [r11 + rax + 1200080426]
-    mov edx, r9d; xor edx, r10d; and edx, r8d; xor edx, r10d
-    add r11d, edx; rol r11d, 12; add r11d, r8d
-    mov eax, dword ptr [rsi + 24]; lea r10d, [r10 + rax + -1473231341]
-    mov edx, r8d; xor edx, r9d; and edx, r11d; xor edx, r9d
-    add r10d, edx; rol r10d, 17; add r10d, r11d
-    mov eax, dword ptr [rsi + 28]; lea r9d, [r9 + rax + -45705983]
-    mov edx, r11d; xor edx, r8d; and edx, r10d; xor edx, r8d
-    add r9d, edx; rol r9d, 22; add r9d, r10d
-    mov eax, dword ptr [rsi + 32]; lea r8d, [r8 + rax + 1770035416]
-    mov edx, r10d; xor edx, r11d; and edx, r9d; xor edx, r11d
-    add r8d, edx; rol r8d, 7; add r8d, r9d
-    mov eax, dword ptr [rsi + 36]; lea r11d, [r11 + rax + -1958414417]
-    mov edx, r9d; xor edx, r10d; and edx, r8d; xor edx, r10d
-    add r11d, edx; rol r11d, 12; add r11d, r8d
-    mov eax, dword ptr [rsi + 40]; lea r10d, [r10 + rax + -42063]
-    mov edx, r8d; xor edx, r9d; and edx, r11d; xor edx, r9d
-    add r10d, edx; rol r10d, 17; add r10d, r11d
-    mov eax, dword ptr [rsi + 44]; lea r9d, [r9 + rax + -1990404162]
-    mov edx, r11d; xor edx, r8d; and edx, r10d; xor edx, r8d
-    add r9d, edx; rol r9d, 22; add r9d, r10d
-    mov eax, dword ptr [rsi + 48]; lea r8d, [r8 + rax + 1804603682]
-    mov edx, r10d; xor edx, r11d; and edx, r9d; xor edx, r11d
-    add r8d, edx; rol r8d, 7; add r8d, r9d
-    mov eax, dword ptr [rsi + 52]; lea r11d, [r11 + rax + -40341101]
-    mov edx, r9d; xor edx, r10d; and edx, r8d; xor edx, r10d
-    add r11d, edx; rol r11d, 12; add r11d, r8d
-    mov eax, dword ptr [rsi + 56]; lea r10d, [r10 + rax + -1502002290]
-    mov edx, r8d; xor edx, r9d; and edx, r11d; xor edx, r9d
-    add r10d, edx; rol r10d, 17; add r10d, r11d
-    mov eax, dword ptr [rsi + 60]; lea r9d, [r9 + rax + 1236535329]
-    mov edx, r11d; xor edx, r8d; and edx, r10d; xor edx, r8d
-    add r9d, edx; rol r9d, 22; add r9d, r10d
-    mov eax, dword ptr [rsi + 4]; lea r8d, [r8 + rax + -165796510]
-    mov edx, r9d; xor edx, r10d; and edx, r11d; xor edx, r10d
-    add r8d, edx; rol r8d, 5; add r8d, r9d
-    mov eax, dword ptr [rsi + 24]; lea r11d, [r11 + rax + -1069501632]
-    mov edx, r8d; xor edx, r9d; and edx, r10d; xor edx, r9d
-    add r11d, edx; rol r11d, 9; add r11d, r8d
-    mov eax, dword ptr [rsi + 44]; lea r10d, [r10 + rax + 643717713]
-    mov edx, r11d; xor edx, r8d; and edx, r9d; xor edx, r8d
-    add r10d, edx; rol r10d, 14; add r10d, r11d
-    mov eax, dword ptr [rsi + 0]; lea r9d, [r9 + rax + -373897302]
-    mov edx, r10d; xor edx, r11d; and edx, r8d; xor edx, r11d
-    add r9d, edx; rol r9d, 20; add r9d, r10d
-    mov eax, dword ptr [rsi + 20]; lea r8d, [r8 + rax + -701558691]
-    mov edx, r9d; xor edx, r10d; and edx, r11d; xor edx, r10d
-    add r8d, edx; rol r8d, 5; add r8d, r9d
-    mov eax, dword ptr [rsi + 40]; lea r11d, [r11 + rax + 38016083]
-    mov edx, r8d; xor edx, r9d; and edx, r10d; xor edx, r9d
-    add r11d, edx; rol r11d, 9; add r11d, r8d
-    mov eax, dword ptr [rsi + 60]; lea r10d, [r10 + rax + -660478335]
-    mov edx, r11d; xor edx, r8d; and edx, r9d; xor edx, r8d
-    add r10d, edx; rol r10d, 14; add r10d, r11d
-    mov eax, dword ptr [rsi + 16]; lea r9d, [r9 + rax + -405537848]
-    mov edx, r10d; xor edx, r11d; and edx, r8d; xor edx, r11d
-    add r9d, edx; rol r9d, 20; add r9d, r10d
-    mov eax, dword ptr [rsi + 36]; lea r8d, [r8 + rax + 568446438]
-    mov edx, r9d; xor edx, r10d; and edx, r11d; xor edx, r10d
-    add r8d, edx; rol r8d, 5; add r8d, r9d
-    mov eax, dword ptr [rsi + 56]; lea r11d, [r11 + rax + -1019803690]
-    mov edx, r8d; xor edx, r9d; and edx, r10d; xor edx, r9d
-    add r11d, edx; rol r11d, 9; add r11d, r8d
-    mov eax, dword ptr [rsi + 12]; lea r10d, [r10 + rax + -187363961]
-    mov edx, r11d; xor edx, r8d; and edx, r9d; xor edx, r8d
-    add r10d, edx; rol r10d, 14; add r10d, r11d
-    mov eax, dword ptr [rsi + 32]; lea r9d, [r9 + rax + 1163531501]
-    mov edx, r10d; xor edx, r11d; and edx, r8d; xor edx, r11d
-    add r9d, edx; rol r9d, 20; add r9d, r10d
-    mov eax, dword ptr [rsi + 52]; lea r8d, [r8 + rax + -1444681467]
-    mov edx, r9d; xor edx, r10d; and edx, r11d; xor edx, r10d
-    add r8d, edx; rol r8d, 5; add r8d, r9d
-    mov eax, dword ptr [rsi + 8]; lea r11d, [r11 + rax + -51403784]
-    mov edx, r8d; xor edx, r9d; and edx, r10d; xor edx, r9d
-    add r11d, edx; rol r11d, 9; add r11d, r8d
-    mov eax, dword ptr [rsi + 28]; lea r10d, [r10 + rax + 1735328473]
-    mov edx, r11d; xor edx, r8d; and edx, r9d; xor edx, r8d
-    add r10d, edx; rol r10d, 14; add r10d, r11d
-    mov eax, dword ptr [rsi + 48]; lea r9d, [r9 + rax + -1926607734]
-    mov edx, r10d; xor edx, r11d; and edx, r8d; xor edx, r11d
-    add r9d, edx; rol r9d, 20; add r9d, r10d
-    mov eax, dword ptr [rsi + 20]; lea r8d, [r8 + rax + -378558]
-    mov edx, r9d; xor edx, r10d; xor edx, r11d
-    add r8d, edx; rol r8d, 4; add r8d, r9d
-    mov eax, dword ptr [rsi + 32]; lea r11d, [r11 + rax + -2022574463]
-    mov edx, r8d; xor edx, r9d; xor edx, r10d
-    add r11d, edx; rol r11d, 11; add r11d, r8d
-    mov eax, dword ptr [rsi + 44]; lea r10d, [r10 + rax + 1839030562]
-    mov edx, r11d; xor edx, r8d; xor edx, r9d
-    add r10d, edx; rol r10d, 16; add r10d, r11d
-    mov eax, dword ptr [rsi + 56]; lea r9d, [r9 + rax + -35309556]
-    mov edx, r10d; xor edx, r11d; xor edx, r8d
-    add r9d, edx; rol r9d, 23; add r9d, r10d
-    mov eax, dword ptr [rsi + 4]; lea r8d, [r8 + rax + -1530992060]
-    mov edx, r9d; xor edx, r10d; xor edx, r11d
-    add r8d, edx; rol r8d, 4; add r8d, r9d
-    mov eax, dword ptr [rsi + 16]; lea r11d, [r11 + rax + 1272893353]
-    mov edx, r8d; xor edx, r9d; xor edx, r10d
-    add r11d, edx; rol r11d, 11; add r11d, r8d
-    mov eax, dword ptr [rsi + 28]; lea r10d, [r10 + rax + -155497632]
-    mov edx, r11d; xor edx, r8d; xor edx, r9d
-    add r10d, edx; rol r10d, 16; add r10d, r11d
-    mov eax, dword ptr [rsi + 40]; lea r9d, [r9 + rax + -1094730640]
-    mov edx, r10d; xor edx, r11d; xor edx, r8d
-    add r9d, edx; rol r9d, 23; add r9d, r10d
-    mov eax, dword ptr [rsi + 52]; lea r8d, [r8 + rax + 681279174]
-    mov edx, r9d; xor edx, r10d; xor edx, r11d
-    add r8d, edx; rol r8d, 4; add r8d, r9d
-    mov eax, dword ptr [rsi + 0]; lea r11d, [r11 + rax + -358537222]
-    mov edx, r8d; xor edx, r9d; xor edx, r10d
-    add r11d, edx; rol r11d, 11; add r11d, r8d
-    mov eax, dword ptr [rsi + 12]; lea r10d, [r10 + rax + -722521979]
-    mov edx, r11d; xor edx, r8d; xor edx, r9d
-    add r10d, edx; rol r10d, 16; add r10d, r11d
-    mov eax, dword ptr [rsi + 24]; lea r9d, [r9 + rax + 76029189]
-    mov edx, r10d; xor edx, r11d; xor edx, r8d
-    add r9d, edx; rol r9d, 23; add r9d, r10d
-    mov eax, dword ptr [rsi + 36]; lea r8d, [r8 + rax + -640364487]
-    mov edx, r9d; xor edx, r10d; xor edx, r11d
-    add r8d, edx; rol r8d, 4; add r8d, r9d
-    mov eax, dword ptr [rsi + 48]; lea r11d, [r11 + rax + -421815835]
-    mov edx, r8d; xor edx, r9d; xor edx, r10d
-    add r11d, edx; rol r11d, 11; add r11d, r8d
-    mov eax, dword ptr [rsi + 60]; lea r10d, [r10 + rax + 530742520]
-    mov edx, r11d; xor edx, r8d; xor edx, r9d
-    add r10d, edx; rol r10d, 16; add r10d, r11d
-    mov eax, dword ptr [rsi + 8]; lea r9d, [r9 + rax + -995338651]
-    mov edx, r10d; xor edx, r11d; xor edx, r8d
-    add r9d, edx; rol r9d, 23; add r9d, r10d
-    mov eax, dword ptr [rsi + 0]; lea r8d, [r8 + rax + -198630844]
-    mov edx, r11d; not edx; or edx, r9d; xor edx, r10d
-    add r8d, edx; rol r8d, 6; add r8d, r9d
-    mov eax, dword ptr [rsi + 28]; lea r11d, [r11 + rax + 1126891415]
-    mov edx, r10d; not edx; or edx, r8d; xor edx, r9d
-    add r11d, edx; rol r11d, 10; add r11d, r8d
-    mov eax, dword ptr [rsi + 56]; lea r10d, [r10 + rax + -1416354905]
-    mov edx, r9d; not edx; or edx, r11d; xor edx, r8d
-    add r10d, edx; rol r10d, 15; add r10d, r11d
-    mov eax, dword ptr [rsi + 20]; lea r9d, [r9 + rax + -57434055]
-    mov edx, r8d; not edx; or edx, r10d; xor edx, r11d
-    add r9d, edx; rol r9d, 21; add r9d, r10d
-    mov eax, dword ptr [rsi + 48]; lea r8d, [r8 + rax + 1700485571]
-    mov edx, r11d; not edx; or edx, r9d; xor edx, r10d
-    add r8d, edx; rol r8d, 6; add r8d, r9d
-    mov eax, dword ptr [rsi + 12]; lea r11d, [r11 + rax + -1894986606]
-    mov edx, r10d; not edx; or edx, r8d; xor edx, r9d
-    add r11d, edx; rol r11d, 10; add r11d, r8d
-    mov eax, dword ptr [rsi + 40]; lea r10d, [r10 + rax + -1051523]
-    mov edx, r9d; not edx; or edx, r11d; xor edx, r8d
-    add r10d, edx; rol r10d, 15; add r10d, r11d
-    mov eax, dword ptr [rsi + 4]; lea r9d, [r9 + rax + -2054922799]
-    mov edx, r8d; not edx; or edx, r10d; xor edx, r11d
-    add r9d, edx; rol r9d, 21; add r9d, r10d
-    mov eax, dword ptr [rsi + 32]; lea r8d, [r8 + rax + 1873313359]
-    mov edx, r11d; not edx; or edx, r9d; xor edx, r10d
-    add r8d, edx; rol r8d, 6; add r8d, r9d
-    mov eax, dword ptr [rsi + 60]; lea r11d, [r11 + rax + -30611744]
-    mov edx, r10d; not edx; or edx, r8d; xor edx, r9d
-    add r11d, edx; rol r11d, 10; add r11d, r8d
-    mov eax, dword ptr [rsi + 24]; lea r10d, [r10 + rax + -1560198380]
-    mov edx, r9d; not edx; or edx, r11d; xor edx, r8d
-    add r10d, edx; rol r10d, 15; add r10d, r11d
-    mov eax, dword ptr [rsi + 52]; lea r9d, [r9 + rax + 1309151649]
-    mov edx, r8d; not edx; or edx, r10d; xor edx, r11d
-    add r9d, edx; rol r9d, 21; add r9d, r10d
-    mov eax, dword ptr [rsi + 16]; lea r8d, [r8 + rax + -145523070]
-    mov edx, r11d; not edx; or edx, r9d; xor edx, r10d
-    add r8d, edx; rol r8d, 6; add r8d, r9d
-    mov eax, dword ptr [rsi + 44]; lea r11d, [r11 + rax + -1120210379]
-    mov edx, r10d; not edx; or edx, r8d; xor edx, r9d
-    add r11d, edx; rol r11d, 10; add r11d, r8d
-    mov eax, dword ptr [rsi + 8]; lea r10d, [r10 + rax + 718787259]
-    mov edx, r9d; not edx; or edx, r11d; xor edx, r8d
-    add r10d, edx; rol r10d, 15; add r10d, r11d
-    mov eax, dword ptr [rsi + 36]; lea r9d, [r9 + rax + -343485551]
-    mov edx, r8d; not edx; or edx, r10d; xor edx, r11d
-    add r9d, edx; rol r9d, 21; add r9d, r10d
+    mov eax, dword ptr [rsi + 0]
+    XMD5_F r8d , r8 , r9d , r10d, r11d,  4,  -680876936,  7
+    XMD5_F r11d, r11, r8d , r9d , r10d,  8,  -389564586, 12
+    XMD5_F r10d, r10, r11d, r8d , r9d , 12,   606105819, 17
+    XMD5_F r9d , r9 , r10d, r11d, r8d , 16, -1044525330, 22
+    XMD5_F r8d , r8 , r9d , r10d, r11d, 20,  -176418897,  7
+    XMD5_F r11d, r11, r8d , r9d , r10d, 24,  1200080426, 12
+    XMD5_F r10d, r10, r11d, r8d , r9d , 28, -1473231341, 17
+    XMD5_F r9d , r9 , r10d, r11d, r8d , 32,   -45705983, 22
+    XMD5_F r8d , r8 , r9d , r10d, r11d, 36,  1770035416,  7
+    XMD5_F r11d, r11, r8d , r9d , r10d, 40, -1958414417, 12
+    XMD5_F r10d, r10, r11d, r8d , r9d , 44,      -42063, 17
+    XMD5_F r9d , r9 , r10d, r11d, r8d , 48, -1990404162, 22
+    XMD5_F r8d , r8 , r9d , r10d, r11d, 52,  1804603682,  7
+    XMD5_F r11d, r11, r8d , r9d , r10d, 56,   -40341101, 12
+    XMD5_F r10d, r10, r11d, r8d , r9d , 60, -1502002290, 17
+    XMD5_F r9d , r9 , r10d, r11d, r8d ,  4,  1236535329, 22
+    XMD5_G r8d , r8 , r9d , r10d, r11d, 24,  -165796510,  5
+    XMD5_G r11d, r11, r8d , r9d , r10d, 44, -1069501632,  9
+    XMD5_G r10d, r10, r11d, r8d , r9d ,  0,   643717713, 14
+    XMD5_G r9d , r9 , r10d, r11d, r8d , 20,  -373897302, 20
+    XMD5_G r8d , r8 , r9d , r10d, r11d, 40,  -701558691,  5
+    XMD5_G r11d, r11, r8d , r9d , r10d, 60,    38016083,  9
+    XMD5_G r10d, r10, r11d, r8d , r9d , 16,  -660478335, 14
+    XMD5_G r9d , r9 , r10d, r11d, r8d , 36,  -405537848, 20
+    XMD5_G r8d , r8 , r9d , r10d, r11d, 56,   568446438,  5
+    XMD5_G r11d, r11, r8d , r9d , r10d, 12, -1019803690,  9
+    XMD5_G r10d, r10, r11d, r8d , r9d , 32,  -187363961, 14
+    XMD5_G r9d , r9 , r10d, r11d, r8d , 52,  1163531501, 20
+    XMD5_G r8d , r8 , r9d , r10d, r11d,  8, -1444681467,  5
+    XMD5_G r11d, r11, r8d , r9d , r10d, 28,   -51403784,  9
+    XMD5_G r10d, r10, r11d, r8d , r9d , 48,  1735328473, 14
+    XMD5_G r9d , r9 , r10d, r11d, r8d , 20, -1926607734, 20
+    XMD5_H r8d , r8 , r9d , r10d, r11d, 32,     -378558,  4
+    XMD5_H r11d, r11, r8d , r9d , r10d, 44, -2022574463, 11
+    XMD5_H r10d, r10, r11d, r8d , r9d , 56,  1839030562, 16
+    XMD5_H r9d , r9 , r10d, r11d, r8d ,  4,   -35309556, 23
+    XMD5_H r8d , r8 , r9d , r10d, r11d, 16, -1530992060,  4
+    XMD5_H r11d, r11, r8d , r9d , r10d, 28,  1272893353, 11
+    XMD5_H r10d, r10, r11d, r8d , r9d , 40,  -155497632, 16
+    XMD5_H r9d , r9 , r10d, r11d, r8d , 52, -1094730640, 23
+    XMD5_H r8d , r8 , r9d , r10d, r11d,  0,   681279174,  4
+    XMD5_H r11d, r11, r8d , r9d , r10d, 12,  -358537222, 11
+    XMD5_H r10d, r10, r11d, r8d , r9d , 24,  -722521979, 16
+    XMD5_H r9d , r9 , r10d, r11d, r8d , 36,    76029189, 23
+    XMD5_H r8d , r8 , r9d , r10d, r11d, 48,  -640364487,  4
+    XMD5_H r11d, r11, r8d , r9d , r10d, 60,  -421815835, 11
+    XMD5_H r10d, r10, r11d, r8d , r9d ,  8,   530742520, 16
+    XMD5_H r9d , r9 , r10d, r11d, r8d ,  0,  -995338651, 23
+    XMD5_I r8d , r8 , r9d , r10d, r11d, 28,  -198630844,  6
+    XMD5_I r11d, r11, r8d , r9d , r10d, 56,  1126891415, 10
+    XMD5_I r10d, r10, r11d, r8d , r9d , 20, -1416354905, 15
+    XMD5_I r9d , r9 , r10d, r11d, r8d , 48,   -57434055, 21
+    XMD5_I r8d , r8 , r9d , r10d, r11d, 12,  1700485571,  6
+    XMD5_I r11d, r11, r8d , r9d , r10d, 40, -1894986606, 10
+    XMD5_I r10d, r10, r11d, r8d , r9d ,  4,    -1051523, 15
+    XMD5_I r9d , r9 , r10d, r11d, r8d , 32, -2054922799, 21
+    XMD5_I r8d , r8 , r9d , r10d, r11d, 60,  1873313359,  6
+    XMD5_I r11d, r11, r8d , r9d , r10d, 24,   -30611744, 10
+    XMD5_I r10d, r10, r11d, r8d , r9d , 52, -1560198380, 15
+    XMD5_I r9d , r9 , r10d, r11d, r8d , 16,  1309151649, 21
+    XMD5_I r8d , r8 , r9d , r10d, r11d, 44,  -145523070,  6
+    XMD5_I r11d, r11, r8d , r9d , r10d,  8, -1120210379, 10
+    XMD5_I r10d, r10, r11d, r8d , r9d , 36,   718787259, 15
+    XMD5_I_LAST r9d , r9 , r10d, r11d, r8d ,  -343485551, 21
     add r8d,  r12d
     add r9d,  r13d
     add r10d, r14d
@@ -1518,15 +1094,7 @@ Lxmd5_fin:
     movdqu xmm4, xmmword ptr [r8]
     lea r8, [rip + Lxmask_0f]
     movdqa xmm5, xmmword ptr [r8]
-    movdqu xmm0, xmmword ptr [rsp]
-    movdqa xmm1, xmm0; psrlw xmm1, 4; pand xmm1, xmm5
-    pand xmm0, xmm5
-    movdqa xmm2, xmm4; pshufb xmm2, xmm1
-    movdqa xmm3, xmm4; pshufb xmm3, xmm0
-    movdqa xmm6, xmm2; punpcklbw xmm6, xmm3
-    movdqa xmm7, xmm2; punpckhbw xmm7, xmm3
-    movdqu xmmword ptr [rax], xmm6
-    movdqu xmmword ptr [rax + 16], xmm7
+    XHEX16 rsp, rax, xmm4, xmm5
     mov byte ptr [rax + 32], 0
     add rsp, 160
     jmp Lxe_ret
@@ -1544,7 +1112,7 @@ Lxe_hmac_sha256:
     mov rdi, rsp; mov rsi, qword ptr [rbp - 56]; mov rcx, r12; cld; rep movsb
     jmp Lxhm_kok
 Lxhm_hk:
-    mov rdi, qword ptr [rbp - 56]; mov rsi, r12; mov rdx, rsp; call Lxsha_raw
+    mov rdi, qword ptr [rbp - 56]; mov rsi, r12; mov rdx, rsp; mov rcx, qword ptr [rbp - 88]; call Lxsha_raw
 Lxhm_kok:
     # SSE2 XOR 64-byte ipad
     lea rax, [rip + Lxpad_36]
@@ -1554,31 +1122,19 @@ Lxhm_kok:
     movdqu xmm2, xmmword ptr [rsp + 32]; pxor xmm2, xmm4; movdqu xmmword ptr [rsp + 128], xmm2
     movdqu xmm3, xmmword ptr [rsp + 48]; pxor xmm3, xmm4; movdqu xmmword ptr [rsp + 144], xmm3
     lea rdi, [rsp + 192]; call Lxsha_init
-    lea rdi, [rsp + 192]; lea rsi, [rsp + 96]; mov edx, 1; call Lxsha_blocks
+    lea rdi, [rsp + 192]; lea rsi, [rsp + 96]; mov edx, 1; mov rcx, qword ptr [rbp - 88]; call Lxsha_blocks
     mov r14, qword ptr [rbp - 64]
     mov rdx, r13; shr rdx, 6
     test rdx, rdx; jz Lxhm_ipad
-    lea rdi, [rsp + 192]; mov rsi, r14; call Lxsha_blocks
+    lea rdi, [rsp + 192]; mov rsi, r14; mov rcx, qword ptr [rbp - 88]; call Lxsha_blocks
     mov rax, r13; and rax, -64; add r14, rax
 Lxhm_ipad:
-    sub rsp, 128
-    pxor xmm0, xmm0
-    movdqu xmmword ptr [rsp], xmm0;       movdqu xmmword ptr [rsp + 16], xmm0
-    movdqu xmmword ptr [rsp + 32], xmm0;  movdqu xmmword ptr [rsp + 48], xmm0
-    movdqu xmmword ptr [rsp + 64], xmm0;  movdqu xmmword ptr [rsp + 80], xmm0
-    movdqu xmmword ptr [rsp + 96], xmm0;  movdqu xmmword ptr [rsp + 112], xmm0
-    mov rcx, r13; and rcx, 63
-    mov rdi, rsp; mov rsi, r14
-    push rcx; cld; rep movsb; pop rcx
-    mov byte ptr [rsp + rcx], 0x80
-    lea rax, [r13 + 64]; shl rax, 3; bswap rax
-    cmp rcx, 56; jae Lxhm_i2
-    mov qword ptr [rsp + 56], rax; mov edx, 1; jmp Lxhm_if
-Lxhm_i2:
-    mov qword ptr [rsp + 120], rax; mov edx, 2
-Lxhm_if:
-    lea rdi, [rsp + 128 + 192]; mov rsi, rsp; call Lxsha_blocks
-    add rsp, 128
+    lea rdi, [rsp + 192]
+    mov rsi, r14
+    mov rdx, r13; and rdx, 63
+    lea rcx, [r13 + 64]
+    mov r8, qword ptr [rbp - 88]
+    call Lxsha_pad_finish
     lea rax, [rip + Lxbswap32_mask]
     movdqa xmm2, xmmword ptr [rax]
     movdqu xmm0, xmmword ptr [rsp + 192]; pshufb xmm0, xmm2; movdqu xmmword ptr [rsp + 160], xmm0
@@ -1590,7 +1146,7 @@ Lxhm_if:
     movdqu xmm1, xmmword ptr [rsp + 16]; pxor xmm1, xmm4; movdqu xmmword ptr [rsp + 112], xmm1
     movdqu xmm2, xmmword ptr [rsp + 32]; pxor xmm2, xmm4; movdqu xmmword ptr [rsp + 128], xmm2
     movdqu xmm3, xmmword ptr [rsp + 48]; pxor xmm3, xmm4; movdqu xmmword ptr [rsp + 144], xmm3
-    lea rdi, [rsp + 96]; mov esi, 96; lea rdx, [rsp + 64]; call Lxsha_raw
+    lea rdi, [rsp + 96]; mov esi, 96; lea rdx, [rsp + 64]; mov rcx, qword ptr [rbp - 88]; call Lxsha_raw
     lea rdi, [rsp + 64]; mov rsi, qword ptr [rbp - 80]; call Lxdigest_hex
     add rsp, 256
     jmp Lxe_ret
@@ -1669,6 +1225,53 @@ Lxe_b64_enc:
     mov rdi, rax
     mov rsi, r12
     mov rcx, r13
+    cmp rcx, 28
+    jb Lxb64e_sse_chk
+    # Check cached AVX2 capability (OSXSAVE + AVX2 + XCR0 YMM)
+    mov r10, qword ptr [rbp - 88]
+    mov eax, dword ptr [r10 + 0x10]
+    test eax, 1
+    jnz 1f
+    push rdi; push rsi; push rcx
+    mov rdi, r10; call Lxe_cpu_caps
+    pop rcx; pop rsi; pop rdi
+1:  test eax, 4
+    jz Lxb64e_sse_chk
+    # AVX2 256-bit Mula-Lemire Base64 Encode (24B -> 32B per iter!)
+    lea r8, [rip + Lxb64e_shuf]
+    vbroadcasti128 ymm8,  xmmword ptr [r8]
+    vbroadcasti128 ymm9,  xmmword ptr [r8 + 16]
+    vbroadcasti128 ymm10, xmmword ptr [r8 + 32]
+    vbroadcasti128 ymm11, xmmword ptr [r8 + 48]
+    vbroadcasti128 ymm12, xmmword ptr [r8 + 64]
+    vbroadcasti128 ymm13, xmmword ptr [r8 + 80]
+    vbroadcasti128 ymm14, xmmword ptr [r8 + 96]
+    vbroadcasti128 ymm15, xmmword ptr [r8 + 112]
+    vbroadcasti128 ymm7,  xmmword ptr [r8 + 128]
+.p2align 4
+Lxb64e_avx2:
+    vmovdqu xmm0, xmmword ptr [rsi]
+    vinserti128 ymm0, ymm0, xmmword ptr [rsi + 12], 1
+    vpshufb ymm0, ymm0, ymm8
+    vpand ymm1, ymm0, ymm9
+    vpmulhuw ymm1, ymm1, ymm10
+    vpand ymm0, ymm0, ymm11
+    vpmullw ymm0, ymm0, ymm12
+    vpor ymm0, ymm0, ymm1
+    vpsubusb ymm1, ymm0, ymm13
+    vpcmpgtb ymm2, ymm14, ymm0
+    vpand ymm2, ymm2, ymm15
+    vpor ymm1, ymm1, ymm2
+    vpshufb ymm3, ymm7, ymm1
+    vpaddb ymm0, ymm0, ymm3
+    vmovdqu ymmword ptr [rdi], ymm0
+    add rsi, 24
+    add rdi, 32
+    sub rcx, 24
+    cmp rcx, 28
+    jae Lxb64e_avx2
+    vzeroupper
+Lxb64e_sse_chk:
     cmp rcx, 16
     jb Lxb64e_sc_prep
     # SSSE3 Mula-Lemire Base64 Encode (12B -> 16B per iter, ~10x faster than scalar!)
@@ -1766,6 +1369,60 @@ Lxb64d_al:
     mov rsi, r12
     lea rcx, [r13 - 4]
     xor r9d, r9d
+    # AVX2 256-bit Mula-Lemire Base64 Decode (32B -> 24B/iter while r9 + 40 <= rcx so 32B store never overruns!)
+    cmp rcx, 40
+    jb Lxb64d_sse_chk
+    mov r10, qword ptr [rbp - 88]
+    mov eax, dword ptr [r10 + 0x10]
+    test eax, 1
+    jnz 1f
+    push rdi; push rsi; push rcx; push r9
+    mov rdi, r10; call Lxe_cpu_caps
+    pop r9; pop rcx; pop rsi; pop rdi
+1:  test eax, 4
+    jz Lxb64d_sse_chk
+    lea r10, [rcx - 40]
+    lea r8, [rip + Lxb64d_simd_tbl]
+    vbroadcasti128 ymm8,  xmmword ptr [r8]
+    vbroadcasti128 ymm9,  xmmword ptr [r8 + 16]
+    vbroadcasti128 ymm10, xmmword ptr [r8 + 32]
+    vbroadcasti128 ymm11, xmmword ptr [r8 + 48]
+    vbroadcasti128 ymm12, xmmword ptr [r8 + 64]
+    vbroadcasti128 ymm13, xmmword ptr [r8 + 80]
+    vbroadcasti128 ymm14, xmmword ptr [r8 + 96]
+    vbroadcasti128 ymm15, xmmword ptr [r8 + 112]
+    vmovdqu ymm6, ymmword ptr [rip + Lxb64d_avx2_perm]
+    vpxor ymm7, ymm7, ymm7
+.p2align 4
+Lxb64d_avx2:
+    cmp r9, r10
+    ja Lxb64d_avx2_chk
+    vmovdqu ymm0, ymmword ptr [rsi]
+    vpand ymm1, ymm0, ymm11
+    vpsrlw ymm2, ymm0, 4
+    vpand ymm2, ymm2, ymm11
+    vpshufb ymm3, ymm8, ymm1
+    vpshufb ymm4, ymm9, ymm2
+    vpand ymm3, ymm3, ymm4
+    vpor ymm7, ymm7, ymm3
+    vpcmpeqb ymm5, ymm0, ymm12
+    vpaddb ymm2, ymm2, ymm5
+    vpshufb ymm5, ymm10, ymm2
+    vpaddb ymm0, ymm0, ymm5
+    vpmaddubsw ymm0, ymm0, ymm13
+    vpmaddwd ymm0, ymm0, ymm14
+    vpshufb ymm0, ymm0, ymm15
+    vpermd ymm0, ymm6, ymm0
+    vmovdqu ymmword ptr [rdi], ymm0
+    add rsi, 32
+    add rdi, 24
+    add r9, 32
+    jmp Lxb64d_avx2
+Lxb64d_avx2_chk:
+    vptest ymm7, ymm7
+    vzeroupper
+    jnz Lxb64d_null
+Lxb64d_sse_chk:
     # SSSE3 Mula-Lemire Base64 Decode (16B -> 12B/iter while r9 + 20 <= rcx so 16B store never overruns!)
     lea r10, [rcx - 20]
     cmp rcx, 20
@@ -1873,42 +1530,53 @@ Lxe_hex_enc:
     mov r14, rax; mov rdi, rax
     mov rsi, r12; mov rcx, r13
     lea r8, [rip + Lxhex_lut]
-    movdqu xmm8, xmmword ptr [r8]
     lea r9, [rip + Lxmask_0f]
+    cmp rcx, 32
+    jb Lxhe_sse_prep
+    mov r10, qword ptr [rbp - 88]
+    mov eax, dword ptr [r10 + 0x10]
+    test eax, 1
+    jnz 1f
+    push rdi; push rsi; push rcx; push r8; push r9
+    mov rdi, r10; call Lxe_cpu_caps
+    pop r9; pop r8; pop rcx; pop rsi; pop rdi
+1:  test eax, 4
+    jz Lxhe_sse_prep
+    # AVX2 256-bit Hex Encode (32B -> 64B per iter!)
+    vbroadcasti128 ymm8, xmmword ptr [r8]
+    vbroadcasti128 ymm9, xmmword ptr [r9]
+.p2align 4
+Lxhe_avx2:
+    vmovdqu ymm0, ymmword ptr [rsi]
+    vpermq  ymm0, ymm0, 0xD8
+    vpsrlw  ymm1, ymm0, 4
+    vpand   ymm1, ymm1, ymm9
+    vpand   ymm0, ymm0, ymm9
+    vpshufb ymm2, ymm8, ymm1
+    vpshufb ymm3, ymm8, ymm0
+    vpunpcklbw ymm6, ymm2, ymm3
+    vpunpckhbw ymm7, ymm2, ymm3
+    vmovdqu ymmword ptr [rdi], ymm6
+    vmovdqu ymmword ptr [rdi + 32], ymm7
+    add rsi, 32; add rdi, 64; sub rcx, 32
+    cmp rcx, 32
+    jae Lxhe_avx2
+    vzeroupper
+Lxhe_sse_prep:
+    movdqu xmm8, xmmword ptr [r8]
     movdqa xmm9, xmmword ptr [r9]
 .p2align 4
 Lxhe_simd2:
     cmp rcx, 32
     jb Lxhe_simd1
-    movdqu xmm0, xmmword ptr [rsi]
-    movdqu xmm4, xmmword ptr [rsi + 16]
-    movdqa xmm1, xmm0; psrlw xmm1, 4; pand xmm1, xmm9; pand xmm0, xmm9
-    movdqa xmm5, xmm4; psrlw xmm5, 4; pand xmm5, xmm9; pand xmm4, xmm9
-    movdqa xmm2, xmm8; pshufb xmm2, xmm1
-    movdqa xmm3, xmm8; pshufb xmm3, xmm0
-    movdqa xmm6, xmm8; pshufb xmm6, xmm5
-    movdqa xmm7, xmm8; pshufb xmm7, xmm4
-    movdqa xmm0, xmm2; punpcklbw xmm0, xmm3
-    movdqa xmm1, xmm2; punpckhbw xmm1, xmm3
-    movdqa xmm4, xmm6; punpcklbw xmm4, xmm7
-    movdqa xmm5, xmm6; punpckhbw xmm5, xmm7
-    movdqu xmmword ptr [rdi],      xmm0
-    movdqu xmmword ptr [rdi + 16], xmm1
-    movdqu xmmword ptr [rdi + 32], xmm4
-    movdqu xmmword ptr [rdi + 48], xmm5
+    XHEX16 rsi,        rdi,        xmm8, xmm9
+    XHEX16 "rsi + 16", "rdi + 32", xmm8, xmm9
     add rsi, 32; add rdi, 64; sub rcx, 32
     jmp Lxhe_simd2
 Lxhe_simd1:
     cmp rcx, 16
     jb Lxhe_sc
-    movdqu xmm0, xmmword ptr [rsi]
-    movdqa xmm1, xmm0; psrlw xmm1, 4; pand xmm1, xmm9; pand xmm0, xmm9
-    movdqa xmm2, xmm8; pshufb xmm2, xmm1
-    movdqa xmm3, xmm8; pshufb xmm3, xmm0
-    movdqa xmm0, xmm2; punpcklbw xmm0, xmm3
-    movdqa xmm1, xmm2; punpckhbw xmm1, xmm3
-    movdqu xmmword ptr [rdi],      xmm0
-    movdqu xmmword ptr [rdi + 16], xmm1
+    XHEX16 rsi, rdi, xmm8, xmm9
     add rsi, 16; add rdi, 32; sub rcx, 16
 Lxhe_sc:
     test rcx, rcx; jz Lxhe_f
@@ -1937,6 +1605,58 @@ Lxe_hex_dec:
     call qword ptr [rbp - 80]
     pop rcx
     mov r14, rax; mov rdi, rax; mov rsi, r12
+    cmp rcx, 32
+    jb Lxhd_sse_chk
+    mov r10, qword ptr [rbp - 88]
+    mov eax, dword ptr [r10 + 0x10]
+    test eax, 1
+    jnz 1f
+    push rdi; push rsi; push rcx
+    mov rdi, r10; call Lxe_cpu_caps
+    pop rcx; pop rsi; pop rdi
+1:  test eax, 4
+    jz Lxhd_sse_chk
+    # AVX2 256-bit Hex Decode (64 hex chars -> 32 bytes per iter, 100% validated!)
+    lea r8, [rip + Lxhexd_simd_tbl]
+    vbroadcasti128 ymm8,  xmmword ptr [r8]
+    vbroadcasti128 ymm9,  xmmword ptr [r8 + 16]
+    vbroadcasti128 ymm10, xmmword ptr [r8 + 32]
+    vbroadcasti128 ymm11, xmmword ptr [r8 + 48]
+    vbroadcasti128 ymm12, xmmword ptr [r8 + 64]
+    vbroadcasti128 ymm13, xmmword ptr [r8 + 80]
+    vbroadcasti128 ymm14, xmmword ptr [r8 + 96]
+    vbroadcasti128 ymm15, xmmword ptr [r8 + 112]
+    vbroadcasti128 ymm6,  xmmword ptr [r8 + 128]
+    vpcmpeqb ymm7, ymm7, ymm7
+.p2align 4
+Lxhd_avx2:
+    vmovdqu ymm0, ymmword ptr [rsi]
+    vpsubb ymm1, ymm0, ymm8; vpxor ymm1, ymm1, ymm11
+    vpcmpgtb ymm2, ymm12, ymm1
+    vpor ymm3, ymm0, ymm9; vpsubb ymm3, ymm3, ymm10; vpxor ymm3, ymm3, ymm11
+    vpcmpgtb ymm4, ymm13, ymm3
+    vpor ymm2, ymm2, ymm4; vpand ymm7, ymm7, ymm2
+    vpand ymm0, ymm0, ymm14; vpand ymm4, ymm4, ymm15; vpaddb ymm0, ymm0, ymm4
+    vpmaddubsw ymm0, ymm0, ymm6
+    vmovdqu ymm1, ymmword ptr [rsi + 32]
+    vpsubb ymm2, ymm1, ymm8; vpxor ymm2, ymm2, ymm11
+    vpcmpgtb ymm3, ymm12, ymm2
+    vpor ymm4, ymm1, ymm9; vpsubb ymm4, ymm4, ymm10; vpxor ymm4, ymm4, ymm11
+    vpcmpgtb ymm5, ymm13, ymm4
+    vpor ymm3, ymm3, ymm5; vpand ymm7, ymm7, ymm3
+    vpand ymm1, ymm1, ymm14; vpand ymm5, ymm5, ymm15; vpaddb ymm1, ymm1, ymm5
+    vpmaddubsw ymm1, ymm1, ymm6
+    vpackuswb ymm0, ymm0, ymm1
+    vpermq ymm0, ymm0, 0xD8
+    vmovdqu ymmword ptr [rdi], ymm0
+    add rsi, 64; add rdi, 32; sub rcx, 32
+    cmp rcx, 32
+    jae Lxhd_avx2
+    vpmovmskb eax, ymm7
+    vzeroupper
+    cmp eax, -1
+    jne Lxb64d_null
+Lxhd_sse_chk:
     cmp rcx, 16
     jb Lxhd_sc_prep
     lea r8, [rip + Lxhexd_simd_tbl]
@@ -2027,8 +1747,8 @@ Lxe_time_sleep_us:
     mov rax, qword ptr [rbp - 56]
     test rax, rax; jle Lxsu_d
     sub rsp, 32
-    xor edx, edx; mov ecx, 1000000; div rcx
     cmp qword ptr [rbp - 96], 1; je Lxsu_m
+    xor edx, edx; mov ecx, 1000000; div rcx
     imul rdx, rdx, 1000
     mov qword ptr [rsp], rax; mov qword ptr [rsp + 8], rdx
     mov rdi, rsp; mov rsi, rsp      # nanosleep writes the remainder over the request
@@ -2043,9 +1763,49 @@ Lxsu_fbsd:
     cmp eax, 4; je Lxsu_fbsd        # EINTR (CF=1, positive errno)
     jmp Lxsu_release
 Lxsu_m:
-    mov qword ptr [rsp], rax; mov dword ptr [rsp + 8], edx
+    # macOS select() rejects tv_sec > 100,000,000 with EINVAL and does not restart on EINTR (#621).
+    # Chunk waits to at most 100,000,000s and loop until the remaining microseconds reach zero.
+    mov r12, rax                    # remaining_us (> 0)
+Lxsu_m_loop:
+    mov r10, qword ptr [rbp - 88]   # bss_ptr
+    mov r11, qword ptr [rbp - 96]   # os_flag (1 = macOS)
+    call Lxe_time_now_ns_leaf
+    mov r13, rax                    # t_before_ns
+    mov rax, r12
+    xor edx, edx
+    mov ecx, 1000000
+    div rcx                         # rax = sec, rdx = rem_us
+    xor r14d, r14d                  # clamped = 0
+    cmp rax, 100000000
+    jbe Lxsu_m_go
+    mov eax, 100000000
+    xor edx, edx
+    mov r14d, 1                     # clamped = 1
+Lxsu_m_go:
+    mov qword ptr [rsp], rax
+    mov qword ptr [rsp + 8], rdx
     xor edi, edi; xor esi, esi; xor edx, edx; xor r10d, r10d; mov r8, rsp
-    mov eax, 0x200005d; syscall
+    mov eax, 0x200005d; syscall     # Darwin select
+    jc Lxsu_m_err
+    test r14d, r14d
+    jz Lxsu_release                 # unclamped wait finished cleanly
+    mov rax, 100000000000000        # 100,000,000s in us
+    sub r12, rax
+    jg Lxsu_m_loop
+    jmp Lxsu_release
+Lxsu_m_err:
+    cmp eax, 4                      # EINTR (CF=1, positive errno)
+    jne Lxsu_release
+    mov r10, qword ptr [rbp - 88]   # bss_ptr
+    mov r11, qword ptr [rbp - 96]   # os_flag
+    call Lxe_time_now_ns_leaf
+    sub rax, r13                    # elapsed_ns
+    jbe Lxsu_m_loop
+    xor edx, edx
+    mov ecx, 1000
+    div rcx                         # elapsed_us
+    sub r12, rax
+    jg Lxsu_m_loop
 Lxsu_release:
     add rsp, 32
 Lxsu_d:
@@ -2115,6 +1875,8 @@ Lxpjl_b:
     pop r10; pop rbx; pop r15; pop r14; pop r13; pop r12; ret
 
 # Zero-frame leaf path.dirname(rsi=p, r9=alloc_fn, r10=bss_ptr) -> rax (O(1) [0xA0] hit + SSE2 + Slot 2!)
+# Follows Node path.posix.dirname semantics: strips trailing slashes, then returns everything
+# before the last remaining slash (preserving internal repeated slashes, e.g. "a//b" -> "a/").
 Lxe_path_dirname_leaf:
     # O(1) last-slash cache hit (populated by path.basename — ZERO scan!)
     cmp rsi, qword ptr [r10 + 0xA0]
@@ -2265,6 +2027,13 @@ Lxpel_back:
     cmp al, '.'; jne Lxpel_back
     test rcx, rcx; jz Lxpel_empty
     cmp byte ptr [rsi + rcx - 1], '/'; je Lxpel_empty
+    # Basename ".." has no extension (while "..." still returns ".").
+    lea rax, [rcx + 1]
+    cmp rax, rdx; jne Lxpel_ok
+    cmp byte ptr [rsi + rcx - 1], '.'; jne Lxpel_ok
+    cmp rcx, 1; je Lxpel_empty
+    cmp byte ptr [rsi + rcx - 2], '/'; je Lxpel_empty
+Lxpel_ok:
     lea rax, [rsi + rcx]
     sub rdx, rcx
     mov qword ptr [r10 + 0x70], rax
@@ -2308,6 +2077,9 @@ Lxmc_1:
     cld; rep movsb
     ret
 
+# Legacy uncached path.join / path.dirname (extracted by tools/selfhost_numeric.py;
+# kept in an unreferenced section so the full compiler never links it into programs).
+_luma_selfhost_path_legacy:
 Lxe_path_join:
     mov r12, qword ptr [rbp - 56]; mov rdi, r12; call Lxe_strlen; mov r13, rax
     mov r14, qword ptr [rbp - 64]; mov rdi, r14; call Lxe_strlen; mov r15, rax
@@ -2406,6 +2178,19 @@ Lxcpu_fb:
 Lxsha_iv:
     .long 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a
     .long 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+.p2align 4
+Lxsha_k:
+    .long 0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5
+    .long 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174
+    .long 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da
+    .long 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967
+    .long 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85
+    .long 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070
+    .long 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3
+    .long 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+.p2align 4
+Lxb64d_avx2_perm:
+    .long 0, 1, 2, 4, 5, 6, 3, 7
 .p2align 4
 Lxbswap32_mask:
     .byte 3,2,1,0, 7,6,5,4, 11,10,9,8, 15,14,13,12
@@ -2766,5 +2551,14 @@ Lxhex_dec_lut:
     .byte 255, 10, 11, 12, 13, 14, 15,255,255,255,255,255,255,255,255,255
     .byte 255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255
     .fill 128, 1, 255
+.purgem XSHA_SCHED
+.purgem XSHA_ROUND
+.purgem XSHA256_NI_R4
+.purgem XMD5_F
+.purgem XMD5_G
+.purgem XMD5_H
+.purgem XMD5_I
+.purgem XMD5_I_LAST
+.purgem XHEX16
 .globl _luma_x64_stdlib_ext_end
 _luma_x64_stdlib_ext_end:

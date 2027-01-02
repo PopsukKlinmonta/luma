@@ -4,13 +4,14 @@ import * as ws from "websocket";
 
 extern "C" function g_object_get_data(obj: ptr, key: str): ptr;
 extern "C" function g_object_set_data(obj: ptr, key: str, data: ptr);
+extern "C" function g_bytes_new(text: str, size: i64): ptr;
+extern "C" function g_bytes_get_data(bytes: ptr, size: ptr): str;
+extern "C" function g_bytes_unref(bytes: ptr);
 extern "C" function g_queue_new(): ptr;
 extern "C" function g_queue_free(q: ptr);
-extern "C" function g_queue_push_tail(q: ptr, text: str);
+extern "C" function g_queue_push_tail(q: ptr, item: ptr);
 extern "C" function g_queue_get_length(q: ptr): u32;
-extern "C" function g_queue_pop_head(q: ptr): str;
-extern "C" function g_strdup(text: str): str;
-extern "C" function g_free(text: str);
+extern "C" function g_queue_pop_head(q: ptr): ptr;
 extern "C" function g_idle_add(cb: ptr, data: ptr): u32;
 extern "C" function g_timeout_add(ms: u32, cb: ptr, data: ptr): u32;
 extern "C" function g_source_remove(id: u32): i32;
@@ -26,7 +27,7 @@ export unsafe function detach(peer: ptr) {
     const source = g_object_get_data(peer, "send_source");
     if (source != 0) { g_source_remove(source as u32); }
     const queue = g_object_get_data(peer, "send_queue");
-    while (g_queue_get_length(queue) != 0) { g_free(g_queue_pop_head(queue)); }
+    while (g_queue_get_length(queue) != 0) { g_bytes_unref(g_queue_pop_head(queue)); }
     g_queue_free(queue);
     g_object_set_data(peer, "send_queue", 0);
 }
@@ -47,8 +48,8 @@ export "C" function flushChat(peer: ptr): i32 {
         g_object_set_data(peer, "stalls", 0);
         for (const i of 0..8) {
             const frame = g_queue_pop_head(queue);
-            const ok = ws.sendText(peer, frame);
-            g_free(frame);
+            const ok = ws.sendText(peer, g_bytes_get_data(frame, 0));
+            g_bytes_unref(frame);
             if (!ok || g_queue_get_length(queue) == 0) { return 0; }
         }
         g_object_set_data(peer, "send_source", g_idle_add(fnPtr(flushChat), peer));
@@ -60,7 +61,7 @@ export unsafe function send(peer: ptr, frame: str) {
     if (!ws.isOpen(peer)) { return; }
     const queue = g_object_get_data(peer, "send_queue");
     if (g_queue_get_length(queue) >= 256) { ws.closeSocket(peer); return; }
-    g_queue_push_tail(queue, g_strdup(frame));
+    g_queue_push_tail(queue, g_bytes_new(frame, frame.len() + 1));
     if (g_object_get_data(peer, "send_source") == 0) {
         g_object_set_data(peer, "send_source", g_idle_add(fnPtr(flushChat), peer));
     }

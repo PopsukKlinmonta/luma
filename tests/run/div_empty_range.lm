@@ -1,3 +1,4 @@
+// Protects guarded division by zero and empty range loops (1..1) from speculative execution.
 function main() {
     let d = 0;
     if (d > 0) {

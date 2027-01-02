@@ -17,12 +17,18 @@ import sys
 import tempfile
 import zlib
 
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'bench'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import bench_stdlib_20langs as std
+import verify_stdlib as vs
 from linux import ports
 
-ROOT = Path(__file__).resolve().parents[2]
 SRC = Path(__file__).resolve().parent / 'linux'
-DATA = (b'Luma-Zero-Dependency-Pure-Assembly-Production-Benchmark-2026!! ' * 2048)[:65536]
+FIXTURES = vs.make_gzip_fixtures()
+FIXTURE_DIGESTS = vs.fixture_digests(FIXTURES)
+DATA = FIXTURES['phrase']
 # Public RFC 7748 vector, followed by SHA-256 of each final ciphertext + tag
 # checked independently with Node and OpenSSL using production.lm's counters.
 PUBLIC = bytes.fromhex('8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a')
@@ -30,52 +36,67 @@ SEALED = {
     'aes_gcm': 'cfc7318ab2b39bfcd0edec418ccb4c1507b0bf5de902826d4360b6fdf04901b1',
     'chacha': '5b84b412a95c52640111a64dbf8be188f793c36e133267bdc92312516a9d69ea',
 }
-STANDARD = {
-    'sha256': std.EXPECTED_SHA, 'md5': std.EXPECTED_MD5, 'hmac': std.EXPECTED_HMAC,
-    'b64_enc': std.EXPECTED_B64E_SUM, 'b64_dec': std.EXPECTED_B64D_SUM,
-    'hex_ed': std.EXPECTED_HEX_SUM, 'time': std.EXPECTED_TIME_OK,
-    'path': std.EXPECTED_PATH_SUM,
-    # Seed 123456789, XOR of five million WyRand draws. Other generators are omitted.
-    'rand': 3889849997205173718,
-}
+STANDARD = dict(vs.STANDARD_EXPECTED)
 PRODUCTION = {
     'gz_enc': '', 'gz_dec': '', 'crc32': zlib.crc32(DATA) * 4096,
     'aes_gcm': '', 'chacha': '', 'x25519': '', 'sha384': hashlib.sha384(DATA).hexdigest(),
 }
+EXTRA_GZIP_KEYS = ('gz_text_enc', 'gz_text_dec', 'gz_rand_enc', 'gz_rand_dec')
 WYRAND = {'Luma', 'GCC', 'Clang', 'Rust', 'Go', 'Java', 'Zig', 'G++', 'Nim', 'Swift'}
+IMPLEMENTATIONS = (
+    'Luma', 'GCC', 'Clang', 'G++', 'Rust', 'Go', 'Java', 'Node', 'Bun', 'Deno',
+    'Python', 'Ruby', 'Perl', 'PHP', 'Zig', 'OCaml', 'Lua', 'LuaJIT', 'Nim',
+    'Blood', 'Swift',
+)
+NATIVE_IMPLS = ('GCC', 'Clang', 'G++', 'Rust', 'Nim', 'LuaJIT', 'Swift')
 
 
 def run(cmd, cwd):
-    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=120)
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors='replace', timeout=120)
     if p.returncode:
         raise RuntimeError(f'exit {p.returncode} {p.stderr[-480:]}')
     return p.stdout
 
 
-def checked_times(output, expected):
-    values = {}
-    for line in output.splitlines():
-        name, ns, *result = line.split()
-        if name in values or name not in expected or int(ns) <= 0:
-            raise ValueError(f'unexpected timing {line!r}')
-        if expected[name] is not None and ' '.join(result) != str(expected[name]):
-            raise ValueError(f'{name} gave {result}, expected {expected[name]}')
-        values[name] = int(ns) / 1e6
-    if values.keys() != expected.keys():
-        raise ValueError(f'missing outputs {expected.keys() - values.keys()}')
-    return values
+def checked_times(output, expected, *, content_checksums=None, require_content_checksums=False):
+    return vs.checked_times(
+        output,
+        expected,
+        content_checksums=content_checksums,
+        require_content_checksums=require_content_checksums,
+    )
 
 
-def sample(name, suite, cmd, work, sizes):
+def _setup_fixtures(work):
+    paths = {}
+    for label, content in FIXTURES.items():
+        path = work / f'fixture_{label}.bin'
+        path.write_bytes(content)
+        got = hashlib.sha256(path.read_bytes()).hexdigest()
+        if got != FIXTURE_DIGESTS[label]:
+            raise RuntimeError(f'fixture {label} hash mismatch: {got} != {FIXTURE_DIGESTS[label]}')
+        paths[label] = path
+    return paths
+
+
+def sample(name, suite, cmd, work, sizes, fixture_paths=None):
     # Fresh output directories prevent a failed write reusing another sample's bytes.
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         folder = Path(tmp)
+        if suite == 'production' and fixture_paths:
+            for label, src_path in fixture_paths.items():
+                os.symlink(src_path, folder / f'fixture_{label}.bin')
         output = run(cmd, folder)
         if suite == 'stdlib':
             expected = dict(STANDARD)
             if name not in WYRAND:
                 expected['rand'] = None
-            values = checked_times(output, expected)
+            values = checked_times(
+                output,
+                expected,
+                content_checksums=vs.STDLIB_CONTENT_CHECKSUMS,
+                require_content_checksums=True,
+            )
             if name not in WYRAND:
                 del values['rand']
             return values
@@ -89,12 +110,22 @@ def sample(name, suite, cmd, work, sizes):
             expected = {k: expected[k] for k in ('gz_enc', 'gz_dec', 'crc32', 'sha384')}
         if name == 'Luma-ChaCha':
             expected = {'chacha': ''}
+        if name != 'Luma-ChaCha':
+            for k in EXTRA_GZIP_KEYS:
+                expected[k] = ''
+
         values = checked_times(output, expected)
         if 'gz_enc' in values:
             encoded = (folder / 'encoded.gz').read_bytes()
             if gzip.decompress(encoded) != DATA or (folder / 'decoded').read_bytes() != DATA:
                 raise ValueError('gzip output mismatch')
             sizes[name] = len(encoded)
+        for short_label, fix_label in (('text', 'text'), ('rand', 'random')):
+            if f'gz_{short_label}_enc' in values:
+                encoded_f = (folder / f'encoded_{short_label}.gz').read_bytes()
+                if gzip.decompress(encoded_f) != FIXTURES[fix_label] or (folder / f'decoded_{short_label}').read_bytes() != FIXTURES[fix_label]:
+                    raise ValueError(f'gzip {fix_label} output mismatch')
+                sizes[f'{name}:{fix_label}'] = len(encoded_f)
         if 'x25519' in values and (folder / 'x25519').read_bytes() != PUBLIC:
             raise ValueError('X25519 output mismatch')
         for case, digest in SEALED.items():
@@ -103,6 +134,17 @@ def sample(name, suite, cmd, work, sizes):
                 if len(sealed) != len(DATA) + 16 or hashlib.sha256(sealed).hexdigest() != digest:
                     raise ValueError(f'{case} ciphertext/tag mismatch')
         return values
+
+
+def _probe_version(exe, name):
+    flag = {'Go': 'version', 'Luma': '-V', 'Zig': 'version', 'OCaml': '-version',
+            'Java': '-version', 'Lua': '-v', 'LuaJIT': '-v'}.get(name, '--version')
+    try:
+        p = subprocess.run([exe, flag], capture_output=True, text=True, errors='replace', timeout=15)
+        lines = (p.stdout + '\n' + p.stderr).strip().splitlines()
+        return lines[0].strip() if lines and lines[0].strip() else 'unknown'
+    except (OSError, subprocess.SubprocessError):
+        return 'unknown'
 
 
 def prepare(args, work, report):
@@ -133,8 +175,11 @@ def prepare(args, work, report):
     def native(name, builds):
         cmd = [binary(name)]
         register(name, suites[0], cmd + [suites[0]], builds)
-        if len(suites) == 2 and (name, suites[0]) in jobs:
-            register(name, suites[1], cmd + [suites[1]])
+        if len(suites) == 2:
+            if (name, suites[0]) in jobs:
+                register(name, suites[1], cmd + [suites[1]])
+            elif (name + '/' + suites[0]) in report['failures']:
+                report['failures'][name + '/' + suites[1]] = report['failures'][name + '/' + suites[0]]
 
     luma = [str(args.luma.resolve()), 'build', '--release', '--single-core']
     register('Luma', 'stdlib', [binary('standard')],
@@ -151,14 +196,15 @@ def prepare(args, work, report):
                       ('Ruby', 'ruby'), ('Perl', 'perl'), ('PHP', 'php'), ('Zig', 'zig'),
                       ('OCaml', 'ocamlopt'), ('Lua', 'lua'), ('LuaJIT', 'luajit'),
                       ('Nim', 'nim'), ('Blood', 'blood'), ('Swift', 'swiftc')]:
+        if args.only and name not in args.only:
+            continue
         if not shutil.which(exe):
             continue
-        flag = {'Go': 'version', 'Luma': '-V', 'Zig': 'version', 'OCaml': '-version',
-                'Java': '-version', 'Lua': '-v', 'LuaJIT': '-v'}.get(name, '--version')
-        p = subprocess.run([exe, flag], capture_output=True, text=True, timeout=15)
-        report['versions'][name] = (p.stdout + p.stderr).strip().splitlines()[0]
+        report['versions'][name] = _probe_version(exe, name)
 
-    if not args.only or set(args.only) & {'GCC', 'Clang', 'Rust', 'G++', 'Nim', 'LuaJIT', 'Swift'}:
+    native_for_suites = NATIVE_IMPLS if 'stdlib' in suites else ('GCC', 'Clang', 'G++', 'Rust')
+    selected_native = [n for n in native_for_suites if not args.only or n in args.only]
+    if selected_native:
         try:
             def pkg(flag):
                 return run(['pkg-config', flag, 'libcrypto', 'zlib'], work).strip()
@@ -195,8 +241,12 @@ def prepare(args, work, report):
                  '-C', 'link-arg=-lcrypto', '-C', 'link-arg=-lz',
                  str(SRC / 'driver.rs'), '-o', binary('Rust')],
             ])
-        except (RuntimeError, OSError) as error:
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
             report['failures']['native build dependencies'] = str(error)
+            for name in selected_native:
+                impl_suites = suites if name in ('GCC', 'Clang', 'G++', 'Rust') else [s for s in suites if s == 'stdlib']
+                for suite in impl_suites:
+                    report['failures'].setdefault(f'{name}/{suite}', str(error))
 
     for suite, src in [('stdlib', write('standard.go', std.GO_SRC)),
                        ('production', str(SRC / 'production.go'))]:
@@ -206,7 +256,7 @@ def prepare(args, work, report):
     js = write('standard.mjs', std.JS_SRC)
     for name, command in [('Node', ['node']), ('Bun', ['bun']), ('Deno', ['deno', 'run', '--cached-only'])]:
         register(name, 'stdlib', command + [js])
-        permissions = ['--allow-write=.'] if name == 'Deno' else []
+        permissions = ['--allow-write=.', '--allow-read=.'] if name == 'Deno' else []
         register(name, 'production', command + permissions + [str(SRC / 'production.mjs')])
     register('Python', 'production', [sys.executable, str(SRC / 'production.py')])
     for name, command, ext, source in [
@@ -220,8 +270,8 @@ def prepare(args, work, report):
     register('Java', 'stdlib', ['java', '-cp', str(work), 'BenchStdlib'],
              [['javac', write('BenchStdlib.java', std.JAVA_SRC)]])
     register('OCaml', 'stdlib', [binary('ocaml')],
-             [['ocamlopt', '-O3', '-I', '+unix', 'unix.cmxa', write('standard.ml', std.OCAML_SRC),
-               '-o', binary('ocaml')]])
+             [['ocamlopt', '-O3', write('ocaml_clock.c', std.OCAML_CLOCK_C),
+               write('standard.ml', std.OCAML_SRC), '-o', binary('ocaml')]])
     register('Zig', 'stdlib', [binary('zig-test')],
              [['zig', 'build-exe', '-OReleaseFast', '-mcpu=native', '-lc',
                write('standard.zig', ports.zig(std.ZIG_SRC)), '-femit-bin=' + binary('zig-test')]])
@@ -231,6 +281,12 @@ def prepare(args, work, report):
         write('main.blood', std.BLOOD_SRC)
         register('Blood', 'stdlib', [binary('blood-std')],
                  [['blood', 'build', '--release', '--opt', '3', '--lto', 'full', '-o', binary('blood-std')]])
+    if args.only:
+        for req in args.only:
+            has_job = any(name.split('-')[0] == req for name, _ in jobs)
+            has_failure = any(key.startswith(req + '/') or key.startswith(req + '-') for key in report['failures'])
+            if not has_job and not has_failure:
+                report['failures'][f'{req}/{args.suite}'] = f'{req} has no {args.suite} benchmark'
     return jobs
 
 
@@ -240,18 +296,23 @@ def main():
     parser.add_argument('--luma', type=Path, default=ROOT / 'build/luma')
     parser.add_argument('--suite', choices=['stdlib', 'production', 'both'], default='both')
     parser.add_argument('--rounds', type=int, default=5)
-    parser.add_argument('--only', nargs='+', help='Select implementations by name')
+    parser.add_argument('--only', nargs='+', choices=IMPLEMENTATIONS, help='Select implementations by name')
     args = parser.parse_args()
     if args.rounds < 1 or args.json.exists():
         parser.error('Use a new result file and a positive number of rounds')
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    report = dict(system=platform.platform(), affinity=sorted(os.sched_getaffinity(0)),
-                  cpu=next((line.split(':', 1)[1].strip() for line in Path('/proc/cpuinfo').read_text().splitlines()
-                            if line.startswith(('model name', 'Hardware'))), platform.machine()),
-                  command=shlex.join(sys.argv), versions={}, builds=[], gzip_bytes={}, failures={},
+    cpuinfo = Path('/proc/cpuinfo')
+    cpu_name = next((line.split(':', 1)[1].strip() for line in cpuinfo.read_text().splitlines()
+                     if line.startswith(('model name', 'Hardware'))), platform.machine()) if cpuinfo.is_file() else platform.machine()
+    affinity = sorted(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else []
+    report = dict(system=platform.platform(), affinity=affinity,
+                  cpu=cpu_name,
+                  command=shlex.join(sys.argv), versions={}, builds=[], gzip_bytes={},
+                  fixture_digests=dict(FIXTURE_DIGESTS), failures={},
                   samples_ms={'stdlib': {}, 'production': {}}, medians_ms={})
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
+        fixture_paths = _setup_fixtures(work)
         jobs = prepare(args, work, report)
         if not jobs:
             parser.error(f"No runnable jobs {report['failures']}")
@@ -265,8 +326,8 @@ def main():
                 if key in report['failures']:
                     continue
                 try:
-                    values = sample(name, suite, jobs[name, suite], work, report['gzip_bytes'])
-                except (RuntimeError, ValueError, OSError, EOFError, subprocess.TimeoutExpired) as error:
+                    values = sample(name, suite, jobs[name, suite], work, report['gzip_bytes'], fixture_paths)
+                except (RuntimeError, ValueError, OSError, EOFError, zlib.error, subprocess.TimeoutExpired) as error:
                     report['failures'][key] = str(error)
                     print(key, error, flush=True)
                     continue

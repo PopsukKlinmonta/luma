@@ -372,8 +372,18 @@ x32_emit_runtime_helpers:
     add qword ptr [rip + g_code_len], rcx
     rep movsb
     jmp .Lx32h_math64
-1:  mov edi, WIN_IAT_GET_TICK_CNT64; call x32_emit_call_iat
-    mov edi, 0xC3; call x32_u8
+1:  mov edi, 0x5408EC83; call x32_u32       # sub esp, 8 ; push esp
+    mov edi, WIN_IAT_GET_TICK_CNT64; call x32_emit_call_iat
+    mov edi, 0x2D5A58; call x32_u24         # pop eax ; pop edx ; sub eax, imm32
+    mov edi, 0xD53E8000; call x32_u32       # lo(116444736000000000)
+    mov edi, 0xDA81; call x32_u16           # sbb edx, imm32
+    mov edi, 0x019DB1DE; call x32_u32       # hi(116444736000000000)
+    mov edi, 0xB953; call x32_u16           # push ebx ; mov ecx, 10000
+    mov edi, 10000; call x32_u32
+    mov edi, 0x31D08950; call x32_u32       # push eax ; mov eax, edx ; xor edx, ...
+    mov edi, 0x89F1F7D2; call x32_u32       # ... edx ; div ecx ; mov ebx, ...
+    mov edi, 0xF1F758C3; call x32_u32       # ... eax ; pop eax ; div ecx
+    mov edi, 0xC35BDA89; call x32_u32       # mov edx, ebx ; pop ebx ; ret
 
 .Lx32h_math64:
     mov rax, (1 << X32_HELPER_DIVMOD64) | (1 << X32_HELPER_MUL64) | (1 << X32_HELPER_SH64)

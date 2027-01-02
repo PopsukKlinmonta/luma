@@ -1,3 +1,5 @@
+use std::env;
+
 fn is_prime(n: i64) -> i64 {
     if n < 2 { return 0; }
     if n == 2 { return 1; }
@@ -81,17 +83,28 @@ fn bench_mod_pow(count: i64) -> i64 {
     total
 }
 
-fn main() {
-    let r1 = bench_primes(200_000);
-    let r2 = fib(34);
-    let r3 = bench_collatz(200_000);
-    let r4 = bench_gcd(600);
-    let r5 = bench_mod_pow(300_000);
+fn parse_arg(args: &[String], idx: usize, fallback: i64) -> i64 {
+    args.get(idx).and_then(|s| s.parse::<i64>().ok()).unwrap_or(fallback)
+}
 
-    println!("primes(200000): {}", r1);
-    println!("fib(34): {}", r2);
-    println!("collatz(200000): {}", r3);
-    println!("gcd_sum(600): {}", r4);
-    println!("mod_pow(300000): {}", r5);
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let primes_limit = parse_arg(&args, 1, 200_000);
+    let fib_n = parse_arg(&args, 2, 34);
+    let collatz_limit = parse_arg(&args, 3, 200_000);
+    let gcd_n = parse_arg(&args, 4, 600);
+    let mod_pow_count = parse_arg(&args, 5, 300_000);
+
+    let r1 = bench_primes(primes_limit);
+    let r2 = fib(fib_n);
+    let r3 = bench_collatz(collatz_limit);
+    let r4 = bench_gcd(gcd_n);
+    let r5 = bench_mod_pow(mod_pow_count);
+
+    println!("primes({}): {}", primes_limit, r1);
+    println!("fib({}): {}", fib_n, r2);
+    println!("collatz({}): {}", collatz_limit, r3);
+    println!("gcd_sum({}): {}", gcd_n, r4);
+    println!("mod_pow({}): {}", mod_pow_count, r5);
     println!("checksum: {}", r1 + r2 + r3 + r4 + r5);
 }

@@ -11,6 +11,7 @@ from pathlib import Path
 import platform
 import random
 import select
+import shutil
 import socket
 import statistics
 import struct
@@ -22,6 +23,18 @@ ROWS = 8192
 TRANSPORT = "one shared C poll loop, TCP_NODELAY, HTTP/1.1 keep-alive, pipeline depth 1"
 
 
+def resolve_tool(parser, flag, value):
+    if "/" in value or (os.altsep and os.altsep in value):
+        path = Path(value).resolve()
+        if not path.is_file() or not os.access(path, os.X_OK):
+            parser.error(f"{flag}: executable not found: {value}")
+        return str(path)
+    found = shutil.which(value)
+    if not found:
+        parser.error(f"{flag}: executable not found on PATH: {value}")
+    return os.path.abspath(found)
+
+
 def build(args, directory):
     rust = [args.rustc, "--edition=2021", "-C", "opt-level=3", "-C", "codegen-units=1"]
     c = ["-O3", "-std=c11", "-Wall", "-Wextra"]
@@ -31,7 +44,7 @@ def build(args, directory):
     commands = {
         "transport.o": [args.gcc, *c, "-D_POSIX_C_SOURCE=200809L", "-c", "transport.c"],
         "client": [*rust, "client.rs"],
-        "luma.o": [str(args.luma.resolve()), "build", "--release", "--single-core", "--obj", "handler.lm"],
+        "luma.o": [args.luma, "build", "--release", "--single-core", "--obj", "handler.lm"],
         "gcc.o": [args.gcc, *c, "-c", "handler.c"],
         "clang.o": [args.clang, *c, "-Wno-unused-command-line-argument", "-c", "handler.c"],
         "rust.a": [*rust, "-C", "panic=abort", "--crate-type=staticlib", "handler.rs"],
@@ -41,12 +54,12 @@ def build(args, directory):
         del commands["client"]
     handlers = ["luma.o", "gcc.o", "clang.o", "rust.a"]
     if args.baseline_luma:
-        commands["before.o"] = [str(args.baseline_luma.resolve()), *commands["luma.o"][1:]]
+        commands["before.o"] = [args.baseline_luma, *commands["luma.o"][1:]]
         handlers.append("before.o")
     if args.smoke:
         for name, options in [("release.o", ["--release"]), ("debug.o", []),
                               ("debug_sc.o", ["--single-core"])]:
-            commands[name] = [str(args.luma.resolve()), "build", *options, "--obj", "handler.lm"]
+            commands[name] = [args.luma, "build", *options, "--obj", "handler.lm"]
             handlers.append(name)
     for name, cmd in commands.items():
         subprocess.run([*cmd, "-o", directory / name], cwd=HERE, check=True, stdout=subprocess.DEVNULL)
@@ -110,7 +123,10 @@ def server(exe, cpu, clients, warm, each):
         try:
             if not select.select([proc.stdout], [], [], 5)[0]:
                 raise RuntimeError(f"{exe.name} did not start")
-            port = int(proc.stdout.readline())
+            line = proc.stdout.readline()
+            if not line:
+                raise RuntimeError(f"{exe.name} did not start")
+            port = int(line)
             if len(list(Path(f"/proc/{proc.pid}/task").iterdir())) != 1:
                 raise RuntimeError(f"{exe.name} must run with one worker")
             yield proc, port
@@ -205,8 +221,8 @@ def options():
     parser.add_argument("--smoke", action="store_true", help="verify every compiler at 1 and 8 clients")
     parser.add_argument("--handler-only", action="store_true",
                         help="time verified handler calls without sockets or client processes")
-    parser.add_argument("--luma", type=Path, default=HERE.parents[2] / "build/luma")
-    parser.add_argument("--baseline-luma", type=Path, help="also run a previous Luma compiler in each round")
+    parser.add_argument("--luma", default=str(HERE.parents[2] / "build/luma"))
+    parser.add_argument("--baseline-luma", help="also run a previous Luma compiler in each round")
     parser.add_argument("--gcc", default=os.environ.get("GCC", "gcc"))
     parser.add_argument("--clang", default=os.environ.get("CLANG", "clang"))
     parser.add_argument("--rustc", default=os.environ.get("RUSTC", "rustc"))
@@ -242,6 +258,12 @@ def options():
         parser.error("requests must be in 1..1000000 and divisible by every client count")
     if not 1 <= args.warmup <= 10000 or args.rounds < 1:
         parser.error("use 1..10000 warmups per client and at least one round")
+    args.luma = resolve_tool(parser, "--luma", args.luma)
+    if args.baseline_luma:
+        args.baseline_luma = resolve_tool(parser, "--baseline-luma", args.baseline_luma)
+    args.gcc = resolve_tool(parser, "--gcc", args.gcc)
+    args.clang = resolve_tool(parser, "--clang", args.clang)
+    args.rustc = resolve_tool(parser, "--rustc", args.rustc)
     return args
 
 

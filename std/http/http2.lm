@@ -1,7 +1,22 @@
 // Ultra-fast RFC 9113 HTTP/2 (h2c) + RFC 7541 HPACK engine in pure Luma.
-// Uses inline 64-bit big-endian framing (net.readU64BE / net.writeU64BE), zero per-stream
-// allocations, 2-load header+HPACK decode, 4-store response write, and full RFC 7541 Huffman fallback.
+// Uses inline 64-bit big-endian framing (net.readU64BE / net.writeU64BE),
+// RFC 7541 dynamic header table + Huffman decoding, and RFC 9113 flow control.
 import * as net from "net";
+
+// Per-connection dynamic table layout in dtMeta (517 i64s per connection):
+//   [0]=head (0..127), [1]=count (0..128), [2]=curSize, [3]=maxSize (4096), [4]=bufPos (0..511)
+//   [5 + slot*4 + 0]=entrySize, [+1]=kind (0=other,1=:method,2=:path), [+2]=val, [+3]=(paramOff<<16)|(paramLen<<8)|nameLen
+export function h2DynMetaStride(): i64 { return 517; }
+export function h2DynBufStride(): i64 { return 512; }
+export function h2PendingEntryStride(): i64 { return 7; }
+
+export function h2ResetDynTable(dtMeta: i64[], dtBase: i64) {
+    dtMeta[dtBase + 0] = 0;
+    dtMeta[dtBase + 1] = 0;
+    dtMeta[dtBase + 2] = 0;
+    dtMeta[dtBase + 3] = 4096;
+    dtMeta[dtBase + 4] = 0;
+}
 
 // Check if buf[0..len] starts with the 24-byte HTTP/2 client connection preface:
 // "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
@@ -12,21 +27,145 @@ export function h2IsPreface(buf: readonly u8[], len: i64): bool {
         && net.readU64BE(buf, 16) == 0x0D0A534D0D0A0D0A;
 }
 
+// Check if buf[0..len] (for len < 24) is a valid prefix of the 24-byte HTTP/2 preface.
+export function h2IsPrefacePrefix(buf: readonly u8[], len: i64): bool {
+    const preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    let n = len;
+    if (n > 24) { n = 24; }
+    for (const i of 0..n) {
+        if (buf[i] != preface[i]) { return false; }
+    }
+    return true;
+}
+
 // Write server initial SETTINGS frame (27 bytes):
 //   HEADER_TABLE_SIZE (0x1) = 0, MAX_CONCURRENT_STREAMS (0x3) = 1024, INITIAL_WINDOW_SIZE (0x4) = 1048576
 export function h2WriteServerSettings(dst: u8[], off: i64): i64 {
-    net.writeU64BE(dst, off,      0x0000120400000000); // len=18, SETTINGS, flags=0, sid[31..8]=0
-    net.writeU64BE(dst, off + 8,  0x0000010000000000); // sid[7..0]=0, HEADER_TABLE_SIZE=0, next_id_hi
+    net.writeU64BE(dst, off, 0x0000120400000000); // len=18, SETTINGS, flags=0, sid[31..8]=0
+    net.writeU64BE(dst, off + 8, 0x0000010000000000); // sid[7..0]=0, HEADER_TABLE_SIZE=0, next_id_hi
     net.writeU64BE(dst, off + 16, 0x0300000400000400); // MAX_CONCURRENT_STREAMS=1024, INITIAL_WINDOW_SIZE_id=4, val_b0=0
     dst[off + 24] = 16; dst[off + 25] = 0; dst[off + 26] = 0; // INITIAL_WINDOW_SIZE = 1048576
     return off + 27;
+}
+
+// Write a 9-byte HTTP/2 SETTINGS ACK frame.
+export function h2WriteSettingsAck(wbuf: u8[], wpos: i64): i64 {
+    net.writeU64BE(wbuf, wpos, 0x0000000401000000);
+    wbuf[wpos + 8] = 0;
+    return wpos + 9;
+}
+
+// Write a 17-byte HTTP/2 PING ACK frame echoing the 8-byte payload.
+export function h2WritePingAck(wbuf: u8[], wpos: i64, payload: i64): i64 {
+    net.writeU64BE(wbuf, wpos, 0x0000080601000000);
+    wbuf[wpos + 8] = 0;
+    net.writeU64BE(wbuf, wpos + 9, payload);
+    return wpos + 17;
+}
+
+// Decode an RFC 7541 / RFC 9204 prefix integer starting after firstByte.
+// Stores the decoded integer in out[0] and returns the next byte offset.
+export function hpackReadInt(buf: readonly u8[], start: i64, limit: i64, firstByte: i64, prefixMask: i64, out: i64[]): i64 {
+    let val = firstByte & prefixMask;
+    let p = start;
+    if (val == prefixMask) {
+        let sh = 0;
+        while (p < limit) {
+            const nb = buf[p] as i64;
+            p += 1;
+            if (sh < 56) { val += (nb & 127) << sh; }
+            sh += 7;
+            if ((nb & 128) == 0) { break; }
+        }
+    }
+    out[0] = val;
+    return p;
+}
+
+function hpackMatchPseudoName(buf: readonly u8[], off: i64, len: i64): i64 {
+    if (len == 7 && buf[off] == 58 && buf[off + 1] == 109 && buf[off + 2] == 101 && buf[off + 3] == 116
+            && buf[off + 4] == 104 && buf[off + 5] == 111 && buf[off + 6] == 100) { return 1; }
+    if (len == 5 && buf[off] == 58 && buf[off + 1] == 112 && buf[off + 2] == 97
+            && buf[off + 3] == 116 && buf[off + 4] == 104) { return 2; }
+    return 0;
+}
+
+function hpackMatchMethodBytes(buf: readonly u8[], off: i64, len: i64): i64 {
+    if (len == 3 && buf[off] == 71 && buf[off + 1] == 69 && buf[off + 2] == 84) { return 1; }
+    if (len == 4 && buf[off] == 80 && buf[off + 1] == 79 && buf[off + 2] == 83 && buf[off + 3] == 84) { return 2; }
+    if (len == 4 && buf[off] == 72 && buf[off + 1] == 69 && buf[off + 2] == 65 && buf[off + 3] == 68) { return 3; }
+    return 0;
+}
+
+// Stateless RFC 7541 HPACK field reader extracting :method and :path metadata.
+// Writes meta[0]=method (1=GET,2=POST,3=HEAD,0=other), meta[1]=pathOff, meta[2]=pathLen.
+// Returns 1 if the :path value is Huffman-encoded, 0 otherwise.
+export function hpackDecodeMethodPath(rbuf: readonly u8[], hStart: i64, hEnd: i64, meta: i64[]): i64 {
+    meta[0] = 0; meta[1] = 0; meta[2] = 0;
+    let iv: i64[1] = [0; 1];
+    let huffFlag = 0;
+    let p = hStart;
+    while (p < hEnd) {
+        const b = rbuf[p] as i64;
+        p += 1;
+        if ((b & 128) != 0) {
+            p = hpackReadInt(rbuf, p, hEnd, b, 127, iv);
+            const idx = iv[0];
+            if (idx == 2) { meta[0] = 1; }
+            else if (idx == 3) { meta[0] = 2; }
+            else if (idx == 4) { meta[1] = p - 1; meta[2] = 0; }
+        } else if ((b & 224) == 32) {
+            p = hpackReadInt(rbuf, p, hEnd, b, 31, iv);
+        } else {
+            let mask = 15;
+            if ((b & 192) == 64) { mask = 63; }
+            p = hpackReadInt(rbuf, p, hEnd, b, mask, iv);
+            let nameIdx = iv[0];
+            if (nameIdx == 0 && p < hEnd) {
+                const nb0 = rbuf[p] as i64;
+                p = hpackReadInt(rbuf, p + 1, hEnd, nb0, 127, iv);
+                const nl = iv[0];
+                if (p + nl > hEnd) { break; }
+                let kind = 0;
+                if ((nb0 & 128) == 0) {
+                    kind = hpackMatchPseudoName(rbuf, p, nl);
+                } else {
+                    let nBuf: u8[32] = [0; 32];
+                    const dnl = hpackDecodeHuffman(rbuf, p, nl, nBuf);
+                    kind = hpackMatchPseudoName(nBuf, 0, dnl);
+                }
+                if (kind == 1) { nameIdx = 2; }
+                else if (kind == 2) { nameIdx = 4; }
+                p += nl;
+            }
+            if (p >= hEnd) { break; }
+            const vb = rbuf[p] as i64;
+            p = hpackReadInt(rbuf, p + 1, hEnd, vb, 127, iv);
+            const vl = iv[0];
+            if (p + vl > hEnd) { break; }
+            if (nameIdx == 2 || nameIdx == 3) {
+                if ((vb & 128) == 0) {
+                    meta[0] = hpackMatchMethodBytes(rbuf, p, vl);
+                } else {
+                    let mBuf: u8[32] = [0; 32];
+                    const mlen = hpackDecodeHuffman(rbuf, p, vl, mBuf);
+                    meta[0] = hpackMatchMethodBytes(mBuf, 0, mlen);
+                }
+            } else if (nameIdx == 4 || nameIdx == 5) {
+                meta[1] = p; meta[2] = vl;
+                if ((vb & 128) != 0) { huffFlag = 1; } else { huffFlag = 0; }
+            }
+            p += vl;
+        }
+    }
+    return huffFlag;
 }
 
 // Compact table-driven RFC 7541 Appendix B Huffman decoder for URL paths (curl/nghttp2).
 export function hpackDecodeHuffman(src: readonly u8[], srcOff: i64, srcLen: i64, out: u8[]): i64 {
     const t5 = "012aceiost";
     const t6 = " %-./3456789=A_bdfghlmnpru";
-    const t7 = ":BCDEFGHIJKLMNOPQRSTUVWXYjkqvwxyz";
+    const t7 = ":BCDEFGHIJKLMNOPQRSTUVWYjkqvwxyz";
     const t8 = "&*,;XZ";
     let acc: i64 = 0;
     let nbits: i64 = 0;
@@ -66,129 +205,484 @@ export function hpackDecodeHuffman(src: readonly u8[], srcOff: i64, srcLen: i64,
     return olen;
 }
 
-// General RFC 7541 HPACK fallback decoder (handles arbitrary header order & Huffman paths).
-function h2DecodeRouteSlow(src: readonly u8[], off: i64, end: i64, paramOut: u8[]): i64 {
+function h2StaticNameLen(idx: i64): i64 {
+    const lens: u8[62] = [
+        0, 10, 7, 7, 5, 5, 7, 7, 7, 7, 7, 7, 7, 7, 7, 14, 15, 15, 13, 6,
+        27, 3, 5, 13, 13, 19, 16, 16, 14, 16, 13, 12, 6, 4, 4, 6, 7, 4, 4, 8,
+        17, 13, 8, 19, 13, 4, 8, 12, 18, 19, 5, 7, 7, 11, 6, 10, 25, 17, 10, 4,
+        3, 16
+    ];
+    if (idx >= 1 && idx <= 61) { return lens[idx] as i64; }
+    return 0;
+}
+
+// Match an HTTP path ignoring any query string starting at '?' (63).
+function h2MatchPath(buf: readonly u8[], off: i64, len: i64, paramOut: u8[]): i64 {
+    let effLen = 0;
+    while (effLen < len && buf[off + effLen] != 63) { effLen += 1; }
+    if (effLen == 1 && buf[off] == 47) { return 1; }
+    if (effLen == 5 && buf[off] == 47 && buf[off + 1] == 106 && buf[off + 2] == 115
+            && buf[off + 3] == 111 && buf[off + 4] == 110) { return 2; }
+    if (effLen >= 4 && buf[off] == 47 && buf[off + 1] == 105 && buf[off + 2] == 100 && buf[off + 3] == 47) {
+        let idLen = effLen - 4;
+        if (idLen > 240) { idLen = 240; }
+        for (const k of 0..idLen) { paramOut[k] = buf[off + 4 + k]; }
+        paramOut[255] = idLen as u8;
+        return 3;
+    }
+    return 4;
+}
+
+// General RFC 7541 HPACK decoder with dynamic table support, arbitrary header order, method & Huffman paths.
+// Returns route (1..4), or -1 on HPACK COMPRESSION_ERROR.
+function h2DecodeRouteSlow(
+    src: readonly u8[], off: i64, end: i64, paramOut: u8[],
+    dtMeta: i64[], dtBase: i64, dtBuf: u8[], dtBufBase: i64
+): i64 {
     let p = off;
     let route = 4;
+    let method = 0; // 0 = unknown, 1 = GET, 2 = other
+    let dtHead = dtMeta[dtBase + 0];
+    let dtCount = dtMeta[dtBase + 1];
+    let dtSize = dtMeta[dtBase + 2];
+    let dtMax = dtMeta[dtBase + 3];
+    let dtBufPos = dtMeta[dtBase + 4];
+    let compErr = false;
+    let iv: i64[1] = [0; 1];
+
     while (p < end) {
         const b = src[p] as i64;
         if ((b & 128) != 0) {
-            const idx = b & 127;
-            p += 1;
-            if (idx == 127) {
-                while (p < end && ((src[p] as i64) & 128) != 0) { p += 1; }
-                p += 1;
+            p = hpackReadInt(src, p + 1, end, b, 127, iv);
+            const idx = iv[0];
+            if (idx == 0) { compErr = true; break; }
+            if (idx == 2) { method = 1; }
+            else if (idx == 3) { method = 2; }
+            else if (idx == 4) { route = 1; }
+            else if (idx == 5) { route = 4; }
+            else if (idx >= 62) {
+                const di = idx - 62;
+                if (di >= dtCount) { compErr = true; break; }
+                const slot = (dtHead - 1 - di) & 127;
+                const sb = dtBase + 5 + slot * 4;
+                const dk = dtMeta[sb + 1];
+                if (dk == 1) { method = dtMeta[sb + 2]; }
+                else if (dk == 2) {
+                    route = dtMeta[sb + 2];
+                    if (route == 3) {
+                        const packed = dtMeta[sb + 3];
+                        const poff = (packed >> 16) & 65535;
+                        const plen = (packed >> 8) & 255;
+                        for (const k of 0..plen) { paramOut[k] = dtBuf[dtBufBase + poff + k]; }
+                        paramOut[255] = plen as u8;
+                    }
+                }
             }
-            if (idx == 4) { return 1; }
         } else if ((b & 224) == 32) {
-            const v = b & 31;
-            p += 1;
-            if (v == 31) {
-                while (p < end && ((src[p] as i64) & 128) != 0) { p += 1; }
-                p += 1;
+            p = hpackReadInt(src, p + 1, end, b, 31, iv);
+            dtMax = iv[0];
+            while (dtCount > 0 && dtSize > dtMax) {
+                const oldSlot = (dtHead - dtCount) & 127;
+                dtSize -= dtMeta[dtBase + 5 + oldSlot * 4];
+                dtCount -= 1;
             }
         } else {
-            let nameIdx = 0;
-            if ((b & 192) == 64) {
-                nameIdx = b & 63;
-                p += 1;
-                if (nameIdx == 63) {
-                    let shift = 0;
-                    while (p < end) {
-                        const nb = src[p] as i64; p += 1;
-                        nameIdx += (nb & 127) << shift; shift += 7;
-                        if ((nb & 128) == 0) { break; }
-                    }
-                }
-            } else {
-                nameIdx = b & 15;
-                p += 1;
-                if (nameIdx == 15) {
-                    let shift = 0;
-                    while (p < end) {
-                        const nb = src[p] as i64; p += 1;
-                        nameIdx += (nb & 127) << shift; shift += 7;
-                        if ((nb & 128) == 0) { break; }
-                    }
-                }
-            }
+            const indexing = (b & 192) == 64;
+            let mask = 15;
+            if (indexing) { mask = 63; }
+            p = hpackReadInt(src, p + 1, end, b, mask, iv);
+            const nameIdx = iv[0];
+
+            let hKind = 0; // 0=other, 1=:method, 2=:path
+            let hNameLen = 0;
             if (nameIdx == 0) {
                 if (p >= end) { break; }
-                let nlen = (src[p] as i64) & 127; p += 1;
-                if (nlen == 127) {
-                    let shift = 0;
-                    while (p < end) {
-                        const nb = src[p] as i64; p += 1;
-                        nlen += (nb & 127) << shift; shift += 7;
-                        if ((nb & 128) == 0) { break; }
-                    }
+                const nb0 = src[p] as i64;
+                const nHuff = (nb0 & 128) != 0;
+                p = hpackReadInt(src, p + 1, end, nb0, 127, iv);
+                const nlen = iv[0];
+                if (p + nlen > end) { break; }
+                if (!nHuff) {
+                    hNameLen = nlen;
+                    hKind = hpackMatchPseudoName(src, p, nlen);
+                } else {
+                    let nBuf: u8[32] = [0; 32];
+                    const dnl = hpackDecodeHuffman(src, p, nlen, nBuf);
+                    hNameLen = dnl;
+                    hKind = hpackMatchPseudoName(nBuf, 0, dnl);
                 }
                 p += nlen;
+            } else if (nameIdx <= 61) {
+                hNameLen = h2StaticNameLen(nameIdx);
+                if (nameIdx == 2 || nameIdx == 3) { hKind = 1; }
+                else if (nameIdx == 4 || nameIdx == 5) { hKind = 2; }
+            } else {
+                const di = nameIdx - 62;
+                if (di >= dtCount) { compErr = true; break; }
+                const slot = (dtHead - 1 - di) & 127;
+                const sb = dtBase + 5 + slot * 4;
+                hKind = dtMeta[sb + 1];
+                hNameLen = dtMeta[sb + 3] & 255;
             }
+
             if (p >= end) { break; }
             const vb = src[p] as i64;
             const isHuff = (vb & 128) != 0;
-            let vlen = vb & 127; p += 1;
-            if (vlen == 127) {
-                let shift = 0;
-                while (p < end) {
-                    const nb = src[p] as i64; p += 1;
-                    vlen += (nb & 127) << shift; shift += 7;
-                    if ((nb & 128) == 0) { break; }
-                }
-            }
+            p = hpackReadInt(src, p + 1, end, vb, 127, iv);
+            const vlen = iv[0];
             if (p + vlen > end) { break; }
 
-            if (nameIdx == 4 || nameIdx == 5) {
+            let hValLen = vlen;
+            let hVal = 0;
+            if (hKind == 1) {
                 if (!isHuff) {
-                    if (vlen == 1 && src[p] == 47) { return 1; }
-                    if (vlen == 5 && net.readU32BE(src, p) == 0x2F6A736F && src[p + 4] == 110) { return 2; }
-                    if (vlen >= 4 && net.readU32BE(src, p) == 0x2F69642F) {
-                        let idLen = vlen - 4;
-                        if (idLen > 240) { idLen = 240; }
-                        for (const k of 0..idLen) { paramOut[k] = src[p + 4 + k]; }
-                        paramOut[255] = idLen as u8;
-                        return 3;
-                    }
-                    route = 4;
+                    if (vlen == 3 && src[p] == 71 && src[p + 1] == 69 && src[p + 2] == 84) { hVal = 1; }
+                    else { hVal = 2; }
+                } else {
+                    let mBuf: u8[32] = [0; 32];
+                    const mlen = hpackDecodeHuffman(src, p, vlen, mBuf);
+                    hValLen = mlen;
+                    if (mlen == 3 && mBuf[0] == 71 && mBuf[1] == 69 && mBuf[2] == 84) { hVal = 1; }
+                    else { hVal = 2; }
+                }
+                method = hVal;
+            } else if (hKind == 2) {
+                if (!isHuff) {
+                    hVal = h2MatchPath(src, p, vlen, paramOut);
                 } else {
                     let pathBuf: u8[256] = [0; 256];
                     const plen = hpackDecodeHuffman(src, p, vlen, pathBuf);
-                    if (plen == 1 && pathBuf[0] == 47) { return 1; }
-                    if (plen == 5 && net.readU32BE(pathBuf, 0) == 0x2F6A736F && pathBuf[4] == 110) { return 2; }
-                    if (plen >= 4 && net.readU32BE(pathBuf, 0) == 0x2F69642F) {
-                        let idLen = plen - 4;
-                        if (idLen > 240) { idLen = 240; }
-                        for (const k of 0..idLen) { paramOut[k] = pathBuf[4 + k]; }
-                        paramOut[255] = idLen as u8;
-                        return 3;
+                    hValLen = plen;
+                    hVal = h2MatchPath(pathBuf, 0, plen, paramOut);
+                }
+                route = hVal;
+            } else if (isHuff && indexing) {
+                let tmpBuf: u8[256] = [0; 256];
+                hValLen = hpackDecodeHuffman(src, p, vlen, tmpBuf);
+            }
+
+            if (indexing) {
+                const entrySize = hNameLen + hValLen + 32;
+                while (dtCount > 0 && (dtSize + entrySize > dtMax || dtCount >= 128)) {
+                    const oldSlot = (dtHead - dtCount) & 127;
+                    dtSize -= dtMeta[dtBase + 5 + oldSlot * 4];
+                    dtCount -= 1;
+                }
+                if (entrySize <= dtMax) {
+                    let nameByte = hNameLen;
+                    if (nameByte > 255) { nameByte = 255; }
+                    let packed = nameByte;
+                    if (hKind == 2 && hVal == 3) {
+                        const idLen = paramOut[255] as i64;
+                        if (dtBufPos + idLen > 512) { dtBufPos = 0; }
+                        const poff = dtBufPos;
+                        for (const k of 0..idLen) { dtBuf[dtBufBase + poff + k] = paramOut[k]; }
+                        dtBufPos += idLen;
+                        packed = (poff << 16) | (idLen << 8) | nameByte;
                     }
-                    route = 4;
+                    const sb = dtBase + 5 + dtHead * 4;
+                    dtMeta[sb + 0] = entrySize;
+                    dtMeta[sb + 1] = hKind;
+                    dtMeta[sb + 2] = hVal;
+                    dtMeta[sb + 3] = packed;
+                    dtHead = (dtHead + 1) & 127;
+                    dtCount += 1;
+                    dtSize += entrySize;
                 }
             }
             p += vlen;
         }
     }
+
+    dtMeta[dtBase + 0] = dtHead;
+    dtMeta[dtBase + 1] = dtCount;
+    dtMeta[dtBase + 2] = dtSize;
+    dtMeta[dtBase + 3] = dtMax;
+    dtMeta[dtBase + 4] = dtBufPos;
+
+    if (compErr) { return -1; }
+    if (method != 1) { return 4; }
     return route;
 }
 
-// Process a batch of HTTP/2 frames in rbuf[meta[0]..meta[2]], writing responses to wbuf[meta[1]..].
-// Uses 64-bit big-endian loads/stores (4 writeU64BE per GET / response -> ~2 ns/stream!).
-export function h2ProcessFrames(rbuf: readonly u8[], wbuf: u8[], meta: i64[]): i64 {
+function h2WriteGoaway(wbuf: u8[], wpos: i64, lastSid: i64, errCode: i64): i64 {
+    net.writeU64BE(wbuf, wpos, 0x0000080700000000);
+    wbuf[wpos + 8] = 0;
+    net.writeU32BE(wbuf, wpos + 9, lastSid & 0x7FFFFFFF);
+    net.writeU32BE(wbuf, wpos + 13, errCode);
+    return wpos + 17;
+}
+
+function h2RouteBodyLen(sr: i64, paramOut: readonly u8[]): i64 {
+    if (sr == 1) { return 2; }
+    if (sr == 2) { return 27; }
+    if (sr == 3) { return paramOut[255] as i64; }
+    return 9;
+}
+
+function h2WriteHeadersOnly(wbuf: u8[], wpos: i64, sid: i64, sr: i64): i64 {
+    if (sr == 1 || sr == 3) {
+        net.writeU64BE(wbuf, wpos, 0x00000E0104000000 | (sid >> 8));
+        net.writeU64BE(wbuf, wpos + 8, ((sid & 255) << 56) | 0x00880F100A746578);
+        wbuf[wpos + 16] = 116; wbuf[wpos + 17] = 47; wbuf[wpos + 18] = 112;
+        wbuf[wpos + 19] = 108; wbuf[wpos + 20] = 97; wbuf[wpos + 21] = 105;
+        wbuf[wpos + 22] = 110;
+        return wpos + 23;
+    } else if (sr == 2) {
+        net.writeU64BE(wbuf, wpos, 0x0000140104000000 | (sid >> 8));
+        net.writeU64BE(wbuf, wpos + 8, ((sid & 255) << 56) | 0x00880F1010617070);
+        net.writeU64BE(wbuf, wpos + 16, 0x6C69636174696F6E);
+        wbuf[wpos + 24] = 47; wbuf[wpos + 25] = 106; wbuf[wpos + 26] = 115;
+        wbuf[wpos + 27] = 111; wbuf[wpos + 28] = 110;
+        return wpos + 29;
+    }
+    net.writeU64BE(wbuf, wpos, 0x0000010104000000 | (sid >> 8));
+    wbuf[wpos + 8] = (sid & 255) as u8;
+    wbuf[wpos + 9] = 141;
+    return wpos + 10;
+}
+
+function h2WriteDataChunk(
+    wbuf: u8[], wpos: i64, sid: i64, sr: i64, sent: i64, chunk: i64, endStream: bool,
+    paramSrc: readonly u8[], paramOff: i64
+): i64 {
+    let flags = 0;
+    if (endStream) { flags = 1; }
+    net.writeU32BE(wbuf, wpos, (chunk << 8));
+    wbuf[wpos + 4] = flags as u8;
+    net.writeU32BE(wbuf, wpos + 5, sid & 0x7FFFFFFF);
+    const dstOff = wpos + 9;
+    if (sr == 1) {
+        const s = "Hi";
+        for (const k of 0..chunk) { wbuf[dstOff + k] = s[sent + k]; }
+    } else if (sr == 2) {
+        const s = "{\"message\":\"Hello, World!\"}";
+        for (const k of 0..chunk) { wbuf[dstOff + k] = s[sent + k]; }
+    } else if (sr == 3) {
+        for (const k of 0..chunk) { wbuf[dstOff + k] = paramSrc[paramOff + sent + k]; }
+    } else {
+        const s = "Not Found";
+        for (const k of 0..chunk) { wbuf[dstOff + k] = s[sent + k]; }
+    }
+    return dstOff + chunk;
+}
+
+function h2WriteRouteResponseFull(wbuf: u8[], wpos: i64, sid: i64, sr: i64, paramOut: readonly u8[]): i64 {
+    if (sr == 1) {
+        net.writeU64BE(wbuf, wpos, 0x00000E0104000000 | (sid >> 8));
+        net.writeU64BE(wbuf, wpos + 8, ((sid & 255) << 56) | 0x00880F100A746578);
+        net.writeU64BE(wbuf, wpos + 16, 0x742F706C61696E00);
+        net.writeU64BE(wbuf, wpos + 24, 0x0002000100000000 | sid);
+        wbuf[wpos + 32] = 72; wbuf[wpos + 33] = 105;
+        return wpos + 34;
+    } else if (sr == 2) {
+        net.writeU64BE(wbuf, wpos, 0x0000140104000000 | (sid >> 8));
+        net.writeU64BE(wbuf, wpos + 8, ((sid & 255) << 56) | 0x00880F1010617070);
+        net.writeU64BE(wbuf, wpos + 16, 0x6C69636174696F6E);
+        net.writeU64BE(wbuf, wpos + 24, 0x2F6A736F6E00001B);
+        net.writeU64BE(wbuf, wpos + 32, 0x0001000000007B22 | (sid << 16));
+        net.writeU64BE(wbuf, wpos + 40, 0x6D65737361676522);
+        net.writeU64BE(wbuf, wpos + 48, 0x3A2248656C6C6F2C);
+        net.writeU64BE(wbuf, wpos + 56, 0x20576F726C642122);
+        wbuf[wpos + 64] = 125;
+        return wpos + 65;
+    } else if (sr == 3) {
+        const idLen = paramOut[255] as i64;
+        net.writeU64BE(wbuf, wpos, 0x00000E0104000000 | (sid >> 8));
+        net.writeU64BE(wbuf, wpos + 8, ((sid & 255) << 56) | 0x00880F100A746578);
+        net.writeU64BE(wbuf, wpos + 16, 0x742F706C61696E00 | ((idLen >> 16) & 255));
+        net.writeU64BE(wbuf, wpos + 24, ((idLen & 65535) << 48) | 0x0000000100000000 | sid);
+        return net.copyBytes(wbuf, wpos + 32, paramOut, idLen);
+    }
+    net.writeU64BE(wbuf, wpos, 0x0000010104000000 | (sid >> 8));
+    wbuf[wpos + 8] = (sid & 255) as u8;
+    wbuf[wpos + 9] = 141;
+    net.writeU64BE(wbuf, wpos + 10, 0x0000090001000000 | (sid >> 8));
+    wbuf[wpos + 18] = (sid & 255) as u8;
+    net.writeU64BE(wbuf, wpos + 19, 0x4E6F7420466F756E);
+    wbuf[wpos + 27] = 100;
+    return wpos + 28;
+}
+
+// Drain queued flow-controlled DATA frames for `owner` into wbuf[wpos..].
+// pqState = [ownerPendingCount, pqMaxUsed, pqParamCursor, pqCap]
+// connState = [connWin, initWin] (updated in place)
+export function h2DrainPending(
+    wbuf: u8[], wpos0: i64, owner: i64, connState: i64[],
+    pqData: i64[], pqState: i64[], pqParamBuf: u8[]
+): i64 {
+    let wpos = wpos0;
+    let connWin = connState[0];
+    let pending = pqState[0];
+    if (pending <= 0 || connWin <= 0) { return wpos; }
+    const maxUsed = pqState[1];
+    const wCap = wbuf.len();
+
+    for (let idx = 0; idx < maxUsed && pending > 0 && connWin > 0; idx += 1) {
+        if (wpos + 32 > wCap) { break; }
+        const eb = idx * 7;
+        if (pqData[eb] != owner) { continue; }
+        const sid = pqData[eb + 1];
+        const sr = pqData[eb + 2];
+        let sWin = pqData[eb + 3];
+        let sent = pqData[eb + 4];
+        const bodyLen = pqData[eb + 5];
+        const paramOff = pqData[eb + 6];
+        const rem = bodyLen - sent;
+        if (rem <= 0) {
+            pqData[eb] = -1;
+            pending -= 1;
+            continue;
+        }
+        if (sWin <= 0) { continue; }
+        let chunk = rem;
+        if (chunk > connWin) { chunk = connWin; }
+        if (chunk > sWin) { chunk = sWin; }
+        if (chunk > 16384) { chunk = 16384; }
+        const room = wCap - wpos - 16;
+        if (chunk > room) { chunk = room; }
+        if (chunk <= 0) { break; }
+
+        const isEnd = (sent + chunk == bodyLen);
+        wpos = h2WriteDataChunk(wbuf, wpos, sid, sr, sent, chunk, isEnd, pqParamBuf, paramOff);
+        connWin -= chunk;
+        sWin -= chunk;
+        sent += chunk;
+        if (isEnd) {
+            pqData[eb] = -1;
+            pending -= 1;
+        } else {
+            pqData[eb + 3] = sWin;
+            pqData[eb + 4] = sent;
+        }
+    }
+
+    connState[0] = connWin;
+    pqState[0] = pending;
+    return wpos;
+}
+
+// Clear all pending DATA entries belonging to `owner` (called when closing a connection).
+export function h2ClearPending(owner: i64, pqData: i64[], pqState: i64[]) {
+    if (pqState[0] <= 0) { return; }
+    const maxUsed = pqState[1];
+    for (let idx = 0; idx < maxUsed; idx += 1) {
+        const eb = idx * 7;
+        if (pqData[eb] == owner) { pqData[eb] = -1; }
+    }
+    pqState[0] = 0;
+}
+
+function h2EnqueuePending(
+    owner: i64, sid: i64, sr: i64, streamWin: i64, sent: i64, bodyLen: i64,
+    paramOut: readonly u8[], pqData: i64[], pqState: i64[], pqParamBuf: u8[]
+): bool {
+    const pqCap = pqState[3];
+    let slot = -1;
+    const maxUsed = pqState[1];
+    for (let idx = 0; idx < maxUsed; idx += 1) {
+        if (pqData[idx * 7] == -1) { slot = idx; break; }
+    }
+    if (slot < 0) {
+        if (maxUsed >= pqCap) { return false; }
+        slot = maxUsed;
+        pqState[1] = maxUsed + 1;
+    }
+    let pOff = 0;
+    if (sr == 3) {
+        const pCap = pqParamBuf.len();
+        let cur = pqState[2];
+        if (cur + bodyLen > pCap) { cur = 0; }
+        if (bodyLen <= pCap) {
+            pOff = cur;
+            for (const k of 0..bodyLen) { pqParamBuf[pOff + k] = paramOut[k]; }
+            pqState[2] = cur + bodyLen;
+        }
+    }
+    const eb = slot * 7;
+    pqData[eb + 0] = owner;
+    pqData[eb + 1] = sid;
+    pqData[eb + 2] = sr;
+    pqData[eb + 3] = streamWin;
+    pqData[eb + 4] = sent;
+    pqData[eb + 5] = bodyLen;
+    pqData[eb + 6] = pOff;
+    pqState[0] = pqState[0] + 1;
+    return true;
+}
+
+// Emit a route response respecting connection & stream flow-control windows.
+// Returns updated wpos.
+function h2EmitFlowControlled(
+    wbuf: u8[], wpos0: i64, owner: i64, sid: i64, sr: i64, paramOut: readonly u8[],
+    connState: i64[], pqData: i64[], pqState: i64[], pqParamBuf: u8[]
+): i64 {
+    let connWin = connState[0];
+    const initWin = connState[1];
+    const bodyLen = h2RouteBodyLen(sr, paramOut);
+
+    // Fast path: full response fits in both windows and no pending entries.
+    if (connWin >= bodyLen && initWin >= bodyLen && pqState[0] == 0) {
+        connState[0] = connWin - bodyLen;
+        return h2WriteRouteResponseFull(wbuf, wpos0, sid, sr, paramOut);
+    }
+
+    // Emit HEADERS (not subject to flow control per RFC 9113 Section 6.9).
+    let wpos = h2WriteHeadersOnly(wbuf, wpos0, sid, sr);
+    if (bodyLen == 0) {
+        return h2WriteDataChunk(wbuf, wpos, sid, sr, 0, 0, true, paramOut, 0);
+    }
+
+    let avail = bodyLen;
+    if (avail > connWin) { avail = connWin; }
+    if (avail > initWin) { avail = initWin; }
+    if (avail < 0) { avail = 0; }
+
+    if (avail == bodyLen) {
+        wpos = h2WriteDataChunk(wbuf, wpos, sid, sr, 0, bodyLen, true, paramOut, 0);
+        connState[0] = connWin - bodyLen;
+        return wpos;
+    }
+
+    let sent = 0;
+    if (avail > 0) {
+        wpos = h2WriteDataChunk(wbuf, wpos, sid, sr, 0, avail, false, paramOut, 0);
+        connWin -= avail;
+        connState[0] = connWin;
+        sent = avail;
+    }
+    h2EnqueuePending(owner, sid, sr, initWin - sent, sent, bodyLen, paramOut, pqData, pqState, pqParamBuf);
+    return wpos;
+}
+
+// Full-featured connection-aware HTTP/2 frame processor.
+// meta = [pos, wpos, total, lastSid]
+// connState = [connWin, initWin]
+// dtMeta/dtBuf = HPACK dynamic table state for this connection at dtBase/dtBufBase
+// pqData/pqState/pqParamBuf = flow-control pending DATA queue
+export function h2ProcessFramesConn(
+    rbuf: readonly u8[], wbuf: u8[], meta: i64[], owner: i64,
+    connState: i64[], dtMeta: i64[], dtBase: i64, dtBuf: u8[], dtBufBase: i64,
+    pqData: i64[], pqState: i64[], pqParamBuf: u8[]
+): i64 {
     let pos = meta[0];
     let wpos = meta[1];
     const total = meta[2];
+    const hasLastSid = meta.len() >= 4;
+    let lastSid = 0;
+    if (hasLastSid) { lastSid = meta[3]; }
+    let wLimit = wbuf.len() - 320;
+    if (wLimit < 0) { wLimit = 0; }
 
     while (pos + 9 <= total) {
         const hdr0 = net.readU32BE(rbuf, pos);
         const flen = hdr0 >> 8;
         const ftype = hdr0 & 255;
-        const frameEnd = pos + 9 + flen;
+        let frameEnd = pos + 9 + flen;
         if (frameEnd > total) { break; }
-        if (wpos > 63000) { break; }
+        if (wpos > wLimit) { break; }
 
         if (ftype == 1) {
-            // HEADERS frame: read flags + sid + HPACK start
             const fflags = rbuf[pos + 4] as i64;
             const sid = net.readU32BE(rbuf, pos + 5) & 0x7FFFFFFF;
             let hStart = pos + 9;
@@ -202,40 +696,127 @@ export function h2ProcessFrames(rbuf: readonly u8[], wbuf: u8[], meta: i64[]): i
                 if ((fflags & 32) != 0) { hStart += 5; }
             }
 
+            if ((fflags & 4) == 0) {
+                // Missing END_HEADERS: assemble following CONTINUATION frames up to 4096 bytes.
+                if (hEnd < hStart) {
+                    wpos = h2WriteGoaway(wbuf, wpos, lastSid, 1);
+                    meta[0] = frameEnd; meta[1] = wpos;
+                    if (hasLastSid) { meta[3] = lastSid; }
+                    return 0;
+                }
+                let hdrBlock: u8[4096] = [0; 4096];
+                let hdrLen = hEnd - hStart;
+                if (hdrLen > 4096) {
+                    wpos = h2WriteGoaway(wbuf, wpos, lastSid, 1);
+                    meta[0] = frameEnd; meta[1] = wpos;
+                    if (hasLastSid) { meta[3] = lastSid; }
+                    return 0;
+                }
+                for (const k of 0..hdrLen) { hdrBlock[k] = rbuf[hStart + k]; }
+                let scan = frameEnd;
+                let gotEnd = false;
+                let protoErr = false;
+                while (scan + 9 <= total) {
+                    const ch0 = net.readU32BE(rbuf, scan);
+                    const clen = ch0 >> 8;
+                    const ctype = ch0 & 255;
+                    const cEnd = scan + 9 + clen;
+                    if (cEnd > total) { break; }
+                    const cflags = rbuf[scan + 4] as i64;
+                    const csid = net.readU32BE(rbuf, scan + 5) & 0x7FFFFFFF;
+                    if (ctype != 9 || csid != sid || hdrLen + clen > 4096) {
+                        protoErr = true;
+                        break;
+                    }
+                    for (const k of 0..clen) { hdrBlock[hdrLen + k] = rbuf[scan + 9 + k]; }
+                    hdrLen += clen;
+                    scan = cEnd;
+                    if ((cflags & 4) != 0) {
+                        gotEnd = true;
+                        frameEnd = scan;
+                        break;
+                    }
+                }
+                if (protoErr) {
+                    wpos = h2WriteGoaway(wbuf, wpos, lastSid, 1);
+                    meta[0] = scan; meta[1] = wpos;
+                    if (hasLastSid) { meta[3] = lastSid; }
+                    return 0;
+                }
+                if (!gotEnd) { break; }
+                let paramOut: u8[256] = [0; 256];
+                const sr = h2DecodeRouteSlow(hdrBlock, 0, hdrLen, paramOut, dtMeta, dtBase, dtBuf, dtBufBase);
+                if (sr < 0) {
+                    wpos = h2WriteGoaway(wbuf, wpos, lastSid, 9);
+                    meta[0] = frameEnd; meta[1] = wpos;
+                    if (hasLastSid) { meta[3] = lastSid; }
+                    return 0;
+                }
+                if (sid > lastSid) {
+                    wpos = h2EmitFlowControlled(wbuf, wpos, owner, sid, sr, paramOut, connState, pqData, pqState, pqParamBuf);
+                    lastSid = sid;
+                }
+                pos = frameEnd;
+                continue;
+            }
+
+            // Trailers / duplicate HEADERS for already-answered streams: still decode HPACK to keep dynamic table in sync.
+            if (sid <= lastSid) {
+                if (hStart <= hEnd) {
+                    let paramIgn: u8[256] = [0; 256];
+                    const srIgn = h2DecodeRouteSlow(rbuf, hStart, hEnd, paramIgn, dtMeta, dtBase, dtBuf, dtBufBase);
+                    if (srIgn < 0) {
+                        wpos = h2WriteGoaway(wbuf, wpos, lastSid, 9);
+                        meta[0] = frameEnd; meta[1] = wpos;
+                        if (hasLastSid) { meta[3] = lastSid; }
+                        return 0;
+                    }
+                }
+                pos = frameEnd;
+                continue;
+            }
+
             const hAvail = hEnd - hStart;
             let route = 0;
             let dynOff = 0;
             let dynLen = 0;
 
-            if (hAvail >= 3) {
+            // Fast path only when the entire header block is accounted for (never skips dynamic table updates).
+            if (hAvail >= 3 && hStart + 4 <= rbuf.len()) {
                 const hw = net.readU32BE(rbuf, hStart);
                 const top24 = hw >> 8;
-                if (top24 == 0x828684 || top24 == 0x828784) {
+                if (hAvail == 3 && (top24 == 0x828684 || top24 == 0x828784)) {
                     route = 1;
-                } else if (hw == 0x82860405 && hAvail >= 9 && net.readU32BE(rbuf, hStart + 4) == 0x2F6A736F && rbuf[hStart + 8] == 110) {
+                } else if (hAvail == 9 && hw == 0x82860405 && hStart + 8 <= rbuf.len()
+                        && net.readU32BE(rbuf, hStart + 4) == 0x2F6A736F && rbuf[hStart + 8] == 110) {
                     route = 2;
                 } else if ((hw & 0xFFFFFF80) == 0x82860400) {
                     const vlen = hw & 127;
-                    if (vlen >= 4 && hStart + 4 + vlen <= hEnd && net.readU32BE(rbuf, hStart + 4) == 0x2F69642F) {
+                    if (vlen >= 4 && hAvail == 4 + vlen && hStart + 8 <= rbuf.len()
+                            && net.readU32BE(rbuf, hStart + 4) == 0x2F69642F) {
                         route = 3;
                         dynOff = hStart + 8;
-                        dynLen = vlen - 4;
+                        let dl = 0;
+                        const maxDl = vlen - 4;
+                        while (dl < maxDl && rbuf[dynOff + dl] != 63) { dl += 1; }
+                        if (dl > 240) { dl = 240; }
+                        dynLen = dl;
                     }
                 }
             }
 
-            if (route == 1) {
-                // 34-byte HTTP/2 200 OK ("Hi") in 4 inline writeU64BE + 2 bytes!
-                net.writeU64BE(wbuf, wpos,      0x00000E0104000000 | (sid >> 8));
-                net.writeU64BE(wbuf, wpos + 8,  ((sid & 255) << 56) | 0x00880F100A746578);
+            if (route == 1 && connState[0] >= 2 && connState[1] >= 2 && pqState[0] == 0) {
+                net.writeU64BE(wbuf, wpos, 0x00000E0104000000 | (sid >> 8));
+                net.writeU64BE(wbuf, wpos + 8, ((sid & 255) << 56) | 0x00880F100A746578);
                 net.writeU64BE(wbuf, wpos + 16, 0x742F706C61696E00);
                 net.writeU64BE(wbuf, wpos + 24, 0x0002000100000000 | sid);
                 wbuf[wpos + 32] = 72; wbuf[wpos + 33] = 105;
                 wpos += 34;
-            } else if (route == 2) {
-                // 65-byte HTTP/2 200 OK JSON in 8 inline writeU64BE + 1 byte!
-                net.writeU64BE(wbuf, wpos,      0x0000140104000000 | (sid >> 8));
-                net.writeU64BE(wbuf, wpos + 8,  ((sid & 255) << 56) | 0x00880F1010617070);
+                connState[0] = connState[0] - 2;
+                lastSid = sid;
+            } else if (route == 2 && connState[0] >= 27 && connState[1] >= 27 && pqState[0] == 0) {
+                net.writeU64BE(wbuf, wpos, 0x0000140104000000 | (sid >> 8));
+                net.writeU64BE(wbuf, wpos + 8, ((sid & 255) << 56) | 0x00880F1010617070);
                 net.writeU64BE(wbuf, wpos + 16, 0x6C69636174696F6E);
                 net.writeU64BE(wbuf, wpos + 24, 0x2F6A736F6E00001B);
                 net.writeU64BE(wbuf, wpos + 32, 0x0001000000007B22 | (sid << 16));
@@ -244,69 +825,146 @@ export function h2ProcessFrames(rbuf: readonly u8[], wbuf: u8[], meta: i64[]): i
                 net.writeU64BE(wbuf, wpos + 56, 0x20576F726C642122);
                 wbuf[wpos + 64] = 125;
                 wpos += 65;
-            } else if (route == 3) {
-                // Zero-copy inline /id/:id in 4 writeU64BE + param bytes!
-                net.writeU64BE(wbuf, wpos,      0x00000E0104000000 | (sid >> 8));
-                net.writeU64BE(wbuf, wpos + 8,  ((sid & 255) << 56) | 0x00880F100A746578);
+                connState[0] = connState[0] - 27;
+                lastSid = sid;
+            } else if (route == 3 && connState[0] >= dynLen && connState[1] >= dynLen && pqState[0] == 0) {
+                net.writeU64BE(wbuf, wpos, 0x00000E0104000000 | (sid >> 8));
+                net.writeU64BE(wbuf, wpos + 8, ((sid & 255) << 56) | 0x00880F100A746578);
                 net.writeU64BE(wbuf, wpos + 16, 0x742F706C61696E00 | ((dynLen >> 16) & 255));
                 net.writeU64BE(wbuf, wpos + 24, ((dynLen & 65535) << 48) | 0x0000000100000000 | sid);
                 for (const k of 0..dynLen) { wbuf[wpos + 32 + k] = rbuf[dynOff + k]; }
                 wpos += 32 + dynLen;
+                connState[0] = connState[0] - dynLen;
+                lastSid = sid;
+            } else if (route != 0) {
+                let paramOut: u8[256] = [0; 256];
+                if (route == 3) {
+                    for (const k of 0..dynLen) { paramOut[k] = rbuf[dynOff + k]; }
+                    paramOut[255] = dynLen as u8;
+                }
+                wpos = h2EmitFlowControlled(wbuf, wpos, owner, sid, route, paramOut, connState, pqData, pqState, pqParamBuf);
+                lastSid = sid;
             } else if (hStart <= hEnd) {
                 let paramOut: u8[256] = [0; 256];
-                const sr = h2DecodeRouteSlow(rbuf, hStart, hEnd, paramOut);
-                if (sr == 1) {
-                    net.writeU64BE(wbuf, wpos,      0x00000E0104000000 | (sid >> 8));
-                    net.writeU64BE(wbuf, wpos + 8,  ((sid & 255) << 56) | 0x00880F100A746578);
-                    net.writeU64BE(wbuf, wpos + 16, 0x742F706C61696E00);
-                    net.writeU64BE(wbuf, wpos + 24, 0x0002000100000000 | sid);
-                    wbuf[wpos + 32] = 72; wbuf[wpos + 33] = 105;
-                    wpos += 34;
-                } else if (sr == 2) {
-                    net.writeU64BE(wbuf, wpos,      0x0000140104000000 | (sid >> 8));
-                    net.writeU64BE(wbuf, wpos + 8,  ((sid & 255) << 56) | 0x00880F1010617070);
-                    net.writeU64BE(wbuf, wpos + 16, 0x6C69636174696F6E);
-                    net.writeU64BE(wbuf, wpos + 24, 0x2F6A736F6E00001B);
-                    net.writeU64BE(wbuf, wpos + 32, 0x0001000000007B22 | (sid << 16));
-                    net.writeU64BE(wbuf, wpos + 40, 0x6D65737361676522);
-                    net.writeU64BE(wbuf, wpos + 48, 0x3A2248656C6C6F2C);
-                    net.writeU64BE(wbuf, wpos + 56, 0x20576F726C642122);
-                    wbuf[wpos + 64] = 125;
-                    wpos += 65;
-                } else if (sr == 3) {
-                    const idLen = paramOut[255] as i64;
-                    net.writeU64BE(wbuf, wpos,      0x00000E0104000000 | (sid >> 8));
-                    net.writeU64BE(wbuf, wpos + 8,  ((sid & 255) << 56) | 0x00880F100A746578);
-                    net.writeU64BE(wbuf, wpos + 16, 0x742F706C61696E00 | ((idLen >> 16) & 255));
-                    net.writeU64BE(wbuf, wpos + 24, ((idLen & 65535) << 48) | 0x0000000100000000 | sid);
-                    wpos = net.copyBytes(wbuf, wpos + 32, paramOut, idLen);
-                } else {
-                    net.writeU64BE(wbuf, wpos,      0x0000010104000000 | (sid >> 8));
-                    wbuf[wpos + 8] = (sid & 255) as u8;
-                    wbuf[wpos + 9] = 141;
-                    net.writeU64BE(wbuf, wpos + 10, 0x0000090001000000 | (sid >> 8));
-                    wbuf[wpos + 18] = (sid & 255) as u8;
-                    net.writeU64BE(wbuf, wpos + 19, 0x4E6F7420466F756E);
-                    wbuf[wpos + 27] = 100;
-                    wpos += 28;
+                const sr = h2DecodeRouteSlow(rbuf, hStart, hEnd, paramOut, dtMeta, dtBase, dtBuf, dtBufBase);
+                if (sr < 0) {
+                    wpos = h2WriteGoaway(wbuf, wpos, lastSid, 9);
+                    meta[0] = frameEnd; meta[1] = wpos;
+                    if (hasLastSid) { meta[3] = lastSid; }
+                    return 0;
                 }
+                wpos = h2EmitFlowControlled(wbuf, wpos, owner, sid, sr, paramOut, connState, pqData, pqState, pqParamBuf);
+                lastSid = sid;
             }
         } else if (ftype == 4) {
             if (((rbuf[pos + 4] as i64) & 1) == 0) {
-                net.writeU64BE(wbuf, wpos, 0x0000000401000000);
-                wbuf[wpos + 8] = 0;
-                wpos += 9;
+                if ((flen % 6) != 0) {
+                    wpos = h2WriteGoaway(wbuf, wpos, lastSid, 6);
+                    meta[0] = frameEnd; meta[1] = wpos;
+                    if (hasLastSid) { meta[3] = lastSid; }
+                    return 0;
+                }
+                let sp = pos + 9;
+                while (sp + 6 <= frameEnd) {
+                    const setId = ((rbuf[sp] as i64) << 8) | (rbuf[sp + 1] as i64);
+                    const setVal = net.readU32BE(rbuf, sp + 2);
+                    if (setId == 4) {
+                        if (setVal > 2147483647) {
+                            wpos = h2WriteGoaway(wbuf, wpos, lastSid, 3);
+                            meta[0] = frameEnd; meta[1] = wpos;
+                            if (hasLastSid) { meta[3] = lastSid; }
+                            return 0;
+                        }
+                        const delta = setVal - connState[1];
+                        connState[1] = setVal;
+                        if (delta != 0 && pqState[0] > 0) {
+                            const maxUsed = pqState[1];
+                            for (let idx = 0; idx < maxUsed; idx += 1) {
+                                const eb = idx * 7;
+                                if (pqData[eb] == owner) {
+                                    const nw = pqData[eb + 3] + delta;
+                                    if (nw > 2147483647) {
+                                        wpos = h2WriteGoaway(wbuf, wpos, lastSid, 3);
+                                        meta[0] = frameEnd; meta[1] = wpos;
+                                        if (hasLastSid) { meta[3] = lastSid; }
+                                        return 0;
+                                    }
+                                    pqData[eb + 3] = nw;
+                                }
+                            }
+                        }
+                    }
+                    sp += 6;
+                }
+                wpos = h2WriteSettingsAck(wbuf, wpos);
+                if (pqState[0] > 0 && connState[0] > 0) {
+                    wpos = h2DrainPending(wbuf, wpos, owner, connState, pqData, pqState, pqParamBuf);
+                }
             }
         } else if (ftype == 6) {
             if (((rbuf[pos + 4] as i64) & 1) == 0 && flen == 8) {
-                net.writeU64BE(wbuf, wpos,     0x0000080601000000);
-                wbuf[wpos + 8] = 0;
-                net.writeU64BE(wbuf, wpos + 9, net.readU64BE(rbuf, pos + 9));
-                wpos += 17;
+                wpos = h2WritePingAck(wbuf, wpos, net.readU64BE(rbuf, pos + 9));
             }
         } else if (ftype == 7) {
             meta[0] = frameEnd;
             meta[1] = wpos;
+            if (hasLastSid) { meta[3] = lastSid; }
+            return 0;
+        } else if (ftype == 8) {
+            // WINDOW_UPDATE (RFC 9113 Section 6.9)
+            if (flen != 4) {
+                wpos = h2WriteGoaway(wbuf, wpos, lastSid, 6);
+                meta[0] = frameEnd; meta[1] = wpos;
+                if (hasLastSid) { meta[3] = lastSid; }
+                return 0;
+            }
+            const wsid = net.readU32BE(rbuf, pos + 5) & 0x7FFFFFFF;
+            const inc = net.readU32BE(rbuf, pos + 9) & 0x7FFFFFFF;
+            if (inc == 0) {
+                if (wsid == 0) {
+                    wpos = h2WriteGoaway(wbuf, wpos, lastSid, 1);
+                    meta[0] = frameEnd; meta[1] = wpos;
+                    if (hasLastSid) { meta[3] = lastSid; }
+                    return 0;
+                }
+            } else if (wsid == 0) {
+                const nw = connState[0] + inc;
+                if (nw > 2147483647) {
+                    wpos = h2WriteGoaway(wbuf, wpos, lastSid, 3);
+                    meta[0] = frameEnd; meta[1] = wpos;
+                    if (hasLastSid) { meta[3] = lastSid; }
+                    return 0;
+                }
+                connState[0] = nw;
+                if (pqState[0] > 0) {
+                    wpos = h2DrainPending(wbuf, wpos, owner, connState, pqData, pqState, pqParamBuf);
+                }
+            } else if (pqState[0] > 0) {
+                const maxUsed = pqState[1];
+                for (let idx = 0; idx < maxUsed; idx += 1) {
+                    const eb = idx * 7;
+                    if (pqData[eb] == owner && pqData[eb + 1] == wsid) {
+                        const nw = pqData[eb + 3] + inc;
+                        if (nw > 2147483647) {
+                            wpos = h2WriteGoaway(wbuf, wpos, lastSid, 3);
+                            meta[0] = frameEnd; meta[1] = wpos;
+                            if (hasLastSid) { meta[3] = lastSid; }
+                            return 0;
+                        }
+                        pqData[eb + 3] = nw;
+                        break;
+                    }
+                }
+                if (connState[0] > 0) {
+                    wpos = h2DrainPending(wbuf, wpos, owner, connState, pqData, pqState, pqParamBuf);
+                }
+            }
+        } else if (ftype == 9) {
+            // Unexpected CONTINUATION outside a header block -> PROTOCOL_ERROR
+            wpos = h2WriteGoaway(wbuf, wpos, lastSid, 1);
+            meta[0] = frameEnd;
+            meta[1] = wpos;
+            if (hasLastSid) { meta[3] = lastSid; }
             return 0;
         }
         pos = frameEnd;
@@ -314,5 +972,19 @@ export function h2ProcessFrames(rbuf: readonly u8[], wbuf: u8[], meta: i64[]): i
 
     meta[0] = pos;
     meta[1] = wpos;
+    if (hasLastSid) { meta[3] = lastSid; }
     return 1;
+}
+
+// Process a batch of HTTP/2 frames in rbuf[meta[0]..meta[2]], writing responses to wbuf[meta[1]..].
+// If meta.len() >= 4, meta[3] persists the highest answered stream id across reads.
+export function h2ProcessFrames(rbuf: readonly u8[], wbuf: u8[], meta: i64[]): i64 {
+    let connState: i64[2] = [65535, 65535];
+    let dtMeta: i64[517] = [0; 517];
+    h2ResetDynTable(dtMeta, 0);
+    let dtBuf: u8[512] = [0; 512];
+    let pqData: i64[896] = [-1; 896]; // 128 pending entries * 7
+    let pqState: i64[4] = [0, 0, 0, 128];
+    let pqParamBuf: u8[1024] = [0; 1024];
+    return h2ProcessFramesConn(rbuf, wbuf, meta, 0, connState, dtMeta, 0, dtBuf, 0, pqData, pqState, pqParamBuf);
 }

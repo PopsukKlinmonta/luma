@@ -5,7 +5,7 @@ import {
     OP_LABEL, OP_LT, OP_NOT, OP_JZ, OP_F64_MUL, OP_F64_ADD,
     ST_CODE_LEN, PAT_LBL, emit32, addPatch
 } from "../../common/defs.lm";
-import { a64SlotReg, a64AddressReg, oMovImm, oPatchB19 } from "./runtime.lm";
+import { a64SlotReg, a64AddressReg, a64MovImm, a64PatchB19 } from "./runtime.lm";
 
 // Each index is either k * scale + col or row * scale + k. The loop
 // changes only k and sum. Require register locals for both so that the
@@ -45,18 +45,18 @@ function cursor(ir: i64[], mem: u8[], loop: i64, dst: i64): i64 {
         invariant = a64SlotReg(ir, ir[p + 7]);
         limit = (limit - 1) / scale + 1;
     }
-    oMovImm(ir, mem, 5, limit);
+    a64MovImm(ir, mem, 5, limit);
     emit32(ir, mem, 0xEB05001F | (invariant << 5)); // cmp invariant, x5
     const fallback = ir[ST_CODE_LEN()];
     emit32(ir, mem, 0x54000002); // b.hs checked
     if (byRow) {
-        oMovImm(ir, mem, 5, scale);
+        a64MovImm(ir, mem, 5, scale);
         emit32(ir, mem, 0x9B057C05 | (invariant << 5)); // mul x5, row, x5
         invariant = 5;
     }
     const base = a64AddressReg(ir, ir[p + 1]);
     emit32(ir, mem, 0x8B000C00 | (invariant << 16) | (base << 5) | dst);
-    if (step > 31) { oMovImm(ir, mem, 3 + dst, step * 8); }
+    if (step > 31) { a64MovImm(ir, mem, 3 + dst, step * 8); }
     return fallback;
 }
 
@@ -98,7 +98,7 @@ export function a64StridedDot(ir: i64[], mem: u8[], p: i64, end: i64) {
 
     const failLeft = cursor(ir, mem, p, 0);
     const failRight = cursor(ir, mem, p, 1);
-    oMovImm(ir, mem, 2, count);
+    a64MovImm(ir, mem, 2, count);
     emit32(ir, mem, 0x9E670002 | (accum << 5)); // fmov d2, accum
     const body = ir[ST_CODE_LEN()];
     nextDouble(ir, mem, 0, left);
@@ -108,11 +108,11 @@ export function a64StridedDot(ir: i64[], mem: u8[], p: i64, end: i64) {
     emit32(ir, mem, 0xF1000442); // subs x2, x2, #1
     const more = ir[ST_CODE_LEN()];
     emit32(ir, mem, 0x54000001); // b.ne body
-    oPatchB19(mem, more, body);
+    a64PatchB19(mem, more, body);
     emit32(ir, mem, 0x9E660040 | accum); // fmov accum, d2
-    oMovImm(ir, mem, a64SlotReg(ir, k), count);
+    a64MovImm(ir, mem, a64SlotReg(ir, k), count);
     addPatch(ir, ir[ST_CODE_LEN()], PAT_LBL(), ir[p + 100], 0);
     emit32(ir, mem, 0x14000000);
-    oPatchB19(mem, failLeft, ir[ST_CODE_LEN()]);
-    oPatchB19(mem, failRight, ir[ST_CODE_LEN()]);
+    a64PatchB19(mem, failLeft, ir[ST_CODE_LEN()]);
+    a64PatchB19(mem, failRight, ir[ST_CODE_LEN()]);
 }

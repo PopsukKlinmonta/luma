@@ -1,13 +1,13 @@
 // std/core/math.lm — Freestanding core helper functions (zero OS dependencies)
 
-function abs(x: i64): i64 {
+export function abs(x: i64): i64 {
     if (x < 0) {
         return -x;
     }
     return x;
 }
 
-function clamp(v: i64, lo: i64, hi: i64): i64 {
+export function clamp(v: i64, lo: i64, hi: i64): i64 {
     if (v < lo) {
         return lo;
     }

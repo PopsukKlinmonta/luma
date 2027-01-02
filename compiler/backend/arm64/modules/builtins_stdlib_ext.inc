@@ -56,11 +56,139 @@ a64_stdlib_op:
     mov esi, eax; xor edi, edi; call a64_emit_adr_rodata
     jmp .Lae_ret
 
-# os.tempDir(): str
+# os.tempDir(): str (#531: TMPDIR -> /tmp on POSIX; TMP -> TEMP -> USERPROFILE -> C:\Windows\Temp on Windows; trims trailing separator)
 .Lac_os_temp_dir:
-    lea rdi, [rip + .La64_s_tmp]; mov esi, 4
-    call a64_add_rodata
+    mov edi, 0xD10083FF; call a64_emit32    # sub sp, sp, #32
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    je .Lac_otd_win
+    # POSIX: try TMPDIR
+    lea rdi, [rip + .La64_s_tmpdir]; mov esi, 6; call a64_add_rodata
     mov esi, eax; xor edi, edi; call a64_emit_adr_rodata
+    mov edi, 0x910003E1; call a64_emit32    # mov x1, sp
+    mov edi, HELPER_OS_ENV; xor esi, esi; call a64_emit_bl_helper
+    mov edi, 0xF94003E9; call a64_emit32    # ldr x9, [sp, #0]
+    mov edi, 9; call a64_emit_cbz_ph; push rax # [1] cbz tag -> fb
+    WORD_PAIR 0xF94007E9, 0x3940012A        # ldr x9, [sp, #8] ; ldrb w10, [x9]
+    mov edi, 10; call a64_emit_cbz_ph; push rax # [2] cbz ch -> fb
+    # trim trailing '/'
+    mov edi, 0xD280000A; call a64_emit32    # mov x10, #0
+    mov r13, qword ptr [rip + g_code_len]
+    mov edi, 0x386A692B; call a64_emit32    # ldrb w11, [x9, x10]
+    mov edi, 11; call a64_emit_cbz_ph; mov r14, rax
+    mov edi, 0x9100054A; call a64_word_b_to_r13 # add x10, x10, #1 ; b len_loop
+    mov edi, r14d; call a64_patch_b19_here
+    mov edi, 0xAA0A03EB; call a64_emit32    # mov x11, x10 (orig len)
+    mov r13, qword ptr [rip + g_code_len]
+    mov edi, 0xF100055F; call a64_word_b_ls # cmp x10, #1 ; b.ls trim_done
+    mov r14, rax
+    WORD_PAIR 0xD100054C, 0x386C692D        # sub x12, x10, #1 ; ldrb w13, [x9, x12]
+    mov edi, 0x7100BDBF; call a64_word_b_ne # cmp w13, #'/' ; b.ne trim_done
+    mov r15, rax
+    mov edi, 0xAA0C03EA; call a64_word_b_to_r13 # mov x10, x12 ; b trim_loop
+    mov edi, r14d; call a64_patch_b19_here
+    mov edi, r15d; call a64_patch_b19_here
+    mov edi, 0xEB0B015F; call a64_word_b_ne # cmp x10, x11 ; b.ne copy
+    mov r14, rax
+    mov edi, 0xAA0903E0; call a64_word_b    # mov x0, x9 ; b done
+    mov r15, rax
+    mov edi, r14d; call a64_patch_b19_here
+    WORD_PAIR 0xA9012BE9, 0x91000540        # stp x9, x10, [sp, #16] ; add x0, x10, #1
+    mov edi, HELPER_STR_ALLOC; xor esi, esi; call a64_emit_bl_helper
+    WORD_PAIR 0xA9412BE9, 0xD280000C        # ldp x9, x10, [sp, #16] ; mov x12, #0
+    mov r13, qword ptr [rip + g_code_len]
+    mov edi, 0xEB0A019F; call a64_word_b_hs # cmp x12, x10 ; b.hs cp_done
+    mov r14, rax
+    WORD_PAIR 0x386C692D, 0x382C680D        # ldrb w13, [x9, x12] ; strb w13, [x0, x12]
+    mov edi, 0x9100058C; call a64_word_b_to_r13 # add x12, x12, #1 ; b cp_loop
+    mov edi, r14d; call a64_patch_b19_here
+    mov edi, 0x382A681F; call a64_word_b    # strb wzr, [x0, x10] ; b done
+    mov r14, rax
+    # fb:
+    pop rdi; call a64_patch_b19_here        # [2]
+    pop rdi; call a64_patch_b19_here        # [1]
+    lea rdi, [rip + .La64_s_tmp]; mov esi, 4; call a64_add_rodata
+    mov esi, eax; xor edi, edi; call a64_emit_adr_rodata
+    # done:
+    mov edi, r15d; call a64_patch_b26_here
+    mov edi, r14d; call a64_patch_b26_here
+    mov edi, 0x910083FF; call a64_emit32    # add sp, sp, #32
+    jmp .Lae_ret
+.Lac_otd_win:
+    # Windows ARM64: try TMP -> TEMP -> USERPROFILE -> C:\Windows\Temp
+    lea rdi, [rip + .La64_s_wtmp]; mov esi, 3; call a64_add_rodata
+    mov esi, eax; xor edi, edi; call a64_emit_adr_rodata
+    mov edi, 0x910003E1; call a64_emit32
+    mov edi, HELPER_OS_ENV; xor esi, esi; call a64_emit_bl_helper
+    mov edi, 0xF94003E9; call a64_emit32
+    mov edi, 9; call a64_emit_cbz_ph; mov r13, rax
+    WORD_PAIR 0xF94007E9, 0x3940012A
+    mov edi, 10; call a64_emit_cbnz_ph; push rax # [1] found -> trim
+    mov edi, r13d; call a64_patch_b19_here
+    lea rdi, [rip + .La64_s_wtemp]; mov esi, 4; call a64_add_rodata
+    mov esi, eax; xor edi, edi; call a64_emit_adr_rodata
+    mov edi, 0x910003E1; call a64_emit32
+    mov edi, HELPER_OS_ENV; xor esi, esi; call a64_emit_bl_helper
+    mov edi, 0xF94003E9; call a64_emit32
+    mov edi, 9; call a64_emit_cbz_ph; mov r13, rax
+    WORD_PAIR 0xF94007E9, 0x3940012A
+    mov edi, 10; call a64_emit_cbnz_ph; push rax # [2] found -> trim
+    mov edi, r13d; call a64_patch_b19_here
+    lea rdi, [rip + .La64_s_wuprof]; mov esi, 11; call a64_add_rodata
+    mov esi, eax; xor edi, edi; call a64_emit_adr_rodata
+    mov edi, 0x910003E1; call a64_emit32
+    mov edi, HELPER_OS_ENV; xor esi, esi; call a64_emit_bl_helper
+    mov edi, 0xF94003E9; call a64_emit32
+    mov edi, 9; call a64_emit_cbz_ph; mov r13, rax
+    WORD_PAIR 0xF94007E9, 0x3940012A
+    mov edi, 10; call a64_emit_cbnz_ph; push rax # [3] found -> trim
+    mov edi, r13d; call a64_patch_b19_here
+    lea rdi, [rip + .La64_s_wdef]; mov esi, 15; call a64_add_rodata
+    mov esi, eax; xor edi, edi; call a64_emit_adr_rodata
+    call a64_emit_b_ph; push rax            # [4] b wdone
+    # wtrim (x9 = env value):
+    mov rsi, qword ptr [rip + g_code_len]
+    mov rdi, qword ptr [rsp + 8];  call a64_patch_b19 # [3]
+    mov rdi, qword ptr [rsp + 16]; call a64_patch_b19 # [2]
+    mov rdi, qword ptr [rsp + 24]; call a64_patch_b19 # [1]
+    mov edi, 0xD280000A; call a64_emit32
+    mov r13, qword ptr [rip + g_code_len]
+    mov edi, 0x386A692B; call a64_emit32
+    mov edi, 11; call a64_emit_cbz_ph; mov r14, rax
+    mov edi, 0x9100054A; call a64_word_b_to_r13
+    mov edi, r14d; call a64_patch_b19_here
+    mov edi, 0xAA0A03EB; call a64_emit32    # x11 = orig len
+    mov r13, qword ptr [rip + g_code_len]
+    mov edi, 0xF100055F; call a64_word_b_ls # cmp x10, #1 ; b.ls wtdone
+    mov r14, rax
+    WORD_PAIR 0xD100054C, 0x386C692D        # sub x12, x10, #1 ; ldrb w13, [x9, x12]
+    mov edi, 0x710171BF; call a64_word_b_eq # cmp w13, #'\\' ; b.eq wdec
+    mov r15, rax
+    mov edi, 0x7100BDBF; call a64_word_b_ne # cmp w13, #'/' ; b.ne wtdone
+    push rax                                # [5]
+    mov edi, r15d; call a64_patch_b19_here
+    mov edi, 0xAA0C03EA; call a64_word_b_to_r13
+    pop rdi; call a64_patch_b19_here        # [5]
+    mov edi, r14d; call a64_patch_b19_here
+    mov edi, 0xEB0B015F; call a64_word_b_ne # cmp x10, x11 ; b.ne wcopy
+    mov r14, rax
+    mov edi, 0xAA0903E0; call a64_word_b    # mov x0, x9 ; b wdone
+    mov r15, rax
+    mov edi, r14d; call a64_patch_b19_here
+    WORD_PAIR 0xA9012BE9, 0x91000540
+    mov edi, HELPER_STR_ALLOC; xor esi, esi; call a64_emit_bl_helper
+    WORD_PAIR 0xA9412BE9, 0xD280000C
+    mov r13, qword ptr [rip + g_code_len]
+    mov edi, 0xEB0A019F; call a64_word_b_hs
+    mov r14, rax
+    WORD_PAIR 0x386C692D, 0x382C680D
+    mov edi, 0x9100058C; call a64_word_b_to_r13
+    mov edi, r14d; call a64_patch_b19_here
+    mov edi, 0x382A681F; call a64_emit32
+    # wdone:
+    pop rdi; call a64_patch_b26_here        # [4]
+    add rsp, 24                             # discard [3],[2],[1]
+    mov edi, r15d; call a64_patch_b26_here
+    mov edi, 0x910083FF; call a64_emit32
     jmp .Lae_ret
 
 # os.cpuCount(): i64 -> op 21
@@ -71,6 +199,7 @@ a64_stdlib_op:
 
 # time.nowNs(): i64 — ZERO-TAKEN-BRANCH 7-insn cntvct_el0 fast path on macOS ARM64 (M1/M2/M3 24MHz & M4 1GHz!)
 # Cold fallback (first-call init or non-24MHz/1GHz clock) lives out-of-line after function epilogue!
+# Clobbers: x0, x9..x11 (fast path); x0..x18, x30 (cold fallback call)
 .Lac_time_now_ns:
     cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
     jne .Lac_tnn_call
@@ -111,7 +240,7 @@ a64_flush_time_cold:
     mov r13, qword ptr [rip + a64_time_cold_tab]
 .Laftc_loop:
     cmp rbx, r12; jae .Laftc_done
-    mov edi, dword ptr [r13 + rbx * 8 + 0]  # bne_off
+    mov edi, dword ptr [r13 + rbx * 8 + 0]  # cbz_off
     call a64_patch_b19_here
     xor edi, edi; mov esi, 8; call a64_stdlib_op
     call .Lac_bl_stdlib_ext
@@ -140,6 +269,7 @@ a64_flush_time_cold:
     jmp .Lae_ret
 
 # INLINE WyRand PRNG (5-insn register-hoisted loop fast path OR 1-load BSS fast path!)
+# Clobbers: x0, x10, x11 (hoisted, updates x13); x0, x6, x8..x11 (mem path; cold seed: full call)
 .Lac_rand_u64_inline:
     cmp qword ptr [rip + a64_rand_hoisted], 0
     je .Lac_rand_u64_mem
@@ -168,8 +298,19 @@ a64_flush_time_cold:
     .long 0xF2AF17A9         # movk x9, #0x78bd, lsl #16
     .long 0xF2C3AC89         # movk x9, #0x1d64, lsl #32
     .long 0xF2F40EC9         # movk x9, #0xa076, lsl #48
+    WORDS_END
+    cmp qword ptr [rip + cg_prog_is_mt], 0
+    jne 2f
+    WORD_PAIR 0x8B090108, 0xF90000C8        # single-thread: add x8, x8, x9 ; str x8, [x6]
+    jmp 3f
+2:  # multi-thread (#116): atomic ldaxr/add/stlxr so two threads never read the same WyRand state
+    WORDS
+    .long 0xC85FFCC8         # ldaxr x8, [x6]
     .long 0x8B090108         # add x8, x8, x9
-    .long 0xF90000C8         # str x8, [x6] (store early for store-forwarding!)
+    .long 0xC80BFCC8         # stlxr w11, x8, [x6]
+    .long 0x35FFFFAB         # cbnz w11, .-12
+    WORDS_END
+3:  WORDS
     .long 0xD2851B6A         # movz x10, #0x28db
     .long 0xF2B4168A         # movk x10, #0xa0b4, lsl #16
     .long 0xF2CFDA2A         # movk x10, #0x7ed1, lsl #32
@@ -186,7 +327,12 @@ a64_flush_time_cold:
 # General Loop-Invariant PRNG State Hoisting (LICM for rand.u64 / rand.i64)
 # Keeps WyRand 64-bit state in x13 and constants in x14, x15 across call-free loops!
 # ============================================================================
-# a64_scan_rand_pure(rdi=node_idx, rsi=has_rand_ptr) -> eax=1 if 100% call-free except rand.u64/i64
+# a64_scan_rand_pure(rdi=node_idx, rsi=has_rand_ptr) -> eax=1 if the subtree emits no bl calls
+# other than inline rand.u64/rand.i64.
+# Accepted nodes: NODE_INT, NODE_BOOL, NODE_FLOAT, NODE_IDENT, NODE_BLOCK (without FLAG_DEFER_SCOPE),
+# NODE_LET/NODE_ASSIGN (excluding Vec/Map/Set/StringBuilder), NODE_EXPR_STMT, NODE_UNARY, NODE_CAST,
+# NODE_INDEX (excluding TY_STR), NODE_BINARY (excluding TY_STR type/aux), NODE_INDEX_ASSIGN
+# (excluding TY_STR and Vec/Map/Set/StringBuilder elements), NODE_IF, and NODE_CALL to rand.u64/i64.
 a64_scan_rand_pure:
     cmp rdi, -1; jne 1f
     mov eax, 1; ret
@@ -199,6 +345,7 @@ a64_scan_rand_pure:
     cmp ebx, NODE_FLOAT; je .Lsrp_ok
     cmp ebx, NODE_IDENT; je .Lsrp_ok
     cmp ebx, NODE_BLOCK; jne .Lsrp_chk_stmt
+    test dword ptr [r12 + NODE_OFF_FLAGS], FLAG_DEFER_SCOPE; jnz .Lsrp_no
     mov rbx, qword ptr [r12 + NODE_OFF_A]
 .Lsrp_bl:
     cmp rbx, -1; je .Lsrp_ok
@@ -208,17 +355,37 @@ a64_scan_rand_pure:
     movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
     jmp .Lsrp_bl
 .Lsrp_chk_stmt:
-    cmp ebx, NODE_LET;       je .Lsrp_a
-    cmp ebx, NODE_ASSIGN;    je .Lsrp_a
+    cmp ebx, NODE_LET;       je .Lsrp_var_assign
+    cmp ebx, NODE_ASSIGN;    je .Lsrp_var_assign
     cmp ebx, NODE_EXPR_STMT; je .Lsrp_a
     cmp ebx, NODE_UNARY;     je .Lsrp_a
     cmp ebx, NODE_CAST;      je .Lsrp_a
-    cmp ebx, NODE_INDEX;     je .Lsrp_a
+    cmp ebx, NODE_INDEX;     je .Lsrp_index
     cmp ebx, NODE_BINARY;    jne .Lsrp_chk_ia
     cmp dword ptr [r12 + NODE_OFF_TYPE], TY_STR; je .Lsrp_no
+    cmp dword ptr [r12 + NODE_OFF_AUX], TY_STR;  je .Lsrp_no
     jmp .Lsrp_ab
+.Lsrp_var_assign:
+    # Vec/Map/Set/StringBuilder let/assign calls clone/free helpers via bl (#221)
+    mov edi, dword ptr [r12 + NODE_OFF_SYM]
+    call a64_var_type
+    movzx eax, al
+    cmp eax, TY_SB; jb .Lsrp_a
+    cmp eax, TY_SLICE_BASE; jb .Lsrp_no
+    jmp .Lsrp_a
+.Lsrp_index:
+    # Indexing a string calls HELPER_STR_LEN via bl (#221)
+    cmp dword ptr [r12 + NODE_OFF_AUX], TY_STR; je .Lsrp_no
+    jmp .Lsrp_a
 .Lsrp_chk_ia:
-    cmp ebx, NODE_INDEX_ASSIGN; je .Lsrp_ab
+    cmp ebx, NODE_INDEX_ASSIGN; jne .Lsrp_chk_if
+    cmp dword ptr [r12 + NODE_OFF_AUX], TY_STR;  je .Lsrp_no
+    cmp dword ptr [r12 + NODE_OFF_TYPE], TY_STR; je .Lsrp_no
+    movzx eax, byte ptr [r12 + NODE_OFF_TYPE]
+    cmp eax, TY_SB; jb .Lsrp_ab
+    cmp eax, TY_SLICE_BASE; jb .Lsrp_no
+    jmp .Lsrp_ab
+.Lsrp_chk_if:
     cmp ebx, NODE_IF; jne .Lsrp_chk_call
     mov rdi, qword ptr [r12 + NODE_OFF_A]; mov rsi, r13; call a64_scan_rand_pure
     test eax, eax; jz .Lsrp_no
@@ -252,9 +419,11 @@ a64_scan_rand_pure:
 
 # a64_hoist_rand_enter(rdi=cond_idx, rsi=body_idx) -> eax=1 if hoisted into x13/x14/x15
 a64_hoist_rand_enter:
+    cmp qword ptr [rip + cg_prog_is_mt], 0  # never hoist shared PRNG state in MT programs (#116)
+    jne 9f
     cmp qword ptr [rip + a64_rand_hoisted], 0
     je 1f
-    xor eax, eax; ret
+9:  xor eax, eax; ret
 1:  push rbx; push r12; sub rsp, 16
     mov r12, rsi
     mov dword ptr [rsp], 0
@@ -449,7 +618,7 @@ a64_hoist_rand_exit:
 .Lcbi_a_u16: mov edi, 0x53003C00; call a64_emit32; jmp .Lae_ret
 .Lcbi_a_u32: mov edi, 0x2A0003E0; call a64_emit32; jmp .Lae_ret
 
-# Generic dispatcher for all 47 Phase 3 & Phase 4 Production Builtins (0x10110..0x1013E)
+# Generic dispatcher for all 47 Phase 3 & Phase 4 Production Builtins (BUILTIN_PROD_BASE..BUILTIN_PROD_LAST)
 .Lac_prod_ext:
     sub ebx, BUILTIN_PROD_BASE
     mov r14d, ebx                           # op (0..46)

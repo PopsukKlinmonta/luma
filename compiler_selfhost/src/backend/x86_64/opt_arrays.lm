@@ -325,7 +325,7 @@ export function maskedFold(ir: i64[], mem: u8[], p: i64, end: i64): i64 {
         ir[q + 21] != OP_ADD() || ir[q + 23] != 0 || ir[q + 24] != OP_STORE() ||
         ir[q + 25] != index || ir[q + 27] != OP_LABEL() || ir[q + 28] != ir[p + 1] ||
         ir[q + 30] != OP_LOAD() || ir[q + 31] != index || ir[q + 33] != OP_PUSH_INT() ||
-        ir[q + 36] != OP_LT() || ir[q + 39] != OP_NOT() || ir[q + 42] != OP_JZ() ||
+        ir[q + 36] != OP_LT() || ir[q + 37] != 0 || ir[q + 39] != OP_NOT() || ir[q + 42] != OP_JZ() ||
         ir[q + 43] != ir[p + 4] || ir[q + 45] != OP_LABEL()) { return 0; }
     const mask = ir[q + 4];
     const count = ir[q + 34];

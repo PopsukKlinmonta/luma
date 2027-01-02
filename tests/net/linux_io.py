@@ -477,51 +477,65 @@ function main() {{
 
 def check_send(cc, root):
     # Constrain the kernel buffer so a nonblocking send makes some progress
-    # and then hits EAGAIN. Check both the returned count and the actual bytes.
+    # and then hits EAGAIN. Check both the returned count and the actual bytes
+    # for both runtime strings (os.argStr) and string literals.
     payload = b"abcdefghijk0123456789" * 3000 + b"end"
-    for mode in ("partial", "complete", "closed"):
-        tx, rx = socket.socketpair()
-        with tx, rx:
-            fd = tx.fileno()
-            (root / "receiver.lm").write_text(f'''import * as net from "net";
+    payload_text = payload.decode("ascii")
+    for source in ("arg", "literal"):
+        for mode in ("partial", "complete", "closed"):
+            tx, rx = socket.socketpair()
+            with tx, rx:
+                fd = tx.fileno()
+                if source == "arg":
+                    (root / "receiver.lm").write_text(f'''import * as net from "net";
 import * as os from "os";
 function main() {{
     const message = os.argStr(1);
     println(net.send({fd}, message));
 }}
 ''')
-            exe = build(cc, root)
-            if mode == "partial":
-                tx.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
-                tx.setblocking(False)
-            elif mode == "closed":
-                rx.close()
-            if mode == "complete":
+                    cmd = [build(cc, root), payload]
+                else:
+                    (root / "receiver.lm").write_text(f'''import * as net from "net";
+function main() {{
+    println(net.send({fd}, "{payload_text}"));
+}}
+''')
+                    cmd = [build(cc, root)]
+                if mode == "partial":
+                    tx.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+                    tx.setblocking(False)
+                elif mode == "closed":
+                    rx.close()
+                if mode == "complete":
+                    rx.settimeout(5)
+                    with subprocess.Popen(cmd, pass_fds=(fd,), stdout=subprocess.PIPE) as proc:
+                        tx.close()
+                        try:
+                            with rx.makefile("rb") as stream:
+                                assert stream.read() == payload
+                            out, _ = proc.communicate(timeout=5)
+                            assert proc.returncode == 0 and int(out) == len(payload)
+                        finally:
+                            if proc.poll() is None:
+                                proc.kill()
+                    continue
+                sent = int(subprocess.check_output(cmd, pass_fds=(fd,), timeout=5))
+                if mode == "closed":
+                    assert sent == -errno.EPIPE
+                    continue
+                assert 0 < sent < len(payload)
+                tx.shutdown(socket.SHUT_WR)
                 rx.settimeout(5)
-                with subprocess.Popen([exe, payload], pass_fds=(fd,), stdout=subprocess.PIPE) as proc:
-                    tx.close()
-                    try:
-                        with rx.makefile("rb") as stream:
-                            assert stream.read() == payload
-                        out, _ = proc.communicate(timeout=5)
-                        assert proc.returncode == 0 and int(out) == len(payload)
-                    finally:
-                        if proc.poll() is None:
-                            proc.kill()
-                continue
-            sent = int(subprocess.check_output([exe, payload], pass_fds=(fd,), timeout=5))
-            if mode == "closed":
-                assert sent == -errno.EPIPE
-                continue
-            assert 0 < sent < len(payload)
-            tx.shutdown(socket.SHUT_WR)
-            rx.settimeout(5)
-            with rx.makefile("rb") as stream:
-                assert stream.read() == payload[:sent]
+                with rx.makefile("rb") as stream:
+                    assert stream.read() == payload[:sent]
 
 
 def main():
-    cc = Path(sys.argv[1]).resolve()
+    args = sys.argv[1:]
+    require_tools = "--require-tools" in args
+    positional = [a for a in args if a != "--require-tools"]
+    cc = Path(positional[0]).resolve()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         source = root / "receiver.lm"
@@ -537,7 +551,8 @@ def main():
         assert p.returncode == 2 and b"needs a value" in p.stderr, p
         for flags in (["--target", "windows-x86_64"], ["--target", "linux-arm64"],
                       ["--target", "macos-x86_64"], ["--lib"], ["-lm"], ["--obj"]):
-            for command in ("check", "build"):
+            commands = ("build",) if flags[0] in ("--lib", "-lm", "--obj") else ("check", "build")
+            for command in commands:
                 p = subprocess.run([cc, command, source, "--tcp-spin", "1", *flags],
                                    cwd=root, capture_output=True, timeout=10)
                 assert p.returncode == 1 and b"--tcp-spin" in p.stderr, (flags, p)
@@ -548,8 +563,13 @@ def main():
         check_direct_lengths(cc, root)
         check_auto(cc, root)
         check_send(cc, root)
-        trace = shutil.which("strace") and subprocess.run(
+        trace = bool(shutil.which("strace")) and subprocess.run(
             ["strace", "-qq", "-e", "none", "true"], capture_output=True, timeout=5).returncode == 0
+        if not trace:
+            if require_tools:
+                raise AssertionError("linux_io.py: strace missing or blocked (--require-tools)")
+            print("SKIP linux_io check_budget, check_backoff and MSG_MORE comparisons "
+                  "(check_coalescing, check_branch_close): strace missing or blocked")
         check_coalescing(cc, root, trace)
         check_branch_close(cc, root, trace)
         if trace:

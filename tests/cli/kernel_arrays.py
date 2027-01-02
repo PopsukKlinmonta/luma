@@ -7,6 +7,7 @@ import shlex
 import shutil
 import signal
 import subprocess as sp
+import sys
 import tempfile
 
 
@@ -93,7 +94,7 @@ int main(int argc, char **argv) {
 
 def main():
     default = Path(__file__).resolve().parents[2] / "build/luma"
-    luma = Path(os.environ.get("LUMA", default)).resolve()
+    luma = Path(sys.argv[1] if len(sys.argv) > 1 else os.environ.get("LUMA", default)).resolve()
     compilers = [[cc] for cc in ("gcc", "clang") if shutil.which(cc)]
     if "CC" in os.environ or not compilers:
         compilers = [shlex.split(os.environ.get("CC", "cc"))]

@@ -10,6 +10,7 @@ Also build-verifies interactive/bare-metal examples so they never regress.
 import argparse
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -105,16 +106,57 @@ BUILD_ONLY_EXAMPLES = [
     ("examples/uefi_selftest/src/main.lm", "uefi-arm64"),
 ]
 
+# Package projects with pinned dependencies (luma.toml + luma.lock).
+# Tuple: (relative project dir, output binary name, supported targets or None for all hosted)
+PACKAGE_EXAMPLES = [
+    (
+        "examples/lumora_api",
+        "lumora_api",
+        ("x86_64", "linux-arm64", "macos-arm64", "freebsd-x86_64"),
+    ),
+]
 
-def run_cmd(cmd, cwd=None, timeout=30):
-    proc = subprocess.run(
-        cmd,
-        cwd=cwd or ROOT,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        timeout=timeout,
-    )
-    return proc.returncode, proc.stdout, proc.stderr
+
+def effective_target(target_arg):
+    if target_arg:
+        return target_arg
+    sys_name = platform.system()
+    mach = platform.machine().lower()
+    if sys_name == "Linux":
+        if mach in ("aarch64", "arm64"):
+            return "linux-arm64"
+        if mach in ("x86_64", "amd64"):
+            return "x86_64"
+    elif sys_name == "Darwin":
+        if mach in ("arm64", "aarch64"):
+            return "macos-arm64"
+        if mach in ("x86_64", "amd64"):
+            return "macos-x86_64"
+    elif sys_name == "Windows":
+        if mach in ("x86_64", "amd64"):
+            return "windows-x86_64"
+    elif sys_name == "FreeBSD":
+        if mach in ("x86_64", "amd64"):
+            return "freebsd-x86_64"
+    return None
+
+
+def run_cmd(cmd, cwd=None, timeout=30, env=None):
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=cwd or ROOT,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+        )
+        return proc.returncode, proc.stdout, proc.stderr
+    except subprocess.TimeoutExpired as exc:
+        out = exc.stdout if isinstance(exc.stdout, bytes) else (exc.stdout.encode("utf-8", errors="replace") if exc.stdout else b"")
+        err = exc.stderr if isinstance(exc.stderr, bytes) else (exc.stderr.encode("utf-8", errors="replace") if exc.stderr else b"")
+        note = f"\n[timeout after {timeout}s]".encode("utf-8")
+        return -1, out, err + note
 
 
 def fail_msg(msg: str):
@@ -130,6 +172,11 @@ def main():
     ap.add_argument("--luma", default=default_luma, help="Path to full luma compiler binary")
     ap.add_argument("--target", default=None, help="Optional --target override for luma build")
     ap.add_argument("--skip-direct", action="store_true", help="Skip direct `luma <file.lm>` run check")
+    ap.add_argument(
+        "--offline",
+        action="store_true",
+        help="Do not access the network for locked package examples (use cached .luma/ checkouts only)",
+    )
     args = ap.parse_args()
 
     luma = os.path.abspath(args.luma)
@@ -211,7 +258,10 @@ def main():
             cmd += [src, "-o", out_bin]
             rc, bo, be = run_cmd(cmd)
             if rc != 0 or not os.path.isfile(out_bin):
-                fail_msg(f"[FAIL] build-only {rel_path} (target={t or 'host'}): rc={rc} stderr={norm_lines(be)!r}")
+                fail_msg(
+                    f"[FAIL] build-only {rel_path} (target={t or 'host'}): rc={rc} "
+                    f"stdout={norm_lines(bo)!r} stderr={norm_lines(be)!r}"
+                )
                 failed += 1
                 continue
             size = os.path.getsize(out_bin)
@@ -220,6 +270,99 @@ def main():
                 failed += 1
                 continue
             print(f"[PASS] build {rel_path} (target={t or 'host'}, {size} bytes)", flush=True)
+            passed += 1
+
+        # 5. Build-verify package projects with locked dependencies
+        eff_target = effective_target(args.target)
+        for idx, (rel_dir, bin_name, supported_targets) in enumerate(PACKAGE_EXAMPLES):
+            if supported_targets is not None and eff_target not in supported_targets:
+                print(
+                    f"[SKIP] project {rel_dir} (target={eff_target or 'unknown'} not supported)",
+                    flush=True,
+                )
+                continue
+
+            src_dir = os.path.join(ROOT, rel_dir)
+            lock_src = os.path.join(src_dir, "luma.lock")
+            if not os.path.isfile(lock_src):
+                fail_msg(f"[FAIL] project {rel_dir}: missing luma.lock")
+                failed += 1
+                continue
+
+            cached_luma = os.path.join(src_dir, ".luma")
+            if args.offline and not os.path.isdir(cached_luma):
+                print(
+                    f"[SKIP] project {rel_dir} (--offline and no cached .luma/ in checkout)",
+                    flush=True,
+                )
+                continue
+
+            proj_dir = os.path.join(tmpdir, f"pkg_{idx}_{os.path.basename(rel_dir)}")
+            ignore_names = ("build",) if args.offline else ("build", ".luma")
+            shutil.copytree(src_dir, proj_dir, ignore=shutil.ignore_patterns(*ignore_names))
+
+            luma_home = os.path.join(tmpdir, f"luma_home_{idx}")
+            os.makedirs(luma_home, exist_ok=True)
+            pkg_env = os.environ.copy()
+            pkg_env["LUMA_HOME"] = luma_home
+
+            lock_path = os.path.join(proj_dir, "luma.lock")
+            with open(lock_path, "rb") as fh:
+                orig_lock = fh.read()
+
+            install_steps = (
+                (["--locked", "--offline"], 30),
+            ) if args.offline else (
+                (["--locked"], 90),
+                (["--locked", "--offline"], 30),
+            )
+            install_ok = True
+            for flags, install_timeout in install_steps:
+                rc, io_, ie = run_cmd([luma, "install", *flags], cwd=proj_dir, timeout=install_timeout, env=pkg_env)
+                if rc != 0:
+                    flag_str = " ".join(flags)
+                    fail_msg(
+                        f"[FAIL] install {flag_str} {rel_dir}: rc={rc} "
+                        f"stdout={norm_lines(io_)!r} stderr={norm_lines(ie)!r}"
+                    )
+                    install_ok = False
+                    break
+                with open(lock_path, "rb") as fh:
+                    if fh.read() != orig_lock:
+                        flag_str = " ".join(flags)
+                        fail_msg(f"[FAIL] install {flag_str} {rel_dir}: luma.lock was modified")
+                        install_ok = False
+                        break
+            if not install_ok:
+                failed += 1
+                continue
+
+            if not args.target:
+                rc, co, ce = run_cmd([luma, "check"], cwd=proj_dir, timeout=60, env=pkg_env)
+                if rc != 0:
+                    fail_msg(
+                        f"[FAIL] check {rel_dir}: rc={rc} "
+                        f"stdout={norm_lines(co)!r} stderr={norm_lines(ce)!r}"
+                    )
+                    failed += 1
+                    continue
+
+            build_cmd = [luma, "build"]
+            if args.target:
+                build_cmd += ["--target", args.target]
+            rc, bo, be = run_cmd(build_cmd, cwd=proj_dir, timeout=60, env=pkg_env)
+            exe_ext = ".exe" if eff_target and eff_target.startswith("windows") else ""
+            out_bin = os.path.join(proj_dir, "build", "debug", bin_name + exe_ext)
+            if rc != 0 or not os.path.isfile(out_bin):
+                fail_msg(
+                    f"[FAIL] build {rel_dir} (target={eff_target or 'host'}): rc={rc} "
+                    f"stdout={norm_lines(bo)!r} stderr={norm_lines(be)!r}"
+                )
+                failed += 1
+                continue
+
+            size = os.path.getsize(out_bin)
+            print(f"[PASS] project {rel_dir} (target={eff_target or 'host'}, {size} bytes)", flush=True)
             passed += 1
 
     print(f"\nExamples summary: {passed} passed, {failed} failed", flush=True)

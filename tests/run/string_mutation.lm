@@ -1,3 +1,4 @@
+// Protects cached string length invalidation when a string buffer is mutated in place via unsafe memWrite8.
 import * as path from "path";
 
 function shorten(text: str) {

@@ -1,4 +1,4 @@
-// Native C math library FFI example (links libm in one command):
+// Native C math library FFI example (Linux x86-64 only; links libm in one command):
 //   luma build examples/scripts/ffi_math.lm -lm -o math_demo && ./math_demo
 
 extern "C" function sin(x: f64): f64;

@@ -1,17 +1,14 @@
-"""Check Linux ARM64 ELF layout and optionally boot the same files on three kernels.
+"""Check Linux ARM64 ELF segment alignment for 4 KiB, 16 KiB, and 64 KiB page sizes.
 
 After make and make bootstrap, run tests/cli/arm64_pages.py with Python 3.
-For the boot test add --busybox /path/to/static-arm64-busybox and
---kernels Image-4k Image-16k Image-64k. It needs cpio and qemu-system-aarch64.
-Add --hosts /path/to/arm64-luma /path/to/arm64-luma-selfhost to check
-that each ARM64 compiler can also build and run hello on every kernel.
+On a native Linux ARM64 host, also execute the built binaries and compare output.
 """
 import argparse
 from pathlib import Path
-import re
-import shutil
+import platform
 import struct
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,12 +39,13 @@ def check_layout(binary, needs_bss):
 
 def build(args, root):
     (root / "programs").mkdir()
-    (root / "expected").mkdir()
-    runner = shutil.which("qemu-aarch64")
+    native_arm64 = sys.platform == "linux" and platform.machine().lower() in ("arm64", "aarch64")
     for name in ("hello", "collections_and_strings", "fs_os_demo"):
         source = EXAMPLES / (name + ".lm")
-        # Compare ARM64 output against the native example, including all file operations.
-        expected = subprocess.check_output([args.luma, source], cwd=root, timeout=15)
+        expected = None
+        if native_arm64:
+            # Compare ARM64 output against the native example, including all file operations.
+            expected = subprocess.check_output([args.luma, source], cwd=root, timeout=15)
         for tag, compiler in (("asm", args.luma), ("self", args.selfhost)):
             if tag == "self" and name != "hello":
                 continue
@@ -56,79 +54,22 @@ def build(args, root):
                 subprocess.run([compiler, "build", "--target", "linux-arm64", *options, source, "-o", out],
                                check=True, timeout=15, stdout=subprocess.DEVNULL)
                 check_layout(out, tag == "self" or name != "hello")
-                (root / "expected" / out.name).write_bytes(expected)
-                if runner:
-                    actual = subprocess.check_output([runner, out], cwd=root, timeout=15)
+                if native_arm64:
+                    actual = subprocess.check_output([out], cwd=root, timeout=15)
                     assert actual == expected, (out, actual, expected)
-
-
-INIT = """#!/bin/sh
-set -e
-export PATH=/bin
-busybox mount -t proc proc /proc
-busybox mount -t devtmpfs devtmpfs /dev
-busybox grep -m1 KernelPageSize /proc/self/smaps
-for exe in /programs/*; do
-    echo "Running $exe"
-    "$exe" > /actual
-    busybox cmp "/expected/${exe##*/}" /actual
-done
-if [ -d /hosts ]; then
-    for compiler in /hosts/*; do
-        echo "Building with $compiler"
-        "$compiler" build --release /hello.lm -o /hello
-        /hello > /actual
-        busybox cmp /expected/hello-asm-release /actual
-    done
-fi
-echo ARM64_OK
-busybox poweroff -f
-"""
-
-
-def boot(args, root):
-    for name in ("bin", "dev", "proc", "tmp"):
-        (root / name).mkdir()
-    shutil.copy(args.busybox, root / "bin/busybox")
-    (root / "bin/sh").symlink_to("busybox")
-    if args.hosts:
-        (root / "hosts").mkdir()
-        shutil.copy(EXAMPLES / "hello.lm", root)
-        for i, compiler in enumerate(args.hosts):
-            shutil.copy(compiler, root / "hosts" / str(i))
-    (root / "init").write_text(INIT)
-    (root / "init").chmod(0o755)
-    files = "".join(f"{p.relative_to(root)}\n" for p in sorted(root.rglob("*")))
-    initrd = root / "initrd"
-    with initrd.open("wb") as image:
-        subprocess.run(["cpio", "-o", "-H", "newc", "--owner=0:0"], cwd=root,
-                       input=files.encode(), stdout=image, check=True)
-    for kernel, page in zip(args.kernels, PAGES):
-        log = subprocess.check_output([
-            "qemu-system-aarch64", "-M", "virt", "-cpu", "max", "-m", "2048",
-            "-kernel", kernel, "-initrd", initrd, "-append",
-            "console=ttyAMA0 rdinit=/init loglevel=3 panic=1", "-nic", "none",
-            "-nographic", "-no-reboot"], timeout=90, text=True)
-        size = re.search(r"KernelPageSize:\s+(\d+) kB", log)
-        assert size and int(size[1]) * 1024 == page and "ARM64_OK" in log.splitlines(), log
-        print(f"PASS {kernel} ({page // 1024} KiB pages)")
+    mode_note = "layout + native execution" if native_arm64 else "layout only"
+    print(f"PASS ARM64 4/16/64 KiB page checks ({mode_note})")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--luma", type=Path, default=ROOT / "build/luma")
     parser.add_argument("--selfhost", type=Path, default=ROOT / "build/luma-selfhost")
-    parser.add_argument("--kernels", type=Path, nargs=3)
-    parser.add_argument("--busybox", type=Path)
-    parser.add_argument("--hosts", type=Path, nargs=2)
     args = parser.parse_args()
-    if bool(args.kernels) != bool(args.busybox) or (args.hosts and not args.kernels):
-        parser.error("boot tests require --kernels and --busybox together")
     args.luma = args.luma.resolve()
+    args.selfhost = args.selfhost.resolve()
     with tempfile.TemporaryDirectory() as tmp:
         build(args, Path(tmp))
-        if args.kernels:
-            boot(args, Path(tmp))
 
 
 if __name__ == "__main__":

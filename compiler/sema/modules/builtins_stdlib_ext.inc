@@ -1,23 +1,31 @@
 # compiler/sema/modules/builtins_stdlib_ext.inc — Builtins: crypto, encoding, time, rand, path & os/net extensions
 .Lsbx_str_0:
     call .Lsbf_check_hosted
-    mov dword ptr [r12 + NODE_OFF_TYPE], TY_STR
+    cmp ebx, BUILTIN_OS_TEMP_DIR
+    jne 1f
+    or qword ptr [rip + g_os_used], 1
+1:  mov dword ptr [r12 + NODE_OFF_TYPE], TY_STR
     cmp r13d, 0; jne .Lse_arity_err_bi
     mov eax, TY_STR; jmp .Lse_ret
 
 .Lsbx_u64_0_hosted:
     call .Lsbf_check_hosted
+    jmp .Lsbx_u64_0_go
 .Lsbx_u64_0:
+    call .Lsbf_check_alloc
+.Lsbx_u64_0_go:
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_U64
     cmp r13d, 0; jne .Lse_arity_err_bi
     mov eax, TY_U64; jmp .Lse_ret
 
 .Lsbx_i64_0:
+    call .Lsbf_check_alloc
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
     cmp r13d, 0; jne .Lse_arity_err_bi
     mov eax, TY_I64; jmp .Lse_ret
 
 .Lsbx_void_1i64:
+    call .Lsbf_check_alloc
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_VOID
     cmp r13d, 1; jne .Lse_arity_err_bi
     call sema_r14_want_i64
@@ -25,6 +33,7 @@
     mov eax, TY_VOID; jmp .Lse_ret
 
 .Lsbx_i64_2:
+    call .Lsbf_check_alloc
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_I64
     cmp r13d, 2; jne .Lse_arity_err_bi
     call sema_r14_want_i64
@@ -36,6 +45,7 @@
     mov eax, TY_I64; jmp .Lse_ret
 
 .Lsbx_str_2str:
+    call .Lsbf_check_alloc
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_STR
     cmp r13d, 2; jne .Lse_arity_err_bi
     call sema_r14_want_str
@@ -47,6 +57,7 @@
     mov eax, TY_STR; jmp .Lse_ret
 
 .Lsbx_optstr_1str:
+    call .Lsbf_check_alloc
     mov r15d, TY_OPT_BASE + TY_STR
     call sema_temp_for
     mov qword ptr [r12 + NODE_OFF_D], rax
@@ -57,19 +68,23 @@
 
 # crypto.sha256Bytes / md5Bytes(buf: readonly u8[], len: i64): str
 .Lsbx_str_u8buf_i64:
+    call .Lsbf_check_alloc
     mov dword ptr [r12 + NODE_OFF_TYPE], TY_STR
     cmp r13d, 2; jne .Lse_arity_err_bi
     # Both native emitters load the pointer and length from a variable slot.
     mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    cmp dword ptr [rax + NODE_OFF_KIND], NODE_IDENT; jne .Lsbn_tyerr_str
     movzx ecx, byte ptr [rax + NODE_OFF_TYPE]
     cmp ecx, TY_SLICE_BASE + TY_U8; je 1f
     cmp ecx, TY_MSLICE_BASE + TY_U8; je 1f
     cmp ecx, TY_ARRAY_BASE + TY_U8; je 1f
-    cmp ecx, TY_VEC_BASE + TY_U8; jne .Lsbn_tyerr_str
-1:  movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call sema_want_i64
-    cmp eax, -1; je .Lsbn_tyerr_str
+    cmp ecx, TY_VEC_BASE + TY_U8; jne .Lsbn_tyerr_str_r14
+1:  cmp dword ptr [rax + NODE_OFF_KIND], NODE_IDENT; je 2f
+    mov edi, dword ptr [rax + NODE_OFF_TOK]
+    call sema_err_buf_var_at
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+2:  movsxd r14, dword ptr [rax + NODE_OFF_NEXT]
+    call sema_r14_want_i64
+    cmp eax, -1; je .Lsbn_tyerr_str_r14
     mov eax, TY_STR; jmp .Lse_ret
 
 # crypto.randomBytes(buf: u8[], len: i64): i64
@@ -90,22 +105,44 @@
 .Lsbx_prod_ext:
     mov eax, ebx
     sub eax, BUILTIN_PROD_BASE
+    cmp eax, 96
+    je 15f
+    cmp eax, 25
+    jb 1f
+    cmp eax, 46
+    ja 1f
+15: call .Lsbf_check_net
+    jmp 2f
+1:  call .Lsbf_check_alloc
+2:  mov eax, ebx
+    sub eax, BUILTIN_PROD_BASE
     lea r15, [rip + .Lprod_sema_tab]
     lea r15, [r15 + rax * 8]
     movzx ecx, byte ptr [r15 + 0]       # ret_ty
     mov dword ptr [r12 + NODE_OFF_TYPE], ecx
     movzx edx, byte ptr [r15 + 1]       # expected arity
+    cmp ebx, BUILTIN_NET_UDP_RECV6
+    jne .Lsbx_pe_chk_arity
+    cmp r13d, 2
+    jb .Lse_arity_err_bi
+    cmp r13d, 3
+    ja .Lse_arity_err_bi
+    mov edx, r13d
+    jmp .Lsbx_pe_arity_ok
+.Lsbx_pe_chk_arity:
     cmp r13d, edx
     jne .Lse_arity_err_bi
-    # Walk args r14 (linked list) for i = 0..arity-1
+.Lsbx_pe_arity_ok:
+    # Walk args r14 (linked list) for i = 0..edx-1
     push r15
+    mov r15d, edx                       # actual arity to check (2..6)
     xor ebx, ebx                        # i = 0
     mov r13, r14                        # cur arg node idx
+    mov r14, -1                         # prev arg node idx
 .Lsbx_pe_loop:
-    mov rax, qword ptr [rsp]
-    movzx edx, byte ptr [rax + 1]
-    cmp ebx, edx
+    cmp ebx, r15d
     jae .Lsbx_pe_ok
+    mov rax, qword ptr [rsp]
     movzx edx, byte ptr [rax + 2 + rbx] # arg kind
     cmp edx, 1; je .Lsbx_pe_str
     cmp edx, 2; je .Lsbx_pe_i64
@@ -132,23 +169,42 @@
     mov rdi, r13; call sema_expr
     movzx ecx, al
     cmp ecx, TY_MSLICE_BASE + TY_U8; je .Lsbx_pe_next
-    cmp ecx, TY_ARRAY_BASE + TY_U8; je .Lsbx_pe_next
-    cmp ecx, TY_VEC_BASE + TY_U8; je .Lsbx_pe_next
-    jmp .Lsbx_pe_err
+    cmp ecx, TY_ARRAY_BASE + TY_U8; je .Lsbx_pe_mu8_mut
+    cmp ecx, TY_VEC_BASE + TY_U8; jne .Lsbx_pe_err
+.Lsbx_pe_mu8_mut:
+    mov rdi, r13
+    call sema_check_buf_mut_arg
+    jmp .Lsbx_pe_next
 .Lsbx_pe_next:
+    mov r14, r13
     mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
     inc ebx
     jmp .Lsbx_pe_loop
 .Lsbx_pe_ok:
-    pop r15
+    cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_NET_UDP_RECV6
+    jne 1f
+    cmp r15d, 2
+    jne 1f
+    # Pad 2-arg net.udpRecvFrom6(fd, buf) with synthetic arg2 = -1 (sentinel for no peer buffer)
+    mov edi, NODE_INT
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call node_alloc
+    mov dword ptr [rdx + NODE_OFF_TYPE], TY_I64
+    mov qword ptr [rdx + NODE_OFF_A], -1
+    mov rcx, r14; shl rcx, NODE_SHIFT; add rcx, qword ptr [rip + g_nodes]
+    mov dword ptr [rcx + NODE_OFF_NEXT], eax
+    mov dword ptr [r12 + NODE_OFF_EXTRA], 3
+1:  pop r15
     movzx eax, byte ptr [r15 + 0]
     jmp .Lse_ret
 .Lsbx_pe_err:
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov edi, dword ptr [rax + NODE_OFF_TOK]
+    call sema_err_arg_at
     pop r15
     movzx eax, byte ptr [r15 + 0]
-    cmp eax, TY_STR; je .Lsbn_tyerr_str
-    jmp .Lsbn_tyerr
+    jmp .Lse_ret
 
 SEC_RODATA
 .p2align 3
@@ -189,7 +245,7 @@ SEC_RODATA
     .byte TY_I64,  2, 1, 2, 0, 0, 0, 0   # 28: net.tcpConnect6(host, port)
     .byte TY_I64,  2, 1, 2, 0, 0, 0, 0   # 29: net.udpBind6(addr, port)
     .byte TY_I64,  5, 2, 3, 2, 1, 2, 0   # 30: net.udpSendTo6(fd, buf, len, host, port)
-    .byte TY_I64,  2, 2, 4, 0, 0, 0, 0   # 31: net.udpRecvFrom6(fd, buf)
+    .byte TY_I64,  2, 2, 4, 4, 0, 0, 0   # 31: net.udpRecvFrom6(fd, buf[, peer])
     # 32..46: TLS / SSL / DTLS
     .byte TY_I64,  2, 1, 2, 0, 0, 0, 0   # 32: tls.connect(host, port)
     .byte TY_I64,  4, 1, 2, 2, 2, 0, 0   # 33: tls.connectVersion(host, port, minVer, maxVer)
@@ -255,12 +311,14 @@ SEC_RODATA
     .byte TY_STR,  1, 1, 0, 0, 0, 0, 0   # 93: encoding.base64UrlEncode
     .byte TY_STR,  1, 1, 0, 0, 0, 0, 0   # 94: encoding.base32Encode
     .byte TY_STR,  1, 1, 0, 0, 0, 0, 0   # 95: encoding.urlEncode
+    .byte TY_I64,  4, 2, 3, 2, 3, 0, 0   # 96: net.udpSendToBytes6(fd, buf, len, peer)
 SEC_TEXT
 
 # bits.* custom type checker: accepts any integer width for the value/count,
 # returns i64 for counts, bool for isPow2, and the argument type for
 # rotl/rotr/bswap/bitReverse.
 .Lsbx_bits_ext:
+    call .Lsbf_check_alloc
     mov ecx, 1
     cmp ebx, BUILTIN_BITS_ROTL; je .Lsbxe_two
     cmp ebx, BUILTIN_BITS_ROTR; jne .Lsbxe_chk_arity

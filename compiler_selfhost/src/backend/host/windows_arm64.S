@@ -114,8 +114,22 @@
     mov x2, x24
     b .Ldone
 .Loom:
+    mov w0, #-12
+    api 1
+    cbz x0, .Loom_exit
+    cmn x0, #1
+    b.eq .Loom_exit
+    adr x1, .Loom_msg
+    mov w2, #21
+    add x3, sp, #64
+    mov x4, #0
+    api 2
+.Loom_exit:
     mov w0, #101
     api 0
+.Loom_msg:
+    .ascii "error: out of memory\n"
+    .balign 4
 
 .Lfile:
     cmp w9, #46
@@ -177,13 +191,19 @@
     ldr w1, [sp, #64]
     cbz w1, .Leof
     ldrb w1, [x21, x22]
-    cmp w1, #13
-    b.eq .Lread
     cmp w1, #10
-    b.eq .Lendline
+    b.eq .Lnl
     add x22, x22, #1
     cmp x22, #4095
     b.lo .Lread
+    b .Lendline
+.Lnl:
+    cbz x22, .Lendline
+    sub x1, x22, #1
+    ldrb w1, [x21, x1]
+    cmp w1, #13
+    b.ne .Lendline
+    sub x22, x22, #1
 .Lendline:
     strb wzr, [x21, x22]
     mov x0, x21

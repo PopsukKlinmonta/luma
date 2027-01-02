@@ -1,0 +1,93 @@
+// Regression test for #221: while loops calling rand.u64() alongside Vec copy,
+// string comparison, or string indexing must match non-hoisted rand.u64() sequence.
+import * as rand from "rand";
+
+function tick(x: i64): i64 {
+    if (x > 1000000) { println("far"); }
+    return x + 1;
+}
+
+function keptVec(src: Vec<i64>): u64 {
+    let acc: u64 = 0;
+    let i = 0;
+    while (i < 8) {
+        let copy = src;
+        acc = (acc *% 1000003) ^ rand.u64();
+        i = i + 1;
+    }
+    return acc;
+}
+
+function plainVec(src: Vec<i64>): u64 {
+    let acc: u64 = 0;
+    let i = 0;
+    while (i < 8) {
+        let copy = src;
+        acc = (acc *% 1000003) ^ rand.u64();
+        i = tick(i);
+    }
+    return acc;
+}
+
+function keptStrCmp(a: str, b: str): u64 {
+    let acc: u64 = 0;
+    let i = 0;
+    while (i < 8) {
+        if (a == b) { acc = acc +% 1; }
+        acc = (acc *% 1000003) ^ rand.u64();
+        i = i + 1;
+    }
+    return acc;
+}
+
+function keptStrIdx(s: str): u64 {
+    let acc: u64 = 0;
+    let i = 0;
+    while (i < 8) {
+        const ch = s[i % 4];
+        acc = (acc *% 1000003) ^ rand.u64() ^ (ch as u64);
+        i = i + 1;
+    }
+    return acc;
+}
+
+function plainStrIdx(s: str): u64 {
+    let acc: u64 = 0;
+    let i = 0;
+    while (i < 8) {
+        const ch = s[i % 4];
+        acc = (acc *% 1000003) ^ rand.u64() ^ (ch as u64);
+        i = tick(i);
+    }
+    return acc;
+}
+
+function main() {
+    let v = Vec<i64>.new();
+    v.push(5);
+
+    rand.seed(11);
+    const kv = keptVec(v);
+    const kvNext = rand.u64();
+    rand.seed(11);
+    const pv = plainVec(v);
+    const pvNext = rand.u64();
+    println(kv == pv);
+    println(kvNext == pvNext);
+
+    rand.seed(11);
+    const ks = keptStrCmp("same", "diff");
+    const ksNext = rand.u64();
+    println(ks == pv);
+    println(ksNext == pvNext);
+
+    rand.seed(11);
+    const ki = keptStrIdx("abcd");
+    const kiNext = rand.u64();
+    rand.seed(11);
+    const pi = plainStrIdx("abcd");
+    const piNext = rand.u64();
+    println(ki == pi);
+    println(kiNext == piNext);
+    println("DONE");
+}

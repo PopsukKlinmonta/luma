@@ -1,0 +1,95 @@
+// Issue #722: literal power-of-two divisors above 2^31 and negative literal divisors below -2.
+function check_p32(x: i64) {
+    println(x / 4294967296);
+    println(x % 4294967296);
+}
+function check_p40(x: i64) {
+    println(x / 1099511627776);
+    println(x % 1099511627776);
+}
+function check_p62(x: i64) {
+    println(x / 4611686018427387904);
+    println(x % 4611686018427387904);
+}
+function check_m3(x: i64) {
+    println(x / -3);
+    println(x % -3);
+}
+function check_m8(x: i64) {
+    println(x / -8);
+    println(x % -8);
+}
+function check_mp32(x: i64) {
+    println(x / -4294967296);
+    println(x % -4294967296);
+}
+function check_mbig(x: i64) {
+    println(x / -12345678901);
+    println(x % -12345678901);
+}
+
+function main() {
+    check_p32(0);
+    check_p32(4294967295);
+    check_p32(4294967296);
+    check_p32(4294967297);
+    check_p32(-4294967295);
+    check_p32(-4294967296);
+    check_p32(-4294967297);
+    check_p32(i64.MIN);
+    check_p32(i64.MAX);
+    check_p40(0);
+    check_p40(1099511627775);
+    check_p40(1099511627776);
+    check_p40(1099511627777);
+    check_p40(-1099511627775);
+    check_p40(-1099511627776);
+    check_p40(-1099511627777);
+    check_p40(i64.MIN);
+    check_p40(i64.MAX);
+    check_p62(0);
+    check_p62(4611686018427387903);
+    check_p62(4611686018427387904);
+    check_p62(4611686018427387905);
+    check_p62(-4611686018427387903);
+    check_p62(-4611686018427387904);
+    check_p62(-4611686018427387905);
+    check_p62(i64.MIN);
+    check_p62(i64.MAX);
+    check_m3(0);
+    check_m3(2);
+    check_m3(3);
+    check_m3(4);
+    check_m3(-2);
+    check_m3(-3);
+    check_m3(-4);
+    check_m3(i64.MIN);
+    check_m3(i64.MAX);
+    check_m8(0);
+    check_m8(7);
+    check_m8(8);
+    check_m8(9);
+    check_m8(-7);
+    check_m8(-8);
+    check_m8(-9);
+    check_m8(i64.MIN);
+    check_m8(i64.MAX);
+    check_mp32(0);
+    check_mp32(4294967295);
+    check_mp32(4294967296);
+    check_mp32(4294967297);
+    check_mp32(-4294967295);
+    check_mp32(-4294967296);
+    check_mp32(-4294967297);
+    check_mp32(i64.MIN);
+    check_mp32(i64.MAX);
+    check_mbig(0);
+    check_mbig(12345678900);
+    check_mbig(12345678901);
+    check_mbig(12345678902);
+    check_mbig(-12345678900);
+    check_mbig(-12345678901);
+    check_mbig(-12345678902);
+    check_mbig(i64.MIN);
+    check_mbig(i64.MAX);
+}

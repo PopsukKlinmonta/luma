@@ -9,15 +9,52 @@
     jz .Larh_p4
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_STR_EQ * 8], rax
-    mov r13, rax                            # loop start
-    WORD_PAIR 0x38401402, 0x38401423  # ldrb w2, [x0], #1 ; ldrb w3, [x1], #1
-    mov edi, 0x6B03005F; call a64_word_b_ne  # cmp w2, w3 ; b.ne neq
-    mov r14, rax
-    mov edi, 2; call a64_emit_cbnz_ph       # cbnz x2, loop
-    call a64_patch_b19_r13
-    WORD_PAIR 0xD2800020, 0xD65F03C0  # mov x0, #1 ; ret
-    mov edi, r14d; call a64_patch_b19_here
-    WORD_PAIR 0xD2800000, 0xD65F03C0  # mov x0, #0 ; ret
+    # Fast pointer equality + page-safe 16-byte NEON comparison (#659)
+    WORDS
+    .long 0xEB01001F         # cmp x0, x1
+    .long 0x54000400         # b.eq ret_1 (+0x80)
+    # page_check (+0x08):
+    .long 0x92402C09         # and x9, x0, #0xfff
+    .long 0x92402C2A         # and x10, x1, #0xfff
+    .long 0xEB0A013F         # cmp x9, x10
+    .long 0x9A8A8129         # csel x9, x9, x10, hi
+    .long 0xD282000A         # mov x10, #0x1000
+    .long 0xCB090149         # sub x9, x10, x9
+    .long 0xD344FD29         # lsr x9, x9, #4
+    .long 0xB40001A9         # cbz x9, byte_step (+0x34)
+    # vec_loop (+0x28):
+    .long 0x3DC00000         # ldr q0, [x0]
+    .long 0x3DC00021         # ldr q1, [x1]
+    .long 0x6E218C02         # cmeq v2.16b, v0.16b, v1.16b
+    .long 0x4E201C42         # and v2.16b, v2.16b, v0.16b
+    .long 0x6E31A843         # uminv b3, v2.16b
+    .long 0x0E013C6A         # umov w10, v3.b[0]
+    .long 0x3400018A         # cbz w10, byte_tail (+0x30)
+    .long 0x91004000         # add x0, x0, #16
+    .long 0x91004021         # add x1, x1, #16
+    .long 0xF1000529         # subs x9, x9, #1
+    .long 0x54FFFEC1         # b.ne vec_loop (-0x28)
+    .long 0x17FFFFED         # b page_check (-0x4c)
+    # byte_step (+0x58):
+    .long 0x38401402         # ldrb w2, [x0], #1
+    .long 0x38401423         # ldrb w3, [x1], #1
+    .long 0x6B03005F         # cmp w2, w3
+    .long 0x54000141         # b.ne ret_0 (+0x28)
+    .long 0x340000E2         # cbz w2, ret_1 (+0x1c)
+    .long 0x17FFFFE7         # b page_check (-0x64)
+    # byte_tail (+0x70):
+    .long 0x38401402         # ldrb w2, [x0], #1
+    .long 0x38401423         # ldrb w3, [x1], #1
+    .long 0x6B03005F         # cmp w2, w3
+    .long 0x54000081         # b.ne ret_0 (+0x10)
+    .long 0x35FFFF82         # cbnz w2, byte_tail (-0x10)
+    # ret_1 (+0x84):
+    .long 0xD2800020         # mov x0, #1
+    .long 0xD65F03C0         # ret
+    # ret_0 (+0x8c):
+    .long 0xD2800000         # mov x0, #0
+    .long 0xD65F03C0         # ret
+    WORDS_END
 
 .Larh_p4:
     test qword ptr [rip + g_used_helpers2], HBIT2_NET_WAIT
@@ -51,7 +88,7 @@
     .long 0xD2800003         # mov x3, #0
     .long 0xD2800104         # mov x4, #8
     WORDS_END
-1:  mov edi, 73; mov esi, 230; call a64_emit_syscall_checked
+1:  mov edi, 73; mov esi, 417; call a64_emit_syscall_checked # Linux ppoll / Darwin SYS_poll_nocancel
     jmp 12f
 11: mov edi, 73; mov esi, 209; call a64_emit_syscall_checked # FreeBSD SYS_poll = 209
 12:
@@ -97,13 +134,21 @@
 .Larh_net_tl:
     test rbx, HBIT_NET_TCP_LISTEN
     jz .Larh_net_ta
-    # --- HELPER_NET_TCP_LISTEN(x0=port, x1=ip_net) -> x0=fd ---
+    # --- HELPER_NET_TCP_LISTEN(x0=port, x1=ip_net, x2=reuse) -> x0=fd ---
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_NET_TCP_LISTEN * 8], rax
+    WORDS
+    .long 0xD29FFFE9         # mov x9, #65535
+    .long 0xEB09001F         # cmp x0, x9
+    .long 0x54000069         # b.ls +12 (valid port 0..65535)
+    .long 0x928002A0         # mov x0, #-22 (-EINVAL)
+    .long 0xD65F03C0         # ret
+    WORDS_END
     call a64_emit_net_pro
     WORDS
     .long 0xAA0003F4         # mov x20, x0 (port)
     .long 0xAA0103F5         # mov x21, x1 (ip_net)
+    .long 0xAA0203F6         # mov x22, x2 (reuse flag)
     .long 0xD2800040         # x0 = AF_INET (2)
     .long 0xD2800021         # x1 = SOCK_STREAM (1)
     .long 0xD2800002         # x2 = 0
@@ -126,8 +171,8 @@
 2:
     WORD_PAIR 0x910043E3, 0xD2800084  # add x3, sp, #16 ; x4 = 4
     mov edi, 208; mov esi, 105; call a64_emit_syscall_checked
-    # Optional SO_REUSEPORT when bit 16 of port (x20) is set
-    mov edi, 0xF270029F; call a64_word_b_eq    # tst x20, #0x10000 ; b.eq skip_reuseport
+    # Optional SO_REUSEPORT when x22 != 0 (passed via dedicated register, #555)
+    mov edi, 22; call a64_emit_cbz_ph       # cbz x22, skip_reuseport
     mov r15, rax
     call a64_mov_x0_x19    # x0 = fd
     cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
@@ -161,6 +206,7 @@
     WORD_PAIR 0xAA1303E0, 0xD2820001  # x1 = 4096
     mov edi, 201; mov esi, 106; call a64_syscall_or  # b.lt err_close
     mov r15, rax
+    call a64_emit_mac_ign_sigpipe     # macOS: ignore SIGPIPE once via sigaction (#46)
     call a64_mov_x0_x19    # x0 = fd
     call a64_emit_b_ph
     push rax                                # ok jump
@@ -182,9 +228,50 @@
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_NET_TCP_ACCEPT * 8], rax
     WORD_PAIR 0xD2800001, 0xD2800002  # x1 = 0 ; x2 = 0
-    mov edi, 202; mov esi, 30; call a64_emit_syscall_checked
-    call a64_emit_no_sigpipe
-    call a64_ret    # ret
+    mov edi, 202; mov esi, 30; call a64_emit_syscall_checked # Linux accept / Darwin accept_nocancel (#404) / FreeBSD accept
+    cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
+    je 1f
+    cmp qword ptr [rip + g_target], TARGET_FREEBSD_ARM64
+    jne 2f
+1:  mov edi, 0xF100001F; call a64_word_b_lt     # cmp x0, #0 ; b.lt ta_done (skip post-work on EAGAIN/error)
+    mov r13, rax
+    cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
+    jne 10f
+    call a64_emit_mac_ign_sigpipe               # macOS: 0 syscalls after tcpListen / 1st accept
+    jmp 11f
+10: call a64_emit_no_sigpipe                    # FreeBSD: SO_NOSIGPIPE
+11: # macOS and FreeBSD copy O_NONBLOCK from the listener; clear it so accepted sockets block like Linux (#633).
+    # Elide fcntl completely when setNonBlocking/epoll is unused (listener is guaranteed blocking).
+    test qword ptr [rip + g_used_helpers2], HBIT2_NET_EPOLL
+    jz 12f
+    WORDS
+    .long 0xA9BF7FE0         # stp x0, xzr, [sp, #-16]!
+    .long 0xD2800061         # mov x1, #3 (F_GETFL)
+    .long 0xD2800002         # mov x2, #0
+    WORDS_END
+    mov esi, 92
+    cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
+    jne 13f
+    mov esi, 406                                # Darwin SYS_fcntl_nocancel
+13: xor edi, edi; call a64_syscall_or           # fcntl(fd, F_GETFL, 0) ; cmp x0, #0 ; b.lt ta_restore
+    mov r14, rax
+    mov edi, 0xF27E001F; call a64_emit32        # tst x0, #4 (BSD/Darwin O_NONBLOCK)
+    call a64_b_eq; mov r15, rax                 # b.eq ta_restore (already blocking)
+    WORDS
+    .long 0x927DF802         # and x2, x0, #~4 (clear O_NONBLOCK)
+    .long 0xF94003E0         # ldr x0, [sp]
+    .long 0xD2800081         # mov x1, #4 (F_SETFL)
+    WORDS_END
+    mov esi, 92
+    cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
+    jne 14f
+    mov esi, 406                                # Darwin SYS_fcntl_nocancel
+14: xor edi, edi; call a64_emit_syscall         # fcntl(fd, F_SETFL, flags & ~O_NONBLOCK); x0 restored below
+    mov edi, r14d; call a64_patch_b19_here
+    mov edi, r15d; call a64_patch_b19_here
+    mov edi, 0xA8C17FE0; call a64_emit32        # ldp x0, xzr, [sp], #16
+12: mov edi, r13d; call a64_patch_b19_here
+2:  call a64_ret    # ret
 
 .Larh_net_tc:
     test rbx, HBIT_NET_TCP_CONNECT
@@ -192,6 +279,13 @@
     # --- HELPER_NET_TCP_CONNECT(x0=ip_str, x1=port) -> x0=fd ---
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_NET_TCP_CONNECT * 8], rax
+    WORDS
+    .long 0xD29FFFE9         # mov x9, #65535
+    .long 0xEB09003F         # cmp x1, x9
+    .long 0x54000069         # b.ls +12 (valid port 0..65535)
+    .long 0x928002A0         # mov x0, #-22 (-EINVAL)
+    .long 0xD65F03C0         # ret
+    WORDS_END
     call a64_emit_net_pro
     mov edi, 0xAA0103F4; call a64_emit32    # mov x20, x1 (port)
     mov edi, HELPER_NET_PARSE_IPV4; mov esi, HBIT_NET_PARSE_IPV4; call a64_emit_bl_helper
@@ -203,7 +297,11 @@
     call a64_emit_pack_sa
     WORD_PAIR 0xAA1303E0, 0x910003E1
     mov edi, 0xD2800202; call a64_emit32
-    mov edi, 203; mov esi, 98; call a64_syscall_or  # b.lt err_close
+    mov edi, 203; mov esi, 98
+    cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
+    jne 1f
+    mov esi, 409                              # Darwin SYS_connect_nocancel
+1:  call a64_syscall_or  # b.lt err_close
     mov r14, rax
     WORDS
     .long 0xD2800029
@@ -216,8 +314,12 @@
     WORDS_END
     mov edi, 208; mov esi, 105; call a64_emit_syscall_checked
     call a64_mov_x0_x19
-    call a64_emit_no_sigpipe
-    call a64_emit_b_ph
+    cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
+    jne 2f
+    call a64_emit_mac_ign_sigpipe             # macOS: ignore SIGPIPE once (0 syscalls after 1st)
+    jmp 3f
+2:  call a64_emit_no_sigpipe
+3:  call a64_emit_b_ph
     mov r15, rax
     mov edi, r14d; call a64_patch_b19_here
     WORD_PAIR 0xAA0003F6, 0xAA1303E0  # x22 = err
@@ -261,7 +363,10 @@
 10: mov edi, 3; mov esi, 0x4000; call a64_mov_imm64 # Linux MSG_NOSIGNAL
     WORD_PAIR 0xD2800004, 0xD2800005  # mov x4, #0 ; mov x5, #0
 1:  mov edi, 206; mov esi, 4; call a64_emit_syscall_checked  # Linux sendto / Darwin write
-11: mov edi, 0xF100001F; call a64_word_b_le    # cmp x0, #0 ; b.le wr_err
+11: mov edi, 0xB100101F; call a64_emit32        # cmn x0, #4 (-EINTR, #660)
+    call a64_b_eq
+    call a64_patch_b19_r13                      # retry write on EINTR
+    mov edi, 0xF100001F; call a64_word_b_le    # cmp x0, #0 ; b.le wr_err
     mov r14, rax
     WORD_PAIR 0x8B0002D6, 0xCB0002B5  # add x22, x22, x0 ; sub x21, x21, x0
     call a64_cbz_x21       # fast exit when full write succeeded!
@@ -349,6 +454,13 @@
     # --- HELPER_NET_UDP_BIND(x0=port, x1=ip_net) -> x0=fd ---
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_NET_UDP_BIND * 8], rax
+    WORDS
+    .long 0xD29FFFE9         # mov x9, #65535
+    .long 0xEB09001F         # cmp x0, x9
+    .long 0x54000069         # b.ls +12 (valid port 0..65535)
+    .long 0x928002A0         # mov x0, #-22 (-EINVAL)
+    .long 0xD65F03C0         # ret
+    WORDS_END
     call a64_emit_net_pro
     WORDS
     .long 0xAA0003F4         # x20 = port
@@ -452,6 +564,38 @@
     pop rbx
     ret
 
+# a64_emit_mac_ign_sigpipe(): macOS ARM64 — ignore SIGPIPE once per process via
+# Darwin SYS_sigaction (#46), guarded by 1-byte BSS flag at [bss + 8].
+# Preserves ARM64 x0 and all callee-saved registers; clobbers x9, x10 (and x1, x2, x16 on 1st call).
+a64_emit_mac_ign_sigpipe:
+    cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
+    jne 1f
+    cmp qword ptr [rip + g_bss_size], 0x10000
+    jae 2f
+    mov qword ptr [rip + g_bss_size], 0x10000
+2:  push rbx
+    mov rbx, qword ptr [rip + g_code_len]
+    mov edi, 0x90000009; call a64_emit32    # adrp x9, bss_page
+    mov edi, ebx; mov esi, PATCH_BSS; xor edx, edx; call patch_add_plain
+    WORDS
+    .long 0x3940212A         # ldrb w10, [x9, #8]
+    .long 0x350001AA         # cbnz w10, +52 (already ignored -> 0 syscalls)
+    .long 0xA9BD27E0         # stp x0, x9, [sp, #-48]!
+    .long 0xD280002A         # mov x10, #1 (SIG_IGN)
+    .long 0xA9017FEA         # stp x10, xzr, [sp, #16] (__sa_handler=SIG_IGN, sa_tramp=0)
+    .long 0xF90013FF         # str xzr, [sp, #32]      (sa_mask=0, sa_flags=0)
+    .long 0xD28001A0         # mov x0, #13 (SIGPIPE)
+    .long 0x910043E1         # add x1, sp, #16 (&sa)
+    .long 0xD2800002         # mov x2, #0 (oact = NULL)
+    .long 0xD28005D0         # movz x16, #46 (Darwin SYS_sigaction)
+    .long 0xD4001001         # svc #0x80
+    .long 0xA8C327E0         # ldp x0, x9, [sp], #48
+    .long 0x5280002A         # mov w10, #1
+    .long 0x3900212A         # strb w10, [x9, #8]
+    WORDS_END
+    pop rbx
+1:  ret
+
 # a64_emit_str_helpers(): emits zero-syscall UTF-8 string, parse, and toString helpers on demand
 a64_emit_str_helpers:
     push rbp
@@ -528,6 +672,7 @@ a64_emit_str_helpers:
 11: bt rbx, HELPER_SB_APPEND_INT; jnc 12f
     bts rbx, HELPER_VEC_GROW
 12: bt rbx, HELPER_SB_APPEND; jnc 13f
+    bts rbx, HELPER_STR_LEN
     bts rbx, HELPER_VEC_GROW
 13: bt rbx, HELPER_SB_APPEND_BYTE; jc 14f
     bt rbx, HELPER_VEC_PUSH;       jc 14f
@@ -590,12 +735,12 @@ a64_emit_str_helpers:
     mov edi, 0xF900021F | (\off << 7); call a64_emit32 # str xzr, [x16, #off]
     .endr
 7:
-    # Keep up to 16 blocks of 1 MiB for the next refill, so that a loop that builds
+    # Keep up to 16 blocks up to 4 MiB for the next refill, so that a loop that builds
     # strings does not get the same memory from the system again and again.
     WORDS
     .long 0xF85F012B         # ldur x11, [x9, #-16] (size)
-    .long 0xF144017F         # cmp x11, #0x100, lsl #12
-    .long 0x54000101         # b.ne +32
+    .long 0xF150017F         # cmp x11, #0x400, lsl #12 (4 MiB)
+    .long 0x54000108         # b.hi +32
     .long 0xA942AD0A         # ldp x10, x11, [x8, #40] (first kept block, number of them)
     .long 0xF100417F         # cmp x11, #16
     .long 0x540000A2         # b.hs +20
@@ -645,15 +790,42 @@ a64_emit_str_helpers:
     WORDS
     .long 0xF9400449         # ldr x9, [x2, #8]   (mark_rem)
     .long 0xF940050A         # ldr x10, [x8, #8]  (cur_rem)
+    # If arena was empty at loop entry (mark_rem == 0) and lazy 1 MiB BSS slab is now active (#143)
+    .long 0xB50000E9         # cbnz x9, +28 (have_rem)
+    .long 0xF940004B         # ldr x11, [x2, #0]  (mark_cur)
+    .long 0xF9400109         # ldr x9, [x8, #0]   (cur_cur)
+    .long 0xEB0B013F         # cmp x9, x11
+    .long 0x54000041         # b.ne +8 (cold_bss)
+    .long 0xD65F03C0         # ret (nothing allocated)
+    .long 0xD2A00209         # mov x9, #0x100000 (1 MiB lazy BSS slab size)
     .long 0xCB0A0129         # sub x9, x9, x10    (used)
     .long 0xF9400C4A         # ldr x10, [x2, #24] (thresh)
     .long 0xEB0A013F         # cmp x9, x10
     WORDS_END
     call a64_b_hs; push rax # [1] b.hs slow
     call a64_ret    # ret (fast path!)
-    # check_spill: if thresh < 524288 -> slow; else if [cur_slab-8] != mark_slab -> slow; else ret
+    # check_spill:
     pop r15                                 # [1] slow
     pop rdi; call a64_patch_b19_here # [0] check_spill
+    # If arena was empty at loop entry (mark_slab == 0) and only 1 slab exists now, check used < thresh! (#143)
+    mov edi, 10; call a64_emit_cbnz_ph; push rax # [2a] cbnz x10, normal_spill
+    mov edi, 9; call a64_emit_cbz_ph; push rax   # [2b] cbz x9, fast_ret
+    WORDS
+    .long 0xF85F812B         # ldur x11, [x9, #-8] (prev_slab)
+    WORDS_END
+    mov edi, 11; call a64_emit_cbnz_ph; push rax # [2c] cbnz x11, slow
+    WORDS
+    .long 0xF85F012B         # ldur x11, [x9, #-16] (slab_size)
+    .long 0xF940050A         # ldr x10, [x8, #8] (cur_rem)
+    .long 0xCB0A016B         # sub x11, x11, x10 (used)
+    .long 0xF9400C4A         # ldr x10, [x2, #24] (thresh)
+    .long 0xEB0A017F         # cmp x11, x10
+    WORDS_END
+    call a64_b_hs; push rax  # [2d] b.hs slow
+    mov rdi, qword ptr [rsp + 16]; call a64_patch_b19_here # [2b] fast_ret
+    call a64_ret
+    # normal_spill: if thresh < 524288 -> slow; else if [cur_slab-8] != mark_slab -> slow; else ret
+    mov rdi, qword ptr [rsp + 24]; call a64_patch_b19_here # [2a] normal_spill
     WORD_PAIR 0xF9400C4B, 0xD353FD6B  # ldr x11, [x2, #24] (thresh) ; lsr x11, x11, #19  (>= 524288?)
     mov edi, 11; call a64_emit_cbz_ph; push rax # [2] cbz x11, slow
     WORD_PAIR 0xF85F812B, 0xEB0A017F  # ldur x11, [x9, #-8] (prev_slab) ; cmp x11, x10
@@ -663,6 +835,9 @@ a64_emit_str_helpers:
     mov r14, qword ptr [rip + g_code_len]
     pop rdi; mov rsi, r14; call a64_patch_b19 # [3]
     pop rdi; mov rsi, r14; call a64_patch_b19 # [2]
+    pop rdi; mov rsi, r14; call a64_patch_b19 # [2d]
+    pop rdi; mov rsi, r14; call a64_patch_b19 # [2c]
+    add rsp, 16                              # discard [2b], [2a]
     mov edi, r15d; mov rsi, r14; call a64_patch_b19 # [1]
     WORDS
     .long 0xA9BF7BFD         # stp x29, x30, [sp, #-16]!

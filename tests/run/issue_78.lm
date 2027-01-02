@@ -1,0 +1,14 @@
+// Issue #78: f64 a * b + c must round twice (no implicit FMA contraction on ARM64).
+function det(a: f64, b: f64, c: f64, d: f64): f64 { return a * d - b * c; }
+function plus(a: f64, b: f64, c: f64): f64 { return a * b + c; }
+function rsub(a: f64, b: f64, c: f64): f64 { return c - a * b; }
+function split(a: f64, b: f64, c: f64): f64 { const p = a * b; return p + c; }
+
+function main() {
+    let t = 0.1;
+    println(det(t, 0.3, t, 0.3) == 0.0);
+    println(plus(t, 10.0, -1.0) == 0.0);
+    println(rsub(t, 10.0, 1.0) == 0.0);
+    println(split(t, 10.0, -1.0) == 0.0);
+    println(plus(134217729.0, 134217729.0, -18014398777917440.0));
+}

@@ -61,6 +61,15 @@ and `findIndex` returns an optional byte offset. See the
 [pattern examples](../../../tests/run/regex_full.lm) for anchors,
 character classes, alternatives and `split`.
 
+Supported syntax: literals, `.`, `^`, `$`, `\b`, `\B`, character classes
+`[a-z]`, `[^...]`, predefined classes `\d`/`\D`/`\w`/`\W`/`\s`/`\S`,
+groups `(...)` and `(?:...)`, inline flags `(?i)`/`(?m)`/`(?s)`,
+alternation `|`, greedy and lazy quantifiers `*`, `+`, `?`, `{n}`,
+`{n,}`, `{n,m}`, `*?`, `+?`, `??`, `{n,m}?`. Engine limits: up to 127
+compiled NFA states, 64 alternation branches per group, 16 distinct
+character classes (identical classes are deduplicated), and `{n,m}`
+bounds up to 120. Invalid literal patterns are rejected at compile time.
+
 String positions count bytes. A call to `charAt` can split a multibyte
 UTF-8 character. Use it for ASCII fields. Outside the string, `charAt`
 returns `""` and `charCodeAt` returns `-1`.

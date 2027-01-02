@@ -43,8 +43,8 @@ export function handleApiAt(inBuf: readonly u8[], outBuf: u8[], meta: i64[]): i6
     if (method == 1) {
         // GET /health (7 bytes)
         if (pLen == 7 && net.readU32BE(inBuf, pOff) == 0x2F686561 && net.readU32BE(inBuf, pOff + 3) == 0x616C7468) {
-            net.writeU64BE(outBuf, o,      0x7B22737461747573); // {"status
-            net.writeU64BE(outBuf, o + 8,  0x223A226F6B222C22); // ":"ok","
+            net.writeU64BE(outBuf, o, 0x7B22737461747573); // {"status
+            net.writeU64BE(outBuf, o + 8, 0x223A226F6B222C22); // ":"ok","
             net.writeU64BE(outBuf, o + 16, 0x7365727669636522); // service"
             net.writeU64BE(outBuf, o + 24, 0x3A22617069222C22); // :"api","
             net.writeU64BE(outBuf, o + 32, 0x76657273696F6E22); // version"
@@ -68,7 +68,7 @@ export function handleApiAt(inBuf: readonly u8[], outBuf: u8[], meta: i64[]): i6
             }
             const idLen = qPos - idStart;
             if (idLen == 0) {
-                net.writeU64BE(outBuf, o,     0x7B226572726F7222);
+                net.writeU64BE(outBuf, o, 0x7B226572726F7222);
                 net.writeU64BE(outBuf, o + 8, 0x3A226261645F6964);
                 outBuf[o + 16] = 34; outBuf[o + 17] = 125;
                 return (400 << 32) | 18;
@@ -93,7 +93,7 @@ export function handleApiAt(inBuf: readonly u8[], outBuf: u8[], meta: i64[]): i6
             // Serialize: {"id":<uid>,"role":"<role>","name":"user_<uid>","active":true,"score":<uid*2+100>}
             let idRaw = 0;
             let fastId = 0;
-            if (idLen <= 8 && (idLen == 1 || inBuf[idStart] != 48)) {
+            if (idLen <= 8 && (idLen == 1 || inBuf[idStart] != 48) && idStart + 8 <= inBuf.len()) {
                 fastId = 1;
                 idRaw = net.readU64BE(inBuf, idStart);
             }
@@ -103,41 +103,33 @@ export function handleApiAt(inBuf: readonly u8[], outBuf: u8[], meta: i64[]): i6
                 net.writeU64BE(outBuf, wp, idRaw);
                 wp += idLen;
             } else {
-                let v = uid; let pk = 0; let dn = 0;
-                while (v > 0) { const q = v / 10; pk = (pk << 8) | (48 + (v - q * 10)); v = q; dn += 1; }
-                while (dn > 0) { outBuf[wp] = (pk & 255) as u8; pk = pk >> 8; wp += 1; dn -= 1; }
+                wp = appendDecimal(outBuf, wp, uid);
             }
             net.writeU64BE(outBuf, wp, 0x2C22726F6C65223A); // ,"role":
             outBuf[wp + 8] = 34;
             wp += 9;
             if (roleLen > 0) {
-                if (roleLen <= 8) { net.writeU64BE(outBuf, wp, net.readU64BE(inBuf, roleOff)); }
+                if (roleLen <= 8 && roleOff + 8 <= inBuf.len()) { net.writeU64BE(outBuf, wp, net.readU64BE(inBuf, roleOff)); }
                 else { for (const k of 0..roleLen) { outBuf[wp + k] = inBuf[roleOff + k]; } }
                 wp += roleLen;
             } else {
                 net.writeU32BE(outBuf, wp, 0x75736572);
                 wp += 4;
             }
-            net.writeU64BE(outBuf, wp,     0x222C226E616D6522); // ","name"
+            net.writeU64BE(outBuf, wp, 0x222C226E616D6522); // ","name"
             net.writeU64BE(outBuf, wp + 8, 0x3A22757365725F00); // :"user_
             wp += 15;
             if (fastId != 0) {
                 net.writeU64BE(outBuf, wp, idRaw);
                 wp += idLen;
             } else {
-                let v = uid; let pk = 0; let dn = 0;
-                while (v > 0) { const q = v / 10; pk = (pk << 8) | (48 + (v - q * 10)); v = q; dn += 1; }
-                while (dn > 0) { outBuf[wp] = (pk & 255) as u8; pk = pk >> 8; wp += 1; dn -= 1; }
+                wp = appendDecimal(outBuf, wp, uid);
             }
-            net.writeU64BE(outBuf, wp,      0x222C226163746976); // ","activ
-            net.writeU64BE(outBuf, wp + 8,  0x65223A747275652C); // e":true,
+            net.writeU64BE(outBuf, wp, 0x222C226163746976); // ","activ
+            net.writeU64BE(outBuf, wp + 8, 0x65223A747275652C); // e":true,
             net.writeU64BE(outBuf, wp + 16, 0x2273636F7265223A); // "score":
             wp += 24;
-            // Register-packed decimal for score = uid * 2 + 100 (0 stack, 0 calls!)
-            let sv = uid * 2 + 100;
-            let spk = 0; let sdn = 0;
-            while (sv > 0) { const q = sv / 10; spk = (spk << 8) | (48 + (sv - q * 10)); sv = q; sdn += 1; }
-            while (sdn > 0) { outBuf[wp] = (spk & 255) as u8; spk = spk >> 8; wp += 1; sdn -= 1; }
+            wp = appendDecimal(outBuf, wp, uid * 2 + 100);
             outBuf[wp] = 125;
             return (200 << 32) | (wp + 1 - o);
         }
@@ -147,95 +139,158 @@ export function handleApiAt(inBuf: readonly u8[], outBuf: u8[], meta: i64[]): i6
             const bOff = meta[3];
             const bEnd = bOff + meta[4];
             let userId = -1; let uStart = 0; let uLen = 0;
-            let qty = -1;    let qStart = 0; let qLen = 0;
+            let qty = -1; let qStart = 0; let qLen = 0;
             let price = -1;
+            let valid = true;
             let i = bOff;
-            const stop = bEnd - 6;
-            while (i < stop) {
-                if (inBuf[i] == 34) {
-                    const sig = net.readU32BE(inBuf, i + 1);
+            while (i < bEnd && (inBuf[i] == 32 || inBuf[i] == 9 || inBuf[i] == 10 || inBuf[i] == 13)) { i += 1; }
+            if (i >= bEnd || inBuf[i] != 123) {
+                valid = false;
+            } else {
+                i += 1;
+                while (i < bEnd) {
+                    while (i < bEnd && (inBuf[i] == 32 || inBuf[i] == 9 || inBuf[i] == 10 || inBuf[i] == 13)) { i += 1; }
+                    if (i < bEnd && inBuf[i] == 125) { i += 1; break; }
+                    if (i >= bEnd || inBuf[i] != 34) { valid = false; break; }
+                    const kStart = i + 1;
+                    i += 1;
+                    while (i < bEnd && inBuf[i] != 34) {
+                        if (inBuf[i] == 92) { i += 2; }
+                        else { i += 1; }
+                    }
+                    if (i >= bEnd) { valid = false; break; }
+                    const kLen = i - kStart;
+                    i += 1;
+
                     let which = 0;
-                    let p = i + 5;
-                    if (sig == 0x75736572) { which = 1; p = i + 8; }
-                    else if (sig == 0x71747922) { which = 2; p = i + 5; }
-                    else if (sig == 0x70726963) { which = 3; p = i + 7; }
+                    if (kLen == 6 && inBuf[kStart] == 117 && inBuf[kStart + 1] == 115 && inBuf[kStart + 2] == 101
+                            && inBuf[kStart + 3] == 114 && inBuf[kStart + 4] == 73 && inBuf[kStart + 5] == 100) {
+                        which = 1;
+                    } else if (kLen == 3 && inBuf[kStart] == 113 && inBuf[kStart + 1] == 116 && inBuf[kStart + 2] == 121) {
+                        which = 2;
+                    } else if (kLen == 5 && inBuf[kStart] == 112 && inBuf[kStart + 1] == 114 && inBuf[kStart + 2] == 105
+                            && inBuf[kStart + 3] == 99 && inBuf[kStart + 4] == 101) {
+                        which = 3;
+                    }
+
+                    while (i < bEnd && (inBuf[i] == 32 || inBuf[i] == 9 || inBuf[i] == 10 || inBuf[i] == 13)) { i += 1; }
+                    if (i >= bEnd || inBuf[i] != 58) { valid = false; break; }
+                    i += 1;
+                    while (i < bEnd && (inBuf[i] == 32 || inBuf[i] == 9 || inBuf[i] == 10 || inBuf[i] == 13)) { i += 1; }
+                    if (i >= bEnd) { valid = false; break; }
+
                     if (which != 0) {
-                        while (p < bEnd && inBuf[p] != 58) { p += 1; }
-                        p += 1;
-                        while (p < bEnd && (inBuf[p] == 32 || inBuf[p] == 9)) { p += 1; }
+                        const dStart = i;
                         let v = 0;
-                        const dStart = p;
-                        while (p < bEnd) {
-                            const d = (inBuf[p] as i64) - 48;
+                        while (i < bEnd) {
+                            const d = (inBuf[i] as i64) - 48;
                             if (d < 0 || d > 9) { break; }
                             v = v * 10 + d;
-                            p += 1;
+                            i += 1;
                         }
-                        if (p > dStart) {
-                            if (which == 1) { userId = v; uStart = dStart; uLen = p - dStart; }
-                            else if (which == 2) { qty = v; qStart = dStart; qLen = p - dStart; }
-                            else { price = v; }
+                        if (i == dStart) { valid = false; break; }
+                        if (i < bEnd) {
+                            const nb = inBuf[i];
+                            if (nb != 32 && nb != 9 && nb != 10 && nb != 13 && nb != 44 && nb != 125) {
+                                valid = false;
+                                break;
+                            }
                         }
-                        i = p + 1;
-                        if (userId >= 0 && qty > 0 && price > 0) { break; }
-                        continue;
+                        if (which == 1) { userId = v; uStart = dStart; uLen = i - dStart; }
+                        else if (which == 2) { qty = v; qStart = dStart; qLen = i - dStart; }
+                        else { price = v; }
                     } else {
-                        let s = i + 5;
-                        while (s < stop && inBuf[s] != 44) { s += 1; }
-                        i = s + 1;
-                        continue;
+                        const vb = inBuf[i];
+                        if (vb == 34) {
+                            i += 1;
+                            while (i < bEnd && inBuf[i] != 34) {
+                                if (inBuf[i] == 92) { i += 2; }
+                                else { i += 1; }
+                            }
+                            if (i >= bEnd) { valid = false; break; }
+                            i += 1;
+                        } else if (vb == 123 || vb == 91) {
+                            let depth = 0;
+                            while (i < bEnd) {
+                                const cb = inBuf[i];
+                                if (cb == 34) {
+                                    i += 1;
+                                    while (i < bEnd && inBuf[i] != 34) {
+                                        if (inBuf[i] == 92) { i += 2; }
+                                        else { i += 1; }
+                                    }
+                                    if (i >= bEnd) { valid = false; break; }
+                                    i += 1;
+                                } else if (cb == 123 || cb == 91) {
+                                    depth += 1;
+                                    i += 1;
+                                } else if (cb == 125 || cb == 93) {
+                                    depth -= 1;
+                                    i += 1;
+                                    if (depth == 0) { break; }
+                                } else {
+                                    i += 1;
+                                }
+                            }
+                            if (!valid || depth != 0) { valid = false; break; }
+                        } else {
+                            while (i < bEnd) {
+                                const cb = inBuf[i];
+                                if (cb == 32 || cb == 9 || cb == 10 || cb == 13 || cb == 44 || cb == 125) { break; }
+                                i += 1;
+                            }
+                        }
+                    }
+
+                    while (i < bEnd && (inBuf[i] == 32 || inBuf[i] == 9 || inBuf[i] == 10 || inBuf[i] == 13)) { i += 1; }
+                    if (i < bEnd && inBuf[i] == 44) {
+                        i += 1;
+                    } else if (i < bEnd && inBuf[i] == 125) {
+                        i += 1;
+                        break;
+                    } else {
+                        valid = false;
+                        break;
                     }
                 }
-                i += 1;
             }
-            if (userId < 0 || qty <= 0 || price <= 0) {
-                net.writeU64BE(outBuf, o,      0x7B226572726F7222);
-                net.writeU64BE(outBuf, o + 8,  0x3A22696E76616C69);
+            if (!valid || userId < 0 || qty <= 0 || price <= 0) {
+                net.writeU64BE(outBuf, o, 0x7B226572726F7222);
+                net.writeU64BE(outBuf, o + 8, 0x3A22696E76616C69);
                 net.writeU32BE(outBuf, o + 16, 0x64227D00);
                 return (400 << 32) | 19;
             }
             // {"ok":true,"userId":<userId>,"qty":<qty>,"total":<qty*price>}
-            net.writeU64BE(outBuf, o,      0x7B226F6B223A7472);
-            net.writeU64BE(outBuf, o + 8,  0x75652C2275736572);
+            net.writeU64BE(outBuf, o, 0x7B226F6B223A7472);
+            net.writeU64BE(outBuf, o + 8, 0x75652C2275736572);
             net.writeU32BE(outBuf, o + 16, 0x4964223A);
             let wp = o + 20;
-            if (uLen <= 8 && (uLen == 1 || inBuf[uStart] != 48)) {
+            if (uLen <= 8 && (uLen == 1 || inBuf[uStart] != 48) && uStart + 8 <= inBuf.len()) {
                 net.writeU64BE(outBuf, wp, net.readU64BE(inBuf, uStart));
                 wp += uLen;
             } else {
-                let v = userId; let pk = 0; let dn = 0;
-                if (v == 0) { outBuf[wp] = 48; wp += 1; }
-                else {
-                    while (v > 0) { const q = v / 10; pk = (pk << 8) | (48 + (v - q * 10)); v = q; dn += 1; }
-                    while (dn > 0) { outBuf[wp] = (pk & 255) as u8; pk = pk >> 8; wp += 1; dn -= 1; }
-                }
+                wp = appendDecimal(outBuf, wp, userId);
             }
             net.writeU64BE(outBuf, wp, 0x2C22717479223A00);
             wp += 7;
             if (qLen == 1) {
                 outBuf[wp] = inBuf[qStart]; wp += 1;
-            } else if (qLen <= 8 && inBuf[qStart] != 48) {
+            } else if (qLen <= 8 && inBuf[qStart] != 48 && qStart + 8 <= inBuf.len()) {
                 net.writeU64BE(outBuf, wp, net.readU64BE(inBuf, qStart)); wp += qLen;
             } else {
-                let v = qty; let pk = 0; let dn = 0;
-                while (v > 0) { const q = v / 10; pk = (pk << 8) | (48 + (v - q * 10)); v = q; dn += 1; }
-                while (dn > 0) { outBuf[wp] = (pk & 255) as u8; pk = pk >> 8; wp += 1; dn -= 1; }
+                wp = appendDecimal(outBuf, wp, qty);
             }
             net.writeU64BE(outBuf, wp, 0x2C22746F74616C22);
             outBuf[wp + 8] = 58;
             wp += 9;
-            // Register-packed decimal for total = qty * price (0 stack, 0 calls!)
-            let tv = qty * price;
-            let tpk = 0; let tdn = 0;
-            while (tv > 0) { const q = tv / 10; tpk = (tpk << 8) | (48 + (tv - q * 10)); tv = q; tdn += 1; }
-            while (tdn > 0) { outBuf[wp] = (tpk & 255) as u8; tpk = tpk >> 8; wp += 1; tdn -= 1; }
+            wp = appendDecimal(outBuf, wp, qty * price);
             outBuf[wp] = 125;
             return (200 << 32) | (wp + 1 - o);
         }
     }
 
-    net.writeU64BE(outBuf, o,      0x7B226572726F7222);
-    net.writeU64BE(outBuf, o + 8,  0x3A226E6F745F666F);
+    net.writeU64BE(outBuf, o, 0x7B226572726F7222);
+    net.writeU64BE(outBuf, o + 8, 0x3A226E6F745F666F);
     net.writeU32BE(outBuf, o + 16, 0x756E6422);
     outBuf[o + 20] = 125;
     return (404 << 32) | 21;

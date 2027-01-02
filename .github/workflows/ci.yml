@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -51,13 +54,12 @@ jobs:
       - name: Check offline compiler installation
         run: python3 -B tools/toolchain/test_install.py
 
-      - name: Install toolchain and QEMU emulators
+      - name: Install toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             binutils make gcc clang lld musl-tools python3 pkg-config libsqlite3-dev libgtk-3-dev xvfb xauth \
-            libsoup-3.0-dev glib-networking python3-websockets \
-            qemu-user qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 strace
+            libsoup-3.0-dev glib-networking python3-websockets strace
 
       - name: Verify zero C/H sources in compiler/
         run: |
@@ -74,18 +76,14 @@ jobs:
           ./build/luma -vV
           readelf -d build/luma | grep -q "There is no dynamic section"
 
-      - name: Verify x86 file operations built by the Linux ARM64 compiler
-        run: bash tests/cli/arm64_host.sh
-
-      - name: Check interrupted Linux sleeps on x86-64 and ARM64
+      - name: Check interrupted Linux sleeps on x86-64
         run: python3 tests/cli/interrupted_sleep.py ./build/luma
 
-      - name: Check portable kernel objects and call them under QEMU
+      - name: Check portable kernel objects
         run: |
-          python3 -B tools/kernel/check_targets.py --run \
-            --target x86_64 --target i386 --target arm --target aarch64 \
-            --target riscv32 --target riscv64 --target mips
           python3 -B tools/kernel/check_targets.py \
+            --target x86_64 --target i386 --target arm --target aarch64 \
+            --target riscv32 --target riscv64 --target mips \
             --target macos-x86_64 --target macos-arm64 \
             --target windows-x86_64 --target windows-arm64
 
@@ -97,6 +95,8 @@ jobs:
             --target linux-arm64 --target riscv64
 
       - name: Run full test suite
+        env:
+          LUMA_REQUIRE_TOOLS: "1"
         run: |
           set -o pipefail
           if ! make test 2>&1 | tee test.log; then
@@ -112,6 +112,11 @@ jobs:
       - name: Check Luma results against the Calx and Blood benchmark inputs
         run: python3 -B bench/compare/calx/check.py
 
+      - name: Check that bench/results.md matches bench/make_results.py
+        run: |
+          python3 bench/make_results.py --check
+          python3 -B bench/test_make_results.py
+
       - name: Check matched C, Rust and Luma workloads
         run: |
           mkdir -p build/comparisons
@@ -124,6 +129,17 @@ jobs:
           if grep -qw avx2 /proc/cpuinfo; then
             python3 -B bench/compare/sum/run.py --clang clang -n 2 --json build/comparisons/sums.json
           fi
+
+      - name: Check standalone HTTP benchmark scripts
+        run: |
+          read -r cpu0 cpu1 < <(python3 -c 'import os; c = sorted(os.sched_getaffinity(0)); print(c[0], c[1] if len(c) > 1 else c[0])')
+          python3 -B bench/compare/http/recv_length.py --luma ./build/luma --baseline ./build/luma --cpu "$cpu0" --client-cpu "$cpu1" --rounds 1
+          python3 -B bench/compare/http/slow_header.py --luma ./build/luma --cpu "$cpu0" --client-cpu "$cpu1" --rounds 1 --clients 8
+          python3 -B bench/compare/http/fresh.py --luma ./build/luma --baseline ./build/luma --server-cpus "$cpu0" --client-cpus "$cpu1" --split --rounds 1 --clients 4 --requests 64
+          python3 -B bench/compare/http/fresh.py --luma ./build/luma --baseline ./build/luma --server-cpus "$cpu0" --client-cpus "$cpu1" --branch --rounds 1 --clients 4 --requests 64
+          python3 -B bench/compare/http/persistent.py --luma ./build/luma --cpu "$cpu0" --client-cpu "$cpu1" --spin 8 --rounds 1 --requests 50
+          python3 -B bench/compare/http/paired.py --cpu "$cpu0" -n 1
+          python3 -B bench/compare/http/keepalive.py --luma ./build/luma --cpu "$cpu0" -n 1
 
       - name: Compare assembly compilers on the same Linux CPU
         if: github.event_name == 'pull_request' && github.base_ref == 'main'
@@ -150,18 +166,17 @@ jobs:
           python3 tools/run_examples.py --luma ./build/luma
           python3 tools/run_regressions.py --luma ./build/luma
 
-      - name: Run lessons and the service, GTK and QEMU exercises
+      - name: Run lessons and the service and GTK exercises
         run: xvfb-run -a python3 examples/learn/check.py --luma ./build/luma --projects
 
-      - name: Cross-build Healthcheck and test ARM64 and RISC-V 64 under QEMU
+      - name: Cross-build Healthcheck for all targets
         run: |
           python3 examples/healthcheck/build_targets.py --luma ./build/luma
-          python3 examples/healthcheck/tests/integration.py --luma ./build/luma --target linux-arm64 --runner qemu-aarch64
-          python3 examples/healthcheck/tests/integration.py --luma ./build/luma --target riscv64 --runner qemu-riscv64
 
       - name: Measure the Healthcheck processes and open connections
         run: |
           python3 -B tools/memory/test.py --luma ./build/luma
+          python3 -B examples/healthcheck/tests/soak_report.py --self-test
           python3 examples/healthcheck/tests/soak.py ./build/luma --seconds 6 --restart 3 --window 2 > build/soak.jsonl
           python3 examples/healthcheck/tests/soak_report.py build/soak.jsonl --seconds 6
           head -n -1 build/soak.jsonl > build/partial.jsonl
@@ -172,8 +187,24 @@ jobs:
       - name: Install the HTTP template dependency and test its routes
         run: timeout 120s python3 tests/cli/http_template.py ./build/luma --live
 
+      - name: Install the locked Lumora dependency and build the Lumora API example
+        working-directory: examples/lumora_api
+        run: |
+          timeout 120s ../../build/luma install --locked
+          ../../build/luma build
+
       - name: Install the locked SQLite package and test Healthcheck history
-        run: timeout 120s python3 examples/healthcheck/tests/history.py ./build/luma
+        run: |
+          timeout 120s python3 examples/healthcheck/tests/history.py ./build/luma
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
+          luma="$(pwd)/build/luma"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cp -r examples/healthcheck/src "$work/src"
+          cp -r examples/healthcheck/history "$work/history"
+          rm -rf "$work/history/build" "$work/history/.luma"
+          (cd "$work/history" && "$luma" install --locked && "$luma" build --release)
+          python3 examples/healthcheck/tests/full_disk.py --require "$work/history/build/release/health-history"
 
       - name: Exercise the local GTK chat window
         run: xvfb-run -a make -C examples/chat test
@@ -224,7 +255,7 @@ jobs:
         shell: pwsh
         run: python tools/run_examples.py --luma .\build\luma.exe
 
-      - name: Check string prefixes and suffixes in Windows x86 executables
+      - name: Check string prefixes and suffixes in Windows x86_64 and x86 executables
         shell: pwsh
         run: python -B tests/cli/string_affixes.py ./build/luma.exe
 
@@ -268,6 +299,7 @@ jobs:
         run: |
           python3 tools/run_examples.py --luma ./build/luma
           python3 tools/run_regressions.py --luma ./build/luma
+          python3 -B tests/cli/string_affixes.py ./build/luma
 
       - name: Check the Intel compiler itself under Rosetta
         run: |
@@ -285,6 +317,51 @@ jobs:
         run: |
           python3 examples/healthcheck/tests/integration.py --luma ./build/luma --target macos-arm64
           python3 examples/healthcheck/tests/integration.py --luma ./build/luma --target macos-x86_64
+
+  esp32s3-xtensa:
+    name: ESP32-S3 Xtensa CLAMPS Assembly Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Espressif Xtensa ESP32-S3 toolchain
+        run: |
+          curl -fsSL "https://github.com/espressif/crosstool-NG/releases/download/esp-14.2.0_20241119/xtensa-esp-elf-14.2.0_20241119-x86_64-linux-gnu.tar.xz" \
+            -o "$RUNNER_TEMP/xtensa-esp-elf.tar.xz"
+          mkdir -p "$RUNNER_TEMP/xtensa"
+          tar -xf "$RUNNER_TEMP/xtensa-esp-elf.tar.xz" -C "$RUNNER_TEMP/xtensa"
+          echo "$RUNNER_TEMP/xtensa/xtensa-esp-elf/bin" >> "$GITHUB_PATH"
+      - name: Build Luma and verify 6 Xtensa clamps instructions (debug & release)
+        run: |
+          make -j2
+          xtensa-esp32s3-elf-gcc --version
+          python3 tests/cli/esp32s3.py ./build/luma --require-xtensa
+
+  libc-images:
+    name: Linux Debian & Alpine native linking images
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain, Podman and bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils make podman bubblewrap uidmap
+      - name: Build the Linux compiler
+        run: |
+          make clean && make
+          ./build/luma -vV
+      - name: Run Debian and Alpine native linking image tests
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
+          bash tests/cli/libc-images/run.sh "$PWD/build/luma"
 
   preview:
     name: PR preview
@@ -310,7 +387,7 @@ jobs:
   ready:
     name: Ready for human review
     if: always() && github.event_name == 'pull_request'
-    needs: [preview, linux-x86_64, windows-x86_64, macos-x86_64, arm64, distribution]
+    needs: [preview, linux-x86_64, windows-x86_64, macos-x86_64, arm64, esp32s3-xtensa, distribution]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: {}

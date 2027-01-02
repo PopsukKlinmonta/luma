@@ -49,7 +49,8 @@ def main():
         for cmd in ("build", "check"):
             proc = subprocess.run([luma, cmd, source, "8080"], cwd=root, timeout=15,
                                   capture_output=True)
-            assert proc.returncode != 0, cmd
+            assert proc.returncode in (1, 2), (cmd, proc.returncode, proc.stdout, proc.stderr)
+            assert b"8080" in proc.stdout + proc.stderr, (cmd, proc.returncode, proc.stdout, proc.stderr)
 
         subprocess.run([luma, "new", "demo"], cwd=root, timeout=15, check=True,
                        stdout=subprocess.DEVNULL)

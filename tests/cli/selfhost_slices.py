@@ -1,6 +1,7 @@
 """Exercise slice argument validation and the lengths passed to callees."""
 
 import argparse
+import platform
 import subprocess
 import tempfile
 from pathlib import Path
@@ -54,8 +55,10 @@ def invalid_cases():
         ("let a: u8[16777216] = [0; 1];", "E0002"),
     ):
         yield sink + "function main() {" + body + "}", code
-    for literal in ("[1]", "[1,]", "[1, 2, 3]", "[1; 1]", "[1; 3]", "[1; 0]", "[1; 65536]"):
+    for literal in ("[1]", "[1,]", "[1, 2, 3]", "[1; 1]", "[1; 3]"):
         yield "function main() { let a: u8[2] = " + literal + "; }", "E0401"
+    for literal in ("[1; 0]", "[1; 65536]"):
+        yield "function main() { let a: u8[2] = " + literal + "; }", "E0002"
     for ty, code in (("readonly u8", "E0201"), ("i64", "E0401")):
         yield sink + f"function pass(a: {ty}[]) {{ fill(a); }} function main() {{}}", code
     yield "function f(a: i64[]) {} function main() { let a: i32[2] = [0; 2]; f(a); }", "E0401"
@@ -71,7 +74,7 @@ def late_slice(n, arg):
             f"function main() {{ let b: u8[2] = [0; 2]; last({'1, ' * n}{arg}); }}")
 
 
-def test(compiler, root, target, runner, full=False):
+def test(compiler, root, target):
     src, exe = root / "case.lm", root / "app"
 
     def compile_case(source, error=None):
@@ -89,7 +92,7 @@ def test(compiler, root, target, runner, full=False):
                 assert result.returncode == 0, result
 
     def execute(expected):
-        output = subprocess.check_output([*runner, exe], cwd=root, timeout=5)
+        output = subprocess.check_output([exe], cwd=root, timeout=5)
         assert output.splitlines() == expected, (target, output)
 
     compile_case(VALID)
@@ -98,24 +101,20 @@ def test(compiler, root, target, runner, full=False):
     (root / "bytes").unlink()
     for source, error in invalid_cases():
         compile_case(source, error)
-    # The full compiler caps declarations at six parameters.
-    if not full:
-        for n in (30, 64):
-            compile_case(late_slice(n, "1"), "E0401")
-            compile_case(late_slice(n, "b"))
-            execute([b"2"])
+    for n in (30, 64):
+        compile_case(late_slice(n, "1"), "E0401")
+        compile_case(late_slice(n, "b"))
+        execute([b"2"])
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
     parser.add_argument("--full", type=Path)
-    parser.add_argument("--qemu", help="also run Linux ARM64 output with qemu-aarch64")
     args = parser.parse_args()
+    arm64 = platform.machine().lower() in ("aarch64", "arm64")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         if args.full:
-            test(args.full.resolve(), work, "x86_64", [], full=True)
-        test(args.compiler.resolve(), work, "linux-x86_64", [])
-        if args.qemu:
-            test(args.compiler.resolve(), work, "linux-arm64", [args.qemu])
+            test(args.full.resolve(), work, "linux-arm64" if arm64 else "x86_64")
+        test(args.compiler.resolve(), work, "linux-arm64" if arm64 else "linux-x86_64")

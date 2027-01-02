@@ -13,7 +13,7 @@ Tests:
   9. Descending Quicksort (a[i] > pivot): must sort descending [5..1], NOT miscompiled by tryOptPartition
  10. StringBuilder.toString(): non-aliasing independent copies + >2500 byte strings without BSS overflow
  11. fs.readFile(): large file >5 MB via dedicated mmap fallback without crashing
- 12. Vec in untaken if-branch + Vec inside a loop (5000 iters, block-scoped auto-free)
+  12. Vec in untaken if-branch + Vec inside a loop (2000 iters, block-scoped auto-free)
  13. Block scope isolation: variable declared inside { ... } must NOT leak outside (E0301)
  14. C-style for (i = 0; i < 5; i = i + 1) without let/const
  15. Unterminated block comment /* and unterminated string " must report E0001
@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SH = str(ROOT / "build/dist/luma-macos-arm64")
+SH = str(Path(sys.argv[1]).resolve()) if len(sys.argv) > 1 else str(ROOT / "build/dist/luma-macos-arm64")
 
 
 def compile_only(src: str, extra_args=None, timeout=15):
@@ -91,12 +91,13 @@ def main():
 
     # 6. >1.1 MB ARM64 code with / and % (tests cbnz+b HLP_TRAP ±128 MiB range)
     big_fns = []
-    for fi in range(600):
+    for fi in range(700):
         body = "    let s: i64 = a;\n" + ("    s = (s + 1) / b;\n" * 42) + "    return s;\n"
         big_fns.append(f"function g{fi}(a: i64, b: i64): i64 {{\n{body}}}")
-    big_code = "\n".join(big_fns) + "\nfunction main() { println(g0(100, 1) + g599(100, 1)); }\n"
+    big_code = "\n".join(big_fns) + "\nfunction main() { println(g0(100, 1) + g699(100, 1)); }\n"
     out, sz = compile_and_run(big_code)
-    assert out == "284", f"6. >1MB code got {out!r}"
+    assert out == "284", f"6. >1.1MB code got {out!r}"
+    assert sz >= 1_100_000, f"6. expected binary >= 1,100,000 bytes, got {sz}"
     print(f"[PASS] 6. Large ARM64 binary ({sz} bytes) with div/mod runs accurately (out={out})")
 
     # 7. >2048 labels (no lblVsp[a & 2047] aliasing!)

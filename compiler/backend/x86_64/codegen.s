@@ -37,6 +37,8 @@ SEC_BSS
 .p2align 3
 cg_loop_bool_ret:    .quad 0, 0     # shared return guards for false and true
 cg_loop_depth:       .quad 0
+cg_sw_depth:         .quad 0
+cg_sw_lstack:        .space 64 * 8
 cg_range_head:       .quad 0        # current scalar range frame, or zero
 cg_brk_cnt:          .quad 0
 cg_bin_depth:        .quad 0        # nested calls of cg_bin_range
@@ -58,6 +60,7 @@ cg_str_cache_off:    .quad 0        # negative rbp offset of (pointer, byte leng
 cg_vcache_bss_off:   .quad 0        # BSS offset of Linux x86_64 recycled Vec mapping cache, or -1
 cg_avx2_bss_off:     .quad 0        # BSS offset of cached runtime CPUID AVX2 flag (0/1/2), or -1
 cg_se_bss_off:       .quad 0        # BSS offset of 256B stdlib_ext state + O(1) str-len/path cache, or -1
+.global cg_prog_is_mt
 cg_prog_is_mt:       .quad 0        # 1 if any parallel loop/accept/slice-dc/export-C exists in program
 cg_prog_has_unsafe:  .quad 0        # 1 if any unsafe block exists in program
 .global cg_str_may_change
@@ -147,6 +150,9 @@ cg_has_addr:         .quad 0        # at least one tracked variable has its addr
 cg_body_calls:       .quad 0                # possible clobbering calls in the variable walk
 cg_bchk_n:           .quad 0
 cg_tail_void_stmt:   .quad 0
+cg_tail_void_cnt:    .quad 0        # count of void tail self-call NODE_EXPR_STMTs (0..32)
+cg_tail_void_set:    .space 32 * 4  # u32 node_idx list of all void tail self-calls (#622)
+cg_tail_direct_ok:   .quad 0        # 1 if function allows backend direct self tail calls (#622)
 cg_cur_fn_node:      .quad 0
 cg_par_acc_id:   .quad 0
 cg_par_snap_off: .quad 0

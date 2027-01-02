@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
 """
-20-Language Maximally-Optimized Benchmark Suite: READFILE, WRITEFILE, NETWORK (TCP Echo), and HTTP (Keep-Alive).
+20-Language Benchmark Suite: READFILE, WRITEFILE, NETWORK (TCP Echo), and Fixed HTTP Reply (Keep-Alive).
 Includes Luma, Blood (https://github.com/anomalyco/blood), C, C++, Rust, Zig, Nim, OCaml, Go, Swift, Java,
 Bun, Node.js, Deno, LuaJIT, PHP 8.5 JIT, Lua 5.5, Ruby 4.0 YJIT, Python 3.15, and Perl 5.34.
-Every language uses its fastest native/stdlib I/O & socket primitives and max optimization flags.
+Note: in HTTP mode each server reads 35 request bytes and writes a fixed 100-byte reply without parsing HTTP.
 """
 
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
 import json
 import os
+import platform
+import select
+import shutil
+import signal
 import socket
 import statistics
 import subprocess
@@ -17,23 +24,26 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "bench"))
+import bench_tools
+
 LUMA = str(ROOT / "build/luma")
 SELFHOST = str(ROOT / "build/dist/luma-macos-arm64")
-BLOOD = "/Users/popsuk/.blood/bin/blood"
-RUSTC = "/Users/popsuk/.cargo/bin/rustc"
-ZIG = "/opt/homebrew/bin/zig"
-NIM = "/opt/homebrew/bin/nim"
-OCAMLOPT = "/opt/homebrew/bin/ocamlopt"
-GO = "/opt/homebrew/bin/go"
-BUN = "/Users/popsuk/.bun/bin/bun"
-NODE = "/opt/homebrew/opt/node@22/bin/node"
-DENO = "/opt/homebrew/bin/deno"
-LUAJIT = "/opt/homebrew/bin/luajit"
-PHP = "/opt/homebrew/bin/php"
-LUA = "/opt/homebrew/bin/lua"
-RUBY = "/opt/homebrew/bin/ruby"
-PYTHON = "/opt/homebrew/bin/python3"
-PERL = "/usr/bin/perl"
+BLOOD = bench_tools.tool_name("blood")
+RUSTC = bench_tools.tool_name("rustc")
+ZIG = bench_tools.tool_name("zig")
+NIM = bench_tools.tool_name("nim")
+OCAMLOPT = bench_tools.tool_name("ocamlopt")
+GO = bench_tools.tool_name("go")
+BUN = bench_tools.tool_name("bun")
+NODE = bench_tools.tool_name("node")
+DENO = bench_tools.tool_name("deno")
+LUAJIT = bench_tools.tool_name("luajit")
+PHP = bench_tools.tool_name("php")
+LUA = bench_tools.tool_name("lua")
+RUBY = bench_tools.tool_name("ruby")
+PYTHON = bench_tools.tool_name("python3")
+PERL = bench_tools.tool_name("perl")
 
 IO_SIZE = 4096
 IO_COUNT = 1000
@@ -94,7 +104,7 @@ int main(int argc, char **argv) {
             if (n <= 0) return 4;
             got += (size_t)n;
         }
-        if (i == 0 && memcmp(buf, exp, elen) != 0) return 5;
+        if (memcmp(buf, exp, elen) != 0) return 5;
     }
     double dt = now_ms() - t0;
     close(fd);
@@ -576,8 +586,8 @@ if isRead then
     end
 else
     for i = 1, count do
-        local f = io.open("out.dat", "wb")
-        f:write(payload)
+        local f = assert(io.open("out.dat", "wb"))
+        assert(f:write(payload))
         f:close()
         total = total + 4096
     end
@@ -650,9 +660,11 @@ print "$total\n";
 IO_SOURCES["Node.js"] = IO_SOURCES["Bun"]
 
 # ---------------------------------------------------------------------------
-# NETWORK (TCP Echo) & HTTP (Keep-Alive Server) sources (all 20 languages!)
+# NETWORK (TCP Echo) & Fixed HTTP Reply (Keep-Alive) sources (all 20 languages!)
 # CLI: <bin> <port> <count> <tcp|http>
-# Prints "ready\n", accepts 1 client, serves <count> keep-alive TCP/HTTP exchanges, closes cleanly.
+# Prints "ready\n", accepts 1 client, serves <count> keep-alive exchanges
+# (4-byte echo in tcp mode, or fixed 100-byte HTTP reply after 35 bytes without
+# parsing HTTP in http mode), then closes cleanly.
 # ---------------------------------------------------------------------------
 
 NET_SOURCES = {
@@ -673,6 +685,7 @@ function main() {
     net.close(srv);
     assert(fd >= 0);
     let rx: u8[64] = [0; 64];
+    let rx1: u8[1] = [0; 1];
     let rx4: u8[4] = [0; 4];
     let rx35: u8[35] = [0; 35];
     const respStr = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: keep-alive\r\n\r\nHello Luma\n";
@@ -681,18 +694,21 @@ function main() {
     if (isTcp) {
         for (let i = 0; i < count; i++) {
             let g = net.recvBytes(fd, rx4);
+            if (g <= 0) { panic("eof"); }
             while (g < 4) {
-                const n = net.recvBytes(fd, rx);
+                const n = net.recvBytes(fd, rx1);
                 if (n <= 0) { panic("eof"); }
-                g += n;
+                rx4[g] = rx1[0];
+                g += 1;
             }
             net.sendBytes(fd, rx4, 4);
         }
     } else {
         for (let i = 0; i < count; i++) {
             let g = net.recvBytes(fd, rx35);
+            if (g <= 0) { panic("eof"); }
             while (g < 35) {
-                const n = net.recvBytes(fd, rx);
+                const n = net.recvBytes(fd, rx1);
                 if (n <= 0) { panic("eof"); }
                 g += n;
             }
@@ -719,6 +735,7 @@ function main() {
     println("ready");
     const fd = net.tcpAccept(srv);
     net.close(srv);
+    let rx1: u8[1] = [0; 1];
     let rx4: u8[4] = [0; 4];
     let rx35: u8[35] = [0; 35];
     const respStr = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: keep-alive\r\n\r\nHello Luma\n";
@@ -727,19 +744,22 @@ function main() {
     if (mode == "tcp") {
         for (let i: i64 = 0; i < count; i = i + 1) {
             let g = net.recvBytes(fd, rx4);
+            if (g <= 0) { os.exit(2); }
             while (g < 4) {
-                const n = net.recvBytes(fd, rx4);
-                if (n <= 0) { break; }
-                g = g + n;
+                const n = net.recvBytes(fd, rx1);
+                if (n <= 0) { os.exit(2); }
+                rx4[g] = rx1[0];
+                g = g + 1;
             }
             net.sendBytes(fd, rx4, 4);
         }
     } else {
         for (let i: i64 = 0; i < count; i = i + 1) {
             let g = net.recvBytes(fd, rx35);
+            if (g <= 0) { os.exit(2); }
             while (g < 35) {
-                const n = net.recvBytes(fd, rx35);
-                if (n <= 0) { break; }
+                const n = net.recvBytes(fd, rx1);
+                if (n <= 0) { os.exit(2); }
                 g = g + n;
             }
             net.sendBytes(fd, resp, 100);
@@ -920,12 +940,18 @@ var buf: array[64, char]
 if isTcp:
   for i in 0 ..< count:
     var g = 0
-    while g < 4: g += cli.recv(addr buf[g], 4 - g)
+    while g < 4:
+      let n = cli.recv(addr buf[g], 4 - g)
+      if n <= 0: quit(2)
+      g += n
     discard cli.send(addr buf[0], 4)
 else:
   for i in 0 ..< count:
     var g = 0
-    while g < 35: g += cli.recv(addr buf[g], 35 - g)
+    while g < 35:
+      let n = cli.recv(addr buf[g], 35 - g)
+      if n <= 0: quit(2)
+      g += n
     discard cli.send(unsafeAddr resp[0], resp.len)
 discard cli.recv(addr buf[0], 1)
 cli.close()
@@ -948,13 +974,21 @@ cli.close()
   if is_tcp then begin
     for _ = 1 to count do
       let g = ref 0 in
-      while !g < 4 do g := !g + Unix.read fd buf !g (4 - !g) done;
+      while !g < 4 do
+        let n = Unix.read fd buf !g (4 - !g) in
+        if n <= 0 then exit 2;
+        g := !g + n
+      done;
       ignore (Unix.write fd buf 0 4)
     done
   end else begin
     for _ = 1 to count do
       let g = ref 0 in
-      while !g < 35 do g := !g + Unix.read fd buf !g (35 - !g) done;
+      while !g < 35 do
+        let n = Unix.read fd buf !g (35 - !g) in
+        if n <= 0 then exit 2;
+        g := !g + n
+      done;
       ignore (Unix.write fd resp 0 rlen)
     done
   end;
@@ -975,10 +1009,16 @@ func main() {
     resp := []byte("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: keep-alive\r\n\r\nHello Luma\n")
     if isTcp {
         buf := make([]byte, 4)
-        for i := 0; i < count; i++ { io.ReadFull(c, buf); c.Write(buf) }
+        for i := 0; i < count; i++ {
+            if _, err := io.ReadFull(c, buf); err != nil { os.Exit(2) }
+            c.Write(buf)
+        }
     } else {
         buf := make([]byte, 35)
-        for i := 0; i < count; i++ { io.ReadFull(c, buf); c.Write(resp) }
+        for i := 0; i < count; i++ {
+            if _, err := io.ReadFull(c, buf); err != nil { os.Exit(2) }
+            c.Write(resp)
+        }
     }
     var eof [1]byte; c.Read(eof[:]); c.Close()
 }
@@ -1064,16 +1104,18 @@ const srv = net.createServer((sock) => {
     sock.setNoDelay(true);
     srv.close();
     let done = 0;
-    let acc = 0;
+    let buf = Buffer.alloc(0);
     sock.on("data", (chunk) => {
-        acc += chunk.length;
-        while (acc >= need && done < count) {
-            acc -= need;
-            sock.write(isTcp ? chunk.subarray(0, 4) : resp);
+        buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+        while (buf.length >= need && done < count) {
+            const req = buf.subarray(0, need);
+            buf = buf.subarray(need);
+            sock.write(isTcp ? req : resp);
             done++;
         }
     });
     sock.on("end", () => { sock.end(); process.exit(0); });
+    sock.on("close", () => { process.exit(0); });
 });
 srv.listen(port, "127.0.0.1", () => { process.stdout.write("ready\n"); });
 """,
@@ -1088,16 +1130,26 @@ const resp = new TextEncoder().encode("HTTP/1.1 200 OK\r\nContent-Type: text/pla
 const srv = net.createServer((sock) => {
     sock.setNoDelay(true);
     srv.close();
-    let done = 0, acc = 0;
+    let done = 0;
+    let buf = new Uint8Array(0);
     sock.on("data", (chunk) => {
-        acc += chunk.length;
-        while (acc >= need && done < count) {
-            acc -= need;
-            sock.write(isTcp ? chunk.subarray(0, 4) : resp);
+        if (buf.length === 0) {
+            buf = chunk;
+        } else {
+            const merged = new Uint8Array(buf.length + chunk.length);
+            merged.set(buf, 0);
+            merged.set(chunk, buf.length);
+            buf = merged;
+        }
+        while (buf.length >= need && done < count) {
+            const req = buf.subarray(0, need);
+            buf = buf.subarray(need);
+            sock.write(isTcp ? req : resp);
             done++;
         }
     });
     sock.on("end", () => { sock.end(); process.exit(0); });
+    sock.on("close", () => { process.exit(0); });
 });
 srv.listen(port, "127.0.0.1", () => { process.stdout.write("ready\n"); });
 """,
@@ -1136,13 +1188,21 @@ local buf = ffi.new("uint8_t[64]")
 if isTcp then
     for i = 1, count do
         local g = 0
-        while g < 4 do g = g + tonumber(C.read(fd, buf + g, 4 - g)) end
+        while g < 4 do
+            local n = tonumber(C.read(fd, buf + g, 4 - g))
+            if n <= 0 then os.exit(2) end
+            g = g + n
+        end
         C.write(fd, buf, 4)
     end
 else
     for i = 1, count do
         local g = 0
-        while g < 35 do g = g + tonumber(C.read(fd, buf + g, 35 - g)) end
+        while g < 35 do
+            local n = tonumber(C.read(fd, buf + g, 35 - g))
+            if n <= 0 then os.exit(2) end
+            g = g + n
+        end
         C.write(fd, resp, rlen)
     end
 end
@@ -1162,12 +1222,22 @@ $resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nCo
 $rlen = strlen($resp);
 if ($isTcp) {
     for ($i = 0; $i < $count; $i++) {
-        $d = ""; while (strlen($d) < 4) { $d .= socket_read($fd, 4 - strlen($d)); }
+        $d = "";
+        while (strlen($d) < 4) {
+            $c = socket_read($fd, 4 - strlen($d));
+            if ($c === false || $c === "") exit(2);
+            $d .= $c;
+        }
         socket_write($fd, $d, 4);
     }
 } else {
     for ($i = 0; $i < $count; $i++) {
-        $g = 0; while ($g < 35) { $g += strlen(socket_read($fd, 35 - $g)); }
+        $g = 0;
+        while ($g < 35) {
+            $c = socket_read($fd, 35 - $g);
+            if ($c === false || $c === "") exit(2);
+            $g += strlen($c);
+        }
         socket_write($fd, $resp, $rlen);
     }
 }
@@ -1183,9 +1253,17 @@ fd = srv.accept; srv.close
 fd.setsockopt(Socket::IPPROTO_TCP, Socket::TCP_NODELAY, 1)
 resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: keep-alive\r\n\r\nHello Luma\n"
 if is_tcp
-  count.times { d = fd.read(4); fd.write(d) }
+  count.times do
+    d = fd.read(4)
+    exit(2) if d.nil? || d.bytesize < 4
+    fd.write(d)
+  end
 else
-  count.times { fd.read(35); fd.write(resp) }
+  count.times do
+    d = fd.read(35)
+    exit(2) if d.nil? || d.bytesize < 35
+    fd.write(resp)
+  end
 end
 fd.read(1); fd.close
 """,
@@ -1201,12 +1279,18 @@ resp = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nCo
 if is_tcp:
     for _ in range(count):
         d = b""
-        while len(d) < 4: d += fd.recv(4 - len(d))
+        while len(d) < 4:
+            c = fd.recv(4 - len(d))
+            if not c: sys.exit(2)
+            d += c
         fd.sendall(d)
 else:
     for _ in range(count):
         g = 0
-        while g < 35: g += len(fd.recv(35 - g))
+        while g < 35:
+            c = fd.recv(35 - g)
+            if not c: sys.exit(2)
+            g += len(c)
         fd.sendall(resp)
 fd.recv(1); fd.close()
 """,
@@ -1222,12 +1306,24 @@ my $resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\
 my $rlen = length($resp);
 if ($is_tcp) {
     for (1..$count) {
-        my $buf = ""; while (length($buf) < 4) { my $p; sysread($fd, $p, 4 - length($buf)); $buf .= $p; }
+        my $buf = "";
+        while (length($buf) < 4) {
+            my $p;
+            my $n = sysread($fd, $p, 4 - length($buf));
+            exit(2) if !$n;
+            $buf .= $p;
+        }
         syswrite($fd, $buf, 4);
     }
 } else {
     for (1..$count) {
-        my $g = 0; while ($g < 35) { my $p; $g += sysread($fd, $p, 35 - $g); }
+        my $g = 0;
+        while ($g < 35) {
+            my $p;
+            my $n = sysread($fd, $p, 35 - $g);
+            exit(2) if !$n;
+            $g += $n;
+        }
         syswrite($fd, $resp, $rlen);
     }
 }
@@ -1328,26 +1424,102 @@ def build_prog(name, kind, src_text, ldir, blood_env):
     raise ValueError(name)
 
 
-def main():
+VALID_LANGS = [
+    "Luma", "Luma-Selfhost", "Blood", "C", "C++", "Rust", "Zig", "Nim", "OCaml", "Go", "Swift",
+    "Java", "Bun", "Node.js", "Deno", "LuaJIT", "PHP", "Lua", "Ruby", "Python3", "Perl",
+]
+
+
+@contextmanager
+def managed_process(cmd, cwd):
+    """Run a child in its own process group and kill the group on exit."""
+    with subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        start_new_session=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as child:
+        try:
+            yield child
+        finally:
+            if child.poll() is None:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                child.wait(timeout=5)
+
+
+def stop_and_read_stderr(proc):
+    """Ensure the process group is stopped before draining stderr."""
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    try:
+        _, err = proc.communicate(timeout=3)
+    except subprocess.TimeoutExpired:
+        return ""
+    return err[:200]
+
+
+def read_line_timeout(proc, timeout=15.0):
+    if not select.select([proc.stdout], [], [], timeout)[0]:
+        err = stop_and_read_stderr(proc)
+        raise TimeoutError(f"timed out waiting for output; stderr={err!r}")
+    line = proc.stdout.readline()
+    if line == "":
+        err = stop_and_read_stderr(proc)
+        raise RuntimeError(f"early exit rc={proc.returncode} stderr={err!r}")
+    return line.strip()
+
+
+def _git_revision():
+    if (ROOT / ".git").exists() and shutil.which("git"):
+        r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True)
+        if r.returncode == 0:
+            return r.stdout.strip()
+    return "unknown"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--only", help="comma-separated language names to benchmark")
+    parser.add_argument("--output", type=Path, required=True, help="new JSON output file")
+    args = parser.parse_args(argv)
+
+    out_path = args.output.resolve()
+    if out_path.exists():
+        parser.error(f"output file already exists: {out_path}")
+
+    if args.only is not None:
+        selected = [s.strip() for s in args.only.split(",")]
+        unknown = [n for n in selected if n not in VALID_LANGS]
+        if unknown or not selected:
+            parser.error(
+                f"unknown language(s): {', '.join(unknown)}; valid: {', '.join(VALID_LANGS)}"
+            )
+        if len(set(selected)) != len(selected):
+            parser.error("duplicate language in --only")
+        selected_set = set(selected)
+    else:
+        selected_set = set(VALID_LANGS)
+
     blood_env = os.environ.copy()
     blood_env["BLOOD_CPU"] = "native"
-    langs = [
-        "Luma", "Luma-Selfhost", "Blood", "C", "C++", "Rust", "Zig", "Nim", "OCaml", "Go", "Swift",
-        "Java", "Bun", "Node.js", "Deno", "LuaJIT", "PHP", "Lua", "Ruby", "Python3", "Perl"
-    ]
-    only = None
-    if len(sys.argv) >= 3 and sys.argv[1] == "--only":
-        only = set(sys.argv[2].split(","))
-    out_path = ROOT / "bench/bench20/results_io_net.json"
     results = {}
-    if only and out_path.exists():
-        results = json.loads(out_path.read_text())
+    failed = False
+    expected_data = b"A" * IO_SIZE
     exp_read = str(IO_COUNT * (4096 + 65 + 65 + 65))
     exp_write = str(IO_COUNT * 4096)
 
     with tempfile.TemporaryDirectory(prefix="luma_ionet20_") as td:
         tdp = Path(td)
-        (tdp / "in.dat").write_bytes(b"A" * IO_SIZE)
+        (tdp / "in.dat").write_bytes(expected_data)
         # Compile C network client
         (tdp / "cli.c").write_text(C_CLIENT_SRC)
         cli_bin = tdp / "cli"
@@ -1357,9 +1529,9 @@ def main():
         for _ in range(300):
             _w += len((tdp / "in.dat").read_bytes())
 
-        print(f"=== 20-Language READFILE / WRITEFILE ({IO_SIZE}B x {IO_COUNT}) + TCP / HTTP ({NET_COUNT} reqs) ===", flush=True)
-        for name in langs:
-            if only and name not in only:
+        print(f"=== 20-Language READFILE / WRITEFILE ({IO_SIZE}B x {IO_COUNT}) + TCP / Fixed HTTP ({NET_COUNT} reqs) ===", flush=True)
+        for name in VALID_LANGS:
+            if name not in selected_set:
                 continue
             ldir = tdp / name.replace("+", "p").replace(".", "_")
             ldir.mkdir(parents=True, exist_ok=True)
@@ -1372,22 +1544,35 @@ def main():
                 for mode, exp, key in [("read", exp_read, "read_ms"), ("write", exp_write, "write_ms")]:
                     ts = []
                     for r in range(5):
-                        p = subprocess.Popen(io_cmd + [mode, str(IO_COUNT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=tdp)
-                        ready = p.stdout.readline().strip()
-                        assert ready == "ready", f"{name}/{mode} ready={ready} err={p.stderr.read()[:200]}"
-                        t0 = time.perf_counter()
-                        p.stdin.write("go\n"); p.stdin.flush()
-                        ans = p.stdout.readline().strip()
-                        dt = (time.perf_counter() - t0) * 1000.0
-                        p.wait(timeout=10)
-                        assert p.returncode == 0 and ans == exp, f"{name}/{mode} rc={p.returncode} ans={ans}!={exp}"
+                        if mode == "write":
+                            (tdp / "out.dat").unlink(missing_ok=True)
+                        with managed_process(io_cmd + [mode, str(IO_COUNT)], cwd=tdp) as p:
+                            ready = read_line_timeout(p)
+                            if ready != "ready":
+                                err = stop_and_read_stderr(p)
+                                raise RuntimeError(f"{name}/{mode} ready={ready!r} err={err!r}")
+                            t0 = time.perf_counter()
+                            p.stdin.write("go\n")
+                            p.stdin.flush()
+                            ans = read_line_timeout(p)
+                            dt = (time.perf_counter() - t0) * 1000.0
+                            p.wait(timeout=10)
+                            if p.returncode != 0 or ans != exp:
+                                err = stop_and_read_stderr(p)
+                                raise RuntimeError(f"{name}/{mode} rc={p.returncode} ans={ans!r}!={exp!r} err={err!r}")
+                        if mode == "write":
+                            out_file = tdp / "out.dat"
+                            if not out_file.exists() or out_file.read_bytes() != expected_data:
+                                raise RuntimeError(f"{name}/write out.dat content mismatch")
                         if r >= 1:
                             ts.append(dt)
                     entry[key] = round(statistics.median(ts), 2)
             except Exception as e:
                 print(f"  IO ERR {name}: {e}", flush=True)
+                entry["io_error"] = str(e)
+                failed = True
 
-            # 2. Network (TCP Echo + HTTP Keep-Alive)
+            # 2. Network (TCP Echo + Fixed HTTP Keep-Alive)
             if NET_SOURCES[name] is not None:
                 try:
                     net_cmd = build_prog(name, "net", NET_SOURCES[name], ldir, blood_env)
@@ -1395,12 +1580,18 @@ def main():
                         ts = []
                         for r in range(4):
                             port = free_port()
-                            sp = subprocess.Popen(net_cmd + [str(port), str(NET_COUNT), mode], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=tdp)
-                            ready = sp.stdout.readline().strip()
-                            assert ready == "ready", f"{name}/{mode} ready={ready} err={sp.stderr.read()[:200]}"
-                            cp = subprocess.run([str(cli_bin), str(port), str(NET_COUNT), mode], capture_output=True, text=True, timeout=20)
-                            assert cp.returncode == 0, f"{name}/{mode} cli rc={cp.returncode} srv_err={sp.stderr.read()[:200]}"
-                            sp.wait(timeout=5)
+                            with managed_process(net_cmd + [str(port), str(NET_COUNT), mode], cwd=tdp) as sp:
+                                ready = read_line_timeout(sp)
+                                if ready != "ready":
+                                    err = stop_and_read_stderr(sp)
+                                    raise RuntimeError(f"{name}/{mode} ready={ready!r} err={err!r}")
+                                cp = subprocess.run([str(cli_bin), str(port), str(NET_COUNT), mode], capture_output=True, text=True, timeout=20)
+                                if cp.returncode != 0:
+                                    err = stop_and_read_stderr(sp)
+                                    raise RuntimeError(f"{name}/{mode} cli rc={cp.returncode} srv_err={err!r}")
+                                if sp.wait(timeout=5) != 0:
+                                    err = stop_and_read_stderr(sp)
+                                    raise RuntimeError(f"{name}/{mode} srv rc={sp.returncode} srv_err={err!r}")
                             if r >= 1:
                                 ts.append(float(cp.stdout.strip()))
                         med = statistics.median(ts)
@@ -1408,15 +1599,24 @@ def main():
                         entry[f"{mode}_rps"] = int(round(NET_COUNT / (med / 1000.0)))
                 except Exception as e:
                     print(f"  NET ERR {name}: {e}", flush=True)
+                    entry["net_error"] = str(e)
+                    failed = True
 
             print(f"  -> read={entry['read_ms']}ms  write={entry['write_ms']}ms  tcp={entry['tcp_ms']}ms ({entry['tcp_rps']} rps)  http={entry['http_ms']}ms ({entry['http_rps']} rps)", flush=True)
             results[name] = entry
 
-        out_path = ROOT / "bench/bench20/results_io_net.json"
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(results, indent=2))
+        report = {
+            "revision": _git_revision(),
+            "platform": platform.platform(),
+            "date": datetime.now(timezone.utc).isoformat(),
+            "results": results,
+        }
+        out_path.write_text(json.dumps(report, indent=2) + "\n")
         print(f"\nSaved I/O & Net results to {out_path}")
+
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

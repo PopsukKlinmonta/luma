@@ -95,6 +95,7 @@ target_parse_slice:
     ret
 
 # target_name(edi=TARGET_*) -> rcx = its name
+.global target_name
 target_name:
     lea rcx, [rip + target_names]
 1:  cmp byte ptr [rcx], dil
@@ -183,9 +184,15 @@ backend_emit_for_target:
     cmp eax, TARGET_XTENSA
     je .Lbe_xtensa
 
-    # Kernel or unknown roadmap target
+    # Unhandled target ID (internal compiler error)
     mov edi, STDERR_FD
     lea rsi, [rip + .Lerr_target_msg]
+    call write_cstr
+    mov edi, STDERR_FD
+    mov rsi, qword ptr [rip + g_target]
+    call write_u64
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lerr_target_nl]
     call write_cstr
     mov rax, -1
     ret
@@ -375,6 +382,7 @@ SEC_RODATA
 # The targets by number. The first name of a target is the one shown in messages.
 target_names:
     .byte TARGET_X86_64; .asciz "x86_64"
+    .byte TARGET_X86_64; .asciz "linux-x86_64"
     .byte TARGET_MBR; .asciz "mbr"
     .byte TARGET_UEFI; .asciz "uefi"
     .byte TARGET_UEFI_ARM64; .asciz "uefi-arm64"
@@ -417,4 +425,6 @@ target_names:
     .byte 0xFF
 
 .Lerr_target_msg:
-    .asciz "error[E0501]: target backend not yet enabled in v0.1\n  caused by: linux-kernel freestanding relocatable ELF emitter is scheduled for v0.2\n  help / what you can do: use '--target x86_64' (Linux ELF64) or '--target mbr' (512-byte 16-bit boot sector)\n"
+    .asciz "internal error: unhandled target ID "
+.Lerr_target_nl:
+    .asciz "\n"

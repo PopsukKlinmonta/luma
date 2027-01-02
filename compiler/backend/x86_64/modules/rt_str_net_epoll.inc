@@ -1,28 +1,71 @@
 # compiler/backend/x86_64/modules/rt_str_net_epoll.inc — Runtime: str arena, epoll, SSE2 hdr & UDP
 # --- Pure-ASM String Equality & POSIX Network Runtime Helpers (Linux x86_64 & macOS x86_64) ---
 .Lrt_str_eq_start:
-1:  mov al, byte ptr [rdi]
-    mov dl, byte ptr [rsi]
-    cmp al, dl
-    jne 2f
+    cmp rdi, rsi
+    je .Lstreq_one
+    pxor xmm2, xmm2
+.Lstreq_page:
+    mov r8d, edi
+    and r8d, 0xFFF
+    mov r9d, esi
+    and r9d, 0xFFF
+    cmp r8d, r9d
+    cmovb r8d, r9d
+    mov ecx, 0x1000
+    sub ecx, r8d
+    shr ecx, 4
+    jz .Lstreq_byte
+.Lstreq_vec:
+    movups xmm0, xmmword ptr [rdi]
+    movups xmm1, xmmword ptr [rsi]
+    pcmpeqb xmm1, xmm0
+    pcmpeqb xmm0, xmm2
+    pandn xmm0, xmm1
+    pmovmskb eax, xmm0
+    cmp eax, 0xFFFF
+    jne .Lstreq_tail
+    add rdi, 16
+    add rsi, 16
+    dec ecx
+    jnz .Lstreq_vec
+    jmp .Lstreq_page
+.Lstreq_byte:
+    mov al, byte ptr [rdi]
+    cmp al, byte ptr [rsi]
+    jne .Lstreq_zero
     test al, al
-    jz 3f
+    jz .Lstreq_one
     inc rdi
     inc rsi
-    jmp 1b
-2:  xor eax, eax
+    jmp .Lstreq_page
+.Lstreq_tail:
+    not eax
+    bsf ecx, eax
+    mov al, byte ptr [rdi + rcx]
+    cmp al, byte ptr [rsi + rcx]
+    sete al
+    movzx eax, al
     ret
-3:  mov eax, 1
+.Lstreq_zero:
+    xor eax, eax
+    ret
+.Lstreq_one:
+    mov eax, 1
     ret
 .Lrt_str_eq_end:
 
-# __rt_str_alloc(rdi=size) -> rax=start, rdi=end (exclusive), clobbers r8.
+# __rt_str_alloc(rdi=size) -> rax=start, rdi=end (exclusive), clobbers r8
+# (on Windows/UEFI, slab refill via VirtualAlloc/AllocatePool may clobber xmm0..xmm5).
 # Immutable strings can escape through containers, returns and slices.
 # Never relocate or recycle live storage.
-# +0 lock, +8 cursor, +16 remaining, +24 Linux refill count.
+# +0 lock, +8 cursor, +16 remaining, +24 live overflow slab count, +32 slab list head.
 # The first slab uses demand-zero BSS.
 .Lrt_str_alloc_start:
-    add rdi, 15
+    test rdi, rdi
+    js .Lsa_bad
+    jnz 1f
+    inc rdi                                 # size 0 -> 1 (returns valid 16B-aligned pointer, #742)
+1:  add rdi, 15
     jo .Lsa_bad
     and rdi, -16
     jle .Lsa_bad
@@ -31,7 +74,10 @@
 .Lsa_lock:
     lock bts dword ptr [r8], 0
     jnc .Lsa_have
+.Lsa_spin:
     pause
+    cmp dword ptr [r8], 0
+    jne .Lsa_spin
     jmp .Lsa_lock
 .Lsa_have:
     mov rax, qword ptr [r8 + 8]
@@ -43,7 +89,8 @@
     cmp rdi, qword ptr [r8 + 16]
     jbe .Lsa_claim
     # Use a fresh byte vector for the next slab. Preserve the helper's
-    # narrower clobber set even on the OS allocation path.
+    # narrower GPR clobber set even on the OS allocation path (on Windows/UEFI
+    # VirtualAlloc/AllocatePool may clobber volatile xmm0..xmm5).
     push rdi
     push r8
     push rsi
@@ -111,7 +158,7 @@
 # see modified bytes. Keep the allocator and random state at r10 intact.
 .Lx64_path_reset_start:
     xor eax, eax
-    .irp offset, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xA0, 0xB0
+    .irp offset, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xA0
     mov qword ptr [r10 + \offset], rax
     .endr
 .Lx64_path_reset_end:
@@ -146,7 +193,8 @@
 3:  pop r8; pop rdx; pop rcx; pop rax
 .Lx64_sscope_clr_end:
 
-# __rt_str_scope(rdi=&mark_24b, esi=op: 0=mark, 1=rewind) — preserves ALL registers!
+# __rt_str_scope(rdi=&mark_24b, esi=op: 0=mark, 1=rewind)
+# Preserves all GPRs and xmm0 (on Windows/UEFI, slab free via VirtualFree/FreePool may clobber xmm1..xmm5).
 .Lrt_str_scope_start:
     push rax
     push rcx
@@ -155,7 +203,9 @@
     lea r8, [rip + 0]
 1:  lock bts dword ptr [r8], 0
     jnc 2f
-    pause
+11: pause
+    cmp dword ptr [r8], 0
+    jne 11b
     jmp 1b
 2:  mov rax, qword ptr [r8 + 8]
     test rax, rax
@@ -275,23 +325,64 @@
     push rbx
     push r12
     push r13
-    sub rsp, 3088                           # 256 * 12 = 3072 bytes + align
+    push r14
+    push r15
+    sub rsp, 3088                           # [rsp+0..3071]=events[256*12], [rsp+3072..3087]=timespec
+    mov r14, rsi                            # epfd
     mov r12, rdx                            # out_fds_ptr
     cmp rcx, 0; jle .Lne_w_zero
     cmp rcx, 256; jbe 3f
     mov ecx, 256
 3:  mov rbx, rcx                            # maxevents
     mov r13, r8                             # timeout_ms
-4:  mov rdi, rsi                            # epfd (keep rsi across EINTR retry)
-    push rsi
-    mov rsi, rsp; add rsi, 8                # &events[0]
+    test r13, r13
+    jns 31f
+    mov r13, -1
+    jmp 4f
+31: mov eax, 0x7FFFFFFF
+    cmp r13, rax
+    cmovg r13, rax
+    test r13, r13
+    jz 4f                                   # timeout_ms == 0: no deadline needed
+    # Record CLOCK_MONOTONIC deadline_ms in r15 (#657)
+    mov edi, 1                              # CLOCK_MONOTONIC
+    lea rsi, [rsp + 3072]                   # &ts
+    mov eax, 228                            # SYS_clock_gettime
+    syscall
+    imul r15, qword ptr [rsp + 3072], 1000  # tv_sec * 1000
+    mov rax, qword ptr [rsp + 3080]         # tv_nsec
+    xor edx, edx
+    mov ecx, 1000000
+    div rcx                                 # rax = tv_nsec / 1000000
+    add r15, rax                            # now_ms
+    add r15, r13                            # deadline_ms = now_ms + timeout_ms
+4:  mov rdi, r14                            # epfd
+    mov rsi, rsp                            # &events[0]
     mov rdx, rbx                            # maxevents
     mov r10, r13                            # timeout_ms
     mov eax, 232                            # SYS_epoll_wait
     syscall
-    pop rsi
-    cmp rax, -4; je 4b                      # retry EINTR
-    test rax, rax; jle .Lne_w_ret
+    cmp rax, -4; jne 42f                    # not -EINTR
+    test r13, r13
+    jle 4b                                  # timeout <= 0: keep as-is and retry
+    # Recompute remaining timeout_ms = max(deadline_ms - now_ms, 0) (#657)
+    mov edi, 1                              # CLOCK_MONOTONIC
+    lea rsi, [rsp + 3072]                   # &ts
+    mov eax, 228                            # SYS_clock_gettime
+    syscall
+    imul r8, qword ptr [rsp + 3072], 1000   # tv_sec * 1000
+    mov rax, qword ptr [rsp + 3080]         # tv_nsec
+    xor edx, edx
+    mov ecx, 1000000
+    div rcx                                 # rax = tv_nsec / 1000000
+    add r8, rax                             # now_ms
+    mov r13, r15
+    sub r13, r8                             # rem = deadline_ms - now_ms
+    xor eax, eax
+    test r13, r13
+    cmovs r13, rax                          # clamp expired timeout to 0
+    jmp 4b
+42: test rax, rax; jle .Lne_w_ret
     xor ecx, ecx
 5:  cmp rcx, rax; jae .Lne_w_ret
     imul r9, rcx, 12
@@ -303,6 +394,8 @@
     xor eax, eax
 .Lne_w_ret:
     add rsp, 3088
+    pop r15
+    pop r14
     pop r13
     pop r12
     pop rbx
@@ -323,7 +416,17 @@
     add rdi, rdx                            # dst += dstOff
     mov rsi, rcx                            # src
     mov rcx, r9                             # count
+    mov r10, rdi
+    sub r10, rsi                            # unsigned dst - src (#141 overlap check)
+    test r10, r10; jz 9f                    # dst == src -> no-op
+    cmp r10, rcx; jae 1f                    # no backward overlap
+    lea rsi, [rsi + rcx - 1]
+    lea rdi, [rdi + rcx - 1]
+    std
+    rep movsb
     cld
+    ret
+1:  cld
     rep movsb
 9:  ret
 .Lrt_net_copy_end:
@@ -333,6 +436,7 @@
 .Lrt_net_fhdr_start:
     xor r8d, r8d
     test rdx, rdx; cmovs rdx, r8
+    test rcx, rcx; cmovs rcx, r8
     cmp rcx, rsi; cmova rcx, rsi
     mov r9, rcx; sub r9, rdx
     cmp r9, 4; jl .Lfh_none
@@ -543,7 +647,10 @@
     jae 40f
     mov rdx, rcx; shl rdx, 6
     mov r8d, dword ptr [rsp + rdx + 56]
-    mov qword ptr [r15 + rcx * 8], r8
+    test dword ptr [rsp + rdx + 48], 0x20   # Linux MSG_TRUNC
+    jz 22f
+    neg r8
+22: mov qword ptr [r15 + rcx * 8], r8
     inc rcx
     jmp 21b
 30: mov r10d, 0x4000                        # MSG_NOSIGNAL
@@ -621,7 +728,10 @@
     jae 40f
     imul rdx, rcx, 56
     mov r8, qword ptr [rsp + rdx + 48]
-    mov qword ptr [r15 + rcx * 8], r8
+    test dword ptr [rsp + rdx + 44], 0x10   # Darwin MSG_TRUNC
+    jz 22f
+    neg r8
+22: mov qword ptr [r15 + rcx * 8], r8
     inc rcx
     jmp 21b
 30: xor r10d, r10d

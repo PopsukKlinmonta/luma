@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"os"
 )
 
 func insertionSort(xs []int64) {
@@ -137,4 +138,7 @@ func main() {
 	fmt.Printf("edge_cases_ok: %t\n", edgeOk)
 	fmt.Printf("all_sorted_ok: %t\n", allSorted)
 	fmt.Printf("checksum: %d\n", checksum)
+	if !edgeOk || !allSorted {
+		os.Exit(1)
+	}
 }

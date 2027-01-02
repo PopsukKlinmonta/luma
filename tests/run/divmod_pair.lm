@@ -1,3 +1,4 @@
+// Protects quotient/remainder pairing (n / d and n % d) across signed dividends and divisors.
 function split(n: i64, d: i64) {
     const q = n / d;
     const r = n % d;

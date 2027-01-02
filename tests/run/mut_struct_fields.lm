@@ -1,3 +1,4 @@
+// Protects in-place mutation of @packed and normal nested struct fields of varying widths (u8, u16, i32).
 @packed
 struct Code { kind: u8, value: u16 }
 

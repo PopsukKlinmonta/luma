@@ -1,0 +1,45 @@
+// Regression test for #144: joins and slices strings of every length 0..64
+// and verifies each resulting byte matches the expected pattern.
+
+function makePattern(n: i64, base: i64): str {
+    let sb = StringBuilder.new();
+    for (const i of 0..n) {
+        sb.appendByte((65 + ((base + i) % 26)) as u8);
+    }
+    return sb.toString();
+}
+
+function main() {
+    let ok = 1;
+    // Check string + for every pair of lengths in 0..64 (sampled full cross on key lengths + diagonal)
+    for (const aLen of 0..65) {
+        const a = makePattern(aLen, 0);
+        // Verify slice of every length 0..aLen from start and end
+        for (const sLen of 0..(aLen + 1)) {
+            const sl = a.slice(0, sLen);
+            if (sl.len() != sLen) { ok = 0; }
+            for (const k of 0..sLen) {
+                if ((sl[k] as i64) != 65 + (k % 26)) { ok = 0; }
+            }
+            const start = aLen - sLen;
+            const sr = a.slice(start, aLen);
+            if (sr.len() != sLen) { ok = 0; }
+            for (const k of 0..sLen) {
+                if ((sr[k] as i64) != 65 + ((start + k) % 26)) { ok = 0; }
+            }
+        }
+        // Join a with every b length 0..64
+        for (const bLen of 0..65) {
+            const b = makePattern(bLen, 13);
+            const joined = a + b;
+            if (joined.len() != aLen + bLen) { ok = 0; }
+            for (const k of 0..aLen) {
+                if ((joined[k] as i64) != 65 + (k % 26)) { ok = 0; }
+            }
+            for (const k of 0..bLen) {
+                if ((joined[aLen + k] as i64) != 65 + ((13 + k) % 26)) { ok = 0; }
+            }
+        }
+    }
+    println(ok);
+}

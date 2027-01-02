@@ -92,6 +92,33 @@ Implemented for Linux `x86_64` via relocatable ELF64 `.o` output (`luma build --
   luma build app.lm -L./libs --link helper.o -lmyrustlib -o app
   ```
 
+## Runtime errors, panics, and output ordering
+
+The hosted Luma runtime writes output and terminates directly via OS syscalls,
+even when linked into a C, Rust, or Python host using libc.
+
+- **Process termination (exit code 101):** Runtime traps (such as integer
+  overflow, array/slice bounds failure, or division by zero) and `panic()`
+  inside an `export "C"` function print an error message and terminate the
+  entire host process immediately with `exit_group(101)` (on Linux).
+- **Skipped C cleanup and lost buffers:** Because `exit_group` bypasses libc
+  teardown, registered C `atexit()` handlers (and Python `atexit` callbacks
+  under `ctypes`) do not run, and any unflushed C `stdio` buffers are lost.
+- **Output ordering across pipes/files:** Luma `println` writes immediately via
+  a syscall, whereas C `stdout` is block-buffered when redirected to a pipe or
+  file. Lines printed by Luma can therefore appear before earlier C `printf` or
+  `puts` output unless the host flushes first.
+
+Validate arguments on the host side before calling an exported Luma function
+that can trap, and call `fflush(stdout)` in C (or `sys.stdout.flush()` in
+Python) before invoking an exported Luma function that writes to stdout:
+
+```c
+puts("host started");
+fflush(stdout);                // ensure host output precedes Luma output and survives a trap
+int sum = total(a, b);         // traps in total() exit the process with code 101, skipping atexit()
+```
+
 ## Tested callers
 
 [The shared library example](../../../tests/ffi/bridge.lm) exposes math,

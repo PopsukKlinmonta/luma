@@ -1,0 +1,30 @@
+// Regression test for issue #517: break inside a braced switch arm or inside an
+// if within a switch arm exits the switch, not the enclosing loop.
+function main() {
+    for (const i of 0..4) {
+        switch (i) {
+            case 2: { println("two"); break; }
+            default: { if (i == 1) { break; } println("other"); }
+        }
+        println(i);
+    }
+    println("end");
+
+    let j = 0;
+    while (j < 3) {
+        switch (j) {
+            case 0:
+                if (j == 0) { break; }
+                println("unreachable");
+            default:
+                println("unbraced");
+        }
+        println(j);
+        j += 1;
+    }
+
+    switch (1) {
+        case 1: { println("one"); break; }
+        default: println("other");
+    }
+}

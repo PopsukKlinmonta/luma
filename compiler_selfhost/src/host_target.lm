@@ -1,7 +1,7 @@
 import { runEditor } from "./entry/editor.lm";
 import * as fs from "fs";
 import * as os from "os";
-import { ST_CODE_LEN, ST_RO_LEN } from "./common/defs.lm";
+import { ST_CODE_LEN, ST_RO_LEN, tierSrcMax, tierMemCap, tierIrCap } from "./common/defs.lm";
 import {
     runCliFastPath, parseDriverCli64, loadSourcesForTier,
     compileTierBody, finishEmitTier, runBatchCheckTier
@@ -35,10 +35,8 @@ function hostLoadTier(mem: u8[], fileArgIdx: i64[], flagsPacked: i64, maxSrc: i6
 }
 
 function hostCompileTier(tier: i64, mem: u8[], hdr: i64[], fileArgIdx: i64[], flagsPacked: i64): i64 {
-    let maxSrc: i64 = 97600;
-    let irCap: i64 = 65536;
-    if (tier == 2) { maxSrc = 3145000; irCap = 2097152; }
-    else if (tier == 3) { maxSrc = 134217000; irCap = 67108864; }
+    const maxSrc: i64 = tierSrcMax(tier);
+    const irCap: i64 = tierIrCap(tier);
     const loaded = hostLoadTier(mem, fileArgIdx, flagsPacked, maxSrc);
     if (loaded == -2) {
         if (tier < 3) { return 2; }
@@ -51,9 +49,7 @@ function hostCompileTier(tier: i64, mem: u8[], hdr: i64[], fileArgIdx: i64[], fl
 }
 
 function hostTryTier(tier: i64, fileArgIdx: i64[], flagsPacked: i64): i64 {
-    let memCap: i64 = 131072;
-    if (tier == 2) { memCap = 4194304; }
-    else if (tier == 3) { memCap = 167772160; }
+    const memCap: i64 = tierMemCap(tier);
     let mem = Vec<u8>.zeroed(memCap);
     let hdr: i64[82] = [0; 82];
     const rc = hostCompileTier(tier, mem, hdr, fileArgIdx, flagsPacked);
@@ -73,9 +69,10 @@ export function hostRun() {
     const flags = parseDriverCli64(fileArgIdx);
     const mode = (flags >> 8) & 255;
     if (mode == 1 && ((flags >> 24) & 1) != 0) {
-        let ir = Vec<i64>.zeroed(67108864);
-        let mem = Vec<u8>.zeroed(167772160);
-        runBatchCheckTier(ir, mem, flags & 255);
+        let ir = Vec<i64>.zeroed(tierIrCap(3));
+        let mem = Vec<u8>.zeroed(tierMemCap(3));
+        let scratch = Vec<u8>.zeroed(tierSrcMax(3) + 16);
+        runBatchCheckTier(ir, mem, scratch, flags & 255);
         os.exit(0);
     }
     let rc = hostTryTier(1, fileArgIdx, flags);

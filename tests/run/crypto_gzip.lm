@@ -1,0 +1,78 @@
+import * as crypto from "crypto";
+import * as gzip from "gzip";
+
+function hexBytes(buf: u8[], n: i64): str {
+    let sb = StringBuilder.new();
+    const h = "0123456789abcdef";
+    for (let i: i64 = 0; i < n; i = i + 1) {
+        const b = buf[i] as i64;
+        sb.appendByte(h[(b >> 4) & 15]);
+        sb.appendByte(h[b & 15]);
+    }
+    return sb.toString();
+}
+
+function main() {
+    // 1. Hashes & HMAC-SHA512
+    println(crypto.sha1("abc"));
+    println(crypto.sha384("abc"));
+    println(crypto.sha512("abc"));
+    println(crypto.hmacSha512("Jefe", "what do ya want for nothing?"));
+
+    // 2. AES-128-GCM encrypt (NIST TC2), decrypt round-trip, and tamper rejection
+    let key: u8[16] = [0; 16];
+    let iv: u8[12] = [0; 12];
+    let aad = Vec<u8>.new();
+    let pt: u8[16] = [0; 16];
+    let ct: u8[32] = [0; 32];
+    let dec: u8[32] = [0; 32];
+    const ctLen = crypto.aes128GcmEncrypt(key, iv, aad, pt, ct);
+    println(ctLen);
+    println(hexBytes(ct, ctLen));
+    const decLen = crypto.aes128GcmDecrypt(key, iv, aad, ct, dec);
+    println(decLen);
+    let ptMatch = decLen == 16;
+    for (let i: i64 = 0; i < 16; i = i + 1) {
+        if (dec[i] != pt[i]) { ptMatch = false; }
+    }
+    println(ptMatch);
+    ct[0] = ct[0] ^ 1;
+    println(crypto.aes128GcmDecrypt(key, iv, aad, ct, dec));
+
+    // 3. Ed25519 (RFC 8032 test vector 1) public key, sign, verify & tamper check
+    let seed: u8[32] = [
+        0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60,
+        0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c, 0xc4,
+        0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19,
+        0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae, 0x7f, 0x60
+    ];
+    let pub: u8[32] = [0; 32];
+    let sig: u8[64] = [0; 64];
+    let emptyMsg = Vec<u8>.new();
+    println(crypto.ed25519Public(seed, pub));
+    println(hexBytes(pub, 32));
+    println(crypto.ed25519Sign(seed, emptyMsg, sig));
+    println(hexBytes(sig, 64));
+    println(crypto.ed25519Verify(pub, emptyMsg, sig));
+    sig[0] = sig[0] ^ 1;
+    println(crypto.ed25519Verify(pub, emptyMsg, sig));
+
+    // 4. Gzip CRC32, compress, and decompress round-trip
+    let data: u8[9] = [49, 50, 51, 52, 53, 54, 55, 56, 57];
+    println(gzip.crc32(data));
+    let gz: u8[128] = [0; 128];
+    const gzLen = gzip.compress(data, gz);
+    println(gzLen);
+    let gzExact: u8[29] = [0; 29];
+    for (let i: i64 = 0; i < 29; i = i + 1) {
+        gzExact[i] = gz[i];
+    }
+    let out: u8[64] = [0; 64];
+    const outLen = gzip.decompress(gzExact, out);
+    println(outLen);
+    let gzMatch = outLen == 9;
+    for (let i: i64 = 0; i < 9; i = i + 1) {
+        if (out[i] != data[i]) { gzMatch = false; }
+    }
+    println(gzMatch);
+}

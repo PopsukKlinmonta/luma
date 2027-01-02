@@ -36,267 +36,286 @@ fe4_cswap:
     ret
 
 // fe4_add(x0=out, x1=a, x2=b) — (a + b) mod 2^255-19 (result < 2^256)
+.p2align 4
 fe4_add:
-    ldp x3, x4, [x1, #0]
-    ldp x5, x6, [x1, #16]
-    ldp x7, x8, [x2, #0]
-    ldp x9, x10, [x2, #16]
+    ldp  x3, x4, [x1, #0]
+    ldp  x5, x6, [x1, #16]
+    ldp  x7, x8, [x2, #0]
+    ldp  x9, x10, [x2, #16]
+    mov  x12, #38
     adds x3, x3, x7
     adcs x4, x4, x8
     adcs x5, x5, x9
     adcs x6, x6, x10
-    adc  x11, xzr, xzr          // carry 0 or 1 -> fold carry * 38
-    mov  x12, #38
-    mul  x11, x11, x12
+    csel x11, x12, xzr, cs      // carry 0 or 1 -> fold carry * 38
     adds x3, x3, x11
     adcs x4, x4, xzr
     adcs x5, x5, xzr
     adcs x6, x6, xzr
-    adc  x11, xzr, xzr
-    mul  x11, x11, x12
+    csel x11, x12, xzr, cs
     add  x3, x3, x11
     stp  x3, x4, [x0, #0]
     stp  x5, x6, [x0, #16]
     ret
 
 // fe4_sub(x0=out, x1=a, x2=b) — (a - b) mod 2^255-19
+.p2align 4
 fe4_sub:
-    ldp x3, x4, [x1, #0]
-    ldp x5, x6, [x1, #16]
-    ldp x7, x8, [x2, #0]
-    ldp x9, x10, [x2, #16]
+    ldp  x3, x4, [x1, #0]
+    ldp  x5, x6, [x1, #16]
+    ldp  x7, x8, [x2, #0]
+    ldp  x9, x10, [x2, #16]
+    mov  x12, #38
     subs x3, x3, x7
     sbcs x4, x4, x8
     sbcs x5, x5, x9
     sbcs x6, x6, x10
     // If borrow (C==0), subtract 38 (since adding 2^256 - 38 = 2*p is mod 2^256 subtracting 38!)
-    cset x11, cc
-    mov  x12, #38
-    mul  x11, x11, x12
+    csel x11, x12, xzr, cc
     subs x3, x3, x11
     sbcs x4, x4, xzr
     sbcs x5, x5, xzr
     sbcs x6, x6, xzr
-    cset x11, cc
-    mul  x11, x11, x12
+    csel x11, x12, xzr, cc
     sub  x3, x3, x11
     stp  x3, x4, [x0, #0]
     stp  x5, x6, [x0, #16]
     ret
 
-// fe4_mul(x0=out, x1=a, x2=b) — 100% UNROLLED IN-REGISTER 4x64->256 mod 2^255-19!
-// ZERO loops, ZERO stack product array!
+// fe4_add_sub(x0=out_sum, x1=out_diff, x2=a, x3=b) — computes (a+b, a-b) mod 2^255-19 in one pass (zero-spill, alias-safe)
+.p2align 4
+fe4_add_sub:
+    ldp  x4, x5, [x2, #0]
+    ldp  x6, x7, [x2, #16]
+    ldp  x8, x9, [x3, #0]
+    ldp  x10, x11, [x3, #16]
+    mov  x2, #38
+    adds x12, x4, x8
+    adcs x13, x5, x9
+    adcs x14, x6, x10
+    adcs x15, x7, x11
+    csel x3,  x2, xzr, cs
+    adds x12, x12, x3
+    adcs x13, x13, xzr
+    adcs x14, x14, xzr
+    adcs x15, x15, xzr
+    csel x3,  x2, xzr, cs
+    add  x12, x12, x3
+    stp  x12, x13, [x0, #0]
+    stp  x14, x15, [x0, #16]
+    subs x4,  x4, x8
+    sbcs x5,  x5, x9
+    sbcs x6,  x6, x10
+    sbcs x7,  x7, x11
+    csel x3,  x2, xzr, cc
+    subs x4,  x4, x3
+    sbcs x5,  x5, xzr
+    sbcs x6,  x6, xzr
+    sbcs x7,  x7, xzr
+    csel x3,  x2, xzr, cc
+    sub  x4,  x4, x3
+    stp  x4,  x5, [x1, #0]
+    stp  x6,  x7, [x1, #16]
+    ret
+
+// fe4_mul(x0=out, x1=a, x2=b) — 100% ZERO-SPILL IN-REGISTER 4x64->256 mod 2^255-19 (x0..x17 only!)
+.p2align 4
 fe4_mul:
-    stp x21, x22, [sp, #-48]!
-    stp x23, x24, [sp, #16]
-    stp x25, x26, [sp, #32]
-    // a0..a3 = x3..x6, b0..b3 = x7..x10
+    // a0..a3 = x3..x6, b0..b3 = x7..x10 (x1, x2 free immediately after load!)
     ldp x3, x4, [x1, #0]
     ldp x5, x6, [x1, #16]
     ldp x7, x8, [x2, #0]
     ldp x9, x10, [x2, #16]
-    // p0..p7 = x11, x12, x13, x14, x15, x16, x17, x21
-    // Row 0: a0 * b0..b3 -> p0..p4
+    // p0..p7 = x11, x12, x13, x14, x15, x16, x17, x5 (x5 freed after Row 2!)
+    // Row 0: a0 (x3) * b0..b3 -> p0..p4 (x11..x15), temps = x1, x2, x16
     mul   x11, x3, x7
     umulh x12, x3, x7
-    mul   x22, x3, x8
+    mul   x1,  x3, x8
     umulh x13, x3, x8
-    mul   x23, x3, x9
+    mul   x2,  x3, x9
     umulh x14, x3, x9
-    mul   x24, x3, x10
+    mul   x16, x3, x10
     umulh x15, x3, x10
-    adds  x12, x12, x22
-    adcs  x13, x13, x23
-    adcs  x14, x14, x24
+    adds  x12, x12, x1
+    adcs  x13, x13, x2
+    adcs  x14, x14, x16
     adc   x15, x15, xzr
 
-    // Row 1: a1 * b0..b3 += p1..p5
-    mul   x22, x4, x7
-    mul   x23, x4, x8
-    mul   x24, x4, x9
-    mul   x25, x4, x10
-    adds  x12, x12, x22
-    adcs  x13, x13, x23
-    adcs  x14, x14, x24
-    adcs  x15, x15, x25
+    // Row 1: a1 (x4) * b0..b3 += p1..p5 (x12..x16), temps = x1, x2, x3, x17 (x3 dead!)
+    mul   x1,  x4, x7
+    mul   x2,  x4, x8
+    mul   x3,  x4, x9
+    mul   x17, x4, x10
+    adds  x12, x12, x1
+    adcs  x13, x13, x2
+    adcs  x14, x14, x3
+    adcs  x15, x15, x17
     adc   x16, xzr, xzr
-    umulh x22, x4, x7
-    umulh x23, x4, x8
-    umulh x24, x4, x9
-    umulh x25, x4, x10
-    adds  x13, x13, x22
-    adcs  x14, x14, x23
-    adcs  x15, x15, x24
-    adc   x16, x16, x25
+    umulh x1,  x4, x7
+    umulh x2,  x4, x8
+    umulh x3,  x4, x9
+    umulh x17, x4, x10
+    adds  x13, x13, x1
+    adcs  x14, x14, x2
+    adcs  x15, x15, x3
+    adc   x16, x16, x17
 
-    // Row 2: a2 * b0..b3 += p2..p6
-    mul   x22, x5, x7
-    mul   x23, x5, x8
-    mul   x24, x5, x9
-    mul   x25, x5, x10
-    adds  x13, x13, x22
-    adcs  x14, x14, x23
-    adcs  x15, x15, x24
-    adcs  x16, x16, x25
+    // Row 2: a2 (x5) * b0..b3 += p2..p6 (x13..x17), temps = x1, x2, x3, x4 (x4 dead!)
+    mul   x1,  x5, x7
+    mul   x2,  x5, x8
+    mul   x3,  x5, x9
+    mul   x4,  x5, x10
+    adds  x13, x13, x1
+    adcs  x14, x14, x2
+    adcs  x15, x15, x3
+    adcs  x16, x16, x4
     adc   x17, xzr, xzr
-    umulh x22, x5, x7
-    umulh x23, x5, x8
-    umulh x24, x5, x9
-    umulh x25, x5, x10
-    adds  x14, x14, x22
-    adcs  x15, x15, x23
-    adcs  x16, x16, x24
-    adc   x17, x17, x25
+    umulh x1,  x5, x7
+    umulh x2,  x5, x8
+    umulh x3,  x5, x9
+    umulh x4,  x5, x10
+    adds  x14, x14, x1
+    adcs  x15, x15, x2
+    adcs  x16, x16, x3
+    adc   x17, x17, x4
 
-    // Row 3: a3 * b0..b3 += p3..p7
-    mul   x22, x6, x7
-    mul   x23, x6, x8
-    mul   x24, x6, x9
-    mul   x25, x6, x10
-    adds  x14, x14, x22
-    adcs  x15, x15, x23
-    adcs  x16, x16, x24
-    adcs  x17, x17, x25
-    adc   x21, xzr, xzr
-    umulh x22, x6, x7
-    umulh x23, x6, x8
-    umulh x24, x6, x9
-    umulh x25, x6, x10
-    adds  x15, x15, x22
-    adcs  x16, x16, x23
-    adcs  x17, x17, x24
-    adc   x21, x21, x25
+    // Row 3: a3 (x6) * b0..b3 += p3..p7 (x14..x17, x5), temps = x1, x2, x3, x4 (x5 dead!)
+    mul   x1,  x6, x7
+    mul   x2,  x6, x8
+    mul   x3,  x6, x9
+    mul   x4,  x6, x10
+    adds  x14, x14, x1
+    adcs  x15, x15, x2
+    adcs  x16, x16, x3
+    adcs  x17, x17, x4
+    adc   x5,  xzr, xzr
+    umulh x1,  x6, x7
+    umulh x2,  x6, x8
+    umulh x3,  x6, x9
+    umulh x4,  x6, x10
+    adds  x15, x15, x1
+    adcs  x16, x16, x2
+    adcs  x17, x17, x3
+    adc   x5,  x5,  x4
 
-    // Fold p4..p7 (x15, x16, x17, x21) * 38 into p0..p3 (x11..x14)!
-    mov   x26, #38
-    mul   x22, x15, x26
-    mul   x23, x16, x26
-    mul   x24, x17, x26
-    mul   x25, x21, x26
-    adds  x11, x11, x22
-    adcs  x12, x12, x23
-    adcs  x13, x13, x24
-    adcs  x14, x14, x25
-    adc   x3,  xzr, xzr
-    umulh x22, x15, x26
-    umulh x23, x16, x26
-    umulh x24, x17, x26
-    umulh x25, x21, x26
-    adds  x12, x12, x22
-    adcs  x13, x13, x23
-    adcs  x14, x14, x24
-    adc   x3,  x3,  x25
-    // Fold top carry x3 * 38 (x3 <= 39)
-    mul   x22, x3, x26
-    adds  x11, x11, x22
+    // Fold p4..p7 (x15, x16, x17, x5) * 38 into p0..p3 (x11..x14)!
+    mov   x6,  #38
+    mul   x1,  x15, x6
+    mul   x2,  x16, x6
+    mul   x3,  x17, x6
+    mul   x4,  x5,  x6
+    adds  x11, x11, x1
+    adcs  x12, x12, x2
+    adcs  x13, x13, x3
+    adcs  x14, x14, x4
+    adc   x7,  xzr, xzr
+    umulh x1,  x15, x6
+    umulh x2,  x16, x6
+    umulh x3,  x17, x6
+    umulh x4,  x5,  x6
+    adds  x12, x12, x1
+    adcs  x13, x13, x2
+    adcs  x14, x14, x3
+    adc   x7,  x7,  x4
+    // Fold top carry x7 * 38 (x7 <= 39)
+    mul   x1,  x7,  x6
+    adds  x11, x11, x1
     adcs  x12, x12, xzr
     adcs  x13, x13, xzr
     adcs  x14, x14, xzr
-    adc   x3,  xzr, xzr
-    mul   x22, x3, x26
-    add   x11, x11, x22
+    csel  x1,  x6,  xzr, cs
+    add   x11, x11, x1
 
     stp   x11, x12, [x0, #0]
     stp   x13, x14, [x0, #16]
-    ldp   x25, x26, [sp, #32]
-    ldp   x23, x24, [sp, #16]
-    ldp   x21, x22, [sp], #48
     ret
 
-// fe4_sq(x0=out, x1=a) — 100% UNROLLED IN-REGISTER DEDICATED SQUARING (ONLY 10 mul + 10 umulh!)
+// fe4_sq(x0=out, x1=a) — 100% ZERO-SPILL IN-REGISTER DEDICATED SQUARING (x0..x17 only!)
+.p2align 4
 fe4_sq:
-    stp x21, x22, [sp, #-48]!
-    stp x23, x24, [sp, #16]
-    stp x25, x26, [sp, #32]
-    // a0..a3 = x3..x6
+    // a0..a3 = x3..x6 (x1, x2 free immediately!)
     ldp x3, x4, [x1, #0]
     ldp x5, x6, [x1, #16]
-    // 1. 6 off-diagonal cross products: a0*a1, a0*a2, a0*a3, a1*a2, a1*a3, a2*a3 -> (x12..x17, x21)
-    // First: a0*(a1, a2, a3) -> x12, x13, x14, x15
+    // 1. 6 off-diagonal cross products -> (x12..x17)
     mul   x12, x3, x4
     umulh x13, x3, x4
-    mul   x22, x3, x5
+    mul   x1,  x3, x5
     umulh x14, x3, x5
-    mul   x23, x3, x6
+    mul   x2,  x3, x6
     umulh x15, x3, x6
-    adds  x13, x13, x22
-    adcs  x14, x14, x23
+    adds  x13, x13, x1
+    adcs  x14, x14, x2
     adc   x15, x15, xzr
-    // Next: a1*(a2, a3) -> += x14, x15, x16
-    mul   x22, x4, x5
-    mul   x23, x4, x6
-    adds  x14, x14, x22
-    adcs  x15, x15, x23
+    mul   x1,  x4, x5
+    mul   x2,  x4, x6
+    adds  x14, x14, x1
+    adcs  x15, x15, x2
     adc   x16, xzr, xzr
-    umulh x22, x4, x5
-    umulh x23, x4, x6
-    adds  x15, x15, x22
-    adc   x16, x16, x23
-    // Next: a2*a3 -> += x16, x17
-    mul   x22, x5, x6
+    umulh x1,  x4, x5
+    umulh x2,  x4, x6
+    adds  x15, x15, x1
+    adc   x16, x16, x2
+    mul   x1,  x5, x6
     umulh x17, x5, x6
-    adds  x16, x16, x22
+    adds  x16, x16, x1
     adc   x17, x17, xzr
-    // 2. Double all cross products (x12..x17) << 1 -> (x12..x17, x21)
+    // 2. Double all cross products (x12..x17) << 1 -> (x12..x17, x10)
     adds  x12, x12, x12
     adcs  x13, x13, x13
     adcs  x14, x14, x14
     adcs  x15, x15, x15
     adcs  x16, x16, x16
     adcs  x17, x17, x17
-    adc   x21, xzr, xzr
-    // 3. Add 4 diagonal squares: a0^2->(x11,x12), a1^2->(x13,x14), a2^2->(x15,x16), a3^2->(x17,x21)
+    adc   x10, xzr, xzr
+    // 3. Add 4 diagonal squares: a0^2->(x11,x1), a1^2->(x2,x7), a2^2->(x8,x9), a3^2->(x3,x4)
     mul   x11, x3, x3
-    umulh x22, x3, x3
-    mul   x23, x4, x4
-    umulh x24, x4, x4
-    mul   x25, x5, x5
-    umulh x26, x5, x5
-    mul   x7,  x6, x6
-    umulh x8,  x6, x6
-    adds  x12, x12, x22
-    adcs  x13, x13, x23
-    adcs  x14, x14, x24
-    adcs  x15, x15, x25
-    adcs  x16, x16, x26
-    adcs  x17, x17, x7
-    adc   x21, x21, x8
-    // 4. Fold p4..p7 (x15, x16, x17, x21) * 38 into p0..p3 (x11..x14)!
-    mov   x26, #38
-    mul   x22, x15, x26
-    mul   x23, x16, x26
-    mul   x24, x17, x26
-    mul   x25, x21, x26
-    adds  x11, x11, x22
-    adcs  x12, x12, x23
-    adcs  x13, x13, x24
-    adcs  x14, x14, x25
-    adc   x3,  xzr, xzr
-    umulh x22, x15, x26
-    umulh x23, x16, x26
-    umulh x24, x17, x26
-    umulh x25, x21, x26
-    adds  x12, x12, x22
-    adcs  x13, x13, x23
-    adcs  x14, x14, x24
-    adc   x3,  x3,  x25
-    mul   x22, x3, x26
-    adds  x11, x11, x22
+    umulh x1,  x3, x3
+    mul   x2,  x4, x4
+    umulh x7,  x4, x4
+    mul   x8,  x5, x5
+    umulh x9,  x5, x5
+    mul   x3,  x6, x6
+    umulh x4,  x6, x6
+    adds  x12, x12, x1
+    adcs  x13, x13, x2
+    adcs  x14, x14, x7
+    adcs  x15, x15, x8
+    adcs  x16, x16, x9
+    adcs  x17, x17, x3
+    adc   x10, x10, x4
+    // 4. Fold p4..p7 (x15, x16, x17, x10) * 38 into p0..p3 (x11..x14)!
+    mov   x9,  #38
+    mul   x1,  x15, x9
+    mul   x2,  x16, x9
+    mul   x3,  x17, x9
+    mul   x4,  x10, x9
+    adds  x11, x11, x1
+    adcs  x12, x12, x2
+    adcs  x13, x13, x3
+    adcs  x14, x14, x4
+    adc   x5,  xzr, xzr
+    umulh x1,  x15, x9
+    umulh x2,  x16, x9
+    umulh x3,  x17, x9
+    umulh x4,  x10, x9
+    adds  x12, x12, x1
+    adcs  x13, x13, x2
+    adcs  x14, x14, x3
+    adc   x5,  x5,  x4
+    mul   x1,  x5,  x9
+    adds  x11, x11, x1
     adcs  x12, x12, xzr
     adcs  x13, x13, xzr
     adcs  x14, x14, xzr
-    adc   x3,  xzr, xzr
-    mul   x22, x3, x26
-    add   x11, x11, x22
+    csel  x1,  x9,  xzr, cs
+    add   x11, x11, x1
 
     stp   x11, x12, [x0, #0]
     stp   x13, x14, [x0, #16]
-    ldp   x25, x26, [sp, #32]
-    ldp   x23, x24, [sp, #16]
-    ldp   x21, x22, [sp], #48
     ret
 
 // fe4_mul_a24(x0=out, x1=a) — out = a * 121665 mod 2^255-19
+.p2align 4
 fe4_mul_a24:
     ldp x3, x4, [x1, #0]
     ldp x5, x6, [x1, #16]
@@ -322,8 +341,7 @@ fe4_mul_a24:
     adcs  x10, x10, xzr
     adcs  x12, x12, xzr
     adcs  x14, x14, xzr
-    adc   x15, xzr, xzr
-    mul   x15, x15, x7
+    csel  x15, x7,  xzr, cs
     add   x8,  x8, x15
     stp   x8, x10, [x0, #0]
     stp   x12, x14, [x0, #16]
@@ -357,36 +375,33 @@ fe4_freeze:
     stp  x4, x5, [x0, #16]
     ret
 
-// fe4_sq_n(x0=out, x1=in, x2=count) — 100% IN-REGISTER repeated squaring (ZERO calls, ZERO stack spills!)
+// fe4_sq_n(x0=out, x1=in, x2=count) — 100% ZERO-SPILL IN-REGISTER repeated squaring (x0..x17 only!)
 fe4_sq_n:
-    stp x21, x22, [sp, #-48]!
-    stp x23, x24, [sp, #16]
-    stp x25, x26, [sp, #32]
     ldp x3, x4, [x1, #0]
     ldp x5, x6, [x1, #16]
-    mov x26, #38
+    mov x9, #38
 .p2align 4
 1:  mul   x12, x3, x4
     umulh x13, x3, x4
-    mul   x22, x3, x5
+    mul   x1,  x3, x5
     umulh x14, x3, x5
-    mul   x23, x3, x6
+    mul   x7,  x3, x6
     umulh x15, x3, x6
-    adds  x13, x13, x22
-    adcs  x14, x14, x23
+    adds  x13, x13, x1
+    adcs  x14, x14, x7
     adc   x15, x15, xzr
-    mul   x22, x4, x5
-    mul   x23, x4, x6
-    adds  x14, x14, x22
-    adcs  x15, x15, x23
+    mul   x1,  x4, x5
+    mul   x7,  x4, x6
+    adds  x14, x14, x1
+    adcs  x15, x15, x7
     adc   x16, xzr, xzr
-    umulh x22, x4, x5
-    umulh x23, x4, x6
-    adds  x15, x15, x22
-    adc   x16, x16, x23
-    mul   x22, x5, x6
+    umulh x1,  x4, x5
+    umulh x7,  x4, x6
+    adds  x15, x15, x1
+    adc   x16, x16, x7
+    mul   x1,  x5, x6
     umulh x17, x5, x6
-    adds  x16, x16, x22
+    adds  x16, x16, x1
     adc   x17, x17, xzr
     adds  x12, x12, x12
     adcs  x13, x13, x13
@@ -394,54 +409,50 @@ fe4_sq_n:
     adcs  x15, x15, x15
     adcs  x16, x16, x16
     adcs  x17, x17, x17
-    adc   x21, xzr, xzr
+    adc   x10, xzr, xzr
     mul   x11, x3, x3
-    umulh x22, x3, x3
-    mul   x23, x4, x4
-    umulh x24, x4, x4
-    mul   x25, x5, x5
-    umulh x9,  x5, x5
-    mul   x7,  x6, x6
-    umulh x8,  x6, x6
-    adds  x12, x12, x22
-    adcs  x13, x13, x23
-    adcs  x14, x14, x24
-    adcs  x15, x15, x25
-    adcs  x16, x16, x9
-    adcs  x17, x17, x7
-    adc   x21, x21, x8
-    mul   x22, x15, x26
-    mul   x23, x16, x26
-    mul   x24, x17, x26
-    mul   x25, x21, x26
-    adds  x3,  x11, x22
-    adcs  x4,  x12, x23
-    adcs  x5,  x13, x24
-    adcs  x6,  x14, x25
-    adc   x9,  xzr, xzr
-    umulh x22, x15, x26
-    umulh x23, x16, x26
-    umulh x24, x17, x26
-    umulh x25, x21, x26
-    adds  x4,  x4,  x22
-    adcs  x5,  x5,  x23
-    adcs  x6,  x6,  x24
-    adc   x9,  x9,  x25
-    mul   x22, x9,  x26
-    adds  x3,  x3,  x22
+    umulh x1,  x3, x3
+    mul   x7,  x4, x4
+    umulh x8,  x4, x4
+    mul   x3,  x5, x5
+    umulh x4,  x5, x5
+    mul   x5,  x6, x6
+    umulh x6,  x6, x6
+    adds  x12, x12, x1
+    adcs  x13, x13, x7
+    adcs  x14, x14, x8
+    adcs  x15, x15, x3
+    adcs  x16, x16, x4
+    adcs  x17, x17, x5
+    adc   x10, x10, x6
+    mul   x1,  x15, x9
+    mul   x7,  x16, x9
+    mul   x8,  x17, x9
+    mul   x6,  x10, x9
+    adds  x3,  x11, x1
+    adcs  x4,  x12, x7
+    adcs  x5,  x13, x8
+    adcs  x6,  x14, x6
+    adc   x11, xzr, xzr
+    umulh x1,  x15, x9
+    umulh x7,  x16, x9
+    umulh x8,  x17, x9
+    umulh x12, x10, x9
+    adds  x4,  x4,  x1
+    adcs  x5,  x5,  x7
+    adcs  x6,  x6,  x8
+    adc   x11, x11, x12
+    mul   x1,  x11, x9
+    adds  x3,  x3,  x1
     adcs  x4,  x4,  xzr
     adcs  x5,  x5,  xzr
     adcs  x6,  x6,  xzr
-    adc   x9,  xzr, xzr
-    mul   x22, x9,  x26
-    add   x3,  x3,  x22
+    csel  x1,  x9,  xzr, cs
+    add   x3,  x3,  x1
     subs  x2,  x2,  #1
     b.ne  1b
     stp   x3,  x4,  [x0, #0]
     stp   x5,  x6,  [x0, #16]
-    ldp   x25, x26, [sp, #32]
-    ldp   x23, x24, [sp, #16]
-    ldp   x21, x22, [sp], #48
     ret
 
 // fe4_inv(x0=out, x1=z) — RFC 7748 Optimal Addition Chain (ONLY 11 muls + 254 sqs!)
@@ -554,7 +565,7 @@ fe4_inv:
     ret
 
 // ============================================================================
-// 1b. Constant-Time 6-Stripe Signed Fixed-Base Comb X25519 Public Keygen (~4.8 ms / 1K ops!)
+// 1b. Constant-Time 6-Stripe Signed Fixed-Base Comb X25519 Public Keygen
 //     ONLY 42 Edwards doublings + 44 mixed Niels additions + in-register addition-chain inv!
 // ============================================================================
 .p2align 4
@@ -660,8 +671,7 @@ fe4_inv:
     .quad 0x2fbc93c6f58c3b85, 0xcf932dc6fb8c0e19, 0x270b4898643d42c2, 0x07cf9d3a33d4ba65
     .quad 0x5436edfa78855585, 0xd92617dc33553b61, 0xa5e4823422bca673, 0x10ee849760f39a57
 .p2align 2
-// Helper: .Ladd_niels_step — adds Niels at [sp+240..335] into R at [sp+112..239] (caller frame!)
-// Wait: inline cleanly inside pe_x25519_public!
+// Helper .Lcomb6_add_niels (below) adds Niels at [x29+256..351] into R at [x29+128..255].
 pe_x25519_public:
     stp x29, x30, [sp, #-496]!
     mov x29, sp
@@ -737,17 +747,14 @@ pe_x25519_public:
     add x0, sp, #448
     add x1, sp, #448
     bl fe4_sq                   // (X+Y)^2
-    add x0, sp, #192            // H = A+B
+    add x0, sp, #192            // H = A+B, G = A-B in one pass
     add x1, sp, #352
-    add x2, sp, #384
-    bl fe4_add
+    add x2, sp, #352
+    add x3, sp, #384
+    bl fe4_add_sub
     add x0, sp, #224            // E = H - (X+Y)^2
     add x1, sp, #192
     add x2, sp, #448
-    bl fe4_sub
-    add x0, sp, #352            // G = A - B
-    add x1, sp, #352
-    add x2, sp, #384
     bl fe4_sub
     add x0, sp, #384            // F = C + G
     add x1, sp, #416
@@ -818,7 +825,11 @@ pe_x25519_public:
     and w9, w9, #31
     eor w22, w22, w9            // idx = 0..31
 
-    // Constant-time NEON scan over 32 entries (2 entries per iter = 16 iters!)
+    // Constant-time 2x-unrolled pure NEON scan over 32 entries (2 x 96B = 192B/iter = 16 iters)
+    dup  v23.4s, w22
+    movi v24.4s, #0
+    movi v25.4s, #1
+    movi v26.4s, #2
     movi v0.16b, #0
     movi v1.16b, #0
     movi v2.16b, #0
@@ -826,56 +837,63 @@ pe_x25519_public:
     movi v4.16b, #0
     movi v5.16b, #0
     mov x9, x28
-    mov w10, #0
+    mov w10, #16
+.p2align 4
 .Lcomb6_scan:
-    cmp w10, w22
-    csetm x11, eq
-    dup v16.2d, x11
-    ldp q17, q18, [x9, #0]
-    ldp q19, q20, [x9, #32]
-    ldp q21, q22, [x9, #64]
-    bsl v16.16b, v17.16b, v0.16b
-    mov v0.16b, v16.16b
-    dup v16.2d, x11
-    bsl v16.16b, v18.16b, v1.16b
-    mov v1.16b, v16.16b
-    dup v16.2d, x11
-    bsl v16.16b, v19.16b, v2.16b
-    mov v2.16b, v16.16b
-    dup v16.2d, x11
-    bsl v16.16b, v20.16b, v3.16b
-    mov v3.16b, v16.16b
-    dup v16.2d, x11
-    bsl v16.16b, v21.16b, v4.16b
-    mov v4.16b, v16.16b
-    dup v16.2d, x11
-    bsl v16.16b, v22.16b, v5.16b
-    mov v5.16b, v16.16b
-    add x9, x9, #96
-    add w10, w10, #1
-    cmp w10, #32
-    b.lo .Lcomb6_scan
+    cmeq v16.4s, v24.4s, v23.4s
+    add  v27.4s, v24.4s, v25.4s
+    cmeq v28.4s, v27.4s, v23.4s
+    add  v24.4s, v24.4s, v26.4s
+    ldp  q17, q18, [x9, #0]
+    ldp  q19, q20, [x9, #32]
+    ldp  q21, q22, [x9, #64]
+    ldp  q6,  q7,  [x9, #96]
+    ldp  q29, q30, [x9, #128]
+    ldp  q31, q27, [x9, #160]
+    add  x9, x9, #192
+    bit  v0.16b, v17.16b, v16.16b
+    bit  v1.16b, v18.16b, v16.16b
+    bit  v2.16b, v19.16b, v16.16b
+    bit  v3.16b, v20.16b, v16.16b
+    bit  v4.16b, v21.16b, v16.16b
+    bit  v5.16b, v22.16b, v16.16b
+    bit  v0.16b, v6.16b,  v28.16b
+    bit  v1.16b, v7.16b,  v28.16b
+    bit  v2.16b, v29.16b, v28.16b
+    bit  v3.16b, v30.16b, v28.16b
+    bit  v4.16b, v31.16b, v28.16b
+    bit  v5.16b, v27.16b, v28.16b
+    subs w10, w10, #1
+    b.ne .Lcomb6_scan
 
-    stp q0, q1, [sp, #256]      // ypx
-    stp q2, q3, [sp, #288]      // ymx
-    stp q4, q5, [sp, #320]      // xy2d
-
-    // Conditional negate Niels if w24 == 1: swap(ypx, ymx) and xy2d = (0 - xy2d) mod p!
-    add x0, sp, #256
-    add x1, sp, #288
-    uxtw x2, w24
-    bl fe4_cswap
-    // Compute -xy2d = 2*p - xy2d via fe4_sub(tmp0, zero, xy2d), then cswap with xy2d!
-    movi v0.16b, #0
-    stp q0, q0, [sp, #352]
-    add x0, sp, #352
-    add x1, sp, #352
-    add x2, sp, #320
-    bl fe4_sub
-    add x0, sp, #320
-    add x1, sp, #352
-    uxtw x2, w24
-    bl fe4_cswap
+    // Conditional negate Niels if w24 == 1: swap(ypx, ymx) in NEON, negate xy2d in GPR without umov!
+    neg  w9, w24
+    dup  v16.4s, w9
+    mov  v17.16b, v0.16b
+    mov  v18.16b, v1.16b
+    bit  v0.16b, v2.16b,  v16.16b
+    bit  v1.16b, v3.16b,  v16.16b
+    bit  v2.16b, v17.16b, v16.16b
+    bit  v3.16b, v18.16b, v16.16b
+    stp  q0, q1, [sp, #256]     // ypx
+    stp  q2, q3, [sp, #288]     // ymx
+    stp  q4, q5, [sp, #320]     // xy2d
+    // Constant-time conditional negate xy2d: 2p - xy2d if w24 != 0
+    ldp  x3, x4, [sp, #320]
+    ldp  x5, x6, [sp, #336]
+    mov  x12, #-38              // 2p = 2^256 - 38 (never borrows for xy2d < p)
+    mov  x13, #-1
+    subs x7,  x12, x3
+    sbcs x8,  x13, x4
+    sbcs x9,  x13, x5
+    sbc  x10, x13, x6
+    cmp  w24, #0
+    csel x3,  x7,  x3, ne
+    csel x4,  x8,  x4, ne
+    csel x5,  x9,  x5, ne
+    csel x6,  x10, x6, ne
+    stp  x3,  x4,  [sp, #320]
+    stp  x5,  x6,  [sp, #336]
 
     // Mixed Niels Addition R = R + [sp+256..351]
     bl .Lcomb6_add_niels
@@ -895,13 +913,10 @@ pe_x25519_public:
 
     // Convert Edwards (Y, Z) -> Montgomery u = (Z + Y) * inv(Z - Y) mod p!
     add x0, sp, #352            // Z + Y
-    add x1, sp, #192
-    add x2, sp, #160
-    bl fe4_add
-    add x0, sp, #384            // Z - Y
-    add x1, sp, #192
-    add x2, sp, #160
-    bl fe4_sub
+    add x1, sp, #384            // Z - Y
+    add x2, sp, #192
+    add x3, sp, #160
+    bl fe4_add_sub
     add x0, sp, #384            // inv(Z - Y)
     add x1, sp, #384
     bl fe4_inv
@@ -922,17 +937,15 @@ pe_x25519_public:
     ret
 
 // .Lcomb6_add_niels: uses x29 (= caller sp of pe_x25519_public!)
+.p2align 4
 .Lcomb6_add_niels:
     stp x29, x30, [sp, #-16]!
     // Note: caller frame is in x29!
-    add x0, x29, #352           // Y-X
-    add x1, x29, #160
-    add x2, x29, #128
-    bl fe4_sub
     add x0, x29, #384           // Y+X
-    add x1, x29, #160
-    add x2, x29, #128
-    bl fe4_add
+    add x1, x29, #352           // Y-X
+    add x2, x29, #160
+    add x3, x29, #128
+    bl fe4_add_sub
     add x0, x29, #352           // A = (Y-X)*ymx
     add x1, x29, #352
     add x2, x29, #288
@@ -949,22 +962,16 @@ pe_x25519_public:
     add x1, x29, #192
     add x2, x29, #192
     bl fe4_add
-    add x0, x29, #128           // E = B - A
-    add x1, x29, #384
-    add x2, x29, #352
-    bl fe4_sub
     add x0, x29, #160           // H = B + A
-    add x1, x29, #384
-    add x2, x29, #352
-    bl fe4_add
-    add x0, x29, #352           // F = D - C
-    add x1, x29, #448
-    add x2, x29, #416
-    bl fe4_sub
+    add x1, x29, #128           // E = B - A
+    add x2, x29, #384
+    add x3, x29, #352
+    bl fe4_add_sub
     add x0, x29, #384           // G = D + C
-    add x1, x29, #448
-    add x2, x29, #416
-    bl fe4_add
+    add x1, x29, #352           // F = D - C
+    add x2, x29, #448
+    add x3, x29, #416
+    bl fe4_add_sub
     add x0, x29, #224           // R.T = E * H
     add x1, x29, #128
     add x2, x29, #160
@@ -1050,38 +1057,35 @@ pe_x25519_raw:
     lsr w11, w11, w12
     and x27, x11, #1            // kt
     eor x25, x25, x27           // swap ^= kt
-    add x0, sp, #128
-    add x1, sp, #192
-    mov x2, x25
-    bl fe4_cswap
-    add x0, sp, #160
-    add x1, sp, #224
-    mov x2, x25
-    bl fe4_cswap
+    // Inline constant-time GPR swap of (x2,z2) [sp+128..191] with (x3,z3) [sp+192..255]
+    neg x9, x25
+    .irp sw_off, 0,16,32,48
+    ldp x3, x4, [sp, #(128 + \sw_off)]
+    ldp x5, x6, [sp, #(192 + \sw_off)]
+    eor x7, x3, x5
+    and x7, x7, x9
+    eor x3, x3, x7
+    eor x5, x5, x7
+    eor x7, x4, x6
+    and x7, x7, x9
+    eor x4, x4, x7
+    eor x6, x6, x7
+    stp x3, x4, [sp, #(128 + \sw_off)]
+    stp x5, x6, [sp, #(192 + \sw_off)]
+    .endr
     mov x25, x27
 
     // RFC 7748 ladder step:
-    // A = x2 + z2; AA = A^2; B = x2 - z2; BB = B^2; E = AA - BB
-    // C = x3 + z3; D = x3 - z3; DA = D * A; CB = C * B
-    // x3 = (DA + CB)^2; z3 = x1 * (DA - CB)^2
-    // x2 = AA * BB; z2 = E * (AA + a24 * E)
-    // Wait: using A=[sp+256], B=[sp+288], C=[sp+320]:
-    add x0, sp, #256
-    add x1, sp, #128
-    add x2, sp, #160
-    bl fe4_add  // A = x2+z2
-    add x0, sp, #288
-    add x1, sp, #128
-    add x2, sp, #160
-    bl fe4_sub  // B = x2-z2
-    add x0, sp, #320
-    add x1, sp, #192
-    add x2, sp, #224
-    bl fe4_add  // C = x3+z3
-    add x0, sp, #224
-    add x1, sp, #192
-    add x2, sp, #224
-    bl fe4_sub  // z3 <- D = x3-z3
+    add x0, sp, #256            // A = x2+z2
+    add x1, sp, #288            // B = x2-z2
+    add x2, sp, #128
+    add x3, sp, #160
+    bl fe4_add_sub
+    add x0, sp, #320            // C = x3+z3
+    add x1, sp, #224            // z3 <- D = x3-z3
+    add x2, sp, #192
+    add x3, sp, #224
+    bl fe4_add_sub
     add x0, sp, #192
     add x1, sp, #224
     add x2, sp, #256
@@ -1115,14 +1119,11 @@ pe_x25519_raw:
     add x1, sp, #320
     add x2, sp, #256
     bl fe4_mul  // z2 = E*(AA+a24*E)
-    add x0, sp, #256
-    add x1, sp, #192
-    add x2, sp, #224
-    bl fe4_add  // A <- DA+CB
-    add x0, sp, #288
-    add x1, sp, #192
-    add x2, sp, #224
-    bl fe4_sub  // B <- DA-CB
+    add x0, sp, #256            // A <- DA+CB
+    add x1, sp, #288            // B <- DA-CB
+    add x2, sp, #192
+    add x3, sp, #224
+    bl fe4_add_sub
     add x0, sp, #192
     add x1, sp, #256
     bl fe4_sq  // x3 = (DA+CB)^2
@@ -1288,12 +1289,12 @@ ed_add:
 
 // ed_scalarmult(x0=out128, x1=base128, x2=scalar32)
 ed_scalarmult:
-    stp x29, x30, [sp, #-432]!
+    stp x29, x30, [sp, #-320]!
     mov x29, sp
     stp x23, x24, [sp, #16]
     stp x25, x26, [sp, #32]
     stp x27, x28, [sp, #48]
-    // [sp+64..191]: acc, [sp+192..319]: cur, [sp+320..447] -> allocate 464!
+    // [sp+64..191]: acc(128B), [sp+192..319]: cur(128B) (frame = 320B)
     mov x23, x0
     mov x24, x2                 // scalar
     // Copy base into cur [sp+192]
@@ -1335,7 +1336,7 @@ ed_scalarmult:
     ldp x27, x28, [sp, #48]
     ldp x25, x26, [sp, #32]
     ldp x23, x24, [sp, #16]
-    ldp x29, x30, [sp], #432
+    ldp x29, x30, [sp], #320
     ret
 
 // ed_base_pt(x0=out128)
@@ -1751,12 +1752,19 @@ p256_sub:
     stp  x5, x6, [x0, #16]
     ret
 
-// p256_mul(x0=out, x1=a, x2=b) — exact 512-bit mod P256_P via bit-reduction (compact, 0 bugs!)
+// p256_mul(x0=out, x1=a, x2=b) — 512-bit product reduced mod P256_P (1 bit per round)
+// p256_mul_n(x0=out, x1=a, x2=b) — 512-bit product reduced mod P256_N (ECDSA group order, #89)
 p256_mul:
+    adr x3, .Lp256_p
+    b p256_mul_mod
+p256_mul_n:
+    adr x3, .Lp256_n
+p256_mul_mod:
     stp x29, x30, [sp, #-112]!
     mov x29, sp
     stp x23, x24, [sp, #16]
     mov x23, x0
+    mov x24, x3                 // modulus ptr (P256_P or P256_N)
     stp xzr, xzr, [sp, #48]
     stp xzr, xzr, [sp, #64]
     stp xzr, xzr, [sp, #80]
@@ -1785,11 +1793,10 @@ p256_mul:
     cmp   x3, #4
     b.lo  1b
 
-    // Reduce [sp+48..111] mod P256_P using Montgomery-free 4x64 step:
+    // Reduce [sp+48..111] mod M (1 bit per round across the lower 256 bits):
     // Start with r = upper 256 bits [sp+80..111], shift in 256 bits from [sp+48..79]
-    adr x14, .Lp256_p
-    ldp x10, x11, [x14, #0]
-    ldp x12, x13, [x14, #16]
+    ldp x10, x11, [x24, #0]
+    ldp x12, x13, [x24, #16]
     ldp x3, x4, [sp, #80]
     ldp x5, x6, [sp, #96]
     // Ensure initial r < P
@@ -2096,7 +2103,7 @@ p256_swap32:
     bl pe_x25519_raw
     b .Lpe_ret
 
-// Op 15: crypto.ed25519Public(seed: u8[], outPub: u8[]) -> 32
+// Op 15: crypto.ed25519Public(seed: u8[], outPub: u8[]) -> 32 (#806: calls pe_ed25519_pub_raw)
 .Lpe_op_ed25519_pub:
     ldr x9, [x19, #8]
     cmp x9, #32
@@ -2104,34 +2111,13 @@ p256_swap32:
     ldr x9, [x19, #24]
     cmp x9, #32
     b.lo .Lpe_ret_neg1
-    sub sp, sp, #320
-    // [sp+0..63]: h64, [sp+64..191]: B, [sp+192..319]: A
     ldr x0, [x19, #0]
-    mov x1, #32
-    mov x2, sp
-    mov x3, #0
-    bl pe_sha512_raw
-    ldrb w9, [sp, #0]
-    and w9, w9, #248
-    strb w9, [sp, #0]
-    ldrb w9, [sp, #31]
-    and w9, w9, #63
-    orr w9, w9, #64
-    strb w9, [sp, #31]
-    add x0, sp, #64
-    bl ed_base_pt
-    add x0, sp, #192
-    add x1, sp, #64
-    mov x2, sp
-    bl ed_scalarmult
-    ldr x0, [x19, #16]
-    add x1, sp, #192
-    bl ed_encode
-    add sp, sp, #320
+    ldr x1, [x19, #16]
+    bl pe_ed25519_pub_raw
     mov x0, #32
     b .Lpe_ret
 
-// Op 16: crypto.ed25519Sign(seed: u8[], msg: u8[], outSig: u8[]) -> 64
+// Op 16: crypto.ed25519Sign(seed: u8[], msg: u8[], outSig: u8[]) -> 64 (#806: calls pe_ed25519_sign_raw)
 .Lpe_op_ed25519_sign:
     ldr x9, [x19, #8]
     cmp x9, #32
@@ -2139,91 +2125,252 @@ p256_swap32:
     ldr x9, [x19, #40]
     cmp x9, #64
     b.lo .Lpe_ret_neg1
-    sub sp, sp, #512
-    // [sp+0..63]: h64, [sp+64..95]: pub32, [sp+96..159]: rhash64, [sp+160..191]: rsc32,
-    // [sp+192..223]: ksc32, [sp+224..351]: B128, [sp+352..479]: pt128
     ldr x0, [x19, #0]
-    mov x1, #32
-    mov x2, sp
-    mov x3, #0
-    bl pe_sha512_raw
-    ldrb w9, [sp, #0]
-    and w9, w9, #248
-    strb w9, [sp, #0]
-    ldrb w9, [sp, #31]
-    and w9, w9, #63
-    orr w9, w9, #64
-    strb w9, [sp, #31]
-    add x0, sp, #224
-    bl ed_base_pt
-    add x0, sp, #352
-    add x1, sp, #224
-    mov x2, sp
-    bl ed_scalarmult
-    add x0, sp, #64
-    add x1, sp, #352
-    bl ed_encode
-    // r = SHA512(h[32..63] || msg) mod L
-    ldr x23, [x19, #16]         // msg
-    ldr x24, [x19, #24]         // mlen
-    add x0, x24, #64
-    blr x20
-    mov x25, x0                 // tmp buf (64 + mlen)
-    mov x0, x25
-    add x1, sp, #32
-    mov x2, #32
-    bl pe_memcpy
-    add x0, x25, #32
-    mov x1, x23
-    mov x2, x24
-    bl pe_memcpy
-    mov x0, x25
-    add x1, x24, #32
-    add x2, sp, #96
-    mov x3, #0
-    bl pe_sha512_raw
-    add x0, sp, #160
-    add x1, sp, #96
-    bl ed_sc_reduce
-    // R = r*B -> outSig[0..31]
-    add x0, sp, #352
-    add x1, sp, #224
-    add x2, sp, #160
-    bl ed_scalarmult
-    ldr x26, [x19, #32]         // outSig
-    mov x0, x26
-    add x1, sp, #352
-    bl ed_encode
-    // k = SHA512(R || pub || msg) mod L
-    mov x0, x25
-    mov x1, x26
-    mov x2, #32
-    bl pe_memcpy
-    add x0, x25, #32
-    add x1, sp, #64
-    mov x2, #32
-    bl pe_memcpy
-    add x0, x25, #64
-    mov x1, x23
-    mov x2, x24
-    bl pe_memcpy
-    mov x0, x25
-    add x1, x24, #64
-    add x2, sp, #96
-    mov x3, #0
-    bl pe_sha512_raw
-    add x0, sp, #192
-    add x1, sp, #96
-    bl ed_sc_reduce
-    // S = (k*a + r) mod L -> outSig[32..63]
-    add x0, x26, #32
-    add x1, sp, #192
-    mov x2, sp
-    add x3, sp, #160
-    bl ed_sc_muladd
-    add sp, sp, #512
+    ldr x1, [x19, #16]
+    ldr x2, [x19, #24]
+    ldr x3, [x19, #32]
+    bl pe_ed25519_sign_raw
     mov x0, #64
     b .Lpe_ret
+
+// ============================================================================
+// 5. ECDSA P-256 (secp256r1) SHA-256 Signing (#89)
+//    pe_ecdsa_p256_sign_der(x0=priv_be32, x1=msg, x2=mlen, x3=der_out) -> x0=der_len
+// ============================================================================
+.p2align 4
+.Lp256_n:
+    .quad 0xf3b9cac2fc632551, 0xbce6faada7179e84, 0xffffffffffffffff, 0xffffffff00000000
+.Lp256_n_m2:
+    .quad 0xf3b9cac2fc63254f, 0xbce6faada7179e84, 0xffffffffffffffff, 0xffffffff00000000
+.Lp256_base_g:
+    .quad 0xf4a13945d898c296, 0x77037d812deb33a0, 0xf8bce6e563a440f2, 0x6b17d1f2e12c4247
+    .quad 0xcbb6406837bf51f5, 0x2bce33576b315ece, 0x8ee7eb4a7c0f9e16, 0x4fe342e2fe1a7f9b
+.p2align 2
+
+// p256_add_n(x0=out, x1=a, x2=b) — (a + b) mod P256_N
+p256_add_n:
+    ldp x3, x4, [x1, #0]
+    ldp x5, x6, [x1, #16]
+    ldp x7, x8, [x2, #0]
+    ldp x9, x10, [x2, #16]
+    adds x3, x3, x7
+    adcs x4, x4, x8
+    adcs x5, x5, x9
+    adcs x6, x6, x10
+    adc  x11, xzr, xzr
+    adr x14, .Lp256_n
+    ldp x7, x8, [x14, #0]
+    ldp x9, x10, [x14, #16]
+    subs x12, x3, x7
+    sbcs x13, x4, x8
+    sbcs x14, x5, x9
+    sbcs x15, x6, x10
+    sbcs x16, x11, xzr
+    csel x3, x12, x3, hs
+    csel x4, x13, x4, hs
+    csel x5, x14, x5, hs
+    csel x6, x15, x6, hs
+    stp x3, x4, [x0, #0]
+    stp x5, x6, [x0, #16]
+    ret
+
+// p256_inv_n(x0=out, x1=a) — a^(P256_N - 2) mod P256_N
+p256_inv_n:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x23, x24, [sp, #16]
+    // [sp+48]: res(32), [sp+80]: base(32)
+    mov x23, x0
+    add x0, sp, #80
+    mov x2, #32
+    bl pe_memcpy
+    mov x9, #1
+    stp x9, xzr, [sp, #48]
+    stp xzr, xzr, [sp, #64]
+    mov x24, #0
+1:  adr x9, .Lp256_n_m2
+    lsr x10, x24, #6
+    ldr x11, [x9, x10, lsl #3]
+    and x10, x24, #63
+    lsr x11, x11, x10
+    tbz x11, #0, 2f
+    add x0, sp, #48
+    add x1, sp, #48
+    add x2, sp, #80
+    bl p256_mul_n
+2:  add x0, sp, #80
+    add x1, sp, #80
+    add x2, sp, #80
+    bl p256_mul_n
+    add x24, x24, #1
+    cmp x24, #256
+    b.lo 1b
+    mov x0, x23
+    add x1, sp, #48
+    mov x2, #32
+    bl pe_memcpy
+    ldp x23, x24, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// pe_ecdsa_p256_sign_der(x0=priv_be32, x1=msg, x2=mlen, x3=der_out) -> x0=der_len
+pe_ecdsa_p256_sign_der:
+    sub sp, sp, #512
+    stp x29, x30, [sp, #0]
+    mov x29, sp
+    stp x23, x24, [sp, #16]
+    stp x25, x26, [sp, #32]
+    // [sp+48..79]:   z_le (32B)
+    // [sp+80..111]:  d_le (32B)
+    // [sp+112..143]: k_be (32B)
+    // [sp+144..175]: k_le (32B)
+    // [sp+176..207]: r_le (32B)
+    // [sp+208..239]: s_le (32B)
+    // [sp+240..271]: tmp32 (32B)
+    // [sp+272..343]: G (72B)
+    // [sp+352..423]: R (72B)
+    // [sp+432..463]: r_be (32B)
+    // [sp+464..495]: s_be (32B)
+    mov x23, x0                 // priv_be32
+    mov x24, x3                 // der_out
+    // z_be = SHA256(msg, mlen) -> [sp+240], then swap to z_le at [sp+48]
+    mov x0, x1
+    mov x1, x2
+    add x2, sp, #240
+    bl pe_sha256_raw
+    add x0, sp, #48
+    add x1, sp, #240
+    bl p256_swap32
+    // Reduce z_le mod n if >= n
+    add x0, sp, #48
+    add x1, sp, #48
+    add x2, sp, #240
+    stp xzr, xzr, [sp, #240]
+    stp xzr, xzr, [sp, #256]
+    bl p256_add_n
+    // d_le = swap32(priv_be32)
+    add x0, sp, #80
+    mov x1, x23
+    bl p256_swap32
+    // Prepare G at [sp+272..343]
+    add x0, sp, #272
+    adr x1, .Lp256_base_g
+    mov x2, #64
+    bl pe_memcpy
+    str xzr, [sp, #336]
+
+.Lecdsa_retry:
+    // Generate random k in [1, 2^255 - 1] < n
+    add x0, sp, #112
+    mov x1, #32
+    bl pe_getrandom
+    ldrb w9, [sp, #112]
+    and w9, w9, #0x7f
+    strb w9, [sp, #112]
+    ldrb w9, [sp, #143]
+    orr w9, w9, #1
+    strb w9, [sp, #143]
+    // R = k * G
+    add x0, sp, #352
+    add x1, sp, #272
+    add x2, sp, #112
+    bl p256_scalarmult
+    ldr x9, [sp, #416]          // R.inf
+    cbnz x9, .Lecdsa_retry
+    // r_le = R.x mod n
+    add x0, sp, #176
+    add x1, sp, #352
+    add x2, sp, #240            // zero32
+    bl p256_add_n
+    ldp x9, x10, [sp, #176]
+    ldp x11, x12, [sp, #192]
+    orr x9, x9, x10
+    orr x11, x11, x12
+    orr x9, x9, x11
+    cbz x9, .Lecdsa_retry
+    // k_le = swap32(k_be), k_inv = k_le^-1 mod n -> [sp+208]
+    add x0, sp, #144
+    add x1, sp, #112
+    bl p256_swap32
+    add x0, sp, #208
+    add x1, sp, #144
+    bl p256_inv_n
+    // tmp32 = r * d mod n
+    add x0, sp, #240
+    add x1, sp, #176
+    add x2, sp, #80
+    bl p256_mul_n
+    // tmp32 = (z + r*d) mod n
+    add x0, sp, #240
+    add x1, sp, #48
+    add x2, sp, #240
+    bl p256_add_n
+    // s_le = k_inv * (z + r*d) mod n -> [sp+208]
+    add x0, sp, #208
+    add x1, sp, #208
+    add x2, sp, #240
+    bl p256_mul_n
+    ldp x9, x10, [sp, #208]
+    ldp x11, x12, [sp, #224]
+    orr x9, x9, x10
+    orr x11, x11, x12
+    orr x9, x9, x11
+    cbz x9, .Lecdsa_retry
+    // Convert r_le, s_le to big-endian r_be[432], s_be[464]
+    add x0, sp, #432
+    add x1, sp, #176
+    bl p256_swap32
+    add x0, sp, #464
+    add x1, sp, #208
+    bl p256_swap32
+    // DER encode: 30 <seq_len> 02 <rlen> <r> 02 <slen> <s>
+    mov x25, #2                 // pos inside der_out (leave room for 30, seq_len)
+    add x26, sp, #432           // encode r_be then s_be
+    mov x14, #0                 // 0=r, 1=s
+.Lecdsa_der_int:
+    mov x9, #0
+1:  cmp x9, #31
+    b.hs 2f
+    ldrb w10, [x26, x9]
+    cbnz w10, 2f
+    add x9, x9, #1
+    b 1b
+2:  mov x11, #32
+    sub x11, x11, x9            // raw len
+    ldrb w10, [x26, x9]
+    tst w10, #0x80
+    cset x12, ne                // pad0 = (msb >= 0x80) ? 1 : 0
+    mov w13, #0x02
+    strb w13, [x24, x25]
+    add x25, x25, #1
+    add x13, x11, x12
+    strb w13, [x24, x25]
+    add x25, x25, #1
+    cbz x12, 3f
+    strb wzr, [x24, x25]
+    add x25, x25, #1
+3:  add x0, x24, x25
+    add x1, x26, x9
+    mov x2, x11
+    stp x11, x14, [sp, #-16]!
+    bl pe_memcpy
+    ldp x11, x14, [sp], #16
+    add x25, x25, x11
+    cbnz x14, .Lecdsa_der_done
+    mov x14, #1
+    add x26, sp, #464
+    b .Lecdsa_der_int
+.Lecdsa_der_done:
+    mov w9, #0x30
+    strb w9, [x24, #0]
+    sub x10, x25, #2
+    strb w10, [x24, #1]
+    mov x0, x25                 // total DER length (68..72)
+    ldp x25, x26, [sp, #32]
+    ldp x23, x24, [sp, #16]
+    ldp x29, x30, [sp, #0]
+    add sp, sp, #512
+    ret
 
 // Op 17: crypto.ed25519Verify(pub: u8[], msg: u8[], sig: u8[]) -> bool (1 or 0)
 .Lpe_op_ed25519_verify:

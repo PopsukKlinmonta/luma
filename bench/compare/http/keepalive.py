@@ -6,41 +6,16 @@ import json
 import os
 from pathlib import Path
 import random
-import socket
 import statistics
 import subprocess
 import tempfile
 import time
 
+from persistent import reserve_ports, run_server
+
 SUFFIX = ".exe" if os.name == "nt" else ""
 ROOT = Path(__file__).resolve().parents[3]
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
-
-
-@contextlib.contextmanager
-def server(exe, port, cpu):
-    proc = subprocess.Popen([exe])
-    try:
-        if cpu is not None:
-            os.sched_setaffinity(proc.pid, {cpu})
-        deadline = time.monotonic() + 5
-        while True:
-            try:
-                conn = socket.create_connection(("127.0.0.1", port), timeout=5)
-                break
-            except OSError:
-                if proc.poll() is not None or time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.01)
-        with conn:
-            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            yield conn
-        if proc.wait(timeout=5):
-            raise RuntimeError(f"{exe} failed")
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
 
 
 def exchange(conn, expected, count):
@@ -68,6 +43,8 @@ def main():
     args = parser.parse_args()
     if args.cpu is not None and not hasattr(os, "sched_setaffinity"):
         parser.error("CPU pinning requires sched_setaffinity")
+    if args.cpu is not None and hasattr(os, "sched_getaffinity") and args.cpu not in os.sched_getaffinity(0):
+        parser.error(f"CPU {args.cpu} is unavailable")
     if min(args.n, args.requests) < 1:
         parser.error("rounds and requests must be positive")
     compilers = {"current": args.luma}
@@ -81,9 +58,7 @@ def main():
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             connections = {}
             for label, compiler in compilers.items():
-                with socket.socket() as sock:
-                    sock.bind(("127.0.0.1", 0))
-                    port = sock.getsockname()[1]
+                port, = reserve_ports(1)
                 src = Path(tmp) / "server.lm"
                 exe = Path(tmp) / (label + SUFFIX)
                 # Only the fixed client request is supported. Accumulate short TCP reads.
@@ -107,7 +82,9 @@ function main() {{
 ''', encoding="utf8")
                 subprocess.run([compiler, "build", "--release", "--single-core", src, "-o", exe],
                                check=True, stdout=subprocess.DEVNULL)
-                conn = stack.enter_context(server(exe, port, args.cpu))
+                _, conn = stack.enter_context(
+                    run_server([exe], port, stdout=None, cpu_pid=args.cpu, keep_conn=True, graceful=True)
+                )
                 exchange(conn, expected, 200)
                 connections[label] = conn
             samples = {k: [] for k in connections}

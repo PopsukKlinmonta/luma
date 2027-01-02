@@ -327,6 +327,32 @@ x32_is_unsigned:
     xor eax, eax; ret
 1:  mov eax, 1; ret
 
+# x32_fix_shift_cnt(edi=op, esi=lhs_ty, rdx=rhs_node_idx): align shift count width
+# with LHS width right after emitting RHS into eax (or edx:eax).
+x32_fix_shift_cnt:
+    cmp edi, TOK_SHL; je 1f
+    cmp edi, TOK_SHR; jne 9f
+1:  push rbx; push r12; push r13
+    mov ebx, esi
+    mov rax, rdx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov r12d, dword ptr [rax + NODE_OFF_TYPE]
+    mov edi, ebx; call x32_is_64; mov r13d, eax
+    mov edi, r12d; call x32_is_64
+    cmp r13d, eax; je 8f
+    test r13d, r13d; jz 2f
+    # 64-bit value with narrower count: zero- or sign-extend count into edx
+    mov edi, r12d; call x32_is_unsigned
+    test eax, eax; jnz 3f
+    mov edi, 0x99; call x32_u8                      # cdq
+    jmp 8f
+3:  mov edi, 0xD231; call x32_u16                   # xor edx, edx
+    jmp 8f
+2:  # Narrow value with 64-bit count: trap if high word != 0
+    mov edi, 0xD285; call x32_u16                   # test edx, edx
+    mov edi, 0x85; mov esi, TRAP_SHIFT; call x32_emit_jcc_trap
+8:  pop r13; pop r12; pop rbx
+9:  ret
+
 # x32_emit_wrap(edi=ty): sign/zero-extend narrow type in eax
 x32_emit_wrap:
     cmp edi, TY_I8;   je 1f
@@ -427,8 +453,11 @@ x32_emit_init_agg:
     # Copy from expression returning pointer in eax
     mov rdi, r12; call x32_emit_expr
     mov edi, 0xC689; call x32_u16  # mov esi, eax
-    mov edi, ebx; call x32_lea_var
-    mov edi, 0xC789; call x32_u16  # mov edi, eax
+    mov edi, ebx
+    test r13d, VMETA_BYREF; jnz 11f
+    call x32_lea_var; jmp 12f
+11: call x32_load_var
+12: mov edi, 0xC789; call x32_u16  # mov edi, eax
     movzx eax, r13b
     cmp eax, TY_ARRAY_BASE; jb 1f
     cmp eax, TY_ARRAY_BASE + 16; jae 1f
@@ -436,7 +465,10 @@ x32_emit_init_agg:
     lea rcx, [rip + .Lx32_ty_size]
     movzx eax, byte ptr [rcx + rax]
     mov ecx, r13d; shr ecx, 16; imul eax, ecx; jmp 2f
-1:  mov edi, r13d; call ty_agg_size
+1:  mov edi, r13d; and edi, ~VMETA_BYREF
+    cmp r13b, TY_STRUCT_BASE; jb 13f
+    call ty_exact_size; jmp 2f
+13: call ty_agg_size
 2:  mov edi, 1; mov esi, eax; call x32_emit_mov_imm # mov ecx, bytes
     mov edi, 0xA4F3; call x32_u16  # rep movsb
     jmp .Lx32ia_ret

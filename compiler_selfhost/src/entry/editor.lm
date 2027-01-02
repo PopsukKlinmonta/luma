@@ -55,7 +55,12 @@ function formatFile(path: str, mode: i64, src: u8[], out: u8[]): i64 {
         if (mode != 3) { fs.close(fd); }
     }
     if (size < 0) {
-        if (mode != 3) { return fileError("error: could not read source file: ", path); }
+        if (mode != 3) {
+            if (size == -2) {
+                return fileError("error: source file too large (input must be smaller than 256 MiB): ", path);
+            }
+            return fileError("error: could not read source file: ", path);
+        }
         if (size == -2) { stderr("error: stdin too large (input must be smaller than 256 MiB)\n"); }
         else { stderr("error: could not read stdin\n"); }
         return 1;
@@ -75,13 +80,53 @@ function formatFile(path: str, mode: i64, src: u8[], out: u8[]): i64 {
     if (n >= src.len()) {
         return fileError("error: formatted source too large to write (must be smaller than 256 MiB): ", path);
     }
-    if (fs.writeBytes(path, out, n) != n) {
+    let tmp = path + ".luma-fmt-" + os.pid().toString();
+    let seq = 0;
+    while (fs.exists(tmp) && seq < 1000) {
+        seq += 1;
+        tmp = path + ".luma-fmt-" + os.pid().toString() + "-" + seq.toString();
+    }
+    if (fs.exists(tmp)) {
+        return fileError("error: could not write formatted source: ", path);
+    }
+    const wfd = fs.openWrite(tmp);
+    if (wfd < 0) {
+        return fileError("error: could not write formatted source: ", path);
+    }
+    const wrote = writeFully(wfd, out, n);
+    const closed = fs.close(wfd);
+    if (!wrote || closed < 0) {
+        fs.remove(tmp);
+        return fileError("error: could not write formatted source: ", path);
+    }
+    let renamed = false;
+    switch (fs.rename(tmp, path)) {
+        case ok(_): { renamed = true; }
+        case err(_): { renamed = false; }
+    }
+    if (!renamed) {
+        fs.remove(tmp);
         return fileError("error: could not write formatted source: ", path);
     }
     return 0;
 }
 
+function printFmtUsage() {
+    println("Usage: luma fmt [--check | --stdout] [FILE...]");
+    println("       luma fmt --stdin");
+    println("Format files in place, or src/main.lm in a project with no files specified.");
+    println("--check reports changes. --stdout and --stdin print the formatted source.");
+}
+
 function formatCommand(argc: i64): i64 {
+    // Accept --help / -h at any position without modifying files (#866).
+    for (let i = 2; i < argc; i += 1) {
+        const arg = os.argStr(i);
+        if (arg == "--help" || arg == "-h") {
+            printFmtUsage();
+            return 0;
+        }
+    }
     // Validate every flag before opening a file, including flags after a path.
     let mode = 0;
     let files = false;
@@ -139,10 +184,7 @@ export function runEditor() {
         if (cmd == "help") { topic = arg; }
         else if (arg == "--help" || arg == "-h") { topic = cmd; }
         if (topic == "fmt") {
-            println("Usage: luma fmt [--check | --stdout] [FILE...]");
-            println("       luma fmt --stdin");
-            println("Format files in place, or src/main.lm in a project with no files specified.");
-            println("--check reports changes. --stdout and --stdin print the formatted source.");
+            printFmtUsage();
             os.exit(0);
         }
         if (topic == "lsp") {

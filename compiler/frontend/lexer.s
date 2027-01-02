@@ -21,6 +21,8 @@ lx_num_ovf:     .byte 0
 .p2align 2
 lx_tpl_depth:   .long 0
 lx_tpl_braces:  .space 64   # 16 x u32 brace nesting count inside active ${...}
+lx_tpl_lines:   .space 64   # 16 x u32 opening backtick line for each active template
+lx_tpl_cols:    .space 64   # 16 x u32 opening backtick col for each active template
 
 SEC_TEXT
 
@@ -194,9 +196,6 @@ lex_keyword:
     mov eax, TOK_IDENT
     ret
 .Lret_null:     mov eax, TOK_NULL;     ret
-.Lret_match:    mov eax, TOK_MATCH;    ret
-.Lret_async:    mov eax, TOK_ASYNC;    ret
-.Lret_await:    mov eax, TOK_AWAIT;    ret
 .Lret_try:      mov eax, TOK_TRY;      ret
 .Lret_catch:    mov eax, TOK_CATCH;    ret
 .Lret_enum:     mov eax, TOK_ENUM;     ret
@@ -246,6 +245,20 @@ lexer_run:
     mov r15d, 1
     mov ebx, 1
     mov dword ptr [rip + lx_tpl_depth], 0
+
+    # Skip optional UTF-8 BOM (EF BB BF) at byte offset 0, keeping line 1, col 1.
+    cmp r13, 3
+    jb .Llex_loop
+    movzx eax, byte ptr [r12]
+    cmp eax, 0xEF
+    jne .Llex_loop
+    movzx eax, byte ptr [r12 + 1]
+    cmp eax, 0xBB
+    jne .Llex_loop
+    movzx eax, byte ptr [r12 + 2]
+    cmp eax, 0xBF
+    jne .Llex_loop
+    mov r14d, 3
 
 .Llex_loop:
     cmp r14, r13
@@ -310,11 +323,13 @@ lexer_run:
     jmp .Llc_loop
 
 .Lblock_comment:
+    push r15
+    push rbx
     add r14, 2
     add ebx, 2
 .Lbc_loop:
     cmp r14, r13
-    jae .Llex_eof
+    jae .Lbc_unterm
     movzx eax, byte ptr [r12 + r14]
     cmp al, 10                          # '\n'
     jne .Lbc_not_nl
@@ -327,9 +342,10 @@ lexer_run:
     jne .Lbc_next
     lea rcx, [r14 + 1]
     cmp rcx, r13
-    jae .Llex_eof
+    jae .Lbc_unterm
     cmp byte ptr [r12 + rcx], '/'
     jne .Lbc_next
+    add rsp, 16
     add r14, 2
     add ebx, 2
     jmp .Llex_loop
@@ -337,6 +353,20 @@ lexer_run:
     inc r14
     inc ebx
     jmp .Lbc_loop
+.Lbc_unterm:
+    pop rsi                             # saved col
+    pop rdi                             # saved line
+    mov edx, 2
+    lea rcx, [rip + .Lerr_lex_code]
+    lea r8, [rip + .Lerr_bc_title]
+    lea r9, [rip + .Lerr_bc_cause]
+    push 0
+    push 0
+    lea rax, [rip + .Lerr_bc_help]
+    push rax
+    call diag_report_loc
+    add rsp, 24
+    jmp .Llex_eof
 
 .Lnot_comment:
     cmp al, '"'
@@ -362,10 +392,27 @@ lexer_run:
     cmp al, '^'; je .Lp_caret
     cmp al, '?'; je .Lp_question
 
-    # Unknown character -> E0001
+    # Unknown character -> E0001 (group a run of non-ASCII bytes into one error)
+    mov r8, r14             # start pos
+    mov r9d, ebx            # start col
+    inc r14
+    inc ebx
+    cmp eax, 0x80
+    jb .Lunk_report
+.Lunk_nonascii:
+    cmp r14, r13
+    jae .Lunk_report
+    movzx eax, byte ptr [r12 + r14]
+    cmp eax, 0x80
+    jb .Lunk_report
+    inc r14
+    inc ebx
+    jmp .Lunk_nonascii
+.Lunk_report:
     mov edi, r15d
-    mov esi, ebx
-    mov edx, 1
+    mov esi, r9d
+    mov rdx, r14
+    sub rdx, r8
     lea rcx, [rip + .Lerr_lex_code]
     lea r8, [rip + .Lerr_lex_title]
     lea r9, [rip + .Lerr_lex_cause]
@@ -375,8 +422,6 @@ lexer_run:
     push rax
     call diag_report_loc
     add rsp, 24
-    inc r14
-    inc ebx
     jmp .Llex_loop
 
 # --- Identifiers & Keywords ---
@@ -556,6 +601,7 @@ lexer_run:
     mov ebx, r9d            # rewind start col
     push r8                 # [rsp + 8] = start pos
     push r9                 # [rsp + 0] = start col
+    xor r9d, r9d            # exp_val = 0 (for fast-path clamp check when no 'e'/'E')
     xor r10d, r10d          # mantissa (up to 18 decimal digits)
     xor r11d, r11d          # sig_digits count
     xor ecx, ecx            # exp_adj (signed)
@@ -623,8 +669,9 @@ lexer_run:
     inc ebx
     xor r8d, r8d            # exp_neg
     xor r9d, r9d            # exp_val
+    xor edx, edx            # has_exp_digit = 0
     cmp r14, r13
-    jae .Lnf_exp_done
+    jae .Lnf_exp_bad
     movzx eax, byte ptr [r12 + r14]
     cmp al, '+'
     je .Lnf_exp_sign
@@ -644,6 +691,7 @@ lexer_run:
     jb .Lnf_exp_apply
     cmp al, '9'
     ja .Lnf_exp_apply
+    mov edx, 1              # saw at least one exponent digit
     sub eax, '0'
     cmp r9d, 500
     jae .Lnf_exp_next
@@ -654,68 +702,79 @@ lexer_run:
     inc ebx
     jmp .Lnf_exp_loop
 .Lnf_exp_apply:
+    test edx, edx
+    jz .Lnf_exp_bad
     test r8d, r8d
     jz 1f
     sub rcx, r9
     jmp .Lnf_exp_done
 1:  add rcx, r9
+    jmp .Lnf_exp_done
+.Lnf_exp_bad:
+    pop r9                  # start col
+    pop r8                  # start pos
+    lea r10, [rip + .Lerr_exp_title]
+    lea r11, [rip + .Lerr_exp_cause]
+    lea rax, [rip + .Lerr_exp_help]
+    jmp .Lnum_bad_tail
 
 .Lnf_exp_done:
-    cvtsi2sd xmm0, r10
+    # Fast path (Clinger): <= 15 sig digits & -15 <= e10 <= 15 & no clamped exp -> single exact op!
     test r10, r10
-    jz .Lnf_pack
+    jz .Lnf_zero
+    cmp r11d, 15
+    ja .Lnf_exact
+    cmp r9d, 500
+    jae .Lnf_exact
+    cmp rcx, 15
+    jg .Lnf_exact
+    cmp rcx, -15
+    jl .Lnf_exact
+    cvtsi2sd xmm0, r10
     test rcx, rcx
     jz .Lnf_pack
-    js .Lnf_neg_exp
-    # Positive exponent: multiply by 10^rcx
-    cmp rcx, 308
-    jle 2f
-    mov rax, 0x7FF0000000000000
-    movq xmm0, rax
-    jmp .Lnf_pack
-2:  mov rax, rcx
-    and eax, 15
+    js .Lnf_fast_neg
     lea r8, [rip + .Lpow10_lo]
-    mulsd xmm0, qword ptr [r8 + rax * 8]
-    shr rcx, 4
-    lea r8, [rip + .Lpow10_hi]
-    xor eax, eax
-3:  test rcx, rcx
-    jz .Lnf_pack
-    test ecx, 1
-    jz 4f
-    mulsd xmm0, qword ptr [r8 + rax * 8]
-4:  shr rcx, 1
-    inc eax
-    jmp 3b
-.Lnf_neg_exp:
+    mulsd xmm0, qword ptr [r8 + rcx * 8]
+    jmp .Lnf_pack
+.Lnf_fast_neg:
     neg rcx
-    cmp rcx, 325
-    jle 5f
-    xorpd xmm0, xmm0
-    jmp .Lnf_pack
-5:  cmp rcx, 300
-    jle 6f
-    lea r8, [rip + .Lpow10_300]
-    divsd xmm0, qword ptr [r8]
-    sub rcx, 300
-6:  mov rax, rcx
-    and eax, 15
     lea r8, [rip + .Lpow10_lo]
-    divsd xmm0, qword ptr [r8 + rax * 8]
-    shr rcx, 4
-    lea r8, [rip + .Lpow10_hi]
-    xor eax, eax
-7:  test rcx, rcx
-    jz .Lnf_pack
-    test ecx, 1
-    jz 8f
-    divsd xmm0, qword ptr [r8 + rax * 8]
-8:  shr rcx, 1
-    inc eax
-    jmp 7b
+    divsd xmm0, qword ptr [r8 + rcx * 8]
+    jmp .Lnf_pack
+.Lnf_zero:
+    xor r10d, r10d
+    jmp .Lnf_pack_bits
+.Lnf_exact:
+    mov rax, qword ptr [rsp + 8]    # start pos
+    lea rdi, [r12 + rax]
+    mov rsi, r14
+    sub rsi, rax
+    call lex_parse_f64_exact
+    mov r10, rax
+    movabs rcx, 0x7FF0000000000000
+    cmp r10, rcx
+    jne .Lnf_pack_bits
+    mov r8, qword ptr [rsp + 8]     # start pos
+    mov r9, qword ptr [rsp + 0]     # start col
+    mov edi, r15d
+    mov esi, r9d
+    mov rdx, r14
+    sub rdx, r8
+    lea rcx, [rip + .Lerr_lex_code]
+    lea r8, [rip + .Lerr_fbig_title]
+    lea r9, [rip + .Lerr_fbig_cause]
+    push 0
+    push 0
+    lea rax, [rip + .Lerr_fbig_help]
+    push rax
+    call diag_report_loc
+    add rsp, 24
+    xor r10d, r10d
+    jmp .Lnf_pack_bits
 .Lnf_pack:
     movq r10, xmm0
+.Lnf_pack_bits:
     pop r9                  # start col
     pop r8                  # start pos
     mov edi, TOK_FLOAT
@@ -767,6 +826,7 @@ lexer_run:
 .Llex_str:
     mov r8, r14             # start pos (at opening ")
     mov r9d, ebx            # start col
+    mov r10d, r15d          # start line
     inc r14
     inc ebx
 .Lstr_loop:
@@ -777,7 +837,16 @@ lexer_run:
     je .Lstr_unterm
     cmp al, 92                          # '\\'
     jne .Lstr_chk_end
+    lea rcx, [r14 + 1]
+    cmp rcx, r13
+    jae .Lstr_unterm
+    cmp byte ptr [r12 + rcx], 10        # escaped newline
+    jne 11f
     add r14, 2
+    inc r15d
+    mov ebx, 1
+    jmp .Lstr_loop
+11: add r14, 2
     add ebx, 2
     jmp .Lstr_loop
 .Lstr_chk_end:
@@ -790,7 +859,7 @@ lexer_run:
     inc r14
     inc ebx
     mov edi, TOK_STRING
-    mov esi, r15d
+    mov esi, r10d
     mov edx, r9d
     lea rcx, [r12 + r8]
     mov rax, r14
@@ -801,7 +870,7 @@ lexer_run:
     jmp .Llex_loop
 
 .Lstr_unterm:
-    mov edi, r15d
+    mov edi, r10d
     mov esi, r9d
     mov edx, 1
     lea rcx, [rip + .Lerr_lex_code]
@@ -833,7 +902,7 @@ lexer_run:
     inc ebx
 .Ltpl_scan:
     cmp r14, r13
-    jae .Lstr_unterm
+    jae .Ltpl_unterm
     movzx eax, byte ptr [r12 + r14]
     cmp al, 10                          # '\n' allowed inside backtick strings
     jne 1f
@@ -845,7 +914,7 @@ lexer_run:
     jne 2f
     lea rcx, [r14 + 1]
     cmp rcx, r13
-    jae .Lstr_unterm
+    jae .Ltpl_unterm
     cmp byte ptr [r12 + rcx], 10
     jne 11f
     add r14, 2
@@ -877,9 +946,13 @@ lexer_run:
     jmp 5f
 4:  mov eax, dword ptr [rip + lx_tpl_depth]
     cmp eax, 16
-    jae .Lstr_unterm
+    jae .Ltpl_too_deep
     lea rcx, [rip + lx_tpl_braces]
     mov dword ptr [rcx + rax * 4], 0
+    lea rcx, [rip + lx_tpl_lines]
+    mov dword ptr [rcx + rax * 4], r10d
+    lea rcx, [rip + lx_tpl_cols]
+    mov dword ptr [rcx + rax * 4], r9d
     inc eax
     mov dword ptr [rip + lx_tpl_depth], eax
 5:  mov esi, r10d
@@ -891,6 +964,44 @@ lexer_run:
     xor r9d, r9d
     call emit_tok
     jmp .Llex_loop
+.Ltpl_unterm:
+    mov edi, r10d
+    mov esi, r9d
+    test r11d, r11d
+    jz 1f
+    mov eax, dword ptr [rip + lx_tpl_depth]
+    test eax, eax
+    jz 1f
+    dec eax
+    lea rcx, [rip + lx_tpl_lines]
+    mov edi, dword ptr [rcx + rax * 4]
+    lea rcx, [rip + lx_tpl_cols]
+    mov esi, dword ptr [rcx + rax * 4]
+1:  mov edx, 1
+    lea rcx, [rip + .Lerr_lex_code]
+    lea r8, [rip + .Lerr_tpl_title]
+    lea r9, [rip + .Lerr_tpl_cause]
+    push 0
+    push 0
+    lea rax, [rip + .Lerr_tpl_help]
+    push rax
+    call diag_report_loc
+    add rsp, 24
+    jmp .Llex_eof
+.Ltpl_too_deep:
+    mov edi, r10d
+    mov esi, r9d
+    mov edx, 1
+    lea rcx, [rip + .Lerr_lex_code]
+    lea r8, [rip + .Lerr_tpl_deep_title]
+    lea r9, [rip + .Lerr_tpl_deep_cause]
+    push 0
+    push 0
+    lea rax, [rip + .Lerr_tpl_deep_help]
+    push rax
+    call diag_report_loc
+    add rsp, 24
+    jmp .Llex_eof
 .Ltpl_close:
     inc r14
     inc ebx
@@ -940,12 +1051,7 @@ lexer_run:
     cmp byte ptr [r12 + rax], '='
     jne .Lp_is_dotdot
     mov edi, TOK_DOTDOTEQ
-    mov r8d, 3
-    xor r9d, r9d
-    call emit_tok
-    add r14, 3
-    add ebx, 3
-    jmp .Llex_loop
+    jmp .Lp_emit3
 .Lp_is_dotdot:
     mov edi, TOK_DOTDOT
     jmp .Lp_emit2
@@ -1163,24 +1269,27 @@ lexer_run:
     mov edi, TOK_QQ
     jmp .Lp_emit2
 
-.Lp_bad_op:
-    mov edi, r15d
-    mov esi, ebx
+.Llex_eof:
+    mov eax, dword ptr [rip + lx_tpl_depth]
+    test eax, eax
+    jz .Llex_eof_emit
+    dec eax
+    mov dword ptr [rip + lx_tpl_depth], 0
+    lea rcx, [rip + lx_tpl_lines]
+    mov edi, dword ptr [rcx + rax * 4]
+    lea rcx, [rip + lx_tpl_cols]
+    mov esi, dword ptr [rcx + rax * 4]
     mov edx, 1
     lea rcx, [rip + .Lerr_lex_code]
-    lea r8, [rip + .Lerr_lex_title]
-    lea r9, [rip + .Lerr_lex_cause]
+    lea r8, [rip + .Lerr_tpl_title]
+    lea r9, [rip + .Lerr_tpl_cause]
     push 0
     push 0
-    lea rax, [rip + .Lerr_lex_help]
+    lea rax, [rip + .Lerr_tpl_help]
     push rax
     call diag_report_loc
     add rsp, 24
-    inc r14
-    inc ebx
-    jmp .Llex_loop
-
-.Llex_eof:
+.Llex_eof_emit:
     mov edi, TOK_EOF
     mov esi, r15d
     mov edx, ebx
@@ -1204,15 +1313,529 @@ lexer_run:
     leave
     ret
 
+# ============================================================================
+# Exact IEEE-754 Round-to-Nearest-Even Decimal-to-f64 Converter (#121)
+# lex_parse_f64_exact(rdi=src_ptr, rsi=len) -> rax=ieee754_u64_bits
+# Uses two 128-limb (4096-bit) stack big-ints N and M (zero heap, zero tables).
+# ============================================================================
+# Helper: .Lbf_mul_add(rdi=arr, rsi=len, rdx=mul_u32, rcx=add_u32) -> rax=new_len
+.Lbf_mul_add:
+    xor r8d, r8d                    # i = 0
+    mov r9, rcx                     # carry = add_u32
+1:  cmp r8, rsi
+    jae 2f
+    mov eax, dword ptr [rdi + r8 * 4]
+    imul rax, rdx
+    add rax, r9
+    mov dword ptr [rdi + r8 * 4], eax
+    shr rax, 32
+    mov r9, rax
+    inc r8
+    jmp 1b
+2:  test r9, r9
+    jz 3f
+    cmp rsi, 128
+    jae 3f
+    mov dword ptr [rdi + rsi * 4], r9d
+    inc rsi
+3:  mov rax, rsi
+    ret
+
+# Helper: .Lbf_shl(rdi=arr, rsi=len, rdx=bits) -> rax=new_len
+.Lbf_shl:
+    test rsi, rsi
+    jz 9f
+    test rdx, rdx
+    jz 9f
+    mov r8, rdx
+    shr r8, 5                       # word_shift
+    and edx, 31                     # bit_shift (0..31)
+    test r8, r8
+    jz 3f
+    mov r9, rsi
+    dec r9                          # i = len - 1
+1:  mov r10, r9
+    add r10, r8
+    cmp r10, 128
+    jae 2f
+    mov eax, dword ptr [rdi + r9 * 4]
+    mov dword ptr [rdi + r10 * 4], eax
+2:  dec r9
+    jns 1b
+    xor r9d, r9d
+21: cmp r9, r8
+    jae 22f
+    cmp r9, 128
+    jae 22f
+    mov dword ptr [rdi + r9 * 4], 0
+    inc r9
+    jmp 21b
+22: add rsi, r8
+    cmp rsi, 128
+    jbe 3f
+    mov rsi, 128
+3:  test edx, edx
+    jz 9f
+    xor r8d, r8d                    # i = 0
+    xor r9d, r9d                    # carry = 0
+    mov ecx, edx
+4:  cmp r8, rsi
+    jae 5f
+    mov eax, dword ptr [rdi + r8 * 4]
+    shl rax, cl
+    or rax, r9
+    mov dword ptr [rdi + r8 * 4], eax
+    shr rax, 32
+    mov r9, rax
+    inc r8
+    jmp 4b
+5:  test r9, r9
+    jz 9f
+    cmp rsi, 128
+    jae 9f
+    mov dword ptr [rdi + rsi * 4], r9d
+    inc rsi
+9:  mov rax, rsi
+    ret
+
+# Helper: .Lbf_cmp(rdi=A, rsi=alen, rdx=B, rcx=blen) -> eax (-1, 0, +1)
+.Lbf_cmp:
+    cmp rsi, rcx
+    ja 1f
+    jb 2f
+    test rsi, rsi
+    jz 3f
+    mov r8, rsi
+    dec r8
+4:  mov eax, dword ptr [rdi + r8 * 4]
+    mov r9d, dword ptr [rdx + r8 * 4]
+    cmp eax, r9d
+    ja 1f
+    jb 2f
+    dec r8
+    jns 4b
+3:  xor eax, eax
+    ret
+1:  mov eax, 1
+    ret
+2:  mov eax, -1
+    ret
+
+# Helper: .Lbf_cmp_2n_m(rdi=N, rsi=nlen, rdx=M, rcx=mlen) -> eax (-1, 0, +1) for (2*N) vs M
+.Lbf_cmp_2n_m:
+    mov r8, rsi                     # nlen2 = nlen
+    test rsi, rsi
+    jz 10f
+    mov eax, dword ptr [rdi + rsi * 4 - 4]
+    shr eax, 31
+    add r8, rax
+10: cmp r8, rcx
+    ja 1f
+    jb 2f
+    test rcx, rcx
+    jz 3f
+    mov r9, rcx
+    dec r9                          # i = mlen - 1
+4:  xor eax, eax
+    cmp r9, rsi
+    jae 5f
+    mov eax, dword ptr [rdi + r9 * 4]
+    shl eax, 1
+5:  test r9, r9
+    jz 6f
+    mov r10d, dword ptr [rdi + r9 * 4 - 4]
+    shr r10d, 31
+    or eax, r10d
+6:  mov r11d, dword ptr [rdx + r9 * 4]
+    cmp eax, r11d
+    ja 1f
+    jb 2f
+    dec r9
+    jns 4b
+3:  xor eax, eax
+    ret
+1:  mov eax, 1
+    ret
+2:  mov eax, -1
+    ret
+
+# Helper: .Lbf_sub(rdi=A, rsi=alen, rdx=B, rcx=blen) -> rax=new_alen (assumes A >= B)
+.Lbf_sub:
+    xor r8d, r8d                    # i = 0
+    xor r9d, r9d                    # borrow = 0
+1:  cmp r8, rsi
+    jae 3f
+    mov eax, dword ptr [rdi + r8 * 4]
+    xor r10d, r10d
+    cmp r8, rcx
+    jae 2f
+    mov r10d, dword ptr [rdx + r8 * 4]
+2:  sub rax, r10
+    sub rax, r9
+    mov dword ptr [rdi + r8 * 4], eax
+    shr rax, 63
+    mov r9, rax
+    inc r8
+    jmp 1b
+3:  test rsi, rsi
+    jz 4f
+    cmp dword ptr [rdi + rsi * 4 - 4], 0
+    jne 4f
+    dec rsi
+    jmp 3b
+4:  mov rax, rsi
+    ret
+
+# Helper: .Lbf_bitlen(rdi=A, rsi=alen) -> rax=bitlen
+.Lbf_bitlen:
+    test rsi, rsi
+    jz 1f
+    mov eax, dword ptr [rdi + rsi * 4 - 4]
+    bsr eax, eax
+    inc eax
+    lea rcx, [rsi - 1]
+    shl rcx, 5
+    add rax, rcx
+    ret
+1:  xor eax, eax
+    ret
+
+# Helper: .Lbf_mul_pow10(rdi=arr, rsi=len, rdx=exp>=0) -> rax=new_len
+.Lbf_mul_pow10:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov rbx, rsi
+    mov r13, rdx
+1:  cmp r13, 9
+    jb 2f
+    mov rdi, r12
+    mov rsi, rbx
+    mov edx, 1000000000
+    xor ecx, ecx
+    call .Lbf_mul_add
+    mov rbx, rax
+    sub r13, 9
+    jmp 1b
+2:  test r13, r13
+    jz 3f
+    mov rdi, r12
+    mov rsi, rbx
+    mov edx, 10
+    xor ecx, ecx
+    call .Lbf_mul_add
+    mov rbx, rax
+    dec r13
+    jmp 2b
+3:  mov rax, rbx
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+lex_parse_f64_exact:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 1080                   # [rbp-552..-41]=N[128], [rbp-1064..-553]=M[128], locals at [rbp-1080..-1065]
+    # [rbp-1072] = nlen, [rbp-1080] = mlen, [rbp-1088] = e2_hi (make rsp 16B aligned: 5*8 + 1096 = 1136)
+    sub rsp, 16
+    mov r12, rdi                    # src ptr
+    mov r13, rsi                    # len
+    xor ebx, ebx                    # idx = 0
+    xor r14d, r14d                  # sig_count = 0
+    xor r15d, r15d                  # e10 = 0 (signed)
+    mov qword ptr [rbp - 1072], 0   # nlen = 0
+    mov dword ptr [rbp - 1092], 0   # in_frac = 0
+    mov dword ptr [rbp - 1096], 0   # trunc_sticky = 0
+
+.Lfe_scan:
+    cmp rbx, r13
+    jae .Lfe_after_exp
+    movzx eax, byte ptr [r12 + rbx]
+    cmp al, '_'
+    je .Lfe_scan_nx
+    cmp al, '.'
+    jne 1f
+    mov dword ptr [rbp - 1092], 1
+    jmp .Lfe_scan_nx
+1:  cmp al, 'e'
+    je .Lfe_exp
+    cmp al, 'E'
+    je .Lfe_exp
+    cmp al, '0'
+    jb .Lfe_after_exp
+    cmp al, '9'
+    ja .Lfe_after_exp
+    sub eax, '0'
+    test r14d, r14d
+    jnz 2f
+    test eax, eax
+    jnz 2f
+    # Leading zero
+    cmp dword ptr [rbp - 1092], 0
+    je .Lfe_scan_nx
+    dec r15
+    jmp .Lfe_scan_nx
+2:  cmp r14d, 768
+    jae 3f
+    lea rdi, [rbp - 552]
+    mov rsi, qword ptr [rbp - 1072]
+    mov edx, 10
+    mov ecx, eax
+    call .Lbf_mul_add
+    mov qword ptr [rbp - 1072], rax
+    inc r14d
+    cmp dword ptr [rbp - 1092], 0
+    je .Lfe_scan_nx
+    dec r15
+    jmp .Lfe_scan_nx
+3:  cmp dword ptr [rbp - 1092], 0
+    jne 4f
+    inc r15
+4:  test eax, eax
+    jz .Lfe_scan_nx
+    mov dword ptr [rbp - 1096], 1
+.Lfe_scan_nx:
+    inc rbx
+    jmp .Lfe_scan
+
+.Lfe_exp:
+    inc rbx
+    xor ecx, ecx                    # exp_neg
+    xor edx, edx                    # exp_mag
+    cmp rbx, r13
+    jae .Lfe_after_exp
+    movzx eax, byte ptr [r12 + rbx]
+    cmp al, '+'
+    je 1f
+    cmp al, '-'
+    jne 2f
+    mov ecx, 1
+1:  inc rbx
+2:  cmp rbx, r13
+    jae 3f
+    movzx eax, byte ptr [r12 + rbx]
+    cmp al, '_'
+    je 21f
+    cmp al, '0'
+    jb 3f
+    cmp al, '9'
+    ja 3f
+    sub eax, '0'
+    cmp edx, 100000
+    jae 21f
+    imul edx, edx, 10
+    add edx, eax
+21: inc rbx
+    jmp 2b
+3:  test ecx, ecx
+    jz 4f
+    sub r15, rdx
+    jmp .Lfe_after_exp
+4:  add r15, rdx
+
+.Lfe_after_exp:
+    test r14d, r14d
+    jz .Lfe_ret_zero
+    cmp dword ptr [rbp - 1096], 0
+    je 1f
+    lea rdi, [rbp - 552]
+    mov rsi, qword ptr [rbp - 1072]
+    mov edx, 10
+    mov ecx, 1
+    call .Lbf_mul_add
+    mov qword ptr [rbp - 1072], rax
+    dec r15
+    inc r14d
+1:  # e_sci = e10 + sig_count - 1
+    lea rax, [r15 + r14 - 1]
+    cmp rax, 309
+    jg .Lfe_ret_inf
+    cmp rax, -325
+    jl .Lfe_ret_zero
+
+    # M = 1
+    mov dword ptr [rbp - 1064], 1
+    mov qword ptr [rbp - 1080], 1
+
+    # Apply 10^e10 to N (if e10 > 0) or M (if e10 < 0)
+    test r15, r15
+    jz .Lfe_scale2
+    js 2f
+    lea rdi, [rbp - 552]
+    mov rsi, qword ptr [rbp - 1072]
+    mov rdx, r15
+    call .Lbf_mul_pow10
+    mov qword ptr [rbp - 1072], rax
+    jmp .Lfe_scale2
+2:  neg r15
+    lea rdi, [rbp - 1064]
+    mov rsi, qword ptr [rbp - 1080]
+    mov rdx, r15
+    call .Lbf_mul_pow10
+    mov qword ptr [rbp - 1080], rax
+
+.Lfe_scale2:
+    # e2_hi = bitlen(N) - bitlen(M), clamped to >= -1021
+    lea rdi, [rbp - 552]
+    mov rsi, qword ptr [rbp - 1072]
+    call .Lbf_bitlen
+    mov rbx, rax
+    lea rdi, [rbp - 1064]
+    mov rsi, qword ptr [rbp - 1080]
+    call .Lbf_bitlen
+    sub rbx, rax                    # rbx = e2_hi
+    cmp rbx, -1021
+    jge 1f
+    mov rbx, -1021
+1:  test rbx, rbx
+    jz .Lfe_norm1
+    js 2f
+    lea rdi, [rbp - 1064]
+    mov rsi, qword ptr [rbp - 1080]
+    mov rdx, rbx
+    call .Lbf_shl
+    mov qword ptr [rbp - 1080], rax
+    jmp .Lfe_norm1
+2:  lea rdi, [rbp - 552]
+    mov rsi, qword ptr [rbp - 1072]
+    mov rdx, rbx
+    neg rdx
+    call .Lbf_shl
+    mov qword ptr [rbp - 1072], rax
+
+.Lfe_norm1:
+    # While N >= M: M <<= 1; e2_hi++
+    lea rdi, [rbp - 552]
+    mov rsi, qword ptr [rbp - 1072]
+    lea rdx, [rbp - 1064]
+    mov rcx, qword ptr [rbp - 1080]
+    call .Lbf_cmp
+    test eax, eax
+    js .Lfe_norm2
+    lea rdi, [rbp - 1064]
+    mov rsi, qword ptr [rbp - 1080]
+    mov edx, 1
+    call .Lbf_shl
+    mov qword ptr [rbp - 1080], rax
+    inc rbx
+    jmp .Lfe_norm1
+
+.Lfe_norm2:
+    # While e2_hi > -1021 and 2*N < M: N <<= 1; e2_hi--
+    cmp rbx, -1021
+    jle .Lfe_div
+    lea rdi, [rbp - 552]
+    mov rsi, qword ptr [rbp - 1072]
+    lea rdx, [rbp - 1064]
+    mov rcx, qword ptr [rbp - 1080]
+    call .Lbf_cmp_2n_m
+    test eax, eax
+    jns .Lfe_div
+    lea rdi, [rbp - 552]
+    mov rsi, qword ptr [rbp - 1072]
+    mov edx, 1
+    call .Lbf_shl
+    mov qword ptr [rbp - 1072], rax
+    dec rbx
+    jmp .Lfe_norm2
+
+.Lfe_div:
+    # Extract 53 bits of quotient q in r14
+    xor r14d, r14d
+    mov r15d, 53
+.Lfe_div_lp:
+    lea rdi, [rbp - 552]
+    mov rsi, qword ptr [rbp - 1072]
+    mov edx, 1
+    call .Lbf_shl
+    mov qword ptr [rbp - 1072], rax
+    shl r14, 1
+    lea rdi, [rbp - 552]
+    mov rsi, qword ptr [rbp - 1072]
+    lea rdx, [rbp - 1064]
+    mov rcx, qword ptr [rbp - 1080]
+    call .Lbf_cmp
+    test eax, eax
+    js 1f
+    lea rdi, [rbp - 552]
+    mov rsi, qword ptr [rbp - 1072]
+    lea rdx, [rbp - 1064]
+    mov rcx, qword ptr [rbp - 1080]
+    call .Lbf_sub
+    mov qword ptr [rbp - 1072], rax
+    or r14, 1
+1:  dec r15d
+    jnz .Lfe_div_lp
+
+    # Round to nearest, ties to even: compare 2*rem with M
+    lea rdi, [rbp - 552]
+    mov rsi, qword ptr [rbp - 1072]
+    mov edx, 1
+    call .Lbf_shl
+    mov qword ptr [rbp - 1072], rax
+    lea rdi, [rbp - 552]
+    mov rsi, qword ptr [rbp - 1072]
+    lea rdx, [rbp - 1064]
+    mov rcx, qword ptr [rbp - 1080]
+    call .Lbf_cmp
+    test eax, eax
+    js .Lfe_pack_ieee
+    jg 2f
+    test r14, 1
+    jz .Lfe_pack_ieee
+2:  inc r14
+    mov rax, 1
+    shl rax, 53
+    cmp r14, rax
+    jne .Lfe_pack_ieee
+    shr r14, 1
+    inc rbx
+
+.Lfe_pack_ieee:
+    mov rax, 1
+    shl rax, 52
+    cmp r14, rax
+    jae 1f
+    # Subnormal (biased exp = 0)
+    mov rax, r14
+    jmp .Lfe_ret
+1:  add rbx, 1022                   # biased exp
+    cmp rbx, 2047
+    jge .Lfe_ret_inf
+    shl rbx, 52
+    mov rax, 0x000FFFFFFFFFFFFF
+    and r14, rax
+    or r14, rbx
+    mov rax, r14
+    jmp .Lfe_ret
+
+.Lfe_ret_zero:
+    xor eax, eax
+    jmp .Lfe_ret
+.Lfe_ret_inf:
+    movabs rax, 0x7FF0000000000000
+.Lfe_ret:
+    lea rsp, [rbp - 40]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+
 SEC_RODATA
 .p2align 3
 .Lpow10_lo:
     .double 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7
     .double 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15
-.Lpow10_hi:
-    .double 1e16, 1e32, 1e64, 1e128, 1e256
-.Lpow10_300:
-    .double 1e300
 # A nonzero value below LX_IDENT is a single-byte token. Zero leaves
 # comments, operators, strings and braces to their normal handlers.
 .Llex_class:
@@ -1240,3 +1863,18 @@ SEC_RODATA
 .Lerr_str_title: .asciz "unterminated string literal"
 .Lerr_str_cause: .asciz "reached end of line or file before closing '\"'"
 .Lerr_str_help:  .asciz "add a closing double quote '\"' to terminate the string"
+.Lerr_tpl_title: .asciz "unterminated template string"
+.Lerr_tpl_cause: .asciz "reached end of file before closing '`'"
+.Lerr_tpl_help:  .asciz "add a closing backtick '`' to terminate the template string"
+.Lerr_tpl_deep_title: .asciz "template string nesting limit exceeded (maximum is 16 levels)"
+.Lerr_tpl_deep_cause: .asciz "template strings with '${...}' interpolations can be nested at most 16 levels deep"
+.Lerr_tpl_deep_help:  .asciz "extract inner template strings into variables before interpolating"
+.Lerr_exp_title: .asciz "missing exponent digits in float literal"
+.Lerr_exp_cause: .asciz "a float exponent ('e' or 'E') must be followed by at least one decimal digit"
+.Lerr_exp_help:  .asciz "write digits after the exponent, e.g. 1e3 or 2.5e-4"
+.Lerr_fbig_title: .asciz "float literal is too large"
+.Lerr_fbig_cause: .asciz "the literal overflows IEEE-754 f64 (largest finite value is 1.7976931348623157e308)"
+.Lerr_fbig_help:  .asciz "use a smaller value or f64.MAX"
+.Lerr_bc_title:  .asciz "unterminated block comment"
+.Lerr_bc_cause:  .asciz "reached end of file before closing '*/'"
+.Lerr_bc_help:   .asciz "add a closing '*/' to terminate the block comment"

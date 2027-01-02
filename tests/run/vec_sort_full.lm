@@ -1,0 +1,93 @@
+// Tests Vec.sort() across all size thresholds (<=48, 500, >8192, >=65536),
+// narrow 24-bit and full 64-bit ranges, i64 (with negatives), u64 (with high bit set),
+// and f64, checking both monotonic order and exact multiset preservation.
+
+function checkSortedI64(v: Vec<i64>, expectSum: i64, expectXor: i64): i64 {
+    let sum: i64 = 0;
+    let xr: i64 = 0;
+    for (let i = 0; i < v.len(); i += 1) {
+        if (i > 0 && v[i] < v[i - 1]) { return 0; }
+        sum = sum +% v[i];
+        xr = xr ^ v[i];
+    }
+    if (sum != expectSum || xr != expectXor) { return 0; }
+    return 1;
+}
+
+function checkSortedU64(v: Vec<u64>, expectSum: u64, expectXor: u64): i64 {
+    let sum: u64 = 0;
+    let xr: u64 = 0;
+    for (let i = 0; i < v.len(); i += 1) {
+        if (i > 0 && v[i] < v[i - 1]) { return 0; }
+        sum = sum +% v[i];
+        xr = xr ^ v[i];
+    }
+    if (sum != expectSum || xr != expectXor) { return 0; }
+    return 1;
+}
+
+function testI64(n: i64, mask: i64, bias: i64): i64 {
+    let v: Vec<i64> = Vec.new();
+    let s: i64 = 123456789 +% n;
+    let sum: i64 = 0;
+    let xr: i64 = 0;
+    for (let i = 0; i < n; i += 1) {
+        s = (s *% 6364136223846793005) +% 1442695040888963407;
+        const val: i64 = (s & mask) -% bias;
+        v.push(val);
+        sum = sum +% val;
+        xr = xr ^ val;
+    }
+    v.sort();
+    return checkSortedI64(v, sum, xr);
+}
+
+function testU64(n: i64, highBit: u64): i64 {
+    let v: Vec<u64> = Vec.new();
+    let s: u64 = 987654321 +% (n as u64);
+    let sum: u64 = 0;
+    let xr: u64 = 0;
+    for (let i = 0; i < n; i += 1) {
+        s = (s *% 6364136223846793005) +% 1442695040888963407;
+        let val: u64 = s;
+        if ((i & 1) == 0) { val = val | highBit; }
+        v.push(val);
+        sum = sum +% val;
+        xr = xr ^ val;
+    }
+    v.sort();
+    return checkSortedU64(v, sum, xr);
+}
+
+function main() {
+    // Small, medium (>8192), and large (>=65536) i64 vectors: narrow 24-bit and full 64-bit
+    println(testI64(0, 1023, 0));
+    println(testI64(1, 1023, 0));
+    println(testI64(48, 16777215, 8388608));
+    println(testI64(500, 16777215, 8388608));
+    println(testI64(10000, 16777215, 8388608));
+    println(testI64(10000, -1, 0));
+    println(testI64(70000, 16777215, 8388608));
+    println(testI64(70000, -1, 0));
+
+    // u64 vectors including values with bit 63 set (>= 2^63)
+    const msb: u64 = (1 as u64) << 63;
+    println(testU64(48, msb));
+    println(testU64(10000, msb));
+    println(testU64(70000, msb));
+
+    // f64 vector with negatives and zeros
+    let vf: Vec<f64> = Vec.new();
+    vf.push(3.5);
+    vf.push(-100.25);
+    vf.push(0.0);
+    vf.push(-0.5);
+    vf.push(1e12);
+    vf.push(-1e12);
+    vf.sort();
+    let fok = 1;
+    for (let i = 1; i < vf.len(); i += 1) {
+        if (vf[i] < vf[i - 1]) { fok = 0; }
+    }
+    println(fok);
+}

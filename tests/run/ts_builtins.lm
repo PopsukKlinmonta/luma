@@ -1,3 +1,4 @@
+// Protects TypeScript-style Vec combinators, Vec.sort()/reverse()/fill(), and String methods + SIMD indexOf.
 function isEven(x: i64): bool { return (x % 2) == 0; }
 function isPos(x: i64): bool { return x > 0; }
 function gt10(x: i64): bool { return x > 10; }
@@ -48,7 +49,8 @@ function main() {
     si.fill(5);
     println(si.join(","));
 
-    // Larger sort > 32 elements to exercise full MSB radix pass + recursion!
+    // Medium 500-element i64 sort (on ARM64, the in-place LSD path runs up to 8192 elements;
+    // larger thresholds, value widths, and u64/f64 vectors are tested in issue_167_sort_large.lm).
     let big: Vec<i64> = Vec.new();
     let i: i64 = 0;
     let seed: i64 = 123456789;

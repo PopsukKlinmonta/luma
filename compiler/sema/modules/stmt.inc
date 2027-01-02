@@ -537,8 +537,40 @@ sema_stmt:
     mov esi, dword ptr [rbx + VAR_OFF_TYPE]
     call sema_array_lit
     cmp eax, -1
-    jne .Lss_ret
-    jmp .Lss_as_type_err
+    je .Lss_as_type_err
+    # Lower `xs = [e0, e1, ...]` to `{ let tmp = [e0, e1, ...]; xs = tmp; }`
+    # so elements reading `xs` see the old values before any element is overwritten (issue #522).
+    mov r13d, dword ptr [rbx + VAR_OFF_TYPE]
+    mov edi, r13d
+    call sema_alloc_temp_var
+    mov r14d, eax
+    mov edi, NODE_IDENT
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call node_alloc
+    mov dword ptr [rdx + NODE_OFF_SYM], r14d
+    mov dword ptr [rdx + NODE_OFF_TYPE], r13d
+    mov rcx, rax                            # tmp ident idx
+    push rcx
+    mov edi, NODE_ASSIGN
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call node_alloc
+    pop rcx
+    mov r8d, dword ptr [r12 + NODE_OFF_SYM]
+    mov dword ptr [rdx + NODE_OFF_SYM], r8d
+    mov dword ptr [rdx + NODE_OFF_TYPE], r13d
+    mov qword ptr [rdx + NODE_OFF_A], rcx
+    mov rbx, rax                            # assign node idx
+    mov edi, NODE_LET
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call node_alloc
+    mov dword ptr [rdx + NODE_OFF_NEXT], ebx
+    mov dword ptr [rdx + NODE_OFF_SYM], r14d
+    mov dword ptr [rdx + NODE_OFF_TYPE], r13d
+    mov rcx, qword ptr [r12 + NODE_OFF_A]
+    mov qword ptr [rdx + NODE_OFF_A], rcx
+    mov dword ptr [r12 + NODE_OFF_KIND], NODE_BLOCK
+    mov qword ptr [r12 + NODE_OFF_A], rax
+    jmp .Lss_ret
 .Lss_as_coerce:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     mov esi, dword ptr [rbx + VAR_OFF_TYPE]
@@ -672,6 +704,9 @@ sema_stmt:
 
 .Lss_if:
     call sema_expr_a
+    mov edi, eax
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call sema_check_bool_cond
     mov r13, qword ptr [rip + s_narrow_cnt]
     mov r14, qword ptr [rip + s_narrow_invalid]
     mov rdi, qword ptr [r12 + NODE_OFF_A]
@@ -824,6 +859,9 @@ sema_stmt:
 .Lss_while:
     SEM_LOOP_BEGIN
     call sema_expr_a
+    mov edi, eax
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call sema_check_bool_cond
     push qword ptr [rip + s_narrow_cnt]
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     call sema_narrow_from_true_cond
@@ -847,6 +885,9 @@ sema_stmt:
     cmp rdi, -1
     je .Lss_for_step
     call sema_expr
+    mov edi, eax
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call sema_check_bool_cond
 .Lss_for_step:
     mov rdi, qword ptr [r12 + NODE_OFF_C]
     cmp rdi, -1
@@ -1000,6 +1041,8 @@ sema_stmt:
     mov ecx, dword ptr [r12 + NODE_OFF_EXTRA]
     cmp ecx, TOK_ASSIGN
     je .Lss_ia_coerce
+    cmp r13d, TY_STR
+    je .Lss_ia_str_compound
     mov edi, r13d
     call ty_is_int
     test eax, eax
@@ -1039,6 +1082,69 @@ sema_stmt:
     lea r8, [rip + .Le_elem_help]
     xor r9d, r9d
     call diag_report_fn
+    jmp .Lss_ret
+.Lss_ia_str_compound:
+    cmp ecx, TOK_PLUS
+    jne .Lss_str_op_err
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    mov esi, TY_STR
+    call sema_coerce
+    cmp eax, -1
+    je .Lss_ia_type_err
+    # Lower `xs[idx] += rhs` to `{ let $tmp = idx; xs[$tmp] = xs[$tmp] + rhs; }` (#608)
+    mov edi, TY_I64
+    call sema_alloc_temp_var
+    mov r14d, eax
+    mov edi, NODE_IDENT
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call node_alloc
+    mov dword ptr [rdx + NODE_OFF_SYM], r14d
+    mov dword ptr [rdx + NODE_OFF_TYPE], TY_I64
+    mov r13, rax
+    mov edi, NODE_INDEX
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], r13
+    mov qword ptr [rdx + NODE_OFF_B], 0
+    mov ecx, dword ptr [r12 + NODE_OFF_SYM]
+    mov dword ptr [rdx + NODE_OFF_SYM], ecx
+    mov ecx, dword ptr [r12 + NODE_OFF_AUX]
+    mov dword ptr [rdx + NODE_OFF_AUX], ecx
+    mov dword ptr [rdx + NODE_OFF_TYPE], TY_STR
+    mov rbx, rax
+    mov edi, NODE_BINARY
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], rbx
+    mov rcx, qword ptr [r12 + NODE_OFF_B]
+    mov qword ptr [rdx + NODE_OFF_B], rcx
+    mov dword ptr [rdx + NODE_OFF_EXTRA], TOK_PLUS
+    mov dword ptr [rdx + NODE_OFF_AUX], TY_STR
+    mov dword ptr [rdx + NODE_OFF_TYPE], TY_STR
+    mov rbx, rax
+    mov edi, NODE_INDEX_ASSIGN
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], r13
+    mov qword ptr [rdx + NODE_OFF_B], rbx
+    mov ecx, dword ptr [r12 + NODE_OFF_SYM]
+    mov dword ptr [rdx + NODE_OFF_SYM], ecx
+    mov ecx, dword ptr [r12 + NODE_OFF_AUX]
+    mov dword ptr [rdx + NODE_OFF_AUX], ecx
+    mov dword ptr [rdx + NODE_OFF_TYPE], TY_STR
+    mov dword ptr [rdx + NODE_OFF_EXTRA], TOK_ASSIGN
+    mov rbx, rax
+    mov edi, NODE_LET
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call node_alloc
+    mov dword ptr [rdx + NODE_OFF_NEXT], ebx
+    mov dword ptr [rdx + NODE_OFF_SYM], r14d
+    mov dword ptr [rdx + NODE_OFF_TYPE], TY_I64
+    mov rcx, qword ptr [r12 + NODE_OFF_A]
+    mov qword ptr [rdx + NODE_OFF_A], rcx
+    mov dword ptr [r12 + NODE_OFF_KIND], NODE_BLOCK
+    mov dword ptr [r12 + NODE_OFF_FLAGS], 0
+    mov qword ptr [r12 + NODE_OFF_A], rax
     jmp .Lss_ret
 
 # `for (let v of xs) { ... }`
@@ -1102,7 +1208,11 @@ sema_stmt:
 .Lss_brk_cnt:
     cmp qword ptr [rip + s_loop_depth], 0
     jne .Lss_ret
-    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    cmp dword ptr [r12 + NODE_OFF_KIND], NODE_BREAK
+    jne 1f
+    cmp qword ptr [rip + s_switch_depth], 0
+    jne .Lss_ret
+1:  mov edi, dword ptr [r12 + NODE_OFF_TOK]
     lea rsi, [rip + .Le_loop_code]
     lea rdx, [rip + .Le_loop_title]
     lea rcx, [rip + .Le_loop_cause]
@@ -1266,6 +1376,8 @@ sema_stmt:
     mov ecx, dword ptr [r12 + NODE_OFF_EXTRA]
     cmp ecx, TOK_ASSIGN
     je .Lss_fa_coerce
+    cmp r13d, TY_STR
+    je .Lss_fa_str_compound
     mov edi, r13d
     call ty_is_int
     test eax, eax
@@ -1288,6 +1400,145 @@ sema_stmt:
     call ty_is_int
     test eax, eax
     jz .Lss_fa_tyerr
+    jmp .Lss_ret
+.Lss_fa_str_compound:
+    cmp ecx, TOK_PLUS
+    jne .Lss_str_op_err
+    mov rdi, qword ptr [r12 + NODE_OFF_B]
+    mov esi, TY_STR
+    call sema_coerce
+    cmp eax, -1
+    je .Lss_fa_tyerr
+    # Hoist index expression if root is NODE_INDEX so side effects run once (#608)
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+10: cmp rax, -1
+    je .Lss_fa_str_plain
+    mov rbx, rax
+    shl rbx, NODE_SHIFT
+    add rbx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rbx + NODE_OFF_KIND], NODE_FIELD
+    jne 11f
+    mov rax, qword ptr [rbx + NODE_OFF_A]
+    jmp 10b
+11: cmp dword ptr [rbx + NODE_OFF_KIND], NODE_INDEX
+    jne .Lss_fa_str_plain
+    mov edi, TY_I64
+    call sema_alloc_temp_var
+    mov r14d, eax
+    mov edi, NODE_IDENT
+    mov esi, dword ptr [rbx + NODE_OFF_TOK]
+    call node_alloc
+    mov dword ptr [rdx + NODE_OFF_SYM], r14d
+    mov dword ptr [rdx + NODE_OFF_TYPE], TY_I64
+    mov r13, qword ptr [rbx + NODE_OFF_A]
+    mov qword ptr [rbx + NODE_OFF_A], rax
+    mov edi, NODE_FIELD
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call node_alloc
+    mov rcx, qword ptr [r12 + NODE_OFF_A]
+    mov qword ptr [rdx + NODE_OFF_A], rcx
+    mov ecx, dword ptr [r12 + NODE_OFF_AUX]
+    mov dword ptr [rdx + NODE_OFF_EXTRA], ecx
+    mov dword ptr [rdx + NODE_OFF_TYPE], TY_STR
+    mov rbx, rax
+    mov edi, NODE_BINARY
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], rbx
+    mov rcx, qword ptr [r12 + NODE_OFF_B]
+    mov qword ptr [rdx + NODE_OFF_B], rcx
+    mov dword ptr [rdx + NODE_OFF_EXTRA], TOK_PLUS
+    mov dword ptr [rdx + NODE_OFF_AUX], TY_STR
+    mov dword ptr [rdx + NODE_OFF_TYPE], TY_STR
+    mov rbx, rax
+    mov edi, NODE_FIELD_ASSIGN
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call node_alloc
+    mov rcx, qword ptr [r12 + NODE_OFF_A]
+    mov qword ptr [rdx + NODE_OFF_A], rcx
+    mov qword ptr [rdx + NODE_OFF_B], rbx
+    mov ecx, dword ptr [r12 + NODE_OFF_AUX]
+    mov dword ptr [rdx + NODE_OFF_AUX], ecx
+    mov dword ptr [rdx + NODE_OFF_TYPE], TY_STR
+    mov dword ptr [rdx + NODE_OFF_EXTRA], TOK_ASSIGN
+    mov rbx, rax
+    mov edi, NODE_LET
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call node_alloc
+    mov dword ptr [rdx + NODE_OFF_NEXT], ebx
+    mov dword ptr [rdx + NODE_OFF_SYM], r14d
+    mov dword ptr [rdx + NODE_OFF_TYPE], TY_I64
+    mov qword ptr [rdx + NODE_OFF_A], r13
+    mov dword ptr [r12 + NODE_OFF_KIND], NODE_BLOCK
+    mov dword ptr [r12 + NODE_OFF_FLAGS], 0
+    mov qword ptr [r12 + NODE_OFF_A], rax
+    jmp .Lss_ret
+.Lss_fa_str_plain:
+    # Lower `p.name += rhs` to `p.name = p.name + rhs` in-place (#608)
+    mov edi, NODE_FIELD
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call node_alloc
+    mov rcx, qword ptr [r12 + NODE_OFF_A]
+    mov qword ptr [rdx + NODE_OFF_A], rcx
+    mov ecx, dword ptr [r12 + NODE_OFF_AUX]
+    mov dword ptr [rdx + NODE_OFF_EXTRA], ecx
+    mov dword ptr [rdx + NODE_OFF_TYPE], TY_STR
+    mov rbx, rax
+    mov edi, NODE_BINARY
+    mov esi, dword ptr [r12 + NODE_OFF_TOK]
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], rbx
+    mov rcx, qword ptr [r12 + NODE_OFF_B]
+    mov qword ptr [rdx + NODE_OFF_B], rcx
+    mov dword ptr [rdx + NODE_OFF_EXTRA], TOK_PLUS
+    mov dword ptr [rdx + NODE_OFF_AUX], TY_STR
+    mov dword ptr [rdx + NODE_OFF_TYPE], TY_STR
+    mov qword ptr [r12 + NODE_OFF_B], rax
+    mov dword ptr [r12 + NODE_OFF_EXTRA], TOK_ASSIGN
+    jmp .Lss_ret
+.Lss_str_op_err:
+    lea rdx, [rip + .Le_strop_gen_title]
+    cmp ecx, TOK_MINUS
+    jne 1f
+    lea rdx, [rip + .Le_strop_sub_title]
+    jmp 9f
+1:  cmp ecx, TOK_STAR
+    jne 2f
+    lea rdx, [rip + .Le_strop_mul_title]
+    jmp 9f
+2:  cmp ecx, TOK_SLASH
+    jne 3f
+    lea rdx, [rip + .Le_strop_div_title]
+    jmp 9f
+3:  cmp ecx, TOK_PERCENT
+    jne 4f
+    lea rdx, [rip + .Le_strop_rem_title]
+    jmp 9f
+4:  cmp ecx, TOK_AMP
+    jne 5f
+    lea rdx, [rip + .Le_strop_and_title]
+    jmp 9f
+5:  cmp ecx, TOK_PIPE
+    jne 6f
+    lea rdx, [rip + .Le_strop_or_title]
+    jmp 9f
+6:  cmp ecx, TOK_CARET
+    jne 7f
+    lea rdx, [rip + .Le_strop_xor_title]
+    jmp 9f
+7:  cmp ecx, TOK_SHL
+    jne 8f
+    lea rdx, [rip + .Le_strop_shl_title]
+    jmp 9f
+8:  cmp ecx, TOK_SHR
+    jne 9f
+    lea rdx, [rip + .Le_strop_shr_title]
+9:  mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_ty_code]
+    lea rcx, [rip + .Le_strop_cause]
+    lea r8, [rip + .Le_strop_help]
+    xor r9d, r9d
+    call diag_report_fn
     jmp .Lss_ret
 .Lss_fa_coerce:
     mov rdi, qword ptr [r12 + NODE_OFF_B]
@@ -1519,16 +1770,33 @@ sema_switch:
     mov rax, qword ptr [rbx + NODE_OFF_D]
     cmp rax, -1
     je .Lsw_enum_var
-    # Verify qualified enum name matches scrutinee enum
+    # Verify qualified enum name matches scrutinee enum (also allow exported
+    # namespace-imported enum name matching scrutinee, #69)
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
     mov rdi, qword ptr [rax + TOK_OFF_PTR]
     mov esi, dword ptr [rax + TOK_OFF_LEN]
-    call enum_find
+    mov edx, dword ptr [rip + g_cur_mod]
+    push rdi
+    push rsi
+    call enum_find_mod
+    pop rsi
+    pop rdi
     mov ecx, r13d
     sub ecx, TY_ENUM_BASE
     cmp eax, ecx
     je .Lsw_enum_var
+    cmp eax, -1
+    jne .Lsw_enum_bad
+    mov rax, rcx
+    shl rax, ENUM_SHIFT
+    lea r8, [rip + g_enums]
+    mov rdx, qword ptr [r8 + rax + ENUM_OFF_NAME_PTR]
+    mov ecx, dword ptr [r8 + rax + ENUM_OFF_NAME_LEN]
+    call slice_eq
+    test eax, eax
+    jnz .Lsw_enum_var
+.Lsw_enum_bad:
     mov edi, dword ptr [rbx + NODE_OFF_D]
     lea rsi, [rip + .Le_ty_code]
     lea rdx, [rip + .Le_sw_enum_title]
@@ -1688,8 +1956,12 @@ sema_switch:
 # Helper: check switch arm block OR match arm expression (unifying match result type in r12->TYPE)
 .Lsw_arm_body:
     cmp dword ptr [r12 + NODE_OFF_KIND], NODE_MATCH
-    jne sema_block
-    push rdi
+    je 10f
+    inc qword ptr [rip + s_switch_depth]
+    call sema_block
+    dec qword ptr [rip + s_switch_depth]
+    ret
+10: push rdi
     call sema_expr
     mov ecx, dword ptr [r12 + NODE_OFF_TYPE]
     cmp ecx, TY_UNKNOWN
@@ -1817,4 +2089,19 @@ sema_switch:
     pop rbx
     leave
     ret
+
+SEC_RODATA
+.Le_strop_gen_title: .asciz "compound operator is not supported on 'str'"
+.Le_strop_sub_title: .asciz "operator '-=' is not supported on 'str'"
+.Le_strop_mul_title: .asciz "operator '*=' is not supported on 'str'"
+.Le_strop_div_title: .asciz "operator '/=' is not supported on 'str'"
+.Le_strop_rem_title: .asciz "operator '%=' is not supported on 'str'"
+.Le_strop_and_title: .asciz "operator '&=' is not supported on 'str'"
+.Le_strop_or_title:  .asciz "operator '|=' is not supported on 'str'"
+.Le_strop_xor_title: .asciz "operator '^=' is not supported on 'str'"
+.Le_strop_shl_title: .asciz "operator '<<=' is not supported on 'str'"
+.Le_strop_shr_title: .asciz "operator '>>=' is not supported on 'str'"
+.Le_strop_cause:     .asciz "only '+=' is supported for compound assignment on 'str' values"
+.Le_strop_help:      .asciz "use '+=' to concatenate strings, or '=' to assign a new string"
+SEC_TEXT
 

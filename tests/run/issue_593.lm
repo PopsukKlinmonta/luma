@@ -1,0 +1,63 @@
+// Protects unsigned (u64/u32) recursive and branch comparisons (<, <=, ==) against signed-compare lowering (issue #593).
+function clampLow(n: u64): u64 {
+    if (n < 10) { return n; }
+    return 10 + clampLow(n / 2);
+}
+
+function classifyU64Le(n: u64): i64 {
+    if (n <= 5) { return 1; }
+    println("large");
+    return 2;
+}
+
+function classifyU64Eq(n: u64): i64 {
+    if (n == 5) { return 10; }
+    println("neq");
+    return 20;
+}
+
+function classifyU32Lt(n: u32): i64 {
+    if (n < 10) { return 1; }
+    println("u32large");
+    return 2;
+}
+
+function classifyU32Le(n: u32): i64 {
+    if (n <= 5) { return 3; }
+    println("u32le");
+    return 4;
+}
+
+function smallI64(n: i64): i64 {
+    if (n < 10) { return n; }
+    println("signed large");
+    return 10;
+}
+
+function leaves(n: u64): i64 {
+    if (n < 2) { return 1; }
+    return leaves(n *% 4) + leaves(0);
+}
+
+function main() {
+    const hi_signed: u64 = 9223372036854775807;
+    const big: u64 = 9223372036854775808;
+    const maxu: u64 = u64.MAX;
+    println(classifyU64Le(hi_signed));
+    println(classifyU64Le(big));
+    println(classifyU64Le(maxu));
+    println(classifyU64Le(3));
+    println(classifyU64Le(6));
+    println(classifyU64Eq(5));
+    println(classifyU64Eq(big));
+    println(classifyU32Lt(3000000000 as u32));
+    println(classifyU32Lt(3 as u32));
+    println(classifyU32Le(4000000000 as u32));
+    println(classifyU32Le(5 as u32));
+    println(smallI64(-4));
+    println(smallI64(10));
+    println(clampLow(hi_signed) < 1000);
+    println(clampLow(big) < 1000);
+    println(clampLow(maxu) < 1000);
+    println(leaves(6917529027641081856));
+}

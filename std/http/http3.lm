@@ -58,7 +58,7 @@ export function h3ProcessDatagram(rbuf: readonly u8[], rlen: i64, wbuf: u8[]): i
             const s0 = rbuf[pos + 1] as i64;
             if (s0 < 64) {
                 if (net.readU64BE(rbuf, pos + 2) == 0x0701050000D1D7C1) {
-                    net.writeU64BE(wbuf, wpos,     0x0B000901030000D9 | (s0 << 48));
+                    net.writeU64BE(wbuf, wpos, 0x0B000901030000D9 | (s0 << 48));
                     net.writeU32BE(wbuf, wpos + 8, 0x00024869);
                     wpos += 12;
                     pos += 10;
@@ -67,7 +67,7 @@ export function h3ProcessDatagram(rbuf: readonly u8[], rlen: i64, wbuf: u8[]): i
             } else if (s0 < 128 && pos + 11 <= rlen) {
                 if (net.readU64BE(rbuf, pos + 3) == 0x0701050000D1D7C1) {
                     const sid2 = ((s0 & 63) << 8) | (rbuf[pos + 2] as i64);
-                    net.writeU64BE(wbuf, wpos,     0x0B40000901030000 | (sid2 << 40));
+                    net.writeU64BE(wbuf, wpos, 0x0B40000901030000 | (sid2 << 40));
                     net.writeU64BE(wbuf, wpos + 5, 0x030000D900024869);
                     wpos += 13;
                     pos += 11;
@@ -196,11 +196,11 @@ export function h3ProcessDatagram(rbuf: readonly u8[], rlen: i64, wbuf: u8[]): i
 
                 if (route == 1 && sid < 16384) {
                     if (sid < 64) {
-                        net.writeU64BE(wbuf, wpos,     0x0B000901030000D9 | (sid << 48));
+                        net.writeU64BE(wbuf, wpos, 0x0B000901030000D9 | (sid << 48));
                         net.writeU32BE(wbuf, wpos + 8, 0x00024869);
                         wpos += 12;
                     } else {
-                        net.writeU64BE(wbuf, wpos,     0x0B40000901030000 | ((sid & 16383) << 40));
+                        net.writeU64BE(wbuf, wpos, 0x0B40000901030000 | ((sid & 16383) << 40));
                         net.writeU64BE(wbuf, wpos + 5, 0x030000D900024869);
                         wpos += 13;
                     }
@@ -225,8 +225,8 @@ export function h3ProcessDatagram(rbuf: readonly u8[], rlen: i64, wbuf: u8[]): i
                         wpos += 10;
                     } else if (route == 2) {
                         // 36 bytes in 4 writeU64BE + 1 writeU32BE!
-                        net.writeU64BE(wbuf, wpos,      0x2301040000D9EE00);
-                        net.writeU64BE(wbuf, wpos + 8,  0x1B7B226D65737361);
+                        net.writeU64BE(wbuf, wpos, 0x2301040000D9EE00);
+                        net.writeU64BE(wbuf, wpos + 8, 0x1B7B226D65737361);
                         net.writeU64BE(wbuf, wpos + 16, 0x6765223A2248656C);
                         net.writeU64BE(wbuf, wpos + 24, 0x6C6F2C20576F726C);
                         net.writeU32BE(wbuf, wpos + 32, 0x6421227D);
@@ -242,7 +242,7 @@ export function h3ProcessDatagram(rbuf: readonly u8[], rlen: i64, wbuf: u8[]): i
                         for (const k of 0..dynLen) { wbuf[wpos + k] = rbuf[dynOff + k]; }
                         wpos += dynLen;
                     } else {
-                        net.writeU64BE(wbuf, wpos,     0x1001030000DB0009);
+                        net.writeU64BE(wbuf, wpos, 0x1001030000DB0009);
                         net.writeU64BE(wbuf, wpos + 8, 0x4E6F7420466F756E);
                         wbuf[wpos + 16] = 100;
                         wpos += 17;

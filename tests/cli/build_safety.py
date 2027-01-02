@@ -60,24 +60,37 @@ def check_new(compiler, root, failures):
             failures.append(f"Nested library build failed: {result.stdout}")
 
 
-def check_module_sizes(compiler, root):
-    # Verify >8 MiB multi-module sources compile and format cleanly under the unlocked 256 MiB source arena.
+def check_module_sizes(compiler, root, failures):
+    # Verify >8 MiB single-file and multi-module sources compile and format cleanly
+    # under the unlocked 256 MiB source arena.
     chunk = 8 * 1024 * 1024
     header = b'import { answer } from "./helper.lm";\nprintln(answer());\n//'
     module = b'export function answer(): i64 { return 42; }\n'
     main = root / "main.lm"
     helper = root / "helper.lm"
-    main.write_bytes(header + b"x" * (chunk - len(header) - len(module) - 2))
+    # Ensure main.lm itself exceeds 8 MiB (8,388,608 bytes) before fmt runs.
+    main.write_bytes(header + b"x" * (chunk - len(header) + 1024))
     helper.write_bytes(module)
+    if main.stat().st_size <= chunk:
+        failures.append(f"size check setup bug: main.lm is {main.stat().st_size} bytes (<= {chunk})")
+        return
     for command in ("check", "fmt", "check"):
-        subprocess.run([compiler, command, main.name], cwd=root, check=True,
-                       stdout=subprocess.DEVNULL, timeout=15)
-    assert main.read_bytes().endswith(b"\n")
-    assert helper.read_bytes() == module
-    helper.write_bytes(module + b"//" + b"x" * (chunk - len(module) - 2))
+        result = subprocess.run([compiler, command, main.name], cwd=root,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, errors="replace", timeout=15)
+        if result.returncode != 0:
+            failures.append(f"{command} {main.name} (>8 MiB): exit {result.returncode}\n{result.stdout}")
+            return
+    if not main.read_bytes().endswith(b"\n"):
+        failures.append("fmt >8 MiB main.lm: output did not end with newline")
+    if helper.read_bytes() != module:
+        failures.append("fmt >8 MiB main.lm: unexpectedly modified helper.lm")
+    helper.write_bytes(module + b"//" + b"x" * (chunk - len(module) + 1024))
     result = subprocess.run([compiler, "check", main.name], cwd=root,
-                            capture_output=True, timeout=15)
-    assert result.returncode == 0
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, errors="replace", timeout=15)
+    if result.returncode != 0:
+        failures.append(f"check {main.name} (>16 MiB multi-module): exit {result.returncode}\n{result.stdout}")
 
 
 def run(luma):
@@ -145,7 +158,7 @@ def run(luma):
     with tempfile.TemporaryDirectory() as tmp:
         check_new(compiler, Path(tmp), failures)
     with tempfile.TemporaryDirectory() as tmp:
-        check_module_sizes(compiler, Path(tmp))
+        check_module_sizes(compiler, Path(tmp), failures)
     if failures:
         raise AssertionError("\n".join(failures))
 

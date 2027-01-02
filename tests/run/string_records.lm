@@ -1,3 +1,4 @@
+// Protects fixed-stride (3-byte) record scanning over strings with continue/break and length division.
 function sum(s: str): i64 {
     const rows = s.len() / 3;
     let total = 0;

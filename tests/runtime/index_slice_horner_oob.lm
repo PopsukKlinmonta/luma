@@ -1,0 +1,14 @@
+// expect-error: index out of bounds (index 4, length 4)
+// expect-release: index out of bounds (index 4, length 4)
+function hashSlice(xs: readonly i64[]): i64 {
+    let s = 1;
+    for (const i of 0..20) {
+        s = (((s * 31) + xs[i]) & 16777215);
+    }
+    return s;
+}
+
+function main() {
+    let a = [1, 2, 3, 4];
+    println(hashSlice(a));
+}

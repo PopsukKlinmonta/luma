@@ -1,0 +1,191 @@
+// Regression test for #167: exercises Vec.sort() across every ARM64 size boundary
+// (47/48/49, 8192/8193/8196, 65535/65536/65537), bit widths (8/16/24/32/33/64),
+// min-clustered inputs (issue #117 pattern), i64.MIN/i64.MAX, u64, and f64.
+
+function verifyI64(v: Vec<i64>, expectSum: i64, expectXor: i64): i64 {
+    let sum: i64 = 0;
+    let xr: i64 = 0;
+    const n = v.len();
+    for (const i of 0..n) {
+        if (i > 0 && v[i - 1] > v[i]) { return 0; }
+        sum = sum +% v[i];
+        xr = xr ^ v[i];
+    }
+    if (sum != expectSum || xr != expectXor) { return 0; }
+    return 1;
+}
+
+function verifyU64(v: Vec<u64>, expectSum: u64, expectXor: u64): i64 {
+    let sum: u64 = 0;
+    let xr: u64 = 0;
+    const n = v.len();
+    for (const i of 0..n) {
+        if (i > 0 && v[i - 1] > v[i]) { return 0; }
+        sum = sum +% v[i];
+        xr = xr ^ v[i];
+    }
+    if (sum != expectSum || xr != expectXor) { return 0; }
+    return 1;
+}
+
+function checkMinClusterI64(n: i64): i64 {
+    let v: Vec<i64> = Vec.new();
+    let seed: i64 = 7;
+    for (const i of 0..n) {
+        seed = (seed * 48271) % 2147483647;
+        v.push((seed % 16000000) + 3);
+    }
+    v[0] = 0;
+    v[n - 1] = 1;
+    if (n > 4) {
+        v[1] = 0;
+        v[2] = 1;
+        v[n - 2] = 2;
+    }
+    let sum: i64 = 0;
+    let xr: i64 = 0;
+    for (const i of 0..n) {
+        sum = sum +% v[i];
+        xr = xr ^ v[i];
+    }
+    v.sort();
+    return verifyI64(v, sum, xr);
+}
+
+function checkWidthI64(n: i64, bits: i64, addExtremes: bool): i64 {
+    let v: Vec<i64> = Vec.new();
+    let s: i64 = 123456789 +% (n *% 17) +% bits;
+    let mask: i64 = -1;
+    if (bits < 63) {
+        mask = ((1 as i64) << bits) - 1;
+    }
+    let bias: i64 = 0;
+    if (bits < 63) {
+        bias = (1 as i64) << (bits - 1);
+    }
+    for (const i of 0..n) {
+        s = (s *% 6364136223846793005) +% 1442695040888963407;
+        let val: i64 = (s & mask) -% bias;
+        if ((i & 7) == 0) {
+            val = -bias +% (i & 3);
+        }
+        v.push(val);
+    }
+    if (addExtremes && n >= 4) {
+        v[0] = i64.MAX;
+        v[1] = i64.MIN;
+        v[n - 2] = i64.MIN +% 1;
+        v[n - 1] = i64.MAX -% 1;
+    }
+    let sum: i64 = 0;
+    let xr: i64 = 0;
+    for (const i of 0..n) {
+        sum = sum +% v[i];
+        xr = xr ^ v[i];
+    }
+    v.sort();
+    return verifyI64(v, sum, xr);
+}
+
+function checkU64(n: i64, bits: i64): i64 {
+    let v: Vec<u64> = Vec.new();
+    let s: u64 = 987654321 +% (n as u64) +% (bits as u64);
+    let mask: u64 = (0 as u64) -% (1 as u64);
+    if (bits < 64) {
+        mask = ((1 as u64) << (bits as u64)) - (1 as u64);
+    }
+    for (const i of 0..n) {
+        s = (s *% 6364136223846793005) +% 1442695040888963407;
+        let val: u64 = s & mask;
+        if ((i & 15) == 0) {
+            val = (i & 3) as u64;
+        }
+        v.push(val);
+    }
+    if (n >= 4) {
+        v[0] = 0 as u64;
+        v[n - 1] = 1 as u64;
+        if (bits == 64) {
+            v[1] = (0 as u64) -% (1 as u64);
+            v[2] = (1 as u64) << 63;
+        }
+    }
+    let sum: u64 = 0;
+    let xr: u64 = 0;
+    for (const i of 0..n) {
+        sum = sum +% v[i];
+        xr = xr ^ v[i];
+    }
+    v.sort();
+    return verifyU64(v, sum, xr);
+}
+
+function checkF64(n: i64): i64 {
+    let v: Vec<f64> = Vec.new();
+    let s: i64 = 314159265 +% n;
+    let expectIntSum: i64 = 0;
+    let expectXor: i64 = 0;
+    for (const i of 0..n) {
+        s = (s *% 6364136223846793005) +% 1442695040888963407;
+        // Exact integers in [-500000, 500000] converted to f64 so integer sum & xor verify exact multiset.
+        let k: i64 = (s & 1048575) - 524288;
+        if (i == 0) { k = -524288; }
+        if (i == n - 1) { k = -524287; }
+        if (i == 1) { k = 0; }
+        v.push(k as f64);
+        expectIntSum = expectIntSum +% k;
+        expectXor = expectXor ^ k;
+    }
+    v.sort();
+    let sum: i64 = 0;
+    let xr: i64 = 0;
+    for (const i of 0..n) {
+        if (i > 0 && v[i - 1] > v[i]) { return 0; }
+        const k: i64 = v[i] as i64;
+        sum = sum +% k;
+        xr = xr ^ k;
+    }
+    if (sum != expectIntSum || xr != expectXor) { return 0; }
+    return 1;
+}
+
+function main() {
+    // Boundary sizes around 48, 8192, and 65536 with min-clustered 24-bit values (#117/#167)
+    const sizes = [47, 48, 49, 8192, 8193, 8196, 65535, 65536, 65537];
+    let boundaryOk: i64 = 1;
+    for (const i of 0..9) {
+        if (checkMinClusterI64(sizes[i]) != 1) { boundaryOk = 0; }
+    }
+    println(boundaryOk);
+
+    // Value widths: 8, 16, 24, 32, 33, 64 bits at 8196 and 65536 elements
+    const widths = [8, 16, 24, 32, 33, 64];
+    let widthOk: i64 = 1;
+    for (const i of 0..6) {
+        const w = widths[i];
+        const extremes = (w == 64);
+        if (checkWidthI64(49, w, extremes) != 1) { widthOk = 0; }
+        if (checkWidthI64(8196, w, extremes) != 1) { widthOk = 0; }
+        if (checkWidthI64(65536, w, extremes) != 1) { widthOk = 0; }
+    }
+    println(widthOk);
+
+    // u64 vectors across size boundaries and bit widths
+    let u64Ok: i64 = 1;
+    for (const i of 0..9) {
+        if (checkU64(sizes[i], 64) != 1) { u64Ok = 0; }
+    }
+    for (const i of 0..6) {
+        if (checkU64(8196, widths[i]) != 1) { u64Ok = 0; }
+    }
+    println(u64Ok);
+
+    // f64 vectors at 47, 48, 49, 8196, and 65536 elements (order + exact multiset checksum)
+    let f64Ok: i64 = 1;
+    if (checkF64(47) != 1) { f64Ok = 0; }
+    if (checkF64(48) != 1) { f64Ok = 0; }
+    if (checkF64(49) != 1) { f64Ok = 0; }
+    if (checkF64(8196) != 1) { f64Ok = 0; }
+    if (checkF64(65536) != 1) { f64Ok = 0; }
+    println(f64Ok);
+}

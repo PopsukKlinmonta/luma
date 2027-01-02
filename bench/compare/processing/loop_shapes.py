@@ -5,6 +5,7 @@ from contextlib import chdir
 import json
 import os
 from pathlib import Path
+import platform
 import random
 from statistics import median
 import subprocess
@@ -76,12 +77,24 @@ def main():
     if args.cpu is not None:
         os.sched_setaffinity(0, {args.cpu})
     compilers = {"before": args.baseline.resolve(), "after": args.luma.resolve()}
+    versions = {
+        name: subprocess.check_output([compiler, "-V"], text=True).strip()
+        for name, compiler in compilers.items()
+    }
+    print(f"before: {versions['before']}\nafter:  {versions['after']}", flush=True)
     with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
         kernels.inputs()
         results = {fn.__name__: compare(fn, old, new, compilers, args.rounds)
                    for fn, old, new in CASES}
     if args.json:
-        args.json.write_text(json.dumps({"cpu": args.cpu, "ms_per_call": results}, indent=2) + "\n")
+        payload = {
+            "platform": platform.platform(),
+            "before": versions["before"],
+            "after": versions["after"],
+            "cpu": args.cpu,
+            "ms_per_call": results,
+        }
+        args.json.write_text(json.dumps(payload, indent=2) + "\n")
 
 
 if __name__ == "__main__":

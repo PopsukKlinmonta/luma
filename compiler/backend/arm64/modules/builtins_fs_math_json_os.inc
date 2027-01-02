@@ -153,6 +153,8 @@
     mov edi, 0x9E660000; call a64_emit32
     jmp .Lae_ret
 
+# Ops 0..3 (floor/ceil/round/trunc) are emitted inline in .Lac_math_rnd above;
+# math_blob.s retains ops 0..3 only for the self-hosted ARM64 compiler (#818).
 .Lac_math_op_id:
     mov eax, 4;  cmp ebx, BUILTIN_MATH_FMOD;  je 9f
     mov eax, 5;  cmp ebx, BUILTIN_MATH_SIN;   je 9f
@@ -348,14 +350,7 @@
     mov edi, 0x910083FF; call a64_emit32    # add sp, sp, #32
     # HELPER_STR_SCOPE already resets all shared string and path keys.
     mov edi, r14d; call a64_patch_b26_here
-    mov edi, dword ptr [rip + a64_str_cache_off]
-    test edi, edi
-    jz 1f
-    shl edi, 10
-    or edi, 0xD10003A9                      # sub x9, x29, #cache_off
-    call a64_emit32
-    mov edi, 0xA9007D3F; call a64_emit32    # stp xzr, xzr, [x9]
-1:  jmp .Lae_ret
+    jmp .Lae_ret
 
 .Lac_os_str_alloc:
     call a64_expr_a

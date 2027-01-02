@@ -1,3 +1,4 @@
+// Protects f64 dot products, comparisons, casts, and floating-point arithmetic accuracy.
 function dot(a: readonly f64[], b: readonly f64[]): f64 {
     let sum = 0.0;
     for (const i of 0..a.len()) {

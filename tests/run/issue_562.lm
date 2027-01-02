@@ -1,0 +1,21 @@
+// Protects void self-tail-call frame reuse at 4M depth, including nested conditional branches (issue #562).
+function drain(left: i64, acc: i64) {
+    const now = acc + left % 3;
+    if (left == 0) { println(now); }
+    if (left > 0) { drain(left - 1, now); }
+}
+
+function nested(left: i64, acc: i64, ok: bool) {
+    const now = acc + 1;
+    if (left == 0) { println(now); }
+    if (ok) {
+        if (left > 0) {
+            nested(left - 1, now, ok);
+        }
+    }
+}
+
+function main() {
+    drain(4000000, 0);
+    nested(4000000, 0, true);
+}

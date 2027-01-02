@@ -1,3 +1,4 @@
+// Protects string arena lifetime across function returns and adjacent allocations crossing 16-byte boundaries.
 function retained(): str {
     return "keep".toUpper();
 }

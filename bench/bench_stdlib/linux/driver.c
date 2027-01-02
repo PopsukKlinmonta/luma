@@ -13,9 +13,11 @@ extern "C" {
 #endif
 void init_standard(void), check_encoding(void), check_hex(void);
 void init_production(void), finish_production(void), save_cipher(const char *);
-void gz_enc(unsigned), gz_dec(unsigned), aes_gcm(unsigned), chacha(unsigned);
+void gz_enc(unsigned), gz_dec(unsigned), gz_text_enc(unsigned), gz_text_dec(unsigned);
+void gz_rand_enc(unsigned), gz_rand_dec(unsigned), aes_gcm(unsigned), chacha(unsigned);
 void sha256(unsigned), md5(unsigned), hmac_sha(unsigned), sha384(unsigned), x25519(unsigned);
 uint64_t b64_enc(void), b64_dec(void), hex_ed(void), crc_sum(void);
+uint64_t b64_enc_chk(void), b64_dec_chk(void), hex_enc_chk(void), hex_dec_chk(void);
 const char *hash_result(void);
 #ifdef __cplusplus
 }
@@ -74,6 +76,10 @@ int main(int argc, char **argv) {
         init_production();
         measure("gz_enc", 128, gz_enc, 0);
         measure("gz_dec", 128, gz_dec, 0);
+        measure("gz_text_enc", 128, gz_text_enc, 0);
+        measure("gz_text_dec", 128, gz_text_dec, 0);
+        measure("gz_rand_enc", 128, gz_rand_enc, 0);
+        measure("gz_rand_dec", 128, gz_rand_dec, 0);
         sum("crc32", 4096, crc_sum);
         measure("aes_gcm", 1024, aes_gcm, 0);
         save_cipher("aes_gcm");
@@ -89,10 +95,25 @@ int main(int argc, char **argv) {
     measure("sha256", 320, sha256, 1);
     measure("md5", 320, md5, 1);
     measure("hmac", 20000, hmac_sha, 1);
-    sum("b64_enc", 320, b64_enc);
-    sum("b64_dec", 320, b64_dec);
+    {
+        uint64_t total = 0, t0 = now();
+        for (unsigned i = 0; i < 320; ++i) total += b64_enc();
+        uint64_t dt = now() - t0;
+        printf("b64_enc %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", dt, total, b64_enc_chk());
+    }
+    {
+        uint64_t total = 0, t0 = now();
+        for (unsigned i = 0; i < 320; ++i) total += b64_dec();
+        uint64_t dt = now() - t0;
+        printf("b64_dec %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", dt, total, b64_dec_chk());
+    }
     check_encoding();
-    sum("hex_ed", 240, hex_ed);
+    {
+        uint64_t total = 0, t0 = now();
+        for (unsigned i = 0; i < 240; ++i) total += hex_ed();
+        uint64_t dt = now() - t0;
+        printf("hex_ed %" PRIu64 " %" PRIu64 " %" PRIu64 ":%" PRIu64 "\n", dt, total, hex_enc_chk(), hex_dec_chk());
+    }
     check_hex();
 
     uint64_t state = 123456789, result = 0;

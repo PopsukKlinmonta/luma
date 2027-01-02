@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {
+    TGT_MACOS_X64, ST_TARGET,
     OP_JMP, OP_LABEL, OP_JZ, OP_STORE, OP_LOAD, OP_PUSH_INT, OP_PUSH_STR,
-    OP_ADD, OP_SHR, OP_NEG, OP_NOT, OP_EQ, OP_GE, OP_CAST, OP_STR_LEN, OP_TEXT,
+    OP_ADD, OP_SHR, OP_NEG, OP_NOT, OP_EQ, OP_GE, OP_CAST, OP_STR_LEN, OP_TEXT, OP_ASCII_CASE,
     ST_NEED_EXTRA, LINUX_SYNC, LINK_TEXT_SLABS, ST_CODE_LEN, PAT_BSS, emit8, emit16, emit32, addPatch
 } from "../../common/defs.lm";
 
@@ -16,16 +17,18 @@ export function reusableText(ir: i64[], p: i64, end: i64): bool {
     let stack = 0;
     let depth = 0;
     let labels = 0;
+    let inCond = false;
     let allocates = false;
     for (let q = p + 6; q < end && q < p + 384; q += 3) {
         const op = ir[q];
         const a = ir[q + 1];
         if (op == OP_LABEL()) {
-            if (depth != 0 || labels >= 2) { return false; }
+            if (depth != 0 || inCond || labels >= 2) { return false; }
             labels += 1;
-            if (labels == 2 && a != ir[p + 1]) { return false; }
+            if (a == ir[p + 1]) { inCond = true; }
+            else if (labels == 2) { return false; }
         } else if (op == OP_JZ()) {
-            return labels == 2 && a == ir[p + 4] && depth == 1 && stack == 0 && allocates;
+            return inCond && a == ir[p + 4] && depth == 1 && stack == 0 && allocates;
         } else if (op == OP_LOAD() || op == OP_STORE()) {
             if (a < 0 || a >= 30) { return false; }
             const bit = 1 << a;
@@ -35,7 +38,7 @@ export function reusableText(ir: i64[], p: i64, end: i64): bool {
                 if ((strings & bit) != 0) { stack = stack | 1; }
                 else { liveIn = liveIn | bit; }
             } else {
-                if (depth != 1 || labels == 2) { return false; }
+                if (depth != 1 || inCond) { return false; }
                 if (stack != 0) {
                     if ((liveIn & bit) != 0 || labels != 0) { return false; }
                     strings = strings | bit;
@@ -50,6 +53,10 @@ export function reusableText(ir: i64[], p: i64, end: i64): bool {
             if (a < 0 || a > 3 || labels != 0) { return false; }
             if (a == 0) { depth -= 1; stack = stack >> 1; }
             if (depth < 1) { return false; }
+            allocates = true;
+            stack = stack | 1;
+        } else if (op == OP_ASCII_CASE()) {
+            if (labels != 0 || depth < 1) { return false; }
             allocates = true;
             stack = stack | 1;
         } else if (op == OP_STR_LEN()) {
@@ -100,7 +107,9 @@ export function textCursor(ir: i64[], mem: u8[], slots: i64, rewind: bool) {
             emit8(ir, mem, 0x56);                          // push rsi
             emit16(ir, mem, 0x2948); emit8(ir, mem, 0xF8); // sub rax,rdi
             emit16(ir, mem, 0x8948); emit8(ir, mem, 0xC6); // mov rsi,rax
-            emit8(ir, mem, 0xB8); emit32(ir, mem, 11);     // munmap
+            emit8(ir, mem, 0xB8);
+            if (ir[ST_TARGET()] == TGT_MACOS_X64()) { emit32(ir, mem, 0x02000049); }
+            else { emit32(ir, mem, 11); }                  // munmap
             emit16(ir, mem, 0x050F); emit8(ir, mem, 0x5E); // syscall, pop rsi
             emit16(ir, mem, 0xC9EB);                       // jmp again
         }

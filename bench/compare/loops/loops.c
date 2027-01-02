@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,24 +38,47 @@ static inline int64_t fold(const unsigned char *text, size_t len, int64_t value,
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3) return 1;
+    if (argc != 3) {
+        fprintf(stderr, "usage: loops <op> <seed>\n");
+        return 1;
+    }
     const char *op = argv[1];
-    int64_t seed = strtoll(argv[2], NULL, 10), result;
-    if (seed < 0 || seed > 65535) return 1;
+    if (strcmp(op, "nested") && strcmp(op, "math") &&
+        strcmp(op, "forward") && strcmp(op, "reverse")) {
+        fprintf(stderr, "unknown case: %s\n", op);
+        return 1;
+    }
+    errno = 0;
+    char *end = NULL;
+    long long parsed = strtoll(argv[2], &end, 10);
+    if (argv[2][0] == '\0' || argv[2][0] < '0' || argv[2][0] > '9' ||
+        *end != '\0' || errno == ERANGE || parsed < 0 || parsed > 65535) {
+        fprintf(stderr, "invalid seed: %s\n", argv[2]);
+        return 1;
+    }
+    int64_t seed = (int64_t)parsed, result;
     unsigned char text[65536];
     FILE *file = fopen("input", "rb");
-    if (!file) return 1;
+    if (!file) {
+        fprintf(stderr, "cannot open input\n");
+        return 1;
+    }
     size_t len = fread(text, 1, sizeof text, file);
-    if (!feof(file) || ferror(file) || fclose(file)) return 1;
+    if (!feof(file) || ferror(file) || fclose(file)) {
+        fprintf(stderr, "cannot read input\n");
+        return 1;
+    }
     puts("ready");
     fflush(stdout);
     char line[4];
-    if (!fgets(line, sizeof line, stdin) || strcmp(line, "go\n")) return 1;
+    if (!fgets(line, sizeof line, stdin) || strcmp(line, "go\n")) {
+        fprintf(stderr, "expected go on stdin\n");
+        return 1;
+    }
     if (!strcmp(op, "nested")) result = nested(seed);
     else if (!strcmp(op, "math")) result = math_case(seed);
     else if (!strcmp(op, "forward")) result = fold(text, len, seed, 0);
-    else if (!strcmp(op, "reverse")) result = fold(text, len, seed, 1);
-    else return 1;
+    else result = fold(text, len, seed, 1);
     printf("%" PRId64 "\n", result);
     return 0;
 }

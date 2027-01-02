@@ -10,9 +10,73 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-LINUX = {"x86": "i386", "arm32": "arm", "riscv32": "riscv32", "riscv64": "riscv64"}
+LINUX_ELF = {
+    "x86": (1, 3),
+    "arm32": (1, 40),
+    "riscv32": (1, 243),
+    "riscv64": (2, 243),
+    "arm64": (2, 183),
+    "x86_64": (2, 62),
+}
 WINDOWS = {"x86_64": 0x8664, "x86": 0x14C, "arm64": 0xAA64, "arm32": 0x1C4}
 VERSION = (ROOT / "VERSION").read_text().strip()
+
+CALLS_LM = '''import * as fs from "fs";
+import * as os from "os";
+import * as files from "std/fs";
+import { argc as count, argStr } from "std/os";
+function main() {
+    println(count());
+    println(files.exists(argStr(0)));
+    println(os.argc());
+    println(os.argStr(1));
+    println(os.argStr(2));
+    println(os.argStr(3));
+    println(os.argStr(4).len());
+    println(fs.mkdir("scratch"));
+    println(fs.exists("scratch"));
+    println(os.chdir("scratch"));
+    let buf: u8[4] = [42; 4];
+    println(fs.writeBytes("tmp", buf, 4));
+    println(fs.readBytes("tmp", buf));
+    println(fs.remove("tmp"));
+    println(fs.exists("tmp"));
+    println(os.exec("exit 42"));
+}
+'''
+
+CALLS_LM_RESULT = '''import * as fs from "fs";
+import * as os from "os";
+import * as files from "std/fs";
+import { argc as count, argStr } from "std/os";
+function main() {
+    println(count());
+    println(files.exists(argStr(0)));
+    println(os.argc());
+    println(os.argStr(1));
+    println(os.argStr(2));
+    println(os.argStr(3));
+    println(os.argStr(4).len());
+    try {
+        println(fs.mkdir("scratch")?);
+        println(fs.exists("scratch"));
+        println(os.chdir("scratch")?);
+        let buf: u8[4] = [42; 4];
+        println(fs.writeBytes("tmp", buf, 4));
+        println(fs.readBytes("tmp", buf));
+        println(fs.remove("tmp")?);
+        println(fs.exists("tmp"));
+    } catch (e) {
+        panic("io");
+    }
+    println(os.exec("exit 42"));
+}
+'''
+
+CALLS_EXPECTED = [
+    b"4", b"true", b"4", b"two words", b"", b'escaped"quote', b"0",
+    b"0", b"true", b"0", b"4", b"4", b"0", b"false", b"42",
+]
 
 
 def check_pe(path, arch):
@@ -28,7 +92,7 @@ def check_pe(path, arch):
     header = word(0x3C)
     assert image[:2] == b"MZ" and image[header:header+4] == b"PE\0\0", path
     machine, sections = struct.unpack_from("<HH", image, header + 4)
-    assert (machine, sections) == (WINDOWS[arch], 3 if arch == "arm64" else 2), path
+    assert (machine, sections) == (WINDOWS[arch], 3 if arch in ("arm64", "x86_64") else 2), path
     opt = header + 24
     size = struct.unpack_from("<H", image, header + 20)[0]
     width = 8 if arch.endswith("64") else 4
@@ -43,11 +107,11 @@ def check_pe(path, arch):
         return offset + address - rva
 
     directory = opt + (112 if width == 8 else 96)
-    if arch == "arm64":
-        # The native loader rejects fixed-base ARM64 executables before entry.
+    if arch in ("arm64", "x86_64"):
+        # Both 64-bit Windows targets enable ASLR (DYNAMIC_BASE | HIGH_ENTROPY_VA) and emit .reloc (#335).
         flags = struct.unpack_from("<H", image, header + 22)[0]
         dll_flags = struct.unpack_from("<H", image, opt + 70)[0]
-        assert not flags & 1 and dll_flags & 0x40, path  # relocations present, DYNAMIC_BASE
+        assert not flags & 1 and (dll_flags & 0x60) == 0x60, path  # relocations present, HIGH_ENTROPY_VA | DYNAMIC_BASE
         assert (word(opt + 32), word(opt + 36)) == (4096, 512), path
         reloc = section + 40
         assert string(reloc) == ".reloc", path
@@ -111,29 +175,7 @@ def exercise(dist, name, prefix):
         (work / "bad.lm").write_text("function main() { const x = 1; x = 2; }")
         (work / "answer.lm").write_text("function answer(): i64 { return 42; }")
         (work / "hello world.lm").write_text("function main() { println(answer()); }")
-        (work / "calls.lm").write_text('''import * as fs from "fs";
-import * as os from "os";
-import * as files from "std/fs";
-import { argc as count, argStr } from "std/os";
-function main() {
-    println(count());
-    println(files.exists(argStr(0)));
-    println(os.argc());
-    println(os.argStr(1));
-    println(os.argStr(2));
-    println(os.argStr(3));
-    println(os.argStr(4).len());
-    println(fs.mkdir("scratch"));
-    println(fs.exists("scratch"));
-    println(os.chdir("scratch"));
-    let buf: u8[4] = [42; 4];
-    println(fs.writeBytes("tmp", buf, 4));
-    println(fs.readBytes("tmp", buf));
-    println(fs.remove("tmp"));
-    println(fs.exists("tmp"));
-    println(os.exec("exit 42"));
-}
-''')
+        (work / "calls.lm").write_text(CALLS_LM_RESULT if name == "linux-x86_64" else CALLS_LM)
         error = run(work, prefix, compiler, "check", "bad.lm", status=1)
         assert b"E0201" in b" ".join(error), (name, error)
         batch = run(work, prefix, compiler, "check", "--batch", stdin=b"calls.lm\r\nbad.lm\ncalls.lm")
@@ -144,8 +186,7 @@ function main() {
         calls = work / ("calls" + ext)
         run(work, prefix, compiler, "build", "--release", "calls.lm", "-o", calls.name)
         result = run(work, prefix, calls, "two words", "", 'escaped"quote')
-        assert result == [b"4", b"true", b"4", b"two words", b"", b'escaped"quote', b"0",
-                          b"0", b"true", b"0", b"4", b"4", b"0", b"false", b"42"], (name, result)
+        assert result == CALLS_EXPECTED, (name, result)
         assert not (work / "scratch/tmp").exists()
         print(f"[PASS] {name} checks, batch, multi-file build, argv, files and child status")
         if windows and name.endswith("64"):
@@ -162,26 +203,38 @@ def main():
     if args.windows_arch and sys.platform != "win32":
         parser.error("--windows-arch requires Windows")
     dist = args.dist.resolve()
-    for system, arches in (("linux", (*LINUX, "arm64", "x86_64")), ("macos", ("arm64", "x86_64"))):
+    for system, arches in (("linux", tuple(LINUX_ELF)), ("macos", ("arm64", "x86_64"))):
         for arch in arches:
             path = dist / f"luma-{system}-{arch}"
             with path.open("rb") as stream:
-                header = stream.read(8)
+                header = stream.read(20)
             if system == "linux":
-                assert header[:4] == b"\x7fELF", path
+                assert len(header) == 20 and header[:4] == b"\x7fELF", path
+                assert (header[4], struct.unpack_from("<H", header, 18)[0]) == LINUX_ELF[arch], path
             else:
                 cpu = 0x0100000C if arch == "arm64" else 0x01000007
-                assert struct.unpack("<II", header) == (0xFEEDFACF, cpu), path
+                assert len(header) >= 8 and struct.unpack_from("<II", header, 0) == (0xFEEDFACF, cpu), path
     for arch in WINDOWS:
         check_pe(dist / f"luma-windows-{arch}.exe", arch)
     print("[PASS] 12 host images and kernel32-only PE imports")
     if sys.platform == "linux":
-        for arch, qemu in LINUX.items():
-            command = "qemu-" + qemu
-            if not shutil.which(command):
-                print(f"[SKIP] {command} unavailable")
-                continue
-            exercise(dist, "linux-" + arch, [command])
+        mach = platform.machine().lower()
+        arch = "arm64" if mach in ("arm64", "aarch64") else ("x86_64" if mach in ("x86_64", "amd64") else None)
+        if arch:
+            exercise(dist, "linux-" + arch, [])
+    if sys.platform == "darwin":
+        mach = platform.machine().lower()
+        if mach in ("arm64", "aarch64"):
+            exercise(dist, "macos-arm64", [])
+            # Also exercise macos-x86_64 when Rosetta 2 is available on Apple Silicon.
+            probe = subprocess.run([dist / "luma-macos-x86_64", "--version"],
+                                   capture_output=True, timeout=10)
+            if probe.returncode == 0:
+                exercise(dist, "macos-x86_64", [])
+            else:
+                print("[SKIP] macos-x86_64 image cannot execute on this host (Rosetta unavailable)")
+        else:
+            exercise(dist, "macos-x86_64", [])
     if sys.platform == "win32":
         machine = args.windows_arch or platform.machine().lower()
         if machine in ("arm", "armv7l"):

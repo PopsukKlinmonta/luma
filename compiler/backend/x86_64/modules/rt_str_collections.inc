@@ -311,34 +311,6 @@
     ret
 .Lrt_str_ends_end:
 
-# __rt_str_indexof(rdi=hay, rsi=needle) -> rax=index or -1
-.Lrt_str_indexof_start:
-    cmp byte ptr [rsi], 0
-    jne 1f
-    xor eax, eax
-    ret
-1:  xor ecx, ecx
-2:  mov r8, rcx
-    xor r9d, r9d
-3:  mov al, byte ptr [rsi + r9]
-    test al, al
-    jz 5f
-    mov dl, byte ptr [rdi + r8]
-    test dl, dl
-    jz 6f
-    cmp dl, al
-    jne 4f
-    inc r8
-    inc r9
-    jmp 3b
-4:  inc rcx
-    jmp 2b
-5:  mov rax, rcx
-    ret
-6:  mov rax, -1
-    ret
-.Lrt_str_indexof_end:
-
 # __rt_{i64,u64}_to_str(rdi=value) -> rax=str
 # Format backwards in the arena. One block fits 14 decimal digits,
 # a sign and a terminator. Two blocks fit any i64 or u64.
@@ -392,33 +364,35 @@
     X64_INT_TO_STR 0, .Lu2s_p_alloc
 .Lrt_u64_to_str_end:
 
-# __rt_f64_to_str(rdi=f64_bits) -> rax=str (exact same formatting as println(f64))
+# __rt_f64_to_str(rdi=f64_bits) -> rax=str: exact shortest round-trip decimal via 18-limb Dragon4 (#247, #738)
 .Lrt_f64_to_str_start:
     push rbp
     mov rbp, rsp
-    sub rsp, 80
     push rbx
     push r12
     push r13
     push r14
     push r15
-    mov r15, rdi
+    sub rsp, 776                            # 5*8 + 776 = 816 (16B aligned, < 4096B Win64 guard)
+    # Stack frame: [0..143]=R, [144..287]=S, [288..431]=Mp, [432..575]=Mm, [576..719]=T,
+    #              [720..751]=digits, [752]=result_base, [760]=is_even, [768]=k
+    mov r15, rdi                            # save f64_bits across HELPER_STR_ALLOC
     mov edi, 48
-    .byte 0xE8; .long 0
+    .byte 0xE8; .long 0                     # call HELPER_STR_ALLOC
 .Lf2s_p_alloc:
-    mov qword ptr [rbp - 72], rax           # save result str base
-    mov r12, rax
+    mov qword ptr [rsp + 752], rax          # save result str base
+    mov r12, rax                            # dst cursor
     mov rax, r15
     mov rcx, rax
     shr rcx, 52
     and ecx, 0x7FF
     cmp ecx, 0x7FF
-    jne .Lf2s_fin
+    jne .Lf2s_finite
     mov rdx, rax
     shl rdx, 12
     test rdx, rdx
     jz .Lf2s_inf
-    mov dword ptr [r12], 0x004E614E
+    mov dword ptr [r12], 0x004E614E         # "NaN"
     add r12, 3
     jmp .Lf2s_done
 .Lf2s_inf:
@@ -426,11 +400,11 @@
     jns 1f
     mov byte ptr [r12], '-'
     inc r12
-1:  mov dword ptr [r12], 0x69666E49
-    mov dword ptr [r12 + 4], 0x7974696E
+1:  mov dword ptr [r12], 0x69666E49         # "Infi"
+    mov dword ptr [r12 + 4], 0x7974696E     # "nity"
     add r12, 8
     jmp .Lf2s_done
-.Lf2s_fin:
+.Lf2s_finite:
     mov rcx, rax
     shl rcx, 1
     jz .Lf2s_zero
@@ -439,98 +413,455 @@
     mov byte ptr [r12], '-'
     inc r12
     btr rax, 63
-2:  movq xmm0, rax
-    xor r13d, r13d
-    xor r14d, r14d
-    mov rax, 0x430C6BF526340000
-    movq xmm1, rax
-    ucomisd xmm0, xmm1
-    jae .Lf2s_sci
-    mov rax, 0x3F1A36E2EB1C432D
-    movq xmm1, rax
-    ucomisd xmm0, xmm1
-    jae .Lf2s_fix
-.Lf2s_sci:
-    mov r14d, 1
-    mov rax, 0x4024000000000000; movq xmm1, rax
-    mov rax, 0x3FF0000000000000; movq xmm2, rax
-    mov rax, 0x4202A05F20000000; movq xmm3, rax
-    mov rax, 0x3DDB7CDFD9D7BDBB; movq xmm4, rax
-.Lf2s_sd10:
-    ucomisd xmm0, xmm3; jb .Lf2s_sd1
-    divsd xmm0, xmm3; add r13d, 10; jmp .Lf2s_sd10
-.Lf2s_sd1:
-    ucomisd xmm0, xmm1; jb .Lf2s_su10
-    divsd xmm0, xmm1; inc r13d; jmp .Lf2s_sd1
-.Lf2s_su10:
-    ucomisd xmm0, xmm4; jae .Lf2s_su1
-    mulsd xmm0, xmm3; sub r13d, 10; jmp .Lf2s_su10
-.Lf2s_su1:
-    ucomisd xmm0, xmm2; jae .Lf2s_fix
-    mulsd xmm0, xmm1; dec r13d; jmp .Lf2s_su1
-.Lf2s_fix:
-    cvttsd2si rbx, xmm0
-    cvtsi2sd xmm1, rbx
-    subsd xmm0, xmm1
-    mov rax, 0x412E848000000000; movq xmm1, rax
-    mulsd xmm0, xmm1
-    mov rax, 0x3FE0000000000000; movq xmm1, rax
-    addsd xmm0, xmm1
-    cvttsd2si rax, xmm0
-    cmp rax, 1000000
-    jb 3f
-    sub rax, 1000000
-    inc rbx
-    test r14d, r14d; jz 3f
-    cmp rbx, 10; jb 3f
-    mov ebx, 1; xor eax, eax; inc r13d
-3:  push rax
-    mov rax, rbx
-    lea rcx, [rbp - 1]
-    mov r9d, 10
-4:  xor edx, edx; div r9; add dl, '0'
-    mov byte ptr [rcx], dl; dec rcx; test rax, rax; jnz 4b
-    inc rcx
-5:  cmp rcx, rbp; jae 6f
-    mov al, byte ptr [rcx]; mov byte ptr [r12], al
-    inc rcx; inc r12; jmp 5b
-6:  pop rax
-    test rax, rax; jz .Lf2s_exp
-    mov byte ptr [r12], '.'; inc r12
-    lea rcx, [r12 + 5]; mov r8d, 6; mov r9d, 10
-7:  xor edx, edx; div r9; add dl, '0'
-    mov byte ptr [rcx], dl; dec rcx; dec r8d; jnz 7b
-    add r12, 6
-8:  cmp byte ptr [r12 - 1], '0'; jne .Lf2s_exp
-    dec r12; jmp 8b
-.Lf2s_exp:
-    test r14d, r14d; jz .Lf2s_done
-    mov byte ptr [r12], 'e'; inc r12
-    mov byte ptr [r12], '+'
-    test r13d, r13d; jns 9f
-    mov byte ptr [r12], '-'; neg r13d
-9:  inc r12
+2:  mov rcx, rax
+    shr rcx, 52                             # E in 0..2046
+    mov rdx, 0x000FFFFFFFFFFFFF
+    and rax, rdx                            # M (52-bit mantissa)
+    xor r15d, r15d                          # unequal = 0
+    test ecx, ecx
+    jnz .Lf2s_norm
+    mov r13, rax                            # subnormal: f = M
+    mov r14d, -1074                         # e = -1074
+    jmp .Lf2s_have_fe
+.Lf2s_norm:
+    test rax, rax
+    jnz 3f
+    cmp ecx, 1
+    jbe 3f
+    mov r15d, 1                             # power-of-two boundary (E > 1, M == 0)
+3:  mov rdx, 0x0010000000000000
+    or rax, rdx
+    mov r13, rax                            # f = M | (1 << 52)
+    mov r14d, ecx
+    sub r14d, 1075                          # e = E - 1075
+.Lf2s_have_fe:
     mov eax, r13d
-    cmp eax, 10; jae 10f
-    mov byte ptr [r12], '0'; inc r12
-10: lea rcx, [rbp - 1]; mov r9d, 10
-11: xor edx, edx; div r9; add dl, '0'
-    mov byte ptr [rcx], dl; dec rcx; test rax, rax; jnz 11b
+    not eax
+    and eax, 1
+    mov qword ptr [rsp + 760], rax          # is_even = (f & 1) == 0
+
+    # Initialize exact bigints R, S, Mp, Mm (18 qwords = 1152 bits each)
+    test r14d, r14d
+    js .Lf2s_eneg
+    # e >= 0: R = f<<(e+1+unequal), S = 1<<(1+unequal), Mp = 1<<(e+unequal), Mm = 1<<e
+    lea rdi, [rsp + 0]
+    mov rax, r13
+    lea ecx, [r14 + r15 + 1]
+    call .Lf2s_set_shl
+    lea rdi, [rsp + 144]
+    mov eax, 1
+    lea ecx, [r15 + 1]
+    call .Lf2s_set_shl
+    lea rdi, [rsp + 288]
+    mov eax, 1
+    lea ecx, [r14 + r15]
+    call .Lf2s_set_shl
+    lea rdi, [rsp + 432]
+    mov eax, 1
+    mov ecx, r14d
+    call .Lf2s_set_shl
+    jmp .Lf2s_est_k
+.Lf2s_eneg:
+    # e < 0: R = f<<(1+unequal), S = 1<<(1+unequal-e), Mp = 1<<unequal, Mm = 1
+    lea rdi, [rsp + 0]
+    mov rax, r13
+    lea ecx, [r15 + 1]
+    call .Lf2s_set_shl
+    lea rdi, [rsp + 144]
+    mov eax, 1
+    mov ecx, 1
+    add ecx, r15d
+    sub ecx, r14d
+    call .Lf2s_set_shl
+    lea rdi, [rsp + 288]
+    mov eax, 1
+    mov ecx, r15d
+    call .Lf2s_set_shl
+    lea rdi, [rsp + 432]
+    mov eax, 1
+    xor ecx, ecx
+    call .Lf2s_set_shl
+
+.Lf2s_est_k:
+    # Estimate decimal exponent k = floor((e + bsr(f)) * log10(2))
+    bsr rax, r13
+    movsxd rcx, r14d
+    add rax, rcx
+    imul rax, rax, 78913
+    sar rax, 18
+    mov rbx, rax                            # rbx = k
+    test rbx, rbx
+    jle .Lf2s_k_le0
+    lea rdi, [rsp + 144]
+    mov esi, ebx
+    call .Lf2s_mul_pow10
+    jmp .Lf2s_adj_hi
+.Lf2s_k_le0:
+    jz .Lf2s_adj_hi
+    mov r15d, ebx
+    neg r15d
+    lea rdi, [rsp + 0];   mov esi, r15d; call .Lf2s_mul_pow10
+    lea rdi, [rsp + 288]; mov esi, r15d; call .Lf2s_mul_pow10
+    lea rdi, [rsp + 432]; mov esi, r15d; call .Lf2s_mul_pow10
+
+.Lf2s_adj_hi:
+    lea rdi, [rsp + 576]
+    lea rsi, [rsp + 0]
+    lea rdx, [rsp + 288]
+    call .Lf2s_add                          # T = R + Mp
+    lea rdi, [rsp + 576]
+    lea rsi, [rsp + 144]
+    call .Lf2s_cmp
+    cmp eax, 0
+    jg .Lf2s_inc_k
+    jl .Lf2s_adj_lo
+    cmp qword ptr [rsp + 760], 0
+    je .Lf2s_adj_lo
+.Lf2s_inc_k:
+    lea rdi, [rsp + 144]
+    mov esi, 10
+    call .Lf2s_mul_u64
+    inc rbx
+    jmp .Lf2s_adj_hi
+
+.Lf2s_adj_lo:
+    lea rdi, [rsp + 576]
+    lea rsi, [rsp + 0]
+    lea rdx, [rsp + 288]
+    call .Lf2s_add                          # T = R + Mp
+    lea rdi, [rsp + 576]
+    mov esi, 10
+    call .Lf2s_mul_u64                      # T = 10 * (R + Mp)
+    lea rdi, [rsp + 576]
+    lea rsi, [rsp + 144]
+    call .Lf2s_cmp
+    cmp eax, 0
+    jg .Lf2s_gen_init
+    jl .Lf2s_dec_k
+    cmp qword ptr [rsp + 760], 0
+    jne .Lf2s_gen_init
+.Lf2s_dec_k:
+    lea rdi, [rsp + 0];   mov esi, 10; call .Lf2s_mul_u64
+    lea rdi, [rsp + 288]; mov esi, 10; call .Lf2s_mul_u64
+    lea rdi, [rsp + 432]; mov esi, 10; call .Lf2s_mul_u64
+    dec rbx
+    jmp .Lf2s_adj_lo
+
+.Lf2s_gen_init:
+    mov qword ptr [rsp + 768], rbx          # save k
+    lea r13, [rsp + 720]                    # digits write cursor
+.Lf2s_gen_loop:
+    lea rdi, [rsp + 0];   mov esi, 10; call .Lf2s_mul_u64
+    lea rdi, [rsp + 288]; mov esi, 10; call .Lf2s_mul_u64
+    lea rdi, [rsp + 432]; mov esi, 10; call .Lf2s_mul_u64
+    xor r14d, r14d                          # q = 0
+.Lf2s_div_lp:
+    lea rdi, [rsp + 0]
+    lea rsi, [rsp + 144]
+    call .Lf2s_cmp
+    test eax, eax
+    js .Lf2s_div_done
+    lea rdi, [rsp + 0]
+    lea rsi, [rsp + 144]
+    call .Lf2s_sub
+    inc r14d
+    jmp .Lf2s_div_lp
+.Lf2s_div_done:
+    # low = (R < Mm) || (R == Mm && is_even)
+    lea rdi, [rsp + 0]
+    lea rsi, [rsp + 432]
+    call .Lf2s_cmp
+    xor r15d, r15d
+    cmp eax, 0
+    jl 1f
+    jg 2f
+    cmp qword ptr [rsp + 760], 0
+    je 2f
+1:  mov r15d, 1
+2:  # high = (R + Mp > S) || (R + Mp == S && is_even)
+    lea rdi, [rsp + 576]
+    lea rsi, [rsp + 0]
+    lea rdx, [rsp + 288]
+    call .Lf2s_add
+    lea rdi, [rsp + 576]
+    lea rsi, [rsp + 144]
+    call .Lf2s_cmp
+    xor ebx, ebx
+    cmp eax, 0
+    jg 3f
+    jl 4f
+    cmp qword ptr [rsp + 760], 0
+    je 4f
+3:  mov ebx, 1
+4:  test r15d, r15d
+    jnz .Lf2s_low_set
+    test ebx, ebx
+    jnz .Lf2s_emit_q1_stop
+    lea eax, [r14d + '0']
+    mov byte ptr [r13], al
+    inc r13
+    jmp .Lf2s_gen_loop
+.Lf2s_low_set:
+    test ebx, ebx
+    jz .Lf2s_emit_q_stop
+    # Both low & high: compare 2*R vs S (round-to-even on exact midpoint)
+    lea rdi, [rsp + 576]
+    lea rsi, [rsp + 0]
+    lea rdx, [rsp + 0]
+    call .Lf2s_add
+    lea rdi, [rsp + 576]
+    lea rsi, [rsp + 144]
+    call .Lf2s_cmp
+    cmp eax, 0
+    jl .Lf2s_emit_q_stop
+    jg .Lf2s_emit_q1_stop
+    test r14d, 1
+    jz .Lf2s_emit_q_stop
+.Lf2s_emit_q1_stop:
+    inc r14d
+.Lf2s_emit_q_stop:
+    lea eax, [r14d + '0']
+    mov byte ptr [r13], al
+    inc r13
+
+    # Format digits [rsp+720..r13) with decimal exponent e10 = k - 1
+    lea r14, [rsp + 720]
+    sub r13, r14                            # r13 = n (1..17)
+    mov rbx, qword ptr [rsp + 768]          # rbx = k
+    lea r15, [rbx - 1]                      # r15 = e10
+    cmp r15, -4
+    jl .Lf2s_fmt_sci
+    cmp r15, 14
+    jg .Lf2s_fmt_sci
+
+    # Fixed notation (1e-4 <= |x| < 1e15)
+    test rbx, rbx
+    jg .Lf2s_fix_ge1
+    mov word ptr [r12], 0x2E30              # "0."
+    add r12, 2
+    mov rcx, rbx
+    neg rcx
+    jz 2f
+1:  mov byte ptr [r12], '0'
+    inc r12
+    dec rcx
+    jnz 1b
+2:  xor ecx, ecx
+3:  cmp rcx, r13
+    jae .Lf2s_done
+    mov al, byte ptr [r14 + rcx]
+    mov byte ptr [r12], al
+    inc r12
     inc rcx
-12: cmp rcx, rbp; jae .Lf2s_done
-    mov al, byte ptr [rcx]; mov byte ptr [r12], al
-    inc rcx; inc r12; jmp 12b
+    jmp 3b
+
+.Lf2s_fix_ge1:
+    cmp rbx, r13
+    jge .Lf2s_fix_int
+    xor ecx, ecx
+4:  cmp rcx, rbx
+    jae 5f
+    mov al, byte ptr [r14 + rcx]
+    mov byte ptr [r12], al
+    inc r12
+    inc rcx
+    jmp 4b
+5:  mov byte ptr [r12], '.'
+    inc r12
+6:  cmp rcx, r13
+    jae .Lf2s_done
+    mov al, byte ptr [r14 + rcx]
+    mov byte ptr [r12], al
+    inc r12
+    inc rcx
+    jmp 6b
+
+.Lf2s_fix_int:
+    xor ecx, ecx
+7:  cmp rcx, r13
+    jae 8f
+    mov al, byte ptr [r14 + rcx]
+    mov byte ptr [r12], al
+    inc r12
+    inc rcx
+    jmp 7b
+8:  mov rcx, rbx
+    sub rcx, r13
+    jz .Lf2s_done
+9:  mov byte ptr [r12], '0'
+    inc r12
+    dec rcx
+    jnz 9b
+    jmp .Lf2s_done
+
+.Lf2s_fmt_sci:
+    mov al, byte ptr [r14]
+    mov byte ptr [r12], al
+    inc r12
+    cmp r13, 1
+    jbe .Lf2s_sci_e
+    mov byte ptr [r12], '.'
+    inc r12
+    mov ecx, 1
+10: cmp rcx, r13
+    jae .Lf2s_sci_e
+    mov al, byte ptr [r14 + rcx]
+    mov byte ptr [r12], al
+    inc r12
+    inc rcx
+    jmp 10b
+.Lf2s_sci_e:
+    mov byte ptr [r12], 'e'
+    inc r12
+    mov byte ptr [r12], '+'
+    test r15, r15
+    jns 11f
+    mov byte ptr [r12], '-'
+    neg r15
+11: inc r12
+    mov eax, r15d
+    cmp eax, 10
+    jae 12f
+    mov byte ptr [r12], '0'
+    inc r12
+12: cmp eax, 100
+    jb 13f
+    xor edx, edx
+    mov ecx, 100
+    div ecx
+    add al, '0'
+    mov byte ptr [r12], al
+    inc r12
+    mov eax, edx
+    xor edx, edx
+    mov ecx, 10
+    div ecx
+    add al, '0'
+    mov byte ptr [r12], al
+    inc r12
+    add dl, '0'
+    mov byte ptr [r12], dl
+    inc r12
+    jmp .Lf2s_done
+13: cmp eax, 10
+    jb 14f
+    xor edx, edx
+    mov ecx, 10
+    div ecx
+    add al, '0'
+    mov byte ptr [r12], al
+    inc r12
+    mov eax, edx
+14: add al, '0'
+    mov byte ptr [r12], al
+    inc r12
+    jmp .Lf2s_done
+
 .Lf2s_zero:
-    mov byte ptr [r12], '0'; inc r12
+    mov byte ptr [r12], '0'
+    inc r12
 .Lf2s_done:
     mov byte ptr [r12], 0
-    mov rax, qword ptr [rbp - 72]
+    mov rax, qword ptr [rsp + 752]
+    add rsp, 776
     pop r15
     pop r14
     pop r13
     pop r12
     pop rbx
-    leave
+    pop rbp
+    ret
+
+# Local 18-limb (1152-bit) unsigned bigint helpers for Dragon4
+.Lf2s_set_shl:
+    xor edx, edx
+    mov r8d, 18
+1:  mov qword ptr [rdi + rdx * 8], 0
+    inc edx
+    dec r8d
+    jnz 1b
+    mov edx, ecx
+    shr edx, 6
+    and ecx, 63
+    mov r8, rax
+    shl r8, cl
+    mov qword ptr [rdi + rdx * 8], r8
+    test ecx, ecx
+    jz 2f
+    mov r9d, 64
+    sub r9d, ecx
+    mov ecx, r9d
+    shr rax, cl
+    mov qword ptr [rdi + rdx * 8 + 8], rax
+2:  ret
+
+.Lf2s_mul_u64:
+    xor r8d, r8d
+    xor ecx, ecx
+1:  mov rax, qword ptr [rdi + rcx * 8]
+    mul rsi
+    add rax, r8
+    adc rdx, 0
+    mov qword ptr [rdi + rcx * 8], rax
+    mov r8, rdx
+    inc ecx
+    cmp ecx, 18
+    jb 1b
+    ret
+
+.Lf2s_mul_pow10:
+    mov r9d, esi
+1:  cmp r9d, 19
+    jb 2f
+    movabs rsi, 0x8AC7230489E80000          # 10^19
+    call .Lf2s_mul_u64
+    sub r9d, 19
+    jmp 1b
+2:  test r9d, r9d
+    jz 4f
+    mov eax, 1
+3:  imul rax, rax, 10
+    dec r9d
+    jnz 3b
+    mov rsi, rax
+    call .Lf2s_mul_u64
+4:  ret
+
+.Lf2s_add:
+    xor r8d, r8d                            # i = 0, CF = 0
+    mov ecx, 18
+1:  mov rax, qword ptr [rsi + r8 * 8]
+    adc rax, qword ptr [rdx + r8 * 8]
+    mov qword ptr [rdi + r8 * 8], rax
+    lea r8, [r8 + 1]
+    dec ecx
+    jnz 1b
+    ret
+
+.Lf2s_sub:
+    xor r8d, r8d                            # i = 0, CF = 0
+    mov ecx, 18
+1:  mov rax, qword ptr [rdi + r8 * 8]
+    sbb rax, qword ptr [rsi + r8 * 8]
+    mov qword ptr [rdi + r8 * 8], rax
+    lea r8, [r8 + 1]
+    dec ecx
+    jnz 1b
+    ret
+
+.Lf2s_cmp:
+    mov ecx, 17
+1:  mov rax, qword ptr [rdi + rcx * 8]
+    cmp rax, qword ptr [rsi + rcx * 8]
+    jb 2f
+    ja 3f
+    dec ecx
+    jns 1b
+    xor eax, eax
+    ret
+2:  mov eax, -1
+    ret
+3:  mov eax, 1
     ret
 .Lrt_f64_to_str_end:
 
@@ -610,6 +941,338 @@
 
 # --- Zero-Libc Dynamic Heap, Vec<T>, StringBuilder, str.split, and fs.readLine Helpers ---
 
+# TTAS spinlock with exponential pause backoff on dword ptr [\lock_reg].
+# Uncontended fast path is 2 instructions (lock bts + jnc).
+.macro X64_SPIN_LOCK lock_reg, tmp1, tmp2
+    lock bts dword ptr [\lock_reg], 0
+    jnc .Lsl_acq_\@
+    mov \tmp1, 1
+.Lsl_wait_\@:
+    mov \tmp2, \tmp1
+.Lsl_pause_\@:
+    pause
+    dec \tmp2
+    jnz .Lsl_pause_\@
+    cmp \tmp1, 64
+    jae .Lsl_poll_\@
+    add \tmp1, \tmp1
+.Lsl_poll_\@:
+    cmp dword ptr [\lock_reg], 0
+    jne .Lsl_wait_\@
+    lock bts dword ptr [\lock_reg], 0
+    jc .Lsl_wait_\@
+.Lsl_acq_\@:
+.endm
+
+# Compute 128B-aligned shard byte offset (0..8064) from stack pointer -> \out_reg (clobbers \tmp_reg).
+# Uses 512 KiB stack granularity folded with upper bits and 128B stride so Linux/Windows (1 MiB) and
+# macOS (512 KiB) worker stacks map to distinct cache lines with zero L1/L2/Rosetta false sharing (#176).
+.macro X64_VEC_SHARD_OFF out_reg, tmp_reg
+    mov \out_reg, rsp
+    shr \out_reg, 12
+    mov \tmp_reg, \out_reg
+    shr \tmp_reg, 6
+    xor \out_reg, \tmp_reg
+    and \out_reg, 0x1F80
+.endm
+
+# Shared Vec growth capacity calculation: [r12+16]=old_cap, rsi=min_cap, r13=elem_size -> rax=page-aligned bytes
+.macro X64_VEC_CALC_BYTES hdr_size, ovf_lbl
+    mov rax, qword ptr [r12 + 16]
+    shl rax, 1
+    jc \ovf_lbl
+    cmp rax, rsi
+    cmovb rax, rsi
+    test rax, rax
+    jnz .Lvcb_nz_\@
+    mov eax, 1
+.Lvcb_nz_\@:
+    test rax, rax
+    js \ovf_lbl
+    imul rax, r13
+    jo \ovf_lbl
+    add rax, 4095 + \hdr_size
+    jo \ovf_lbl
+    and rax, -4096
+.endm
+
+# Shared Vec growth header init + old-element copy: rax=raw_base, r12=&vec, r13=elem_size, r14=mapped_bytes -> r15=new_ptr
+.macro X64_VEC_INIT_COPY hdr_size, skip_lbl
+    mov qword ptr [rax], r14
+    mov qword ptr [rax + 8], 0
+    lea r15, [rax + \hdr_size]
+    mov rsi, qword ptr [r12]
+    test rsi, rsi
+    jz \skip_lbl
+    mov rcx, qword ptr [r12 + 8]
+    imul rcx, r13
+    mov rdi, r15
+    rep movsb
+.endm
+
+# Shared Vec growth tail: compute new capacity and store {new_ptr, new_cap} into [r12].
+.macro X64_VEC_FINISH hdr_size
+    lea rax, [r14 - \hdr_size]
+    xor edx, edx
+    div r13
+    mov qword ptr [r12], r15
+    mov qword ptr [r12 + 16], rax
+.endm
+
+# Shared 64-shard recycled mapping cache lookup for Linux (0), macOS (1), and Windows (2) x86_64 (#175, #176).
+# 128B BSS header layout:
+#   Cache line 0: +0 table_ptr (8 KiB page pair of 64 x 128B shards, read-only after lock-free CAS init)
+#   Cache line 1: +64 glob_lock (u32), +72 xfer_ptr, +80 xfer_size, +88 large_ptr (Linux), +96 large_size (Linux)
+# Each 128B shard (own 128B cache-line pair): +0 lock (u32), +8 total_bytes, +16/+32/+48 3 x {ptr, size}.
+.macro X64_VEC_CACHE_LOOKUP os_kind, vcache_lbl, alloc_lbl, have_mem_lbl, hdr_size
+.if \os_kind != 0
+    cmp r14, 262144
+    ja \alloc_lbl
+.endif
+\vcache_lbl:
+    lea r8, [rip + 0]
+.if \os_kind == 0
+    cmp r14, 262144
+    ja .Lvcl_large_\@
+.endif
+    mov r10, r8
+    mov r11, qword ptr [r10]
+    test r11, r11
+    jz .Lvcl_init_\@
+.Lvcl_have_tbl_\@:
+    X64_VEC_SHARD_OFF rcx, rdx
+    lea r8, [r11 + rcx]
+    X64_SPIN_LOCK r8, eax, edx
+    xor ebx, ebx
+    mov r9, -1
+    lea rcx, [r8 + 16]
+    mov edx, 3
+.Lvcl_scan_\@:
+    mov rax, qword ptr [rcx]
+    test rax, rax
+    jz .Lvcl_snext_\@
+    mov rsi, qword ptr [rcx + 8]
+    cmp rsi, r14
+    jb .Lvcl_snext_\@
+    je .Lvcl_exact_\@
+    cmp rsi, r9
+    jae .Lvcl_snext_\@
+    mov rbx, rcx
+    mov r9, rsi
+.Lvcl_snext_\@:
+    add rcx, 16
+    dec edx
+    jnz .Lvcl_scan_\@
+    test rbx, rbx
+    jz .Lvcl_miss_\@
+    jmp .Lvcl_take_\@
+.Lvcl_exact_\@:
+    mov rbx, rcx
+    mov r9, rsi
+.Lvcl_take_\@:
+    mov rax, qword ptr [rbx]
+    mov qword ptr [rbx], 0
+    mov qword ptr [rbx + 8], 0
+    sub qword ptr [r8 + 8], r9
+    mov dword ptr [r8], 0
+.Lvcl_reuse_\@:
+    mov r14, r9
+    # A growing vector copies its initialized prefix below. A new
+    # Vec.zeroed preloads its length. Clear just those bytes to avoid
+    # dirtying spare pages in a larger, reclaimable mapping.
+    cmp qword ptr [r12], 0
+    jne \have_mem_lbl
+    mov rcx, qword ptr [r12 + 8]
+    test rcx, rcx
+    jz \have_mem_lbl
+    push rax
+    lea rdi, [rax + \hdr_size]
+    imul rcx, r13
+    xor eax, eax
+    rep stosb
+    pop rax
+    jmp \have_mem_lbl
+.Lvcl_miss_\@:
+    mov dword ptr [r8], 0
+    # Cross-thread transfer slot: plain read first so 0 atomic ops when empty/small.
+    cmp qword ptr [r10 + 80], r14
+    jb \alloc_lbl
+    lea r8, [r10 + 64]
+    X64_SPIN_LOCK r8, eax, edx
+    mov r9, qword ptr [r10 + 80]
+    cmp r9, r14
+    jb .Lvcl_xmiss_\@
+    mov rax, qword ptr [r10 + 72]
+    test rax, rax
+    jz .Lvcl_xmiss_\@
+    mov qword ptr [r10 + 72], 0
+    mov qword ptr [r10 + 80], 0
+    mov dword ptr [r8], 0
+    jmp .Lvcl_reuse_\@
+.Lvcl_xmiss_\@:
+    mov dword ptr [r8], 0
+    jmp \alloc_lbl
+.if \os_kind == 0
+.Lvcl_large_\@:
+    # One separate MADV_FREE slot in cache line 1 ([r8+88]/[r8+96], guarded by [r8+64]).
+    cmp qword ptr [r8 + 96], r14
+    jb \alloc_lbl
+    lea r8, [r8 + 64]
+    X64_SPIN_LOCK r8, eax, edx
+    mov r9, qword ptr [r8 + 32]
+    cmp r9, r14
+    jb .Lvcl_xmiss_\@
+    mov rax, qword ptr [r8 + 24]
+    test rax, rax
+    jz .Lvcl_xmiss_\@
+    mov qword ptr [r8 + 24], 0
+    mov qword ptr [r8 + 32], 0
+    mov dword ptr [r8], 0
+    jmp .Lvcl_reuse_\@
+.endif
+.Lvcl_init_\@:
+    # Cold path (once per process): allocate zeroed 8 KiB 64-shard table (128B/shard) and CAS into [rbx].
+    mov rbx, r10
+.if \os_kind == 0
+    xor edi, edi
+    mov esi, 8192
+    mov edx, 3
+    mov r10d, 0x22
+    mov r8, -1
+    xor r9d, r9d
+    mov eax, 9                              # Linux SYS_mmap
+    syscall
+    test rax, rax
+    jle \alloc_lbl
+    mov r11, rax
+    xor eax, eax
+    lock cmpxchg qword ptr [rbx], r11
+    je \alloc_lbl                           # freshly zeroed table has no cached entries yet
+    mov r15, rax
+    mov rdi, r11
+    mov esi, 8192
+    mov eax, 11                             # Linux SYS_munmap
+    syscall
+    mov r11, r15
+.elseif \os_kind == 1
+    xor edi, edi
+    mov esi, 8192
+    mov edx, 3
+    mov r10d, 0x1002
+    mov r8, -1
+    xor r9d, r9d
+    mov eax, 0x020000C5                     # macOS SYS_mmap
+    syscall
+    jc \alloc_lbl
+    test rax, rax
+    jle \alloc_lbl
+    mov r11, rax
+    xor eax, eax
+    lock cmpxchg qword ptr [rbx], r11
+    je \alloc_lbl
+    mov r15, rax
+    mov rdi, r11
+    mov esi, 8192
+    mov eax, 0x02000049                     # macOS SYS_munmap
+    syscall
+    mov r11, r15
+.else
+    mov edx, 8192
+    call .Lwvg_do_va
+    test rax, rax
+    jle \alloc_lbl
+    mov r11, rax
+    xor eax, eax
+    lock cmpxchg qword ptr [rbx], r11
+    je \alloc_lbl
+    mov r15, rax
+    mov rcx, r11
+    call .Lwvg_do_vf
+    mov r11, r15
+.endif
+    mov r10, rbx
+    jmp .Lvcl_have_tbl_\@
+.endm
+
+# Shared 64-shard recycled mapping cache store for Linux (0), macOS (1), and Windows (2) x86_64 (#175, #176).
+.macro X64_VEC_CACHE_FREE os_kind, vcache_lbl, unmap_lbl
+.if \os_kind == 0
+    cmp rsi, 4194304
+    ja \unmap_lbl
+.else
+    cmp rsi, 262144
+    ja \unmap_lbl
+.endif
+\vcache_lbl:
+    lea r8, [rip + 0]
+.if \os_kind == 0
+    cmp rsi, 262144
+    ja .Lvcf_large_\@
+.endif
+    mov r10, r8
+    mov r8, qword ptr [r10]
+    test r8, r8
+    jz \unmap_lbl
+    X64_VEC_SHARD_OFF rcx, rdx
+    add r8, rcx
+    X64_SPIN_LOCK r8, eax, edx
+    mov rdx, qword ptr [r8 + 8]
+    add rdx, rsi
+    cmp rdx, 524288
+    ja .Lvcf_sfull_\@
+    lea rcx, [r8 + 16]
+    cmp qword ptr [rcx], 0; je .Lvcf_store_\@
+    add rcx, 16
+    cmp qword ptr [rcx], 0; je .Lvcf_store_\@
+    add rcx, 16
+    cmp qword ptr [rcx], 0; je .Lvcf_store_\@
+.Lvcf_sfull_\@:
+    mov dword ptr [r8], 0
+    # Cross-thread transfer slot: plain read first so 0 atomic ops if occupied.
+    cmp qword ptr [r10 + 72], 0
+    jne \unmap_lbl
+    lea r8, [r10 + 64]
+    X64_SPIN_LOCK r8, eax, edx
+    cmp qword ptr [r10 + 72], 0
+    jne .Lvcf_xfull_\@
+    mov qword ptr [r10 + 72], rdi
+    mov qword ptr [r10 + 80], rsi
+    mov dword ptr [r8], 0
+    pop rax
+    ret
+.Lvcf_xfull_\@:
+    mov dword ptr [r8], 0
+    jmp \unmap_lbl
+.Lvcf_store_\@:
+    mov qword ptr [rcx], rdi
+    mov qword ptr [rcx + 8], rsi
+    mov qword ptr [r8 + 8], rdx
+    mov dword ptr [r8], 0
+    pop rax
+    ret
+.if \os_kind == 0
+.Lvcf_large_\@:
+    # MADV_FREE can recycle cold pages under memory pressure. Keep at
+    # most one large region and never hold the spin lock across a syscall.
+    cmp qword ptr [r8 + 88], 0
+    jne \unmap_lbl
+    mov edx, 8
+    mov eax, 28                             # SYS_madvise
+    syscall
+    test eax, eax
+    jnz \unmap_lbl
+    lea r8, [r8 + 64]
+    X64_SPIN_LOCK r8, eax, edx
+    cmp qword ptr [r8 + 24], 0
+    jne .Lvcf_xfull_\@
+    mov qword ptr [r8 + 24], rdi
+    mov qword ptr [r8 + 32], rsi
+    mov dword ptr [r8], 0
+    pop rax
+    ret
+.endif
+.endm
+
 # __rt_vec_grow(rdi=&vec, rsi=min_cap, rdx=elem_size) on Linux x86_64
 # Keep payloads one cache line past the page-aligned mapping base.
 # This avoids split cache lines on bulk reads into Vec<u8> and file
@@ -624,21 +1287,7 @@
     push r15
     mov r12, rdi
     mov r13, rdx
-    mov rax, qword ptr [r12 + 16]
-    shl rax, 1
-    jc 8f
-    cmp rax, rsi
-    cmovb rax, rsi
-    test rax, rax
-    jnz 1f
-    mov eax, 1
-1:  test rax, rax
-    js 8f
-    imul rax, r13
-    jo 8f
-    add rax, 4095 + LIN_VEC_HEADER
-    jo 8f
-    and rax, -4096
+    X64_VEC_CALC_BYTES LIN_VEC_HEADER, 8f
     # Avoid power-of-2 slabs missing 2^N element counts by the 64B header.
     cmp rax, 65536
     jb 11f
@@ -669,70 +1318,7 @@
     lea r15, [rax + LIN_VEC_HEADER]
     jmp 2f
 .Lvg_try_cache:
-    # Check small thread-safe recycled mapping cache before hitting mmap.
-.Lvg_vcache:
-    lea r8, [rip + 0]
-.Lvg_lock:
-    lock bts dword ptr [r8], 0
-    jnc .Lvg_have
-    pause
-    jmp .Lvg_lock
-.Lvg_have:
-    cmp r14, 262144; ja .Lvg_large
-    xor ebx, ebx                            # best slot ptr (0 = none)
-    mov r9, -1                              # best slot size
-    lea rcx, [r8 + 16]
-    mov edx, 4
-.Lvg_scan:
-    mov rax, qword ptr [rcx]
-    test rax, rax
-    jz .Lvg_snext
-    mov rsi, qword ptr [rcx + 8]
-    cmp rsi, r14
-    jb .Lvg_snext
-    cmp rsi, r9
-    jae .Lvg_snext
-    mov rbx, rcx
-    mov r9, rsi
-.Lvg_snext:
-    add rcx, 16
-    dec edx
-    jnz .Lvg_scan
-    test rbx, rbx
-    jz .Lvg_cache_miss
-    mov rax, qword ptr [rbx]
-    mov qword ptr [rbx], 0
-    mov qword ptr [rbx + 8], 0
-    sub qword ptr [r8 + 8], r9
-.Lvg_reuse:
-    mov dword ptr [r8], 0
-    mov r14, r9
-    # A growing vector copies its initialized prefix below. A new
-    # Vec.zeroed preloads its length. Clear just those bytes to avoid
-    # dirtying spare pages in a larger, reclaimable mapping.
-    cmp qword ptr [r12], 0
-    jne .Lvg_have_mem
-    mov rcx, qword ptr [r12 + 8]
-    test rcx, rcx
-    jz .Lvg_have_mem
-    push rax
-    lea rdi, [rax + LIN_VEC_HEADER]
-    imul rcx, r13
-    xor eax, eax
-    rep stosb
-    pop rax
-    jmp .Lvg_have_mem
-.Lvg_large:
-    # One separate slot in the 128-byte cache header. The kernel can
-    # discard any page, including the old header, until it is rewritten.
-    mov r9, qword ptr [r8 + 88]
-    cmp r9, r14; jb .Lvg_cache_miss
-    mov rax, qword ptr [r8 + 80]
-    mov qword ptr [r8 + 80], 0
-    mov qword ptr [r8 + 88], 0
-    jmp .Lvg_reuse
-.Lvg_cache_miss:
-    mov dword ptr [r8], 0
+    X64_VEC_CACHE_LOOKUP 0, .Lvg_vcache, .Lvg_alloc, .Lvg_have_mem, LIN_VEC_HEADER
 .Lvg_alloc:
     xor edi, edi
     mov rsi, r14
@@ -745,26 +1331,13 @@
     test rax, rax
     jle 8f
 .Lvg_have_mem:
-    mov qword ptr [rax], r14
-    mov qword ptr [rax + 8], 0
-    lea r15, [rax + LIN_VEC_HEADER]         # new_ptr
-    mov rsi, qword ptr [r12]
-    test rsi, rsi
-    jz 2f
-    mov rcx, qword ptr [r12 + 8]
-    imul rcx, r13
-    mov rdi, r15
-    rep movsb
+    X64_VEC_INIT_COPY LIN_VEC_HEADER, 2f
     mov rdi, qword ptr [r12]
     sub rdi, LIN_VEC_HEADER
     mov rsi, qword ptr [rdi]
     mov eax, 11                             # SYS_munmap
     syscall
-2:  lea rax, [r14 - LIN_VEC_HEADER]
-    xor edx, edx
-    div r13
-    mov qword ptr [r12], r15
-    mov qword ptr [r12 + 16], rax
+2:  X64_VEC_FINISH LIN_VEC_HEADER
     pop r15
     pop r14
     pop r13
@@ -785,22 +1358,10 @@
     push r15
     mov r12, rdi
     mov r13, rdx
-    mov rax, qword ptr [r12 + 16]
-    shl rax, 1
-    jc 8f
-    cmp rax, rsi
-    cmovb rax, rsi
-    test rax, rax
-    jnz 1f
-    mov eax, 1
-1:  test rax, rax
-    js 8f
-    imul rax, r13
-    jo 8f
-    add rax, 4111
-    jo 8f
-    and rax, -4096
+    X64_VEC_CALC_BYTES 16, 8f
     mov r14, rax
+    X64_VEC_CACHE_LOOKUP 1, .Lmvg_vcache, .Lmvg_alloc, .Lmvg_have_mem, 16
+.Lmvg_alloc:
     xor edi, edi
     mov rsi, r14
     mov edx, 3
@@ -812,26 +1373,14 @@
     jc 8f
     test rax, rax
     jle 8f
-    mov qword ptr [rax], r14
-    mov qword ptr [rax + 8], 0
-    lea r15, [rax + 16]
-    mov rsi, qword ptr [r12]
-    test rsi, rsi
-    jz 2f
-    mov rcx, qword ptr [r12 + 8]
-    imul rcx, r13
-    mov rdi, r15
-    rep movsb
+.Lmvg_have_mem:
+    X64_VEC_INIT_COPY 16, 2f
     mov rdi, qword ptr [r12]
     sub rdi, 16
     mov rsi, qword ptr [rdi]
     mov eax, 0x02000049                     # macOS munmap
     syscall
-2:  lea rax, [r14 - 16]
-    xor edx, edx
-    div r13
-    mov qword ptr [r12], r15
-    mov qword ptr [r12 + 16], rax
+2:  X64_VEC_FINISH 16
     pop r15
     pop r14
     pop r13
@@ -853,56 +1402,22 @@
     push r14
     push r15
     and rsp, -16
-    sub rsp, 32
     mov r12, rdi
     mov r13, rdx
-    mov rax, qword ptr [r12 + 16]
-    shl rax, 1
-    jc 8f
-    cmp rax, rsi
-    cmovb rax, rsi
-    test rax, rax
-    jnz 1f
-    mov eax, 1
-1:  test rax, rax
-    js 8f
-    imul rax, r13
-    jo 8f
-    add rax, 4111
-    jo 8f
-    and rax, -4096
+    X64_VEC_CALC_BYTES 16, 8f
     mov r14, rax
-    xor ecx, ecx
+    X64_VEC_CACHE_LOOKUP 2, .Lwvg_vcache, .Lwvg_alloc, .Lwvg_have_mem, 16
+.Lwvg_alloc:
     mov rdx, r14
-    mov r8d, 0x3000                         # MEM_COMMIT | MEM_RESERVE
-    mov r9d, 4                              # PAGE_READWRITE
-    .byte 0xFF, 0x15
-    .long 0
-.Lwvg_p_va:
+    call .Lwvg_do_va
     test rax, rax
     jle 8f
-    mov qword ptr [rax], r14
-    mov qword ptr [rax + 8], 0
-    lea r15, [rax + 16]
-    mov rsi, qword ptr [r12]
-    test rsi, rsi
-    jz 2f
-    mov rcx, qword ptr [r12 + 8]
-    imul rcx, r13
-    mov rdi, r15
-    rep movsb
+.Lwvg_have_mem:
+    X64_VEC_INIT_COPY 16, 2f
     mov rcx, qword ptr [r12]
     sub rcx, 16
-    xor edx, edx
-    mov r8d, 0x8000                         # MEM_RELEASE
-    .byte 0xFF, 0x15
-    .long 0
-.Lwvg_p_vf:
-2:  lea rax, [r14 - 16]
-    xor edx, edx
-    div r13
-    mov qword ptr [r12], r15
-    mov qword ptr [r12 + 16], rax
+    call .Lwvg_do_vf
+2:  X64_VEC_FINISH 16
     lea rsp, [rbp - 40]
     pop r15
     pop r14
@@ -912,6 +1427,25 @@
     pop rbp
 9:  ret
 8:  ud2                                     # invalid capacity or allocation failure
+.Lwvg_do_va:
+    sub rsp, 40                             # align rsp (entry 8 mod 16 -> 0 mod 16) + 32B Win64 shadow
+    xor ecx, ecx
+    mov r8d, 0x3000                         # MEM_COMMIT | MEM_RESERVE
+    mov r9d, 4                              # PAGE_READWRITE
+    .byte 0xFF, 0x15
+    .long 0
+.Lwvg_p_va:
+    add rsp, 40
+    ret
+.Lwvg_do_vf:
+    sub rsp, 40
+    xor edx, edx
+    mov r8d, 0x8000                         # MEM_RELEASE
+    .byte 0xFF, 0x15
+    .long 0
+.Lwvg_p_vf:
+    add rsp, 40
+    ret
 .Lwin_vec_grow_end:
 
 # __rt_vec_free(rdi=&vec) on Linux x86_64 — preserves rax!
@@ -930,55 +1464,12 @@
     mov dword ptr [rdi + 8], 0              # release static BSS scratch lock (0 syscalls!)
     pop rax
     ret
-2:  cmp rsi, 4194304
-    ja .Lvf_unmap
-.Lvf_vcache:
-    lea r8, [rip + 0]
-    cmp rsi, 262144; jbe .Lvf_lock
-    # MADV_FREE can recycle cold pages under memory pressure. Keep at
-    # most one large region and never hold the spin lock across a syscall.
-    cmp qword ptr [r8 + 80], 0; jne .Lvf_unmap
-    mov edx, 8
-    mov eax, 28                             # SYS_madvise
-    syscall
-    test eax, eax; jnz .Lvf_unmap
-.Lvf_lock:
-    lock bts dword ptr [r8], 0
-    jnc .Lvf_have
-    pause
-    jmp .Lvf_lock
-.Lvf_have:
-    mov rdx, qword ptr [r8 + 8]
-    cmp rsi, 262144; ja .Lvf_large
-    add rdx, rsi
-    cmp rdx, 524288
-    ja .Lvf_unlock_unmap
-    lea rcx, [r8 + 16]
-    lea r9, [r8 + 80]
-.Lvf_scan:
-    cmp qword ptr [rcx], 0
-    je .Lvf_store
-    add rcx, 16
-    cmp rcx, r9
-    jb .Lvf_scan
-    jmp .Lvf_unlock_unmap
-.Lvf_large:
-    lea rcx, [r8 + 80]
-    cmp qword ptr [rcx], 0; je .Lvf_store
-.Lvf_unlock_unmap:
-    mov dword ptr [r8], 0
+2:  X64_VEC_CACHE_FREE 0, .Lvf_vcache, .Lvf_unmap
 .Lvf_unmap:
     mov eax, 11                             # SYS_munmap
     syscall
     pop rax
 1:  ret
-.Lvf_store:
-    mov qword ptr [rcx], rdi
-    mov qword ptr [rcx + 8], rsi
-    mov qword ptr [r8 + 8], rdx
-    mov dword ptr [r8], 0
-    pop rax
-    ret
 .Llin_vec_free_end:
 
 # __rt_vec_free(rdi=&vec) on macOS x86_64 — preserves rax!
@@ -992,6 +1483,8 @@
     push rax
     lea rdi, [rsi - 16]
     mov rsi, qword ptr [rdi]
+    X64_VEC_CACHE_FREE 1, .Lmvf_vcache, .Lmvf_unmap
+.Lmvf_unmap:
     mov eax, 0x02000049                     # macOS munmap
     syscall
     pop rax
@@ -1006,20 +1499,24 @@
     mov qword ptr [rdi], 0
     mov qword ptr [rdi + 8], 0
     mov qword ptr [rdi + 16], 0
+    push rax
+    lea rdi, [rsi - 16]
+    mov rsi, qword ptr [rdi]
+    X64_VEC_CACHE_FREE 2, .Lwvf_vcache, .Lwvf_unmap
+.Lwvf_unmap:
     push rbp
     mov rbp, rsp
-    push rax
     and rsp, -16
     sub rsp, 32
-    lea rcx, [rsi - 16]
+    mov rcx, rdi
     xor edx, edx
     mov r8d, 0x8000                         # MEM_RELEASE
     .byte 0xFF, 0x15
     .long 0
 .Lwvf_p_vf:
-    mov rax, qword ptr [rbp - 8]
     mov rsp, rbp
     pop rbp
+    pop rax
 1:  ret
 .Lwin_vec_free_end:
 
@@ -1038,24 +1535,18 @@
     sub rsp, 48                             # [rsp+0..31] MS x64 shadow, [rsp+32] new_raw out
     mov r12, rdi
     mov r13, rdx
-    mov rax, qword ptr [rip + .Luvg_p_systab]
+    mov r15, qword ptr [rip + .Luvg_p_systab]
 .Luvg_p_systab:
-    mov rbx, qword ptr [rax + 0x60]         # SystemTable->BootServices
-    mov rax, qword ptr [r12 + 16]
-    shl rax, 1
-    jc 8f
-    cmp rax, rsi
-    cmovb rax, rsi
+    mov rax, qword ptr [rip + .Luvg_p_conout]
+.Luvg_p_conout:
     test rax, rax
-    jnz 1f
-    mov eax, 1
-1:  test rax, rax
-    js 8f
-    imul rax, r13
-    jo 8f
-    add rax, 4111
-    jo 8f
-    and rax, -4096
+    jz 8f
+    test r15, r15
+    jz 8f
+    mov rbx, qword ptr [r15 + 0x60]         # SystemTable->BootServices
+    test rbx, rbx
+    jz 8f
+    X64_VEC_CALC_BYTES 16, 8f
     mov r14, rax
     mov qword ptr [rsp + 32], 0
     mov ecx, 2                              # EfiLoaderData
@@ -1076,24 +1567,11 @@
     cld
     rep stosq
     pop rax
-    mov qword ptr [rax], r14
-    mov qword ptr [rax + 8], 0
-    lea r15, [rax + 16]
-    mov rsi, qword ptr [r12]
-    test rsi, rsi
-    jz 2f
-    mov rcx, qword ptr [r12 + 8]
-    imul rcx, r13
-    mov rdi, r15
-    rep movsb
+    X64_VEC_INIT_COPY 16, 2f
     mov rcx, qword ptr [r12]
     sub rcx, 16
     call qword ptr [rbx + 0x48]             # BootServices->FreePool
-2:  lea rax, [r14 - 16]
-    xor edx, edx
-    div r13
-    mov qword ptr [r12], r15
-    mov qword ptr [r12 + 16], rax
+2:  X64_VEC_FINISH 16
     lea rsp, [rbp - 40]
     pop r15
     pop r14
@@ -1102,7 +1580,19 @@
     pop rbx
     pop rbp
 9:  ret
-8:  ud2                                     # invalid capacity or allocation failure
+8:  test r15, r15
+    jz 7f
+    mov rax, qword ptr [r15 + 0x58]         # RuntimeServices
+    test rax, rax
+    jz 7f
+    mov ecx, 2                              # EfiResetShutdown
+    xor edx, edx
+    xor r8d, r8d
+    xor r9d, r9d
+    call qword ptr [rax + 0x68]             # ResetSystem
+7:  cli
+    hlt
+    jmp 7b
 .Luefi_vec_grow_end:
 
 # __rt_vec_free(rdi=&vec) on UEFI x86_64 — preserves rax!
@@ -1118,12 +1608,20 @@
     push rax
     and rsp, -16
     sub rsp, 32
+    mov rax, qword ptr [rip + .Luvf_p_conout]
+.Luvf_p_conout:
+    test rax, rax
+    jz 2f
     mov rax, qword ptr [rip + .Luvf_p_systab]
 .Luvf_p_systab:
+    test rax, rax
+    jz 2f
     mov rax, qword ptr [rax + 0x60]         # SystemTable->BootServices
+    test rax, rax
+    jz 2f
     lea rcx, [rsi - 16]
     call qword ptr [rax + 0x48]             # BootServices->FreePool
-    lea rsp, [rbp - 8]
+2:  lea rsp, [rbp - 8]
     pop rax
     pop rbp
 1:  ret
@@ -1391,24 +1889,44 @@
     mov qword ptr [rbp - 80], rax           # dlen
     test rax, rax
     jnz .Lspl_nonempty
-    # Empty delimiter: split into 1-byte strings
+    # Empty delimiter: split by UTF-8 codepoint length (#644)
     xor r12d, r12d
 .Lspl_el:
     cmp r12, qword ptr [rbp - 72]
     jae .Lspl_done
-    mov edi, 2
+    mov rcx, qword ptr [rbp - 48]
+    movzx edx, byte ptr [rcx + r12]
+    mov r13d, 1
+    cmp edx, 0xC0
+    jb .Lspl_el_clamp
+    mov r13d, 2
+    cmp edx, 0xE0
+    jb .Lspl_el_clamp
+    mov r13d, 3
+    cmp edx, 0xF0
+    jb .Lspl_el_clamp
+    mov r13d, 4
+.Lspl_el_clamp:
+    mov rax, qword ptr [rbp - 72]
+    sub rax, r12
+    cmp r13, rax
+    cmova r13, rax
+    lea rdi, [r13 + 1]
     .byte 0xE8; .long 0
 .Lspl_p_sa1:
-    mov rcx, qword ptr [rbp - 48]
-    mov dl, byte ptr [rcx + r12]
-    mov byte ptr [rax], dl
-    mov byte ptr [rax + 1], 0
+    mov rbx, rax
+    mov rdi, rbx
+    mov rsi, qword ptr [rbp - 48]
+    add rsi, r12
+    mov rcx, r13
+    rep movsb
+    mov byte ptr [rbx + r13], 0
     mov rdi, qword ptr [rbp - 64]
-    mov rsi, rax
+    mov rsi, rbx
     mov edx, 8
     .byte 0xE8; .long 0
 .Lspl_p_vp1:
-    inc r12
+    add r12, r13
     jmp .Lspl_el
 .Lspl_nonempty:
     xor r12d, r12d                          # start = 0
@@ -1550,11 +2068,16 @@
 1:  mov rax, qword ptr [r14]
     cmp rax, qword ptr [r14 + 8]
     jb 15f
-    xor eax, eax                            # SYS_read
-    xor edi, edi                            # fd = 0 (stdin)
+.Llrl_sys:
+    mov eax, 0                              # Linux SYS_read (patched for macOS/FreeBSD)
+    xor edi, edi                            # fd = 0 (stdin), also clears CF=0
     lea rsi, [r14 + 16]
     mov edx, 4096
     syscall
+    jnc 14f
+    neg rax
+14: cmp rax, -4                             # retry on EINTR (Linux -4, macOS/FreeBSD CF=1 & 4) (#645)
+    je .Llrl_sys
     cmp rax, 0
     jle 3f
     mov qword ptr [r14], 0
@@ -1608,12 +2131,10 @@
     dec qword ptr [rbp - 48]
     jmp 4f
 3:  test r13d, r13d
-    jnz 30f
+    jnz 2b                                  # strip trailing '\r' even at EOF without '\n' (#647)
     mov qword ptr [r12], 0
     mov qword ptr [r12 + 8], 0
     jmp 5f
-30: test ebx, ebx
-    js 4f
 40: # Fast path (<= 255B line): allocate directly from string arena, zero mmap/munmap!
     lea rdi, [rbx + 1]
     .byte 0xE8; .long 0
@@ -1644,128 +2165,86 @@
     ret
 .Llin_fs_rl_end:
 
-# __rt_fs_read_line(rdi=&out_opt) on macOS x86_64
-.Lmac_fs_rl_start:
-    push rbp
-    mov rbp, rsp
-    push rbx
-    push r12
-    push r13
-    sub rsp, 56
-    mov r12, rdi
-    xor r13d, r13d
-    mov qword ptr [rbp - 48], 0
-    mov qword ptr [rbp - 40], 0
-    mov qword ptr [rbp - 32], 0
-1:  mov eax, 0x02000003                     # macOS read
-    xor edi, edi
-    lea rsi, [rbp - 56]
-    mov edx, 1
-    syscall
-    jc 3f
-    cmp rax, 1
-    jne 3f
-    mov r13d, 1
-    movzx esi, byte ptr [rbp - 56]
-    cmp esi, 10
-    je 2f
-    lea rdi, [rbp - 48]
-    .byte 0xE8; .long 0
-.Lmrl_p_sbb:
-    jmp 1b
-2:  mov rax, qword ptr [rbp - 40]
-    test rax, rax
-    jz 4f
-    mov rcx, qword ptr [rbp - 48]
-    cmp byte ptr [rcx + rax - 1], 13
-    jne 4f
-    dec qword ptr [rbp - 40]
-    jmp 4f
-3:  test r13d, r13d
-    jnz 4f
-    mov qword ptr [r12], 0
-    mov qword ptr [r12 + 8], 0
-    jmp 5f
-4:  lea rdi, [rbp - 48]
-    .byte 0xE8; .long 0
-.Lmrl_p_sbt:
-    mov qword ptr [r12], 1
-    mov qword ptr [r12 + 8], rax
-    lea rdi, [rbp - 48]
-    .byte 0xE8; .long 0
-.Lmrl_p_free:
-5:  mov rax, r12
-    lea rsp, [rbp - 24]
-    pop r13
-    pop r12
-    pop rbx
-    pop rbp
-    ret
-.Lmac_fs_rl_end:
-
-# __rt_fs_read_line(rdi=&out_opt) on Windows x86_64
+# __rt_fs_read_line(rdi=&out_opt) on Windows x86_64 (4 KiB BSS-buffered stdin)
 .Lwin_fs_rl_start:
     push rbp
     mov rbp, rsp
     push rbx
     push r12
     push r13
+    push r14
     sub rsp, 80
     and rsp, -16
-    sub rsp, 48                             # permanent shadow + 5th arg, rsp <= rbp-152
+    sub rsp, 48                             # permanent shadow + 5th arg
     mov r12, rdi
     xor r13d, r13d
+    mov qword ptr [rbp - 56], 0
     mov qword ptr [rbp - 48], 0
     mov qword ptr [rbp - 40], 0
-    mov qword ptr [rbp - 32], 0
+.Lwrl_bss:
+    lea r14, [rip + 0]                      # patched -> BSS stdin buffer [pos, end, 4096B]
+    xor ebx, ebx                            # lazy hStdin
+1:  mov rax, qword ptr [r14]
+    cmp rax, qword ptr [r14 + 8]
+    jb 15f
+    test rbx, rbx
+    jnz 10f
     mov ecx, -10                            # STD_INPUT_HANDLE
     .byte 0xFF, 0x15
     .long 0
 .Lwrl_p_gsh:
     mov rbx, rax                            # hStdin
-1:  mov rcx, rbx
-    lea rdx, [rbp - 56]
-    mov r8d, 1
-    lea r9, [rbp - 60]
+10: mov dword ptr [rbp - 64], 0
+    mov rcx, rbx
+    lea rdx, [r14 + 16]
+    mov r8d, 4096
+    lea r9, [rbp - 64]
     mov qword ptr [rsp + 32], 0
     .byte 0xFF, 0x15
     .long 0
 .Lwrl_p_rf:
     test eax, eax
     jz 3f
-    cmp dword ptr [rbp - 60], 1
-    jne 3f
+    mov eax, dword ptr [rbp - 64]
+    test eax, eax
+    jz 3f
+    mov qword ptr [r14], 0
+    mov qword ptr [r14 + 8], rax
+    xor eax, eax
+15: movzx esi, byte ptr [r14 + 16 + rax]
+    inc rax
+    mov qword ptr [r14], rax
     mov r13d, 1
-    movzx esi, byte ptr [rbp - 56]
     cmp esi, 10
     je 2f
-    lea rdi, [rbp - 48]
+    lea rdi, [rbp - 56]
     .byte 0xE8; .long 0
 .Lwrl_p_sbb:
     jmp 1b
-2:  mov rax, qword ptr [rbp - 40]
+2:  mov rax, qword ptr [rbp - 48]
     test rax, rax
     jz 4f
-    mov rcx, qword ptr [rbp - 48]
+    mov rcx, qword ptr [rbp - 56]
     cmp byte ptr [rcx + rax - 1], 13
     jne 4f
-    dec qword ptr [rbp - 40]
+    dec qword ptr [rbp - 48]
     jmp 4f
 3:  test r13d, r13d
-    jnz 4f
+    jnz 2b                                  # strip trailing '\r' even at EOF without '\n' (#647)
     mov qword ptr [r12], 0
     mov qword ptr [r12 + 8], 0
     jmp 5f
-4:  lea rdi, [rbp - 48]
+4:  lea rdi, [rbp - 56]
     .byte 0xE8; .long 0
 .Lwrl_p_sbt:
     mov qword ptr [r12], 1
     mov qword ptr [r12 + 8], rax
-    lea rdi, [rbp - 48]
+    lea rdi, [rbp - 56]
     .byte 0xE8; .long 0
 .Lwrl_p_free:
 5:  mov rax, r12
-    lea rsp, [rbp - 24]
+    lea rsp, [rbp - 32]
+    pop r14
     pop r13
     pop r12
     pop rbx
@@ -1779,8 +2258,8 @@
     mov qword ptr [rdi + 8], 0
     mov qword ptr [rdi + 16], 0
     mov r8, qword ptr [rsi + 8]
-    cmp rdx, 24
-    jne 1f
+    test edx, edx
+    jns 1f
     mov r8, qword ptr [rsi + 16]
 1:  test r8, r8
     jz 9f
@@ -1790,17 +2269,19 @@
     mov rbx, rdi
     mov r12, rsi
     mov r13, rdx
+    and edx, 0x7FFFFFFF
     mov rsi, r8
     .byte 0xE8; .long 0
 .Lvcl_p_grow:
     mov rax, qword ptr [r12 + 8]
     mov qword ptr [rbx + 8], rax
     mov rcx, rax
-    cmp r13, 24
-    jne 2f
+    test r13d, r13d
+    jns 2f
     mov rcx, qword ptr [r12 + 16]
     mov qword ptr [rbx + 16], rcx
-2:  imul rcx, r13
+2:  and r13d, 0x7FFFFFFF
+    imul rcx, r13
     mov rdi, qword ptr [rbx]
     mov rsi, qword ptr [r12]
     rep movsb
@@ -1809,6 +2290,84 @@
     pop rbx
 9:  ret
 .Lrt_vec_clone_end:
+
+# Shared Map key hash (SplitMix64 for integers; page-safe, alignment-invariant 8-byte SWAR
+# word hash + avalanche mix for NUL-terminated str, matching ARM64 a64_emit_map_hash, #666).
+# Clobbers rax, rdx, r9, r10, r11 (preserves rcx, rbx, rdi, rsi, r12..r15 except out_reg).
+.macro X64_MAP_HASH key_reg, out_reg, use_mem, flag_arg
+.if \use_mem
+    cmp qword ptr [rbp - \flag_arg], 0
+.else
+    test \flag_arg, \flag_arg
+.endif
+    jne .Lmh_str_\@
+    mov \out_reg, \key_reg
+    mov r9, \out_reg; shr r9, 30; xor \out_reg, r9
+    movabs r9, 0xBF58476D1CE4E5B9; imul \out_reg, r9
+    mov r9, \out_reg; shr r9, 27; xor \out_reg, r9
+    movabs r9, 0x94D049BB133111EB; imul \out_reg, r9
+    mov r9, \out_reg; shr r9, 31; xor \out_reg, r9
+    jmp .Lmh_done_\@
+.Lmh_str_\@:
+    push rcx
+    movabs \out_reg, 0xCBF29CE484222325
+    movabs r9,  0xBF58476D1CE4E5B9
+    movabs rcx, 0x0101010101010101
+    movabs rdx, 0x8080808080808080
+    mov r10, \key_reg
+.Lmh_wlp_\@:
+    mov eax, r10d
+    and eax, 4095
+    cmp eax, 4088
+    ja .Lmh_ps_\@
+    mov r11, qword ptr [r10]
+    mov rax, r11
+    sub rax, rcx
+    not r11
+    and rax, r11
+    not r11
+    test rax, rdx
+    jnz .Lmh_tail_\@
+.Lmh_mix_\@:
+    xor \out_reg, r11
+    imul \out_reg, r9
+    add r10, 8
+    jmp .Lmh_wlp_\@
+.Lmh_ps_\@:
+    xor r11d, r11d
+    xor edx, edx
+.Lmh_pslp_\@:
+    movzx eax, byte ptr [r10 + rdx]
+    test eax, eax
+    jz .Lmh_tail_\@
+    shr r11, 8
+    shl rax, 56
+    or r11, rax
+    inc rdx
+    cmp edx, 8
+    jb .Lmh_pslp_\@
+    mov rdx, rcx
+    shl rdx, 7
+    jmp .Lmh_mix_\@
+.Lmh_tail_\@:
+    movzx eax, byte ptr [r10]
+    test eax, eax
+    jz .Lmh_fin_\@
+    xor \out_reg, rax
+    imul \out_reg, r9
+    inc r10
+    jmp .Lmh_tail_\@
+.Lmh_fin_\@:
+    mov rax, \out_reg
+    shr rax, 33
+    xor \out_reg, rax
+    imul \out_reg, r9
+    mov rax, \out_reg
+    shr rax, 33
+    xor \out_reg, rax
+    pop rcx
+.Lmh_done_\@:
+.endm
 
 # __rt_map_set(rdi=&map, rsi=key, rdx=val, ecx=is_str_key) -> rax (1=inserted, 0=updated)
 .Lrt_map_set_start:
@@ -1867,26 +2426,8 @@
     jne .Lms_rh_nx
     mov rdi, qword ptr [r13 + rax + 8]
     mov rsi, qword ptr [r13 + rax + 16]
-    cmp qword ptr [rbp - 72], 0
-    jne 2f
-    mov r8, rdi
-    mov r9, r8; shr r9, 30; xor r8, r9
-    movabs r9, 0xBF58476D1CE4E5B9; imul r8, r9
-    mov r9, r8; shr r9, 27; xor r8, r9
-    movabs r9, 0x94D049BB133111EB; imul r8, r9
-    mov r9, r8; shr r9, 31; xor r8, r9
-    jmp 3f
-2:  movabs r8, 0xCBF29CE484222325
-    movabs r9, 0x100000001B3
-    mov r10, rdi
-20: movzx eax, byte ptr [r10]
-    test eax, eax
-    jz 3f
-    xor r8, rax
-    imul r8, r9
-    inc r10
-    jmp 20b
-3:  lea r9, [r14 - 1]
+    X64_MAP_HASH rdi, r8, 1, 72
+    lea r9, [r14 - 1]
     and r8, r9
     mov r10, qword ptr [rbp - 96]
 30: lea r11, [r8 + r8 * 2]
@@ -1914,26 +2455,8 @@
     mov rax, qword ptr [rbp - 80]; mov qword ptr [r12 + 16], rax
 .Lms_ins:
     mov rdi, qword ptr [rbp - 56]
-    cmp qword ptr [rbp - 72], 0
-    jne 4f
-    mov r13, rdi
-    mov r9, r13; shr r9, 30; xor r13, r9
-    movabs r9, 0xBF58476D1CE4E5B9; imul r13, r9
-    mov r9, r13; shr r9, 27; xor r13, r9
-    movabs r9, 0x94D049BB133111EB; imul r13, r9
-    mov r9, r13; shr r9, 31; xor r13, r9
-    jmp 5f
-4:  movabs r13, 0xCBF29CE484222325
-    movabs r9, 0x100000001B3
-    mov r10, rdi
-40: movzx eax, byte ptr [r10]
-    test eax, eax
-    jz 5f
-    xor r13, rax
-    imul r13, r9
-    inc r10
-    jmp 40b
-5:  mov r12, qword ptr [rbp - 48]
+    X64_MAP_HASH rdi, r13, 1, 72
+    mov r12, qword ptr [rbp - 48]
     mov r14, qword ptr [r12 + 16]
     lea r15, [r14 - 1]
     and r13, r15
@@ -2023,26 +2546,8 @@
     jz .Lmg_miss
     cmp qword ptr [r12], 0
     je .Lmg_miss
-    test ecx, ecx
-    jne 1f
-    mov r13, rsi
-    mov r9, r13; shr r9, 30; xor r13, r9
-    movabs r9, 0xBF58476D1CE4E5B9; imul r13, r9
-    mov r9, r13; shr r9, 27; xor r13, r9
-    movabs r9, 0x94D049BB133111EB; imul r13, r9
-    mov r9, r13; shr r9, 31; xor r13, r9
-    jmp 2f
-1:  movabs r13, 0xCBF29CE484222325
-    movabs r9, 0x100000001B3
-    mov r10, rsi
-10: movzx eax, byte ptr [r10]
-    test eax, eax
-    jz 2f
-    xor r13, rax
-    imul r13, r9
-    inc r10
-    jmp 10b
-2:  lea r15, [r14 - 1]
+    X64_MAP_HASH rsi, r13, 0, ecx
+    lea r15, [r14 - 1]
     and r13, r15
 .Lmg_prb:
     test r14, r14
@@ -2124,26 +2629,8 @@
     jz .Lmr_miss
     cmp qword ptr [r12], 0
     je .Lmr_miss
-    test edx, edx
-    jne 1f
-    mov r13, rsi
-    mov r9, r13; shr r9, 30; xor r13, r9
-    movabs r9, 0xBF58476D1CE4E5B9; imul r13, r9
-    mov r9, r13; shr r9, 27; xor r13, r9
-    movabs r9, 0x94D049BB133111EB; imul r13, r9
-    mov r9, r13; shr r9, 31; xor r13, r9
-    jmp 2f
-1:  movabs r13, 0xCBF29CE484222325
-    movabs r9, 0x100000001B3
-    mov r10, rsi
-10: movzx eax, byte ptr [r10]
-    test eax, eax
-    jz 2f
-    xor r13, rax
-    imul r13, r9
-    inc r10
-    jmp 10b
-2:  lea r15, [r14 - 1]
+    X64_MAP_HASH rsi, r13, 0, edx
+    lea r15, [r14 - 1]
     and r13, r15
 .Lmr_prb:
     test r14, r14
@@ -2174,8 +2661,39 @@
     mov rax, rdx
     mov rbx, qword ptr [r12]
 .Lmr_hit:
-    mov qword ptr [rbx + rax], 2
     dec qword ptr [r12 + 8]
+    # Backward-shift deletion (Knuth Algorithm R — zero tombstones!)
+    lea r14, [r13 + 1]
+    and r14, r15
+.Lmr_bs_lp:
+    lea rcx, [r14 + r14 * 2]
+    shl rcx, 3
+    cmp qword ptr [rbx + rcx], 0
+    je .Lmr_bs_done
+    mov rsi, qword ptr [rbx + rcx + 8]
+    X64_MAP_HASH rsi, r8, 1, 56
+    and r8, r15
+    mov r9, r13; sub r9, r8; and r9, r15
+    mov r10, r14; sub r10, r8; and r10, r15
+    cmp r9, r10
+    jae .Lmr_bs_nx
+    lea rdx, [r13 + r13 * 2]
+    shl rdx, 3
+    mov rax, qword ptr [rbx + rcx]
+    mov qword ptr [rbx + rdx], rax
+    mov rax, qword ptr [rbx + rcx + 8]
+    mov qword ptr [rbx + rdx + 8], rax
+    mov rax, qword ptr [rbx + rcx + 16]
+    mov qword ptr [rbx + rdx + 16], rax
+    mov r13, r14
+.Lmr_bs_nx:
+    inc r14
+    and r14, r15
+    jmp .Lmr_bs_lp
+.Lmr_bs_done:
+    lea rdx, [r13 + r13 * 2]
+    shl rdx, 3
+    mov qword ptr [rbx + rdx], 0
     mov eax, 1
     jmp .Lmr_ret
 .Lmr_pnx:
@@ -2210,18 +2728,16 @@
     jae 2f
     movzx eax, byte ptr [r12 + rbx]
     cmp eax, 32; je 10f
-    cmp eax, 9;  je 10f
-    cmp eax, 10; je 10f
-    cmp eax, 13; jne 2f
+    sub eax, 9
+    cmp eax, 4; ja 2f
 10: inc rbx
     jmp 1b
 2:  cmp r13, rbx
     jbe 3f
     movzx eax, byte ptr [r12 + r13 - 1]
     cmp eax, 32; je 20f
-    cmp eax, 9;  je 20f
-    cmp eax, 10; je 20f
-    cmp eax, 13; jne 3f
+    sub eax, 9
+    cmp eax, 4; ja 3f
 20: dec r13
     jmp 2b
 3:  sub r13, rbx
@@ -2238,6 +2754,34 @@
     pop rbx
     ret
 .Lrt_str_trim_end:
+
+# Broadcast ASCII case-fold constants into xmm2..xmm4 (or ymm2..ymm4 when avx2=1).
+# Bias the 26 target bytes into [-128,-103]. All other bytes, including UTF-8,
+# compare greater and get a zero XOR mask. Input: ebx='A'(65) or 'a'(97). Clobbers edx.
+.macro X64_CASE_CONSTS avx2
+    mov edx, 128
+    sub edx, ebx
+    imul edx, edx, 0x01010101
+.if \avx2
+    vmovd xmm2, edx
+    vpbroadcastd ymm2, xmm2
+    mov edx, 0x99999999
+    vmovd xmm3, edx
+    vpbroadcastd ymm3, xmm3
+    mov edx, 0x20202020
+    vmovd xmm4, edx
+    vpbroadcastd ymm4, xmm4
+.else
+    movd xmm2, edx
+    pshufd xmm2, xmm2, 0
+    mov edx, 0x99999999
+    movd xmm3, edx
+    pshufd xmm3, xmm3, 0
+    mov edx, 0x20202020
+    movd xmm4, edx
+    pshufd xmm4, xmm4, 0
+.endif
+.endm
 
 # Linux x86_64 fast entry for __rt_str_case(rdi=s, esi=mode, rdx=opt_vec_ptr):
 # Single-pass 64B/iter SSE2 case-fold + NUL detect into a lock-guarded 64 KiB BSS scratch
@@ -2259,9 +2803,7 @@
 .Llscf_have:
     push rbx
     push r12
-    push r13
     push r14
-    sub rsp, 8
     mov r12, rdi
     mov r14, rdx
     mov rax, rcx                            # dst = scratch + 64
@@ -2308,17 +2850,7 @@
     cmp byte ptr [rax - 52], 2
     je .Llscf_avx2
 .Llscf_sse2:
-    mov edx, 128
-    sub edx, ebx
-    imul edx, edx, 0x01010101
-    movd xmm2, edx
-    pshufd xmm2, xmm2, 0
-    mov edx, 0x99999999
-    movd xmm3, edx
-    pshufd xmm3, xmm3, 0
-    mov edx, 0x20202020
-    movd xmm4, edx
-    pshufd xmm4, xmm4, 0
+    X64_CASE_CONSTS 0
     pxor xmm11, xmm11
 .Llscf_p1:
     lea r8, [r12 + rcx]
@@ -2414,9 +2946,7 @@
     mov qword ptr [r14], rax
     mov qword ptr [r14 + 8], rcx
     mov qword ptr [r14 + 16], 65536
-    add rsp, 8
     pop r14
-    pop r13
     pop r12
     pop rbx
     ret
@@ -2430,9 +2960,7 @@
     shr ebx, 5
     mov esi, ebx
     mov rdx, r14
-    add rsp, 8
     pop r14
-    pop r13
     pop r12
     pop rbx
     jmp .Llin_str_case_fast_end
@@ -2454,17 +2982,7 @@
     inc rcx
     jmp .Llscf_ap1
 .Llscf_ap32_init:
-    mov edx, 128
-    sub edx, ebx
-    imul edx, edx, 0x01010101
-    vmovd xmm2, edx
-    vpbroadcastd ymm2, xmm2
-    mov edx, 0x99999999
-    vmovd xmm3, edx
-    vpbroadcastd ymm3, xmm3
-    mov edx, 0x20202020
-    vmovd xmm4, edx
-    vpbroadcastd ymm4, xmm4
+    X64_CASE_CONSTS 1
     vpxor ymm11, ymm11, ymm11
 .Llscf_ap32:
     lea r8, [r12 + rcx]
@@ -2563,19 +3081,7 @@
     mov rdi, r13
     and rdi, -16
     jz .Lcas_vec_end
-    # Bias the 26 target bytes into [-128,-103]. All other bytes,
-    # including UTF-8, compare greater and therefore get a zero XOR mask.
-    mov edx, 128
-    sub edx, ebx
-    imul edx, edx, 0x01010101
-    movd xmm2, edx
-    pshufd xmm2, xmm2, 0
-    mov edx, 0x99999999
-    movd xmm3, edx
-    pshufd xmm3, xmm3, 0
-    mov edx, 0x20202020
-    movd xmm4, edx
-    pshufd xmm4, xmm4, 0
+    X64_CASE_CONSTS 0
     # 2x unrolled 32-byte SSE2 loop using xmm0..xmm5 (all volatile on Windows x64)
     lea rsi, [rdi - 16]
     cmp rcx, rsi
@@ -2612,17 +3118,7 @@
     mov rdi, r13
     and rdi, -16
     jz .Lcas_vec64_end
-    mov edx, 128
-    sub edx, ebx
-    imul edx, edx, 0x01010101
-    movd xmm2, edx
-    pshufd xmm2, xmm2, 0
-    mov edx, 0x99999999
-    movd xmm3, edx
-    pshufd xmm3, xmm3, 0
-    mov edx, 0x20202020
-    movd xmm4, edx
-    pshufd xmm4, xmm4, 0
+    X64_CASE_CONSTS 0
     # 4x unrolled 64-byte SSE2 loop using xmm0..xmm10 (all volatile on SysV Linux/macOS)
     mov rsi, r13
     and rsi, -64

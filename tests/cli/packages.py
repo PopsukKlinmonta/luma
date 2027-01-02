@@ -37,6 +37,13 @@ def test_packages(compiler, root):
     invoke(app, "install", "--path", "../geometry", error="cannot update")
     assert temp.read_text() == "preserve me" and manifest.read_bytes() == original
     temp.unlink()
+    hardlink = root / "luma_hardlink.toml"
+    os.link(manifest, hardlink)
+    try:
+        invoke(app, "install", "--path", "../geometry", error="cannot update manifest")
+        assert manifest.read_bytes() == original and hardlink.read_bytes() == original
+    finally:
+        hardlink.unlink()
     shadow = app / "src/geometry.lm"
     shadow.write_text("// local module")
     invoke(app, "install", "--path", "../geometry", error="ambiguous")

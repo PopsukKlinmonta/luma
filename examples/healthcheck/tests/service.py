@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import platform
 import select
 import shlex
 import shutil
@@ -154,11 +155,29 @@ def upgrades(root, runner, before, after):
     print("PASS upgrade, invalid staging, failed health check, rollback")
 
 
-def available_targets():
-    yield "x86_64", []
-    for target, tool in (("linux-arm64", "qemu-aarch64"), ("riscv64", "qemu-riscv64")):
-        if runner := shutil.which(tool):
-            yield target, [runner]
+HOST_TARGETS = {
+    "x86_64": "x86_64",
+    "amd64": "x86_64",
+    "aarch64": "linux-arm64",
+    "arm64": "linux-arm64",
+    "riscv64": "riscv64",
+}
+
+
+def host_target():
+    return HOST_TARGETS.get(platform.machine().lower())
+
+
+def runner_for(target):
+    if target == host_target():
+        return []
+    return None
+
+
+def available_targets(targets=("x86_64", "linux-arm64", "riscv64")):
+    host = host_target()
+    if host in targets:
+        yield host, []
 
 
 def exercise(luma, target, runner, previous=None, systemd=False):

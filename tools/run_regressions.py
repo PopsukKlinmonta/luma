@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the same optimizer and runtime cases on each desktop OS and under QEMU."""
+"""Run the same optimizer and runtime cases on each desktop OS."""
 
 import argparse
 import os
@@ -16,10 +16,14 @@ PROGRAMS = ("string_lifetime", "string_scan", "reduction_order", "float_struct",
             "vec_sum", "vec_slice_args", "opt_edge_cases", "str_reclaim", "optional_length",
             "borrowed_containers", "rand_reduction", "unsigned_math", "short_circuit",
             "expression_calls", "float_expressions", "contextual_names", "inline_alias",
-            "template_strings", "struct_methods", "generics", "functional", "vec_opt_agg",
-            "memory_intrinsics", "frame_copy", "shift_assign", "frame_operands", "signed_constants",
-            "mut_struct_fields", "nested_structs", "early_continue", "string_mutation", "string_rewind",
-            "slice_range_guards", "str_range_copy", "str_range_equal")
+            "template_strings", "struct_methods", "generics", "generics_cross_file", "functional",
+            "vec_opt_agg", "memory_intrinsics", "frame_copy", "shift_assign", "frame_operands",
+            "signed_constants", "mut_struct_fields", "nested_structs", "early_continue",
+            "string_mutation", "string_rewind", "slice_range_guards", "str_range_copy",
+            "str_range_equal", "trial_division", "ifconv2", "remainder_loop", "mul_bound",
+            "u64_u8_ops", "loop_ranges", "par_stress", "loop_opt_matchers",
+            "arm64_f64_peel", "arm64_fast_paths", "arm64_loop_near_misses",
+            "vec_sum_inclusive", "int_types", "issue_636")
 TRAPS = ("string_rebind", "overflow_parallel_prefix", "overflow_mod_prefix",
          "index_mask_large", "index_mask_mut", "overflow_mask", "overflow_nested_range",
          "index_scatter", "index_counter", "index_dot", "index_reverse", "index_wide_store",
@@ -36,9 +40,10 @@ TRAPS = ("string_rebind", "overflow_parallel_prefix", "overflow_mod_prefix",
          "overflow_signed_dec_add", "overflow_signed_dec_sub", "overflow_signed_dec_mul",
          "overflow_dowhile_entry", "index_mem_alias", "index_mem_copy", "index_mem_value",
          "overflow_mem_add", "overflow_mem_address", "overflow_mem_value", "shift_assign_range",
-         "index_str_hash_oob", "index_vec_horner_oob", "index_cond_swap_oob",
+         "index_str_hash_oob", "index_vec_horner_oob", "index_slice_horner_oob", "index_cond_swap_oob",
+         "index_zerofill", "overflow_fib93",
          "overflow_frame_product", "overflow_wide_multiplier", "shift_multiplier_range",
-         "inline_argument", "inline_order", "overflow_neg_literal")
+         "inline_argument", "inline_order", "overflow_collatz_u8", "overflow_neg_literal")
 
 
 def check_new_project(luma, root):
@@ -68,10 +73,15 @@ def check_new_project(luma, root):
 
 def check_formatter(luma, root):
     # A writer closing its pipe is normal EOF on both Windows and Unix.
+    # Pure CRLF inputs preserve CRLF (#579); mixed CRLF/LF inputs normalize to LF.
     raw = b"let x=1;x<<=2;x|=3;\r\n"
-    expected = b"let x = 1; x <<= 2; x |= 3;\n"
+    expected = b"let x = 1; x <<= 2; x |= 3;\r\n"
     if subprocess.check_output([luma, "fmt", "--stdin"], input=raw, timeout=15) != expected:
         raise SystemExit("Piped formatter input failed")
+    mixed = b"let x=1;\r\nx<<=2;x|=3;\n"
+    mixed_expected = b"let x = 1;\nx <<= 2; x |= 3;\n"
+    if subprocess.check_output([luma, "fmt", "--stdin"], input=mixed, timeout=15) != mixed_expected:
+        raise SystemExit("Mixed CRLF/LF formatter normalization failed")
     path = root / "format input.lm"
     path.write_bytes(raw)
     output = subprocess.check_output([luma, "fmt", path, "--stdout"], timeout=15)
@@ -83,7 +93,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--luma", type=Path, default=ROOT / "build" / ("luma" + SUFFIX))
     parser.add_argument("--target")
-    parser.add_argument("--runner", help="Emulator for a cross-compiled target")
+    parser.add_argument("--runner", help="Optional wrapper command for running compiled binaries")
     args = parser.parse_args()
     build = [str(args.luma.resolve()), "build"]
     if args.target:
@@ -105,11 +115,19 @@ def main():
                                check=True, timeout=120)
                 passed += 1
                 print("PASS Git package workflow")
-                for test in ("lsp_test", "lsp_completion_test", "script_args", "scripts", "http_template"):
+                for test in ("lsp_test", "lsp_completion_test", "script_args", "scripts", "http_template",
+                             "defer", "default_arguments", "array_returns"):
                     subprocess.run([sys.executable, "-B", ROOT / f"tests/cli/{test}.py", build[0]],
-                                   check=True, timeout=30)
+                                   check=True, timeout=60)
                     passed += 1
                     print("PASS", test)
+                if sys.platform == "darwin":
+                    for test in ("prod_tls_test", "large_frames", "optimizer_tables",
+                                 "checked_loops", "stdlib_ext", "arm64_loop_shapes"):
+                        subprocess.run([sys.executable, "-B", ROOT / f"tests/cli/{test}.py", build[0]],
+                                       check=True, timeout=120)
+                        passed += 1
+                        print("PASS", test)
                 subprocess.run([sys.executable, ROOT / "tests/net/readable.py", build[0]],
                                check=True, timeout=60)
                 passed += 1
@@ -120,6 +138,10 @@ def main():
             check_new_project(build[0], Path(tmp))
             passed += 1
             print("PASS new project, native builds, run and test discovery")
+            subprocess.run([sys.executable, ROOT / "tests/cli/manifest.py", build[0]],
+                           check=True, timeout=90)
+            passed += 1
+            print("PASS luma.toml manifest errors, warnings, cross-target names and incomplete luma new")
             check_formatter(build[0], Path(tmp))
             passed += 1
             print("PASS formatter pipes and read-only output")
@@ -208,6 +230,8 @@ def main():
             folder = "runtime" if trap else "run"
             if name in ("string_rewind", "index_string_rewind"):
                 folder = "fs/rewind"
+            elif name == "vec_sum_inclusive":
+                folder = "run/arm64"
             src = ROOT / "tests" / folder / (name + ".lm")
             for release in (False, True):
                 flags = ["--release"] if release else []

@@ -1,5 +1,5 @@
 // compiler/backend/arm64/prod_ext/hashes.s
-// 100% Pure ARM64 Assembly: SHA-1, HW SHA-256 (FEAT_SHA256), SHA-384, SHA-512, MD5, HMAC, HKDF, TLS/SSL PRFs.
+// 100% Pure ARM64 Assembly: SHA-1, SHA-256 (HW FEAT_SHA256 + scalar), SHA-384, SHA-512, HMAC-SHA256/384/512, HKDF-SHA256.
 
 // ============================================================================
 // 1. SHA-1 (FIPS 180-4): pe_sha1_raw(x0=in, x1=len, x2=out20)
@@ -31,24 +31,72 @@ pe_sha1_raw:
     add x8, x21, #PE_HWCAP
     bl pe_hwcap
     tbz x9, #HWCAP_BIT_SHA1, .Ls1_software
+
+    // Hardware FEAT_SHA1 fast path: keep H[0..4] in q0/s1 and K[0..3] in v16..v19 across all blocks + tail
+    ldr q0, [sp, #64]
+    ldr s1, [sp, #80]
+    adr x9, .Ls1_k
+    ld4r {v16.4s, v17.4s, v18.4s, v19.4s}, [x9]
     cmn x24, #1
     b.ne 1f
     mov x27, x23
-    add x1, sp, #64
-    bl .Ls1_string_hw
-    mov x23, x0
-    bl pe_strlen                // what is left is at most one block and a page edge
-    mov x24, x0
-    sub x25, x23, x27
-    add x25, x25, x0
-1:  lsr x2, x24, #6
-    cbz x2, .Ls1_tail
     mov x0, x23
-    add x1, sp, #64
+    bl .Ls1_string_hw_inreg
+    mov x23, x0
+    // Scan the remaining <=64B tail without clobbering q0/s1 (pe_strlen uses q0/q1)
+    mov x9, x0
+10: ldrb w10, [x9], #1
+    cbnz w10, 10b
+    sub x24, x9, x23
+    sub x24, x24, #1
+    sub x25, x23, x27
+    add x25, x25, x24
+1:  lsr x2, x24, #6
+    cbz x2, .Ls1_hw_tail
+    mov x0, x23
     add x23, x23, x2, lsl #6
     and x24, x24, #63
-    bl .Ls1_blocks_hw
-    b .Ls1_tail
+    bl .Ls1_blocks_hw_inreg
+
+.Ls1_hw_tail:
+    add x0, sp, #96
+    movi v24.16b, #0
+    stp q24, q24, [x0, #0]
+    stp q24, q24, [x0, #32]
+    cbz x24, 2f
+    mov x1, x23
+    mov x2, x24
+    bl pe_memcpy
+2:  mov w9, #0x80
+    add x10, sp, #96
+    strb w9, [x10, x24]
+    cmp x24, #56
+    b.lo .Ls1_hw_flen
+    add x0, sp, #96
+    mov x2, #1
+    bl .Ls1_blocks_hw_inreg
+    add x0, sp, #96
+    movi v24.16b, #0
+    stp q24, q24, [x0, #0]
+    stp q24, q24, [x0, #32]
+.Ls1_hw_flen:
+    lsl x9, x25, #3
+    rev x9, x9
+    str x9, [sp, #152]      // sp+96+56
+    add x0, sp, #96
+    mov x2, #1
+    bl .Ls1_blocks_hw_inreg
+
+    rev32 v0.16b, v0.16b
+    rev32 v1.16b, v1.16b
+    str q0, [x26]
+    str s1, [x26, #16]
+
+    ldp x27, x28, [sp, #48]
+    ldp x25, x26, [sp, #32]
+    ldp x23, x24, [sp, #16]
+    ldp x29, x30, [sp], #480
+    ret
 
 .Ls1_software:
     cmn x24, #1
@@ -115,13 +163,9 @@ pe_sha1_raw:
     ldp x29, x30, [sp], #480
     ret
 
-// .Ls1_compress(x0=blk64, x1=H[5], x2=W[80])
+// .Ls1_compress(x0=blk64, x1=H[5], x2=W[80]) — scalar fallback
 .Ls1_compress:
-    ldr x9, [x21, #PE_HWCAP]
-    tbz x9, #HWCAP_BIT_SHA1, 1f
-    mov x2, #1
-    b .Ls1_blocks_hw
-1:  mov x3, #0
+    mov x3, #0
 1:  ldr w4, [x0, x3, lsl #2]
     rev w4, w4
     str w4, [x2, x3, lsl #2]
@@ -212,66 +256,63 @@ pe_sha1_raw:
     str w9, [x1, #16]
     ret
 
-// Four rounds, then the message words for sixteen rounds later
-.macro S1_ROUNDS op, e, next, w0, w1, w2, w3, k, more
-    add v20.4s, v\w0\().4s, v\k\().4s
+// Four rounds, pipelining the next group's (W + K) add off the sha1c/p/m critical path
+.macro S1_ROUNDS op, e, next, w0, w1, w2, w3, more, cur_t, nxt_t, wnxt, knxt
     sha1h s\next, s0
-    \op q0, s\e, v20.4s
-.if \more
+.if \more >= 0
+    add v\nxt_t\().4s, v\wnxt\().4s, v\knxt\().4s
+.endif
+    \op q0, s\e, v\cur_t\().4s
+.if \more > 0
     sha1su0 v\w0\().4s, v\w1\().4s, v\w2\().4s
     sha1su1 v\w0\().4s, v\w3\().4s
 .endif
 .endm
 
-// .Ls1_blocks_hw(x0=data, x1=H[5], x2=number of blocks, at least 1)
-// .Ls1_string_hw(x0=data, x1=H[5]) -> x0=first block that holds the zero byte
+// .Ls1_blocks_hw_inreg(x0=data, x2=nblocks>=1, q0/s1=state, v16..v19=K) -> updates q0/s1
+// .Ls1_string_hw_inreg(x0=data, q0/s1=state, v16..v19=K) -> x0=first block holding zero byte
 // Looking for the end inside the loop costs no time: the rounds depend on each other
 // and leave most of the processor idle.
-.Ls1_string_hw:
+.Ls1_string_hw_inreg:
     mov x2, #-1
     mov x4, #1
     b 1f
-.Ls1_blocks_hw:
+.Ls1_blocks_hw_inreg:
     mov x4, #0
-1:  ldr q0, [x1]
-    ldr s1, [x1, #16]
-    adr x3, .Ls1_k
-    ld4r {v16.4s, v17.4s, v18.4s, v19.4s}, [x3]
 1:  cbnz x4, 4f
 2:  ld1 {v4.16b, v5.16b, v6.16b, v7.16b}, [x0], #64
-    mov v2.16b, v0.16b
-    mov v3.16b, v1.16b
     rev32 v4.16b, v4.16b
+    mov v2.16b, v0.16b
     rev32 v5.16b, v5.16b
+    mov v3.16b, v1.16b
     rev32 v6.16b, v6.16b
+    add v20.4s, v4.4s, v16.4s
     rev32 v7.16b, v7.16b
-    S1_ROUNDS sha1c, 1, 21, 4, 5, 6, 7, 16, 1
-    S1_ROUNDS sha1c, 21, 1, 5, 6, 7, 4, 16, 1
-    S1_ROUNDS sha1c, 1, 21, 6, 7, 4, 5, 16, 1
-    S1_ROUNDS sha1c, 21, 1, 7, 4, 5, 6, 16, 1
-    S1_ROUNDS sha1c, 1, 21, 4, 5, 6, 7, 16, 1
-    S1_ROUNDS sha1p, 21, 1, 5, 6, 7, 4, 17, 1
-    S1_ROUNDS sha1p, 1, 21, 6, 7, 4, 5, 17, 1
-    S1_ROUNDS sha1p, 21, 1, 7, 4, 5, 6, 17, 1
-    S1_ROUNDS sha1p, 1, 21, 4, 5, 6, 7, 17, 1
-    S1_ROUNDS sha1p, 21, 1, 5, 6, 7, 4, 17, 1
-    S1_ROUNDS sha1m, 1, 21, 6, 7, 4, 5, 18, 1
-    S1_ROUNDS sha1m, 21, 1, 7, 4, 5, 6, 18, 1
-    S1_ROUNDS sha1m, 1, 21, 4, 5, 6, 7, 18, 1
-    S1_ROUNDS sha1m, 21, 1, 5, 6, 7, 4, 18, 1
-    S1_ROUNDS sha1m, 1, 21, 6, 7, 4, 5, 18, 1
-    S1_ROUNDS sha1p, 21, 1, 7, 4, 5, 6, 19, 1
-    S1_ROUNDS sha1p, 1, 21, 4, 5, 6, 7, 19, 0
-    S1_ROUNDS sha1p, 21, 1, 5, 6, 7, 4, 19, 0
-    S1_ROUNDS sha1p, 1, 21, 6, 7, 4, 5, 19, 0
-    S1_ROUNDS sha1p, 21, 1, 7, 4, 5, 6, 19, 0
+    S1_ROUNDS sha1c, 1,  21, 4, 5, 6, 7,  1, 20, 22, 5, 16
+    S1_ROUNDS sha1c, 21, 1,  5, 6, 7, 4,  1, 22, 20, 6, 16
+    S1_ROUNDS sha1c, 1,  21, 6, 7, 4, 5,  1, 20, 22, 7, 16
+    S1_ROUNDS sha1c, 21, 1,  7, 4, 5, 6,  1, 22, 20, 4, 16
+    S1_ROUNDS sha1c, 1,  21, 4, 5, 6, 7,  1, 20, 22, 5, 17
+    S1_ROUNDS sha1p, 21, 1,  5, 6, 7, 4,  1, 22, 20, 6, 17
+    S1_ROUNDS sha1p, 1,  21, 6, 7, 4, 5,  1, 20, 22, 7, 17
+    S1_ROUNDS sha1p, 21, 1,  7, 4, 5, 6,  1, 22, 20, 4, 17
+    S1_ROUNDS sha1p, 1,  21, 4, 5, 6, 7,  1, 20, 22, 5, 17
+    S1_ROUNDS sha1p, 21, 1,  5, 6, 7, 4,  1, 22, 20, 6, 18
+    S1_ROUNDS sha1m, 1,  21, 6, 7, 4, 5,  1, 20, 22, 7, 18
+    S1_ROUNDS sha1m, 21, 1,  7, 4, 5, 6,  1, 22, 20, 4, 18
+    S1_ROUNDS sha1m, 1,  21, 4, 5, 6, 7,  1, 20, 22, 5, 18
+    S1_ROUNDS sha1m, 21, 1,  5, 6, 7, 4,  1, 22, 20, 6, 18
+    S1_ROUNDS sha1m, 1,  21, 6, 7, 4, 5,  1, 20, 22, 7, 19
+    S1_ROUNDS sha1p, 21, 1,  7, 4, 5, 6,  1, 22, 20, 4, 19
+    S1_ROUNDS sha1p, 1,  21, 4, 5, 6, 7,  0, 20, 22, 5, 19
+    S1_ROUNDS sha1p, 21, 1,  5, 6, 7, 4,  0, 22, 20, 6, 19
+    S1_ROUNDS sha1p, 1,  21, 6, 7, 4, 5,  0, 20, 22, 7, 19
+    S1_ROUNDS sha1p, 21, 1,  7, 4, 5, 6, -1, 22, 20, 0, 0
     add v0.4s, v0.4s, v2.4s
     add v1.4s, v1.4s, v3.4s
     subs x2, x2, #1
     b.ne 1b
-3:  str q0, [x1]
-    str s1, [x1, #16]
-    ret
+3:  ret
 4:  and x5, x0, #4095
     cmp x5, #4096 - 64
     b.hi 6f
@@ -283,7 +324,7 @@ pe_sha1_raw:
     uminv b20, v20.16b
     fmov w5, s20
     cbnz w5, 2b
-    b 3b
+    ret
 6:  mov x6, x0                  // the block continues on the next page: first search this one
 7:  ldrb w5, [x6], #1
     cbz w5, 3b
@@ -380,6 +421,18 @@ pe_sha256_raw:
 .include "compiler/backend/arm64/sha256_scalar.inc"
     ret
 
+.macro S256_STEP w0, w1, w2, w3, sched
+    ld1 {v6.4s}, [x11], #16
+    add v7.4s, v\w0\().4s, v6.4s
+    mov v18.16b, v0.16b
+    sha256h q0, q1, v7.4s
+    sha256h2 q1, q18, v7.4s
+.if \sched
+    sha256su0 v\w0\().4s, v\w1\().4s
+    sha256su1 v\w0\().4s, v\w2\().4s, v\w3\().4s
+.endif
+.endm
+
 // .Ls256_hw_block(x0=blk64, v0/v1=state, x10=.Lsha256_k) — pure ARMv8 sha256h/h2/su0/su1!
 .Ls256_hw_block:
     ld1 {v2.16b, v3.16b, v4.16b, v5.16b}, [x0]
@@ -391,129 +444,17 @@ pe_sha256_raw:
     mov v17.16b, v1.16b
     mov x11, x10
 
-    // Macro-like 16 groups of 4 rounds
-    ld1 {v6.4s}, [x11], #16
-    add v7.4s, v2.4s, v6.4s
-    mov v18.16b, v0.16b
-    sha256h q0, q1, v7.4s
-    sha256h2 q1, q18, v7.4s
-    sha256su0 v2.4s, v3.4s
-    sha256su1 v2.4s, v4.4s, v5.4s
-
-    ld1 {v6.4s}, [x11], #16
-    add v7.4s, v3.4s, v6.4s
-    mov v18.16b, v0.16b
-    sha256h q0, q1, v7.4s
-    sha256h2 q1, q18, v7.4s
-    sha256su0 v3.4s, v4.4s
-    sha256su1 v3.4s, v5.4s, v2.4s
-
-    ld1 {v6.4s}, [x11], #16
-    add v7.4s, v4.4s, v6.4s
-    mov v18.16b, v0.16b
-    sha256h q0, q1, v7.4s
-    sha256h2 q1, q18, v7.4s
-    sha256su0 v4.4s, v5.4s
-    sha256su1 v4.4s, v2.4s, v3.4s
-
-    ld1 {v6.4s}, [x11], #16
-    add v7.4s, v5.4s, v6.4s
-    mov v18.16b, v0.16b
-    sha256h q0, q1, v7.4s
-    sha256h2 q1, q18, v7.4s
-    sha256su0 v5.4s, v2.4s
-    sha256su1 v5.4s, v3.4s, v4.4s
-
-    // Rounds 16..31
-    ld1 {v6.4s}, [x11], #16
-    add v7.4s, v2.4s, v6.4s
-    mov v18.16b, v0.16b
-    sha256h q0, q1, v7.4s
-    sha256h2 q1, q18, v7.4s
-    sha256su0 v2.4s, v3.4s
-    sha256su1 v2.4s, v4.4s, v5.4s
-
-    ld1 {v6.4s}, [x11], #16
-    add v7.4s, v3.4s, v6.4s
-    mov v18.16b, v0.16b
-    sha256h q0, q1, v7.4s
-    sha256h2 q1, q18, v7.4s
-    sha256su0 v3.4s, v4.4s
-    sha256su1 v3.4s, v5.4s, v2.4s
-
-    ld1 {v6.4s}, [x11], #16
-    add v7.4s, v4.4s, v6.4s
-    mov v18.16b, v0.16b
-    sha256h q0, q1, v7.4s
-    sha256h2 q1, q18, v7.4s
-    sha256su0 v4.4s, v5.4s
-    sha256su1 v4.4s, v2.4s, v3.4s
-
-    ld1 {v6.4s}, [x11], #16
-    add v7.4s, v5.4s, v6.4s
-    mov v18.16b, v0.16b
-    sha256h q0, q1, v7.4s
-    sha256h2 q1, q18, v7.4s
-    sha256su0 v5.4s, v2.4s
-    sha256su1 v5.4s, v3.4s, v4.4s
-
-    // Rounds 32..47
-    ld1 {v6.4s}, [x11], #16
-    add v7.4s, v2.4s, v6.4s
-    mov v18.16b, v0.16b
-    sha256h q0, q1, v7.4s
-    sha256h2 q1, q18, v7.4s
-    sha256su0 v2.4s, v3.4s
-    sha256su1 v2.4s, v4.4s, v5.4s
-
-    ld1 {v6.4s}, [x11], #16
-    add v7.4s, v3.4s, v6.4s
-    mov v18.16b, v0.16b
-    sha256h q0, q1, v7.4s
-    sha256h2 q1, q18, v7.4s
-    sha256su0 v3.4s, v4.4s
-    sha256su1 v3.4s, v5.4s, v2.4s
-
-    ld1 {v6.4s}, [x11], #16
-    add v7.4s, v4.4s, v6.4s
-    mov v18.16b, v0.16b
-    sha256h q0, q1, v7.4s
-    sha256h2 q1, q18, v7.4s
-    sha256su0 v4.4s, v5.4s
-    sha256su1 v4.4s, v2.4s, v3.4s
-
-    ld1 {v6.4s}, [x11], #16
-    add v7.4s, v5.4s, v6.4s
-    mov v18.16b, v0.16b
-    sha256h q0, q1, v7.4s
-    sha256h2 q1, q18, v7.4s
-    sha256su0 v5.4s, v2.4s
-    sha256su1 v5.4s, v3.4s, v4.4s
-
-    // Rounds 48..63
-    ld1 {v6.4s}, [x11], #16
-    add v7.4s, v2.4s, v6.4s
-    mov v18.16b, v0.16b
-    sha256h q0, q1, v7.4s
-    sha256h2 q1, q18, v7.4s
-
-    ld1 {v6.4s}, [x11], #16
-    add v7.4s, v3.4s, v6.4s
-    mov v18.16b, v0.16b
-    sha256h q0, q1, v7.4s
-    sha256h2 q1, q18, v7.4s
-
-    ld1 {v6.4s}, [x11], #16
-    add v7.4s, v4.4s, v6.4s
-    mov v18.16b, v0.16b
-    sha256h q0, q1, v7.4s
-    sha256h2 q1, q18, v7.4s
-
-    ld1 {v6.4s}, [x11], #16
-    add v7.4s, v5.4s, v6.4s
-    mov v18.16b, v0.16b
-    sha256h q0, q1, v7.4s
-    sha256h2 q1, q18, v7.4s
+    // 16 groups of 4 rounds via S256_STEP macro (#835)
+    .rept 3
+    S256_STEP 2, 3, 4, 5, 1
+    S256_STEP 3, 4, 5, 2, 1
+    S256_STEP 4, 5, 2, 3, 1
+    S256_STEP 5, 2, 3, 4, 1
+    .endr
+    S256_STEP 2, 3, 4, 5, 0
+    S256_STEP 3, 4, 5, 2, 0
+    S256_STEP 4, 5, 2, 3, 0
+    S256_STEP 5, 2, 3, 4, 0
 
     add v0.4s, v0.4s, v16.4s
     add v1.4s, v1.4s, v17.4s
@@ -559,7 +500,9 @@ pe_sha512_raw:
     mov x25, x1
     mov x26, x2
     mov x27, x3
-    cbnz x20, .Ls512_hw_start
+    add x8, x21, #PE_HWCAP
+    bl pe_hwcap
+    tbnz x9, #HWCAP_BIT_SHA512, .Ls512_hw_start
 
     adr x9, .Ls512_iv
     cbz x27, 1f
@@ -634,8 +577,8 @@ pe_sha512_raw:
     ret
 
 // ============================================================================
-// ARMv8.2 Hardware SHA-384 / SHA-512 (FEAT_SHA512) — Inline Multi-Block Fast Path!
-// Keeps state in v0..v3 across ALL 128-byte blocks (0 calls, 0 stack spills!)
+// ARMv8.2 Hardware SHA-384 / SHA-512 (FEAT_SHA512) — Multi-Block Fast Path
+// Keeps state in v0..v3 across all 128-byte blocks (calls .Ls512_hw_blocks for body and tail).
 // ============================================================================
 .p2align 4
 .Ls512_hw_start:
@@ -660,9 +603,28 @@ pe_sha512_raw:
     stp q4, q4, [x0, #64]
     stp q4, q4, [x0, #96]
     cbz x24, 2f
-    mov x1, x23
-    mov x2, x24
-    bl pe_memcpy
+    // Inline fast tail copy (0..127 bytes) avoiding pe_memcpy call overhead
+    mov x9, x24
+    mov x12, x23
+    mov x14, x0
+20: cmp x9, #16
+    b.lo 21f
+    ldr q5, [x12], #16
+    str q5, [x14], #16
+    sub x9, x9, #16
+    b 20b
+21: tbz x9, #3, 22f
+    ldr x15, [x12], #8
+    str x15, [x14], #8
+22: tbz x9, #2, 23f
+    ldr w15, [x12], #4
+    str w15, [x14], #4
+23: tbz x9, #1, 24f
+    ldrh w15, [x12], #2
+    strh w15, [x14], #2
+24: tbz x9, #0, 2f
+    ldrb w15, [x12]
+    strb w15, [x14]
 2:  mov w9, #0x80
     add x11, sp, #128
     strb w9, [x11, x24]
@@ -703,6 +665,27 @@ pe_sha512_raw:
     add sp, sp, #912
     ret
 
+.macro S512_STEP d, s0, s1, s2, s3, wcur, wnxt, wprev, wmid0, wmid1, sched
+    ldr q4, [x11], #16
+    mov v7.16b, v\s1\().16b
+    add v4.2d, v4.2d, v\wcur\().2d
+    ext v5.16b, v\s2\().16b, v\s3\().16b, #8
+    ext v6.16b, v\s1\().16b, v\s2\().16b, #8
+    ext v4.16b, v4.16b, v4.16b, #8
+    add v\d\().2d, v\d\().2d, v4.2d
+    sha512h q\d, q5, v6.2d
+    ins v7.d[1], v\s0\().d[1]
+.if \sched
+    ext v28.16b, v\wmid0\().16b, v\wmid1\().16b, #8
+.endif
+    add v\s1\().2d, v\s1\().2d, v\d\().2d
+    sha512h2 q\d, q7, v\s0\().2d
+.if \sched
+    sha512su0 v\wcur\().2d, v\wnxt\().2d
+    sha512su1 v\wcur\().2d, v\wprev\().2d, v28.2d
+.endif
+.endm
+
 .p2align 4
 // .Ls512_hw_blocks(x0=buf, x13=nblocks, v0..v3=state, x10=.Ls512_k)
 .Ls512_hw_blocks:
@@ -724,208 +707,24 @@ pe_sha512_raw:
     mov x11, x10
     mov x12, #4
 .Ls512_hw_loop16:
-    ldr q4, [x11], #16
-    add v4.2d, v4.2d, v16.2d
-    ext v5.16b, v2.16b, v3.16b, #8
-    ext v6.16b, v1.16b, v2.16b, #8
-    ext v4.16b, v4.16b, v4.16b, #8
-    add v3.2d, v3.2d, v4.2d
-    sha512h q3, q5, v6.2d
-    mov v7.16b, v1.16b
-    ins v7.d[1], v0.d[1]
-    ext v4.16b, v20.16b, v21.16b, #8
-    add v1.2d, v1.2d, v3.2d
-    sha512h2 q3, q7, v0.2d
-    sha512su0 v16.2d, v17.2d
-    sha512su1 v16.2d, v23.2d, v4.2d
-    ldr q4, [x11], #16
-    add v4.2d, v4.2d, v17.2d
-    ext v5.16b, v1.16b, v2.16b, #8
-    ext v6.16b, v0.16b, v1.16b, #8
-    ext v4.16b, v4.16b, v4.16b, #8
-    add v2.2d, v2.2d, v4.2d
-    sha512h q2, q5, v6.2d
-    mov v7.16b, v0.16b
-    ins v7.d[1], v3.d[1]
-    ext v4.16b, v21.16b, v22.16b, #8
-    add v0.2d, v0.2d, v2.2d
-    sha512h2 q2, q7, v3.2d
-    sha512su0 v17.2d, v18.2d
-    sha512su1 v17.2d, v16.2d, v4.2d
-    ldr q4, [x11], #16
-    add v4.2d, v4.2d, v18.2d
-    ext v5.16b, v0.16b, v1.16b, #8
-    ext v6.16b, v3.16b, v0.16b, #8
-    ext v4.16b, v4.16b, v4.16b, #8
-    add v1.2d, v1.2d, v4.2d
-    sha512h q1, q5, v6.2d
-    mov v7.16b, v3.16b
-    ins v7.d[1], v2.d[1]
-    ext v4.16b, v22.16b, v23.16b, #8
-    add v3.2d, v3.2d, v1.2d
-    sha512h2 q1, q7, v2.2d
-    sha512su0 v18.2d, v19.2d
-    sha512su1 v18.2d, v17.2d, v4.2d
-    ldr q4, [x11], #16
-    add v4.2d, v4.2d, v19.2d
-    ext v5.16b, v3.16b, v0.16b, #8
-    ext v6.16b, v2.16b, v3.16b, #8
-    ext v4.16b, v4.16b, v4.16b, #8
-    add v0.2d, v0.2d, v4.2d
-    sha512h q0, q5, v6.2d
-    mov v7.16b, v2.16b
-    ins v7.d[1], v1.d[1]
-    ext v4.16b, v23.16b, v16.16b, #8
-    add v2.2d, v2.2d, v0.2d
-    sha512h2 q0, q7, v1.2d
-    sha512su0 v19.2d, v20.2d
-    sha512su1 v19.2d, v18.2d, v4.2d
-    ldr q4, [x11], #16
-    add v4.2d, v4.2d, v20.2d
-    ext v5.16b, v2.16b, v3.16b, #8
-    ext v6.16b, v1.16b, v2.16b, #8
-    ext v4.16b, v4.16b, v4.16b, #8
-    add v3.2d, v3.2d, v4.2d
-    sha512h q3, q5, v6.2d
-    mov v7.16b, v1.16b
-    ins v7.d[1], v0.d[1]
-    ext v4.16b, v16.16b, v17.16b, #8
-    add v1.2d, v1.2d, v3.2d
-    sha512h2 q3, q7, v0.2d
-    sha512su0 v20.2d, v21.2d
-    sha512su1 v20.2d, v19.2d, v4.2d
-    ldr q4, [x11], #16
-    add v4.2d, v4.2d, v21.2d
-    ext v5.16b, v1.16b, v2.16b, #8
-    ext v6.16b, v0.16b, v1.16b, #8
-    ext v4.16b, v4.16b, v4.16b, #8
-    add v2.2d, v2.2d, v4.2d
-    sha512h q2, q5, v6.2d
-    mov v7.16b, v0.16b
-    ins v7.d[1], v3.d[1]
-    ext v4.16b, v17.16b, v18.16b, #8
-    add v0.2d, v0.2d, v2.2d
-    sha512h2 q2, q7, v3.2d
-    sha512su0 v21.2d, v22.2d
-    sha512su1 v21.2d, v20.2d, v4.2d
-    ldr q4, [x11], #16
-    add v4.2d, v4.2d, v22.2d
-    ext v5.16b, v0.16b, v1.16b, #8
-    ext v6.16b, v3.16b, v0.16b, #8
-    ext v4.16b, v4.16b, v4.16b, #8
-    add v1.2d, v1.2d, v4.2d
-    sha512h q1, q5, v6.2d
-    mov v7.16b, v3.16b
-    ins v7.d[1], v2.d[1]
-    ext v4.16b, v18.16b, v19.16b, #8
-    add v3.2d, v3.2d, v1.2d
-    sha512h2 q1, q7, v2.2d
-    sha512su0 v22.2d, v23.2d
-    sha512su1 v22.2d, v21.2d, v4.2d
-    ldr q4, [x11], #16
-    add v4.2d, v4.2d, v23.2d
-    ext v5.16b, v3.16b, v0.16b, #8
-    ext v6.16b, v2.16b, v3.16b, #8
-    ext v4.16b, v4.16b, v4.16b, #8
-    add v0.2d, v0.2d, v4.2d
-    sha512h q0, q5, v6.2d
-    mov v7.16b, v2.16b
-    ins v7.d[1], v1.d[1]
-    ext v4.16b, v19.16b, v20.16b, #8
-    add v2.2d, v2.2d, v0.2d
-    sha512h2 q0, q7, v1.2d
-    sha512su0 v23.2d, v16.2d
-    sha512su1 v23.2d, v22.2d, v4.2d
+    S512_STEP 3, 0, 1, 2, 3, 16, 17, 23, 20, 21, 1
+    S512_STEP 2, 3, 0, 1, 2, 17, 18, 16, 21, 22, 1
+    S512_STEP 1, 2, 3, 0, 1, 18, 19, 17, 22, 23, 1
+    S512_STEP 0, 1, 2, 3, 0, 19, 20, 18, 23, 16, 1
+    S512_STEP 3, 0, 1, 2, 3, 20, 21, 19, 16, 17, 1
+    S512_STEP 2, 3, 0, 1, 2, 21, 22, 20, 17, 18, 1
+    S512_STEP 1, 2, 3, 0, 1, 22, 23, 21, 18, 19, 1
+    S512_STEP 0, 1, 2, 3, 0, 23, 16, 22, 19, 20, 1
     subs x12, x12, #1
     b.ne .Ls512_hw_loop16
-    ldr q4, [x11], #16
-    add v4.2d, v4.2d, v16.2d
-    ext v5.16b, v2.16b, v3.16b, #8
-    ext v6.16b, v1.16b, v2.16b, #8
-    ext v4.16b, v4.16b, v4.16b, #8
-    add v3.2d, v3.2d, v4.2d
-    sha512h q3, q5, v6.2d
-    mov v7.16b, v1.16b
-    ins v7.d[1], v0.d[1]
-    add v1.2d, v1.2d, v3.2d
-    sha512h2 q3, q7, v0.2d
-    ldr q4, [x11], #16
-    add v4.2d, v4.2d, v17.2d
-    ext v5.16b, v1.16b, v2.16b, #8
-    ext v6.16b, v0.16b, v1.16b, #8
-    ext v4.16b, v4.16b, v4.16b, #8
-    add v2.2d, v2.2d, v4.2d
-    sha512h q2, q5, v6.2d
-    mov v7.16b, v0.16b
-    ins v7.d[1], v3.d[1]
-    add v0.2d, v0.2d, v2.2d
-    sha512h2 q2, q7, v3.2d
-    ldr q4, [x11], #16
-    add v4.2d, v4.2d, v18.2d
-    ext v5.16b, v0.16b, v1.16b, #8
-    ext v6.16b, v3.16b, v0.16b, #8
-    ext v4.16b, v4.16b, v4.16b, #8
-    add v1.2d, v1.2d, v4.2d
-    sha512h q1, q5, v6.2d
-    mov v7.16b, v3.16b
-    ins v7.d[1], v2.d[1]
-    add v3.2d, v3.2d, v1.2d
-    sha512h2 q1, q7, v2.2d
-    ldr q4, [x11], #16
-    add v4.2d, v4.2d, v19.2d
-    ext v5.16b, v3.16b, v0.16b, #8
-    ext v6.16b, v2.16b, v3.16b, #8
-    ext v4.16b, v4.16b, v4.16b, #8
-    add v0.2d, v0.2d, v4.2d
-    sha512h q0, q5, v6.2d
-    mov v7.16b, v2.16b
-    ins v7.d[1], v1.d[1]
-    add v2.2d, v2.2d, v0.2d
-    sha512h2 q0, q7, v1.2d
-    ldr q4, [x11], #16
-    add v4.2d, v4.2d, v20.2d
-    ext v5.16b, v2.16b, v3.16b, #8
-    ext v6.16b, v1.16b, v2.16b, #8
-    ext v4.16b, v4.16b, v4.16b, #8
-    add v3.2d, v3.2d, v4.2d
-    sha512h q3, q5, v6.2d
-    mov v7.16b, v1.16b
-    ins v7.d[1], v0.d[1]
-    add v1.2d, v1.2d, v3.2d
-    sha512h2 q3, q7, v0.2d
-    ldr q4, [x11], #16
-    add v4.2d, v4.2d, v21.2d
-    ext v5.16b, v1.16b, v2.16b, #8
-    ext v6.16b, v0.16b, v1.16b, #8
-    ext v4.16b, v4.16b, v4.16b, #8
-    add v2.2d, v2.2d, v4.2d
-    sha512h q2, q5, v6.2d
-    mov v7.16b, v0.16b
-    ins v7.d[1], v3.d[1]
-    add v0.2d, v0.2d, v2.2d
-    sha512h2 q2, q7, v3.2d
-    ldr q4, [x11], #16
-    add v4.2d, v4.2d, v22.2d
-    ext v5.16b, v0.16b, v1.16b, #8
-    ext v6.16b, v3.16b, v0.16b, #8
-    ext v4.16b, v4.16b, v4.16b, #8
-    add v1.2d, v1.2d, v4.2d
-    sha512h q1, q5, v6.2d
-    mov v7.16b, v3.16b
-    ins v7.d[1], v2.d[1]
-    add v3.2d, v3.2d, v1.2d
-    sha512h2 q1, q7, v2.2d
-    ldr q4, [x11], #16
-    add v4.2d, v4.2d, v23.2d
-    ext v5.16b, v3.16b, v0.16b, #8
-    ext v6.16b, v2.16b, v3.16b, #8
-    ext v4.16b, v4.16b, v4.16b, #8
-    add v0.2d, v0.2d, v4.2d
-    sha512h q0, q5, v6.2d
-    mov v7.16b, v2.16b
-    ins v7.d[1], v1.d[1]
-    add v2.2d, v2.2d, v0.2d
-    sha512h2 q0, q7, v1.2d
+    S512_STEP 3, 0, 1, 2, 3, 16, 17, 23, 20, 21, 0
+    S512_STEP 2, 3, 0, 1, 2, 17, 18, 16, 21, 22, 0
+    S512_STEP 1, 2, 3, 0, 1, 18, 19, 17, 22, 23, 0
+    S512_STEP 0, 1, 2, 3, 0, 19, 20, 18, 23, 16, 0
+    S512_STEP 3, 0, 1, 2, 3, 20, 21, 19, 16, 17, 0
+    S512_STEP 2, 3, 0, 1, 2, 21, 22, 20, 17, 18, 0
+    S512_STEP 1, 2, 3, 0, 1, 22, 23, 21, 18, 19, 0
+    S512_STEP 0, 1, 2, 3, 0, 23, 16, 22, 19, 20, 0
     add v0.2d, v0.2d, v24.2d
     add v1.2d, v1.2d, v25.2d
     add v2.2d, v2.2d, v26.2d
@@ -934,13 +733,8 @@ pe_sha512_raw:
     b.ne .Ls512_hw_blk_loop
     ret
 
-// .Ls512_compress(x0=blk128, x1=H[8], x2=W[80])
+// .Ls512_compress(x0=blk128, x1=H[8], x2=W[80]) (leaf routine, #835)
 .Ls512_compress:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x23, x24, [sp, #16]
-    stp x25, x26, [sp, #32]
-
     mov x3, #0
 1:  ldr x4, [x0, x3, lsl #3]
     rev x4, x4
@@ -1048,10 +842,6 @@ pe_sha512_raw:
     ldr x13, [x1, #56]
     add x13, x13, x11
     str x13, [x1, #56]
-
-    ldp x25, x26, [sp, #32]
-    ldp x23, x24, [sp, #16]
-    ldp x29, x30, [sp], #48
     ret
 
 .p2align 4
@@ -1084,7 +874,7 @@ pe_sha512_raw:
     .quad 0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817
 
 // ============================================================================
-// 4. HMAC-SHA256 / HMAC-SHA1 / HMAC-SHA384 / HMAC-SHA512 / HKDF-SHA256
+// 4. HMAC-SHA256 / HMAC-SHA384 / HMAC-SHA512 / HKDF-SHA256
 // ============================================================================
 // pe_hmac_sha256_raw(x0=key, x1=klen, x2=msg, x3=mlen, x4=out32)
 pe_hmac_sha256_raw:
@@ -1100,10 +890,9 @@ pe_hmac_sha256_raw:
     mov x26, x3
     mov x27, x4
 
-    add x0, sp, #64
-    mov w1, #0
-    mov x2, #64
-    bl pe_memset
+    movi v0.16b, #0
+    stp q0, q0, [sp, #64]
+    stp q0, q0, [sp, #96]
     cmp x24, #64
     b.hi 1f
     add x0, sp, #64
@@ -1115,19 +904,19 @@ pe_hmac_sha256_raw:
     mov x1, x24
     add x2, sp, #64
     bl pe_sha256_raw
-2:  // Allocate temporary buffer on stack or arena for 64 + mlen
+2:  // Allocate temporary buffer from the Luma bump arena for 64 + mlen
     add x0, x26, #64
-    blr x20                 // tmp buf via Luma arena (O(1) bump, zero leak!)
+    blr x20                 // arena-allocated scratch buffer (freed with arena)
     mov x28, x0
-    add x9, sp, #64
-    mov x10, #0
-    mov w13, #0x36
-3:  ldrb w11, [x9, x10]
-    eor w11, w11, w13
-    strb w11, [x28, x10]
-    add x10, x10, #1
-    cmp x10, #64
-    b.lo 3b
+    movi v4.16b, #0x36
+    ldp q0, q1, [sp, #64]
+    ldp q2, q3, [sp, #96]
+    eor v0.16b, v0.16b, v4.16b
+    eor v1.16b, v1.16b, v4.16b
+    eor v2.16b, v2.16b, v4.16b
+    eor v3.16b, v3.16b, v4.16b
+    stp q0, q1, [x28, #0]
+    stp q2, q3, [x28, #32]
     add x0, x28, #64
     mov x1, x25
     mov x2, x26
@@ -1138,16 +927,15 @@ pe_hmac_sha256_raw:
     bl pe_sha256_raw
 
     // Outer: SHA256((K^0x5c) || inner32) -> 96 bytes in [sp+128..223]
-    add x9, sp, #64
-    add x12, sp, #128
-    mov x10, #0
-    mov w13, #0x5c
-4:  ldrb w11, [x9, x10]
-    eor w11, w11, w13
-    strb w11, [x12, x10]
-    add x10, x10, #1
-    cmp x10, #64
-    b.lo 4b
+    movi v4.16b, #0x5c
+    ldp q0, q1, [sp, #64]
+    ldp q2, q3, [sp, #96]
+    eor v0.16b, v0.16b, v4.16b
+    eor v1.16b, v1.16b, v4.16b
+    eor v2.16b, v2.16b, v4.16b
+    eor v3.16b, v3.16b, v4.16b
+    stp q0, q1, [sp, #128]
+    stp q2, q3, [sp, #160]
     // inner32 is ALREADY contiguous at sp+192 = (sp+128)+64!
     add x0, sp, #128
     mov x1, #96
@@ -1177,10 +965,11 @@ pe_hmac_sha512_raw:
     mov x26, x3
     mov x27, x4
 
-    add x0, sp, #80
-    mov w1, #0
-    mov x2, #128
-    bl pe_memset
+    movi v0.16b, #0
+    stp q0, q0, [sp, #80]
+    stp q0, q0, [sp, #112]
+    stp q0, q0, [sp, #144]
+    stp q0, q0, [sp, #176]
     cmp x24, #128
     b.hi 1f
     add x0, sp, #80
@@ -1196,15 +985,23 @@ pe_hmac_sha512_raw:
 2:  add x0, x26, #128
     blr x20
     mov x28, x0
-    add x9, sp, #80
-    mov x10, #0
-    mov w13, #0x36
-3:  ldrb w11, [x9, x10]
-    eor w11, w11, w13
-    strb w11, [x28, x10]
-    add x10, x10, #1
-    cmp x10, #128
-    b.lo 3b
+    movi v4.16b, #0x36
+    ldp q0, q1, [sp, #80]
+    ldp q2, q3, [sp, #112]
+    eor v0.16b, v0.16b, v4.16b
+    eor v1.16b, v1.16b, v4.16b
+    eor v2.16b, v2.16b, v4.16b
+    eor v3.16b, v3.16b, v4.16b
+    stp q0, q1, [x28, #0]
+    stp q2, q3, [x28, #32]
+    ldp q0, q1, [sp, #144]
+    ldp q2, q3, [sp, #176]
+    eor v0.16b, v0.16b, v4.16b
+    eor v1.16b, v1.16b, v4.16b
+    eor v2.16b, v2.16b, v4.16b
+    eor v3.16b, v3.16b, v4.16b
+    stp q0, q1, [x28, #64]
+    stp q2, q3, [x28, #96]
     add x0, x28, #128
     mov x1, x25
     mov x2, x26
@@ -1215,16 +1012,23 @@ pe_hmac_sha512_raw:
     ldr x3, [sp, #64]
     bl pe_sha512_raw
 
-    add x9, sp, #80
-    add x12, sp, #208
-    mov x10, #0
-    mov w13, #0x5c
-4:  ldrb w11, [x9, x10]
-    eor w11, w11, w13
-    strb w11, [x12, x10]
-    add x10, x10, #1
-    cmp x10, #128
-    b.lo 4b
+    movi v4.16b, #0x5c
+    ldp q0, q1, [sp, #80]
+    ldp q2, q3, [sp, #112]
+    eor v0.16b, v0.16b, v4.16b
+    eor v1.16b, v1.16b, v4.16b
+    eor v2.16b, v2.16b, v4.16b
+    eor v3.16b, v3.16b, v4.16b
+    stp q0, q1, [sp, #208]
+    stp q2, q3, [sp, #240]
+    ldp q0, q1, [sp, #144]
+    ldp q2, q3, [sp, #176]
+    eor v0.16b, v0.16b, v4.16b
+    eor v1.16b, v1.16b, v4.16b
+    eor v2.16b, v2.16b, v4.16b
+    eor v3.16b, v3.16b, v4.16b
+    stp q0, q1, [sp, #272]
+    stp q2, q3, [sp, #304]
     add x0, sp, #208
     ldr x3, [sp, #64]
     mov x1, #192

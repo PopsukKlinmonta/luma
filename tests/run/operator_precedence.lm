@@ -1,3 +1,4 @@
+// Protects operator precedence, associativity, and short-circuiting of ?? and boolean operators.
 function twice(x: i64): i64 { return x * 2; }
 function fallback(): i64 {
     println("fallback");

@@ -10,20 +10,163 @@ a64_emit_runtime_helpers:
     mov rbx, qword ptr [rip + g_used_helpers]
     lea r12, [rip + g_helper_offs]
 
-    # --- HELPER_PRINT_STR(x0=cstr) ---
+    # --- HELPER_PRINT_STR(x0=cstr, x1=nl) (#171 NEON 16B strlen + single-syscall writev, #172 write-all) ---
     test rbx, HBIT_PRINT_STR
     jz .Larh_nl
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_PRINT_STR * 8], rax
-    WORD_PAIR 0xAA0003E1, 0xD2800002  # mov x1, x0 ; mov x2, #0
+    WORDS
+    .long 0xAA0103E7         # mov x7, x1 (nl flag)
+    .long 0xAA0003E1         # mov x1, x0 (ptr)
+    .long 0xD2800002         # mov x2, #0 (len)
+    WORDS_END
+    # Page-safe NEON 16-byte strlen
+    mov r13, qword ptr [rip + g_code_len]   # .Lps_sl:
+    WORDS
+    .long 0x8B020023         # add x3, x1, x2
+    .long 0x92402C64         # and x4, x3, #4095
+    .long 0xF13FC09F         # cmp x4, #4080
+    WORDS_END
+    call a64_b_hi; mov r14, rax             # b.hi .Lps_sb
+    WORDS
+    .long 0x4C407060         # ld1 {v0.16b}, [x3]
+    .long 0x6E31A801         # uminv b1, v0.16b
+    .long 0x0E013C24         # umov w4, v1.b[0]
+    WORDS_END
+    mov edi, 4; call a64_emit_cbz_ph; mov r15, rax # cbz w4, .Lps_sb
+    mov edi, 0x91004042; call a64_word_b_to_r13 # add x2, x2, #16 ; b .Lps_sl
+    # .Lps_sb:
+    mov edi, r14d; call a64_patch_b19_here
+    mov edi, r15d; call a64_patch_b19_here
     mov r13, qword ptr [rip + g_code_len]
     mov edi, 0x38626823; call a64_emit32    # ldrb w3, [x1, x2]
-    mov edi, 3; call a64_emit_cbz_ph
+    mov edi, 3; call a64_emit_cbz_ph; mov r14, rax
+    mov edi, 0x91000442; call a64_word_b_to_r13 # add x2, x2, #1 ; b .Lps_sb
+    # .Lps_sd:
+    mov edi, r14d; call a64_patch_b19_here
+    mov edi, 7; call a64_emit_cbnz_ph; push rax # [1] cbnz x7, .Lps_nl
+    call a64_emit_stdout_write
+    call a64_ret
+    # .Lps_nl:
+    pop rdi; call a64_patch_b19_here        # [1]
+    cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
+    je .Larh_ps_win_uefi_nl
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    je .Larh_ps_win_uefi_nl
+    # POSIX: atomic writev(1, [{x1, x2}, {"\n", 1}], 2) with short-write / EINTR / EAGAIN loop
+    WORDS
+    .long 0xD100C3FF         # sub sp, sp, #48
+    .long 0xA9000BE1         # stp x1, x2, [sp, #0]
+    .long 0x52800149         # mov w9, #10 ('\n')
+    .long 0x390083E9         # strb w9, [sp, #32]
+    .long 0x910083E9         # add x9, sp, #32
+    .long 0xD280002A         # mov x10, #1
+    .long 0xA9012BE9         # stp x9, x10, [sp, #16]
+    WORDS_END
+    mov r13, qword ptr [rip + g_code_len]   # .Lps_wv_loop:
+    WORDS
+    .long 0xD2800020         # mov x0, #1 (stdout)
+    .long 0x910003E1         # mov x1, sp (iov)
+    .long 0xD2800042         # mov x2, #2 (iovcnt)
+    WORDS_END
+    mov edi, 66; mov esi, 121; call a64_emit_syscall_checked # SYS_writev (Linux 66, macOS/FreeBSD 121)
+    mov edi, 0xF100001F; call a64_word_b_le # cmp x0, #0 ; b.le .Lps_wv_err
+    push rax                                # [err]
+    WORDS
+    .long 0xF94007E9         # ldr x9, [sp, #8] (iov[0].len)
+    .long 0x9100052A         # add x10, x9, #1
+    .long 0xEB0A001F         # cmp x0, x10
+    WORDS_END
+    call a64_b_hs; push rax                 # [done] all bytes including '\n' written!
+    mov edi, 0xEB09001F; call a64_word_b_hs # cmp x0, x9 ; b.hs .Lps_wv_only_nl
     mov r14, rax
-    mov edi, 0x91000442; call a64_word_b_to_r13    # add x2, x2, #1
+    WORDS
+    .long 0xF94003EB         # ldr x11, [sp, #0]
+    .long 0x8B00016B         # add x11, x11, x0
+    .long 0xCB000129         # sub x9, x9, x0
+    .long 0xA90027EB         # stp x11, x9, [sp, #0]
+    WORDS_END
+    mov edi, r13d; call a64_emit_b_to
+    # .Lps_wv_only_nl:
+    mov edi, r14d; call a64_patch_b19_here
+    WORD_PAIR 0x910083E1, 0xD2800022        # add x1, sp, #32 ; mov x2, #1
+    call a64_emit_stdout_write
+    call a64_emit_b_ph; mov r15, rax        # b .Lps_wv_done
+    # .Lps_wv_err:
+    mov rdi, qword ptr [rsp + 8]; call a64_patch_b19_here # [err]
+    mov edi, 0xB100101F; call a64_word_b_eq # cmn x0, #4 (-EINTR)
+    mov edi, eax; mov esi, r13d; call a64_patch_b19
+    mov edi, 0xB1002C1F                     # cmn x0, #11 (Linux -EAGAIN)
+    cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
+    je 1f
+    cmp qword ptr [rip + g_target], TARGET_FREEBSD_ARM64
+    jne 2f
+1:  mov edi, 0xB1008C1F                     # cmn x0, #35 (macOS/FreeBSD -EAGAIN)
+2:  call a64_word_b_ne; mov r14, rax        # b.ne .Lps_wv_fatal
+    # poll(stdout, POLLOUT, -1)
+    WORDS
+    .long 0xD10043FF         # sub sp, sp, #16
+    .long 0x52800029         # mov w9, #1
+    .long 0xB90003E9         # str w9, [sp, #0]
+    .long 0x52800089         # mov w9, #4 (POLLOUT)
+    .long 0xB90007E9         # str w9, [sp, #4]
+    .long 0x910003E0         # mov x0, sp
+    .long 0xD2800021         # mov x1, #1
+    WORDS_END
+    cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
+    je 3f
+    cmp qword ptr [rip + g_target], TARGET_FREEBSD_ARM64
+    je 4f
+    WORDS
+    .long 0xD2800002         # mov x2, #0 (timeout=NULL)
+    .long 0xD2800003         # mov x3, #0 (sigmask=NULL)
+    .long 0xD2800104         # mov x4, #8 (sigsetsize)
+    WORDS_END
+    mov edi, 73; xor esi, esi; call a64_emit_syscall # Linux SYS_ppoll
+    jmp 5f
+3:  mov edi, 0x92800002; call a64_emit32    # mov x2, #-1
+    xor edi, edi; mov esi, 230; call a64_emit_syscall # macOS SYS_poll
+    jmp 5f
+4:  mov edi, 0x92800002; call a64_emit32    # mov x2, #-1
+    xor edi, edi; mov esi, 209; call a64_emit_syscall # FreeBSD SYS_poll
+5:  mov edi, 0x910043FF; call a64_emit32    # add sp, sp, #16
+    mov edi, r13d; call a64_emit_b_to
+    # .Lps_wv_fatal:
+    mov edi, r14d; call a64_patch_b19_here
+    mov edi, 0xD2800020; call a64_emit32    # mov x0, #1
+    mov edi, 94; mov esi, 1; call a64_emit_syscall # exit_group(1) / exit(1)
+    # .Lps_wv_done:
+    pop rdi; call a64_patch_b19_here        # [done]
+    pop rax                                 # discard [err]
+    mov edi, r15d; call a64_patch_b26_here
+    WORD_PAIR 0x9100C3FF, 0xD65F03C0        # add sp, sp, #48 ; ret
+    jmp .Larh_nl
+.Larh_ps_win_uefi_nl:
+    # Windows/UEFI: copy into 512B stack buf + '\n' for len <= 511, else two writes
+    mov edi, 0xF107FC5F; call a64_word_b_hi # cmp x2, #511 ; b.hi .Lps_wu_big
+    mov r14, rax
+    WORD_PAIR 0xD10803FF, 0xD2800003        # sub sp, sp, #512 ; mov x3, #0
+    mov r13, qword ptr [rip + g_code_len]
+    mov edi, 0xEB02007F; call a64_word_b_hs # cmp x3, x2 ; b.hs done_cp
+    mov r15, rax
+    WORD_PAIR 0x38636824, 0x38236BE4        # ldrb w4, [x1, x3] ; strb w4, [sp, x3]
+    mov edi, 0x91000463; call a64_word_b_to_r13
+    mov edi, r15d; call a64_patch_b19_here
+    WORDS
+    .long 0x52800149         # mov w9, #10
+    .long 0x38226BE9         # strb w9, [sp, x2]
+    .long 0x910003E1         # mov x1, sp
+    .long 0x91000442         # add x2, x2, #1
+    WORDS_END
+    call a64_emit_stdout_write
+    WORD_PAIR 0x910803FF, 0xD65F03C0        # add sp, sp, #512 ; ret
+    # .Lps_wu_big:
     mov edi, r14d; call a64_patch_b19_here
     call a64_emit_stdout_write
-    call a64_ret    # ret
+    WORD_PAIR 0xD2800143, 0xF81F0FE3        # mov x3, #10 ; str x3, [sp, #-16]!
+    WORD_PAIR 0x910003E1, 0xD2800022        # mov x1, sp ; mov x2, #1
+    call a64_emit_stdout_write
+    WORD_PAIR 0x910043FF, 0xD65F03C0        # add sp, sp, #16 ; ret
 
 .Larh_nl:
     test rbx, HBIT_PRINT_NL
@@ -40,10 +183,16 @@ a64_emit_runtime_helpers:
     jz .Larh_u64
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_PRINT_I64 * 8], rax
-    # sub sp, sp, #32; x1 = sp + 32 (cursor), x5 = 0 (neg flag), x6 = 10
+    # x0 = val, x1 = nl (0 or 1); sub sp, sp, #32; x1 = sp + 32 (cursor)
     WORDS
+    .long 0xAA0103E7         # mov x7, x1 (nl flag)
     .long 0xD10083FF         # sub sp, sp, #32
     .long 0x910083E1         # add x1, sp, #32
+    WORDS_END
+    mov edi, 7; call a64_emit_cbz_ph; mov r14, rax
+    WORD_PAIR 0x52800144, 0x381FFC24        # mov w4, #10 ('\n') ; strb w4, [x1, #-1]!
+    mov edi, r14d; call a64_patch_b19_here
+    WORDS
     .long 0xD2800005         # mov x5, #0
     .long 0xD2800146         # mov x6, #10
     .long 0xF100001F         # cmp x0, #0
@@ -78,7 +227,14 @@ a64_emit_runtime_helpers:
     jz .Larh_f64
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_PRINT_U64 * 8], rax
-    WORD_PAIR 0xD10083FF, 0x910083E1  # sub sp, sp, #32 ; add x1, sp, #32
+    WORDS
+    .long 0xAA0103E7         # mov x7, x1 (nl flag)
+    .long 0xD10083FF         # sub sp, sp, #32
+    .long 0x910083E1         # add x1, sp, #32
+    WORDS_END
+    mov edi, 7; call a64_emit_cbz_ph; mov r14, rax
+    WORD_PAIR 0x52800144, 0x381FFC24        # mov w4, #10 ('\n') ; strb w4, [x1, #-1]!
+    mov edi, r14d; call a64_patch_b19_here
     mov edi, 0xD2800146; call a64_emit32  # mov x6, #10
     mov r13, qword ptr [rip + g_code_len]
     WORDS
@@ -97,199 +253,41 @@ a64_emit_runtime_helpers:
 .Larh_f64:
     test rbx, HBIT_PRINT_F64
     jz .Larh_bool
+    # Emit local f64_fmt_dragon4(x0=f64_bits, x1=dst) -> x0=end_ptr (#247 shortest round-trip)
+    mov r13, qword ptr [rip + g_code_len]
+    call a64_emit_f64_fmt_dragon4
+    # --- HELPER_PRINT_F64(x0=f64_bits, x1=nl) (#171 atomic println, #172 write-all, #247 Dragon4) ---
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_PRINT_F64 * 8], rax
     WORDS
-    .long 0xD10183FF         # sub sp, sp, #96
-    .long 0x910003E9         # mov x9, sp
-    .long 0xAA0003EA         # mov x10, x0
-    .long 0xD374FD41         # lsr x1, x10, #52
-    .long 0x92402821         # and x1, x1, #0x7FF
-    .long 0xF11FFC3F         # cmp x1, #0x7FF
+    .long 0xA9BF7BFD         # stp x29, x30, [sp, #-16]!
+    .long 0xD10143FF         # sub sp, sp, #80 ([0..63]=buf, [64]=nl)
+    .long 0xF90023E1         # str x1, [sp, #64] (save nl flag, #171)
+    .long 0x910003E1         # mov x1, sp (dst buf)
     WORDS_END
-    call a64_b_ne; push rax
-    mov edi, 0xD374CD42; call a64_emit32    # lsl x2, x10, #12
-    mov edi, 2; call a64_emit_cbz_ph; push rax
-    mov edi, 1; mov esi, 0x4E; call a64_mov_imm_store
-    mov edi, 1; mov esi, 0x61; call a64_mov_imm_store
-    mov edi, 1; mov esi, 0x4E; call a64_mov_imm_store
-    call a64_emit_b_ph; push rax
-    mov rdi, qword ptr [rsp + 8]; call a64_patch_b19_here
-    mov edi, 0xF100015F; call a64_word_b_ge
-    push rax
-    mov edi, 1; mov esi, 0x2D; call a64_mov_imm_store
-    pop rdi; call a64_patch_b19_here
-    mov edi, 1; mov esi, 0x49; call a64_mov_imm_store
-    mov edi, 1; mov esi, 0x6E; call a64_mov_imm_store
-    mov edi, 1; mov esi, 0x66; call a64_mov_imm_store
-    mov edi, 1; mov esi, 0x69; call a64_mov_imm_store
-    mov edi, 1; mov esi, 0x6E; call a64_mov_imm_store
-    mov edi, 1; mov esi, 0x69; call a64_mov_imm_store
-    mov edi, 1; mov esi, 0x74; call a64_mov_imm_store
-    mov edi, 1; mov esi, 0x79; call a64_mov_imm_store
-    call a64_emit_b_ph; mov r13, rax
-    pop r14
-    pop rax
-    pop rdi; call a64_patch_b19_here
-    mov edi, 0xD37FF942; call a64_emit32    # lsl x2, x10, #1
-    mov edi, 2; call a64_emit_cbnz_ph; push rax
-    mov edi, 1; mov esi, 0x30; call a64_mov_imm_store
-    call a64_emit_b_ph; mov r15, rax
-    pop rdi; call a64_patch_b19_here
-    mov edi, 0xF100015F; call a64_word_b_ge
-    push rax
-    mov edi, 1; mov esi, 0x2D; call a64_mov_imm_store
-    mov edi, 1; mov rsi, 0x7FFFFFFFFFFFFFFF; call a64_mov_imm64
-    mov edi, 0x8A01014A; call a64_emit32
-    pop rdi; call a64_patch_b19_here
-    WORD_PAIR 0x9E670140, 0xD280000B
-    mov edi, 0xD280000C; call a64_emit32
-    mov edi, 1; mov rsi, 0x430C6BF526340000; call a64_mov_imm64
-    WORD_PAIR 0x9E670021, 0x1E612000
-    call a64_b_ge; push rax
-    mov edi, 1; mov rsi, 0x3F1A36E2EB1C432D; call a64_mov_imm64
-    WORD_PAIR 0x9E670021, 0x1E612000
-    call a64_b_ge; push rax
-    mov rdi, qword ptr [rsp + 8]; call a64_patch_b19_here
-    mov edi, 0xD280002C; call a64_emit32
-    mov edi, 1; mov rsi, 0x4024000000000000; call a64_mov_imm64; mov edi, 0x9E670021; call a64_emit32
-    mov edi, 2; mov rsi, 0x3FF0000000000000; call a64_mov_imm64; mov edi, 0x9E670042; call a64_emit32
-    mov edi, 3; mov rsi, 0x4202A05F20000000; call a64_mov_imm64; mov edi, 0x9E670063; call a64_emit32
-    mov edi, 4; mov rsi, 0x3DDB7CDFD9D7BDBB; call a64_mov_imm64; mov edi, 0x9E670084; call a64_emit32
-    push r13; push r14; push r15
-    mov r13, qword ptr [rip + g_code_len]
-    mov edi, 0x1E632000; call a64_word_b_mi
-    mov r14, rax
-    WORD_PAIR 0x1E631800, 0x9100296B
-    call a64_emit_b_ph; call a64_patch_b26_r13
+    mov r14, qword ptr [rip + g_code_len]
+    mov edi, 0x94000000; call a64_emit32    # bl f64_fmt_dragon4
+    mov edi, r14d; mov esi, r13d; call a64_patch_b26
+    mov edi, 0xF94023EA; call a64_emit32    # ldr x10, [sp, #64] (nl flag, #171)
+    mov edi, 10; call a64_emit_cbz_ph; mov r14, rax
+    WORD_PAIR 0x52800144, 0x38001404        # mov w4, #10 ('\n') ; strb w4, [x0], #1
     mov edi, r14d; call a64_patch_b19_here
-    mov r13, qword ptr [rip + g_code_len]
-    mov edi, 0x1E612000; call a64_word_b_mi
-    mov r14, rax
-    WORD_PAIR 0x1E611800, 0x9100056B
-    call a64_emit_b_ph; call a64_patch_b26_r13
-    mov edi, r14d; call a64_patch_b19_here
-    mov r13, qword ptr [rip + g_code_len]
-    mov edi, 0x1E642000; call a64_word_b_ge
-    mov r14, rax
-    WORD_PAIR 0x1E630800, 0xD100296B
-    call a64_emit_b_ph; call a64_patch_b26_r13
-    mov edi, r14d; call a64_patch_b19_here
-    mov r13, qword ptr [rip + g_code_len]
-    mov edi, 0x1E622000; call a64_word_b_ge
-    mov r14, rax
-    WORD_PAIR 0x1E610800, 0xD100056B
-    call a64_emit_b_ph; call a64_patch_b26_r13
-    mov edi, r14d; call a64_patch_b19_here
-    pop r15; pop r14; pop r13
-    pop rdi; call a64_patch_b19_here
-    pop rax
-    WORD_PAIR 0x9E78000D, 0x9E6201A1
-    mov edi, 0x1E613800; call a64_emit32
-    mov edi, 1; mov rsi, 0x412E848000000000; call a64_mov_imm64; mov edi, 0x9E670021; call a64_emit32
-    mov edi, 0x1E610800; call a64_emit32
-    mov edi, 1; mov rsi, 0x3FE0000000000000; call a64_mov_imm64; mov edi, 0x9E670021; call a64_emit32
-    WORD_PAIR 0x1E612800, 0x9E78000E
-    mov edi, 1; mov esi, 1000000; call a64_mov_imm64
-    mov edi, 0xEB0101DF; call a64_word_b_lt
-    push rax
-    WORD_PAIR 0xCB0101CE, 0x910005AD
-    call a64_cbz_x12; push rax
-    mov edi, 0xF10029BF; call a64_word_b_lt
-    push rax
-    WORD_PAIR 0xD280002D, 0xD280000E
-    mov edi, 0x9100056B; call a64_emit32
-    pop rdi; call a64_patch_b19_here
-    pop rdi; call a64_patch_b19_here
-    pop rdi; call a64_patch_b19_here
-    push r13; push r14; push r15
-    WORD_PAIR 0xD280014F, 0x910143E5
-    mov r13, qword ptr [rip + g_code_len]
-    WORDS
-    .long 0x9ACF09A3
-    .long 0x9B0FB464
-    .long 0x9100C084
-    .long 0x381FFCA4
-    .long 0xAA0303ED
-    WORDS_END
-    mov edi, 13; call a64_emit_cbnz_ph
-    call a64_patch_b19_r13
-    mov edi, 0x910143E6; call a64_emit32
-    mov r13, qword ptr [rip + g_code_len]
-    mov edi, 0xEB0600BF; call a64_word_b_hs
-    mov r14, rax
-    WORD_PAIR 0x384014A1, 0x38001521
-    call a64_emit_b_ph; call a64_patch_b26_r13
-    mov edi, r14d; call a64_patch_b19_here
-    mov edi, 14; call a64_emit_cbz_ph; mov r15, rax
-    mov edi, 1; mov esi, 0x2E; call a64_mov_imm_store
-    WORD_PAIR 0x91001925, 0xD28000C6
-    mov r13, qword ptr [rip + g_code_len]
-    WORDS
-    .long 0x9ACF09C3
-    .long 0x9B0FB864
-    .long 0x9100C084
-    .long 0x381FFCA4
-    .long 0xAA0303EE
-    .long 0xF10004C6
-    WORDS_END
-    call a64_b_ne; call a64_patch_b19_r13
-    mov edi, 0x91001929; call a64_emit32
-    mov r13, qword ptr [rip + g_code_len]
-    WORD_PAIR 0x385FF121, 0xF100C03F
-    call a64_b_ne; mov r14, rax
-    mov edi, 0xD1000529; call a64_word_b_to_r13
-    mov edi, r14d; call a64_patch_b19_here
-    mov edi, r15d; call a64_patch_b19_here
-    call a64_cbz_x12; mov r15, rax
-    mov edi, 1; mov esi, 0x65; call a64_mov_imm_store
-    mov edi, 0xF100017F; call a64_word_b_ge
-    push rax
-    mov edi, 1; mov esi, 0x2D; call a64_mov_imm_store
-    mov edi, 0xCB0B03EB; call a64_word_b
-    push rax
-    mov rdi, qword ptr [rsp + 8]; call a64_patch_b19_here
-    mov edi, 1; mov esi, 0x2B; call a64_mov_imm_store
-    pop rdi; call a64_patch_b26_here
-    pop rax
-    mov edi, 0xF100297F; call a64_word_b_hs
-    push rax
-    mov edi, 1; mov esi, 0x30; call a64_mov_imm_store
-    pop rdi; call a64_patch_b19_here
-    mov edi, 0x910143E5; call a64_emit32
-    mov r13, qword ptr [rip + g_code_len]
-    WORDS
-    .long 0x9ACF0963
-    .long 0x9B0FAC64
-    .long 0x9100C084
-    .long 0x381FFCA4
-    .long 0xAA0303EB
-    WORDS_END
-    mov edi, 11; call a64_emit_cbnz_ph; call a64_patch_b19_r13
-    mov edi, 0x910143E6; call a64_emit32
-    mov r13, qword ptr [rip + g_code_len]
-    mov edi, 0xEB0600BF; call a64_word_b_hs
-    mov r14, rax
-    WORD_PAIR 0x384014A1, 0x38001521
-    call a64_emit_b_ph; call a64_patch_b26_r13
-    mov edi, r14d; call a64_patch_b19_here
-    mov edi, r15d; call a64_patch_b19_here
-    pop r15; pop r14; pop r13
-    mov rsi, qword ptr [rip + g_code_len]
-    mov edi, r14d; call a64_patch_b26
-    mov edi, r13d; call a64_patch_b26
-    mov edi, r15d; call a64_patch_b26
-    WORD_PAIR 0x910003E1, 0xCB010122  # mov x1, sp ; sub x2, x9, x1
+    WORD_PAIR 0x910003E1, 0xCB010002        # mov x1, sp ; sub x2, x0, x1
     call a64_emit_stdout_write
-    WORD_PAIR 0x910183FF, 0xD65F03C0  # add sp, sp, #96 ; ret
+    WORDS
+    .long 0x910143FF         # add sp, sp, #80
+    .long 0xA8C17BFD         # ldp x29, x30, [sp], #16
+    .long 0xD65F03C0         # ret
+    WORDS_END
 
 .Larh_bool:
     test rbx, HBIT_PRINT_BOOL
     jz .Larh_panic
-    lea rdi, [rip + .La64_s_true];  mov esi, 4; call a64_add_rodata; mov r13d, eax
-    lea rdi, [rip + .La64_s_false]; mov esi, 5; call a64_add_rodata; mov r14d, eax
+    lea rdi, [rip + .La64_s_true_nl];  mov esi, 5; call a64_add_rodata; mov r13d, eax
+    lea rdi, [rip + .La64_s_false_nl]; mov esi, 6; call a64_add_rodata; mov r14d, eax
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [r12 + HELPER_PRINT_BOOL * 8], rax
+    mov edi, 0xAA0103E7; call a64_emit32    # mov x7, x1 (nl flag, #171)
     call a64_cbz_x0
     mov r15, rax
     mov edi, 1; mov esi, r13d; call a64_emit_adr_rodata
@@ -299,38 +297,14 @@ a64_emit_runtime_helpers:
     mov edi, 1; mov esi, r14d; call a64_emit_adr_rodata
     mov edi, 0xD28000A2; call a64_emit32    # mov x2, #5
     pop rdi; call a64_patch_b26_here
+    mov edi, 0x8B070042; call a64_emit32    # add x2, x2, x7 (include '\n' if nl==1)
     call a64_emit_stdout_write
     call a64_ret    # ret
 
 .Larh_panic:
     test rbx, HBIT_PANIC
     jz .Larh_trap
-    lea rdi, [rip + .La64_t_panic]; mov esi, 14; call a64_add_rodata; mov r13d, eax
-    mov rax, qword ptr [rip + g_code_len]
-    mov qword ptr [r12 + HELPER_PANIC * 8], rax
-    WORD_PAIR 0xD10843FF, 0x910003EA  # sub sp, sp, #528 ; mov x10, sp
-    mov edi, 0xAA0003E9; call a64_emit32  # mov x9, x0 (msg)
-    mov edi, 11; mov esi, r13d; call a64_emit_adr_rodata
-    mov r14, qword ptr [rip + g_code_len]   # loop 1: copy "error: panic: "
-    mov edi, 0x3840156C; call a64_word_cbz_x12    # ldrb w12, [x11], #1
-    mov r15, rax
-    mov edi, 0x3800154C; call a64_word_b    # strb w12, [x10], #1
-    call a64_patch_b26_r14
-    mov edi, r15d; call a64_patch_b19_here
-    mov edi, 0x9107D3ED; call a64_emit32    # add x13, sp, #500
-    mov r14, qword ptr [rip + g_code_len]   # loop 2: copy msg up to 500B
-    mov edi, 0x3840152C; call a64_word_cbz_x12    # ldrb w12, [x9], #1
-    push rax
-    mov edi, 0xEB0D015F; call a64_word_b_hs    # cmp x10, x13 ; b.hs done
-    mov r15, rax
-    mov edi, 0x3800154C; call a64_word_b    # strb w12, [x10], #1
-    call a64_patch_b26_r14
-    mov rsi, qword ptr [rip + g_code_len]
-    mov edi, r15d; call a64_patch_b19
-    pop rdi; call a64_patch_b19_here
-    WORD_PAIR 0xD280014C, 0x3800154C  # mov x12, #10 ('\n') ; strb w12, [x10], #1
-    WORD_PAIR 0x910003E1, 0xCB010142  # mov x1, sp ; sub x2, x10, x1
-    call a64_emit_stderr_abort
+    call a64_emit_panic_helper
 
 .Larh_trap:
     test rbx, HBIT_TRAP
@@ -395,6 +369,327 @@ a64_emit_runtime_helpers:
     pop r12
     pop rbx
     ret
+
+# a64_emit_f64_fmt_dragon4(): emits self-contained ARM64 Dragon4 shortest round-trip IEEE-754 f64 formatter (#247)
+# Runtime ABI: x0 = f64_bits, x1 = dst_buf -> x0 = end_ptr (preserves x19..x30, sp, and all d0..d31)
+# Uses exact 16-limb (1024-bit) stack BigInt arithmetic (0 rodata tables, 0 relocations).
+# Fixed notation for -4 <= exp10 <= 14 (1e-4 <= |v| < 1e15); scientific notation otherwise.
+a64_emit_f64_fmt_dragon4:
+    WORDS
+    .long 0xD374FC02, 0x92402842, 0xF11FFC5F, 0x54000401, 0xD374CC03, 0xB4000123, 0x528009C4, 0x38001424
+    .long 0x52800C24, 0x38001424, 0x528009C4, 0x38001424, 0xAA0103E0, 0xD65F03C0, 0xB6F80060, 0x528005A4
+    .long 0x38001424, 0x52800924, 0x38001424, 0x52800DC4, 0x38001424, 0x52800CC4, 0x38001424, 0x52800D24
+    .long 0x38001424, 0x52800DC4, 0x38001424, 0x52800D24, 0x38001424, 0x52800E84, 0x38001424, 0x52800F24
+    .long 0x38001424, 0xAA0103E0, 0xD65F03C0, 0xD37FF803, 0xB50000A3, 0x52800604, 0x38001424, 0xAA0103E0
+    .long 0xD65F03C0, 0xA9BA7BFD, 0xA90153F3, 0xA9025BF5, 0xA90363F7, 0xA9046BF9, 0xA90573FB, 0xD10A83FF
+    .long 0xAA0103F3, 0xB6F80060, 0x528005A4, 0x38001664, 0x9240CC04, 0xB4000102, 0xB24C009C, 0xD110CC5B
+    .long 0xD2800003, 0xB50000E4, 0xF100045F, 0x9A9F97E3, 0x14000004, 0xAA0403FC, 0x9280863B, 0xD2800003
+    .long 0xF240039F, 0x9A9F17F9, 0xDAC01385, 0xD28007E6, 0xCB0500C5, 0x8B050365, 0xD2868826, 0xF2A00026
+    .long 0x9B067CA5, 0x9352FCB4, 0xB40000A3, 0xD37EF785, 0xD2800086, 0xD2800047, 0x14000004, 0xD37FFB85
+    .long 0xD2800046, 0xD2800027, 0xF90003E5, 0xF90043E6, 0xF90083E7, 0xD2800028, 0xF900C3E8, 0xD2800035
+    .long 0xD2800036, 0xD2800037, 0xD2800038, 0xEB14037C, 0x5400024B, 0x540002C0, 0x910003E0, 0xAA1503E1
+    .long 0xAA1C03E2, 0x940000F8, 0xAA0003F5, 0x910403E0, 0xAA1703E1, 0xAA1C03E2, 0x940000F3, 0xAA0003F7
+    .long 0x910603E0, 0xAA1803E1, 0xAA1C03E2, 0x940000EE, 0xAA0003F8, 0x14000006, 0xCB1C03E2, 0x910203E0
+    .long 0xAA1603E1, 0x940000E8, 0xAA0003F6, 0xF100029F, 0x5400010B, 0x540002E0, 0x910203E0, 0xAA1603E1
+    .long 0xAA1403E2, 0x94000125, 0xAA0003F6, 0x14000011, 0xCB1403FC, 0x910003E0, 0xAA1503E1, 0xAA1C03E2
+    .long 0x9400011E, 0xAA0003F5, 0x910403E0, 0xAA1703E1, 0xAA1C03E2, 0x94000119, 0xAA0003F7, 0x910603E0
+    .long 0xAA1803E1, 0xAA1C03E2, 0x94000114, 0xAA0003F8, 0x910803E0, 0x910003E1, 0xAA1503E2, 0x910403E3
+    .long 0xAA1703E4, 0x9400013B, 0xAA0003E1, 0x910803E0, 0x910203E2, 0xAA1603E3, 0x94000124, 0xF100001F
+    .long 0x5400006C, 0x5400012B, 0xB4000119, 0x910203E0, 0xAA1603E1, 0xD2800142, 0x940000EF, 0xAA0003F6
+    .long 0x91000694, 0x17FFFFEB, 0xD280001A, 0x910003E0, 0xAA1503E1, 0xD2800142, 0x940000E7, 0xAA0003F5
+    .long 0x910403E0, 0xAA1703E1, 0xD2800142, 0x940000E2, 0xAA0003F7, 0x910603E0, 0xAA1803E1, 0xD2800142
+    .long 0x940000DD, 0xAA0003F8, 0xD280001B, 0x910003E0, 0xAA1503E1, 0x910203E2, 0xAA1603E3, 0x94000103
+    .long 0xF100001F, 0x5400012B, 0x910003E0, 0xAA1503E1, 0x910203E2, 0xAA1603E3, 0x94000129, 0xAA0003F5
+    .long 0x9100077B, 0x17FFFFF2, 0x910003E0, 0xAA1503E1, 0x910603E2, 0xAA1803E3, 0x940000F4, 0xD280001C
+    .long 0xF100001F, 0x5400006B, 0x5400006C, 0xB4000059, 0xD280003C, 0x910803E0, 0x910003E1, 0xAA1503E2
+    .long 0x910403E3, 0xAA1703E4, 0x940000FA, 0xAA0003E1, 0x910803E0, 0x910203E2, 0xAA1603E3, 0x940000E3
+    .long 0xF100001F, 0x5400006C, 0x5400006B, 0xB4000059, 0xB27F039C, 0xB400035C, 0xF100079F, 0x54000260
+    .long 0xF1000B9F, 0x54000200, 0x910803E0, 0x910003E1, 0xAA1503E2, 0x910003E3, 0xAA1503E4, 0x940000E5
+    .long 0xAA0003E1, 0x910803E0, 0x910203E2, 0xAA1603E3, 0x940000CE, 0xF100001F, 0x5400008B, 0x5400004C
+    .long 0x3600005B, 0x9100077B, 0x910A03E4, 0x1100C365, 0x383A6885, 0x9100075A, 0x14000006, 0x910A03E4
+    .long 0x1100C365, 0x383A6885, 0x9100075A, 0x17FFFFA8, 0xD1000694, 0x910A03EA, 0xB100129F, 0x540005AB
+    .long 0xF1003A9F, 0x5400056C, 0xF100029F, 0x540002EB, 0x9100068B, 0xD280000C, 0xEB0B019F, 0x54000122
+    .long 0xEB1A019F, 0x54000062, 0x386C6944, 0x14000002, 0x52800604, 0x38001664, 0x9100058C, 0x17FFFFF7
+    .long 0xEB1A017F, 0x540007E2, 0x528005C4, 0x38001664, 0xEB1A019F, 0x54000762, 0x386C6944, 0x38001664
+    .long 0x9100058C, 0x17FFFFFB, 0x52800604, 0x38001664, 0x528005C4, 0x38001664, 0xCB1403EB, 0xD100056B
+    .long 0xB40000AB, 0x52800604, 0x38001664, 0xD100056B, 0x17FFFFFC, 0xD280000C, 0xEB1A019F, 0x54000522
+    .long 0x386C6944, 0x38001664, 0x9100058C, 0x17FFFFFB, 0x39400144, 0x38001664, 0xF100075F, 0x54000149
+    .long 0x528005C4, 0x38001664, 0xD280002C, 0xEB1A019F, 0x540000A2, 0x386C6944, 0x38001664, 0x9100058C
+    .long 0x17FFFFFB, 0x52800CA4, 0x38001664, 0xF100029F, 0x5400006B, 0x52800564, 0x14000003, 0x528005A4
+    .long 0xCB1403F4, 0x38001664, 0xD2800C8B, 0xEB0B029F, 0x540000A3, 0x9ACB0A8C, 0x9B0BD194, 0x1100C184
+    .long 0x38001664, 0xD280014B, 0x9ACB0A8C, 0x9B0BD194, 0x1100C184, 0x38001664, 0x1100C284, 0x38001664
+    .long 0xAA1303E0, 0x910A83FF, 0xA94573FB, 0xA9446BF9, 0xA94363F7, 0xA9425BF5, 0xA94153F3, 0xA8C67BFD
+    .long 0xD65F03C0, 0xB4000642, 0xD346FC43, 0x92401444, 0xB5000224, 0x8B030025, 0xAA0103E6, 0xF10004C6
+    .long 0x540000AB, 0xF8667807, 0x8B0300C8, 0xF8287807, 0x17FFFFFB, 0xD2800006, 0xEB0300DF, 0x54000082
+    .long 0xF826781F, 0x910004C6, 0x17FFFFFC, 0xAA0503E0, 0xD65F03C0, 0xD2800809, 0xCB040129, 0x8B030025
+    .long 0xD1000426, 0xF8667807, 0x9AC924E8, 0xB4000068, 0xF8257808, 0x910004A5, 0xB4000166, 0xD10004CA
+    .long 0xF86A780B, 0x9AC420E7, 0x9AC9256C, 0xAA0C00E7, 0x8B0300C8, 0xF8287807, 0xAA0B03E7, 0xAA0A03E6
+    .long 0x17FFFFF6, 0x9AC420E7, 0xF8237807, 0xD2800006, 0xEB0300DF, 0x54000082, 0xF826781F, 0x910004C6
+    .long 0x17FFFFFC, 0xAA0503E0, 0xD65F03C0, 0xAA0103E0, 0xD65F03C0, 0xD2800003, 0xD2800004, 0xEB01009F
+    .long 0x54000122, 0xF8647805, 0x9B027CA6, 0x9BC27CA7, 0xAB0300C6, 0x9A1F00E3, 0xF8247806, 0x91000484
+    .long 0x17FFFFF7, 0xB4000063, 0xF8217803, 0x91000421, 0xAA0103E0, 0xD65F03C0, 0xA9BE7BFD, 0xA90153F3
+    .long 0xAA0003F3, 0xAA0203F4, 0xAA0103E0, 0xF1006E9F, 0x5400014B, 0xD280F3A2, 0xF2BF4202, 0xF2D8F262
+    .long 0xF2ECECA2, 0xAA0003E1, 0xAA1303E0, 0x97FFFFE2, 0xD1006E94, 0x17FFFFF6, 0xB4000134, 0xD2800022
+    .long 0xD28000A3, 0x9B037C42, 0xF1000694, 0x54FFFFC1, 0xAA0003E1, 0xAA1303E0, 0x97FFFFD7, 0xA94153F3
+    .long 0xA8C27BFD, 0xD65F03C0, 0xEB03003F, 0x540001A3, 0x540001C8, 0xAA0103E4, 0xF1000484, 0x540000EB
+    .long 0xF8647805, 0xF8647846, 0xEB0600BF, 0x540000A3, 0x540000C8, 0x17FFFFF9, 0xD2800000, 0xD65F03C0
+    .long 0x92800000, 0xD65F03C0, 0xD2800020, 0xD65F03C0, 0xEB04005F, 0x9A842045, 0xD2800006, 0xD280000A
+    .long 0xEB0500DF, 0x54000222, 0xD2800007, 0xEB0200DF, 0x54000042, 0xF8667827, 0xD2800008, 0xEB0400DF
+    .long 0x54000042, 0xF8667868, 0xAB0800E9, 0x9A9F37EB, 0xAB0A0129, 0x9A9F37EC, 0xAA0C016A, 0xF8267809
+    .long 0x910004C6, 0x17FFFFEF, 0xB400006A, 0xF825780A, 0x910004A5, 0xAA0503E0, 0xD65F03C0, 0xD2800004
+    .long 0xD2800005, 0xEB0100BF, 0x540001C2, 0xF8657806, 0xD2800007, 0xEB0300BF, 0x54000042, 0xF8657847
+    .long 0xEB0700C8, 0x9A9F27E9, 0xEB040108, 0x9A9F27EA, 0xAA0A0124, 0xF8257808, 0x910004A5, 0x17FFFFF2
+    .long 0xF100043F, 0x540000C9, 0xD1000425, 0xF8657806, 0xB5000066, 0xAA0503E1, 0x17FFFFFA, 0xAA0103E0
+    .long 0xD65F03C0
+    WORDS_END
+    ret
+
+# a64_emit_panic_helper(): emits __rt_panic(x0=msg, x1=packed_loc, x2=file_path, x3=fn_name_or_0)
+# Writes full panic message (#640) + optional source location (#547) to stderr/ConOut and aborts (101 / EFI_ABORTED).
+# Safe if optional location args are 0/null (prints "error: panic: <msg>\n" without dereferencing).
+a64_emit_panic_helper:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 96
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+
+    lea rdi, [rip + .La64_t_panic]; mov esi, 14; call a64_add_rodata; mov dword ptr [rbp - 4],  eax
+    lea rdi, [rip + .La64_t_at];    mov esi, 4;  call a64_add_rodata; mov dword ptr [rbp - 8],  eax
+    lea rdi, [rip + .La64_t_fn];    mov esi, 14; call a64_add_rodata; mov dword ptr [rbp - 12], eax
+    lea rdi, [rip + .La64_t_def];   mov esi, 14; call a64_add_rodata; mov dword ptr [rbp - 16], eax
+    lea rdi, [rip + .La64_p_later]; mov esi, 9;  call a64_add_rodata; mov dword ptr [rbp - 20], eax
+
+    # Local sub-helper 1: panic_cstr(x1=cstr) -> computes strlen into x2, falls through to panic_wr
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [rbp - 24], rax
+    mov edi, 0xD2800002; call a64_emit32     # mov x2, #0
+    mov edi, 1; call a64_emit_cbz_ph         # cbz x1, panic_wr (x2==0 -> returns immediately)
+    mov r14, rax
+    mov r15, qword ptr [rip + g_code_len]    # .Lpc_lp:
+    mov edi, 0x38626829; call a64_word_cbz_x9 # ldrb w9, [x1, x2] ; cbz x9, panic_wr
+    push rax                                 # [pc_done]
+    mov edi, 0x91000442; call a64_emit32     # add x2, x2, #1
+    mov edi, r15d; call a64_emit_b_to        # b .Lpc_lp
+
+    # Local sub-helper 2: panic_wr(x1=buf, x2=len) (r12) — preserves x19..x28, sp
+    mov r12, qword ptr [rip + g_code_len]
+    mov edi, r14d; call a64_patch_b19_here
+    pop rdi; call a64_patch_b19_here         # [pc_done]
+    mov edi, 2; call a64_emit_cbz_ph         # cbz x2, .Lpw_ret
+    mov r14, rax
+    cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
+    je .Lapw_uefi
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    je .Lapw_win
+    # POSIX stderr write-all loop with short-write and -EINTR retry
+    mov r15, qword ptr [rip + g_code_len]    # .Lpw_lp:
+    mov edi, 0xD2800040; call a64_emit32     # mov x0, #2 (stderr)
+    mov edi, 64; mov esi, 4; call a64_emit_syscall_checked # SYS_write
+    mov edi, 0xF100001F; call a64_word_b_le  # cmp x0, #0 ; b.le .Lpw_err
+    push rax                                 # [err]
+    WORD_PAIR 0x8B000021, 0xEB000042         # add x1, x1, x0 ; subs x2, x2, x0
+    call a64_b_hi                            # b.hi .Lpw_lp
+    mov edi, eax; mov esi, r15d; call a64_patch_b19
+    call a64_emit_b_ph; push rax             # [done] b .Lpw_ret
+    mov rdi, qword ptr [rsp + 8]; call a64_patch_b19_here # [err]
+    mov edi, 0xB100101F; call a64_word_b_eq  # cmn x0, #4 (-EINTR) ; b.eq .Lpw_lp
+    mov edi, eax; mov esi, r15d; call a64_patch_b19
+    pop rdi; call a64_patch_b26_here         # [done]
+    pop rax                                  # discard [err]
+    jmp .Lapw_ret
+.Lapw_uefi:
+    mov edi, 0xA9BF7BFD; call a64_emit32     # stp x29, x30, [sp, #-16]!
+    mov edi, HELPER_UEFI_WRITE; mov esi, HBIT_UEFI_WRITE; call a64_emit_bl_helper
+    mov edi, 0xA8C17BFD; call a64_emit32     # ldp x29, x30, [sp], #16
+    jmp .Lapw_ret
+.Lapw_win:
+    mov edi, 0xA9BF7BFD; call a64_emit32     # stp x29, x30, [sp, #-16]!
+    mov edi, -12; call a64_emit_win_write_fd
+    mov edi, 0xA8C17BFD; call a64_emit32     # ldp x29, x30, [sp], #16
+.Lapw_ret:
+    mov edi, r14d; call a64_patch_b19_here
+    call a64_ret
+
+    # Local sub-helper 3: panic_num(x10=dst, x11=unsigned_val) (r13) -> appends decimal digits, advances x10
+    mov r13, qword ptr [rip + g_code_len]
+    WORDS
+    .long 0xD10083FF         # sub sp, sp, #32
+    .long 0x910083EC         # add x12, sp, #32
+    .long 0xD280014D         # mov x13, #10
+    WORDS_END
+    mov r15, qword ptr [rip + g_code_len]
+    WORDS
+    .long 0x9ACD096E         # udiv x14, x11, x13
+    .long 0x9B0DADCF         # msub x15, x14, x13, x11
+    .long 0x9100C1EF         # add x15, x15, #'0'
+    .long 0x381FFD8F         # strb w15, [x12, #-1]!
+    .long 0xAA0E03EB         # mov x11, x14
+    WORDS_END
+    mov edi, 11; call a64_emit_cbnz_ph
+    mov edi, eax; mov esi, r15d; call a64_patch_b19
+    mov edi, 0x910083EE; call a64_emit32     # add x14, sp, #32
+    mov r15, qword ptr [rip + g_code_len]
+    mov edi, 0xEB0E019F; call a64_word_b_ge  # cmp x12, x14 ; b.ge done
+    mov r14, rax
+    WORD_PAIR 0x3840158F, 0x3800154F         # ldrb w15, [x12], #1 ; strb w15, [x10], #1
+    mov edi, r15d; call a64_emit_b_to
+    mov edi, r14d; call a64_patch_b19_here
+    WORD_PAIR 0x910083FF, 0xD65F03C0         # add sp, sp, #32 ; ret
+
+    # --- __rt_panic entry ---
+    mov rax, qword ptr [rip + g_code_len]
+    lea rcx, [rip + g_helper_offs]
+    mov qword ptr [rcx + HELPER_PANIC * 8], rax
+    WORDS
+    .long 0xD10103FF         # sub sp, sp, #64 ([sp..sp+63] scratch for ":line:col" / ")\n")
+    .long 0xAA0003F3         # mov x19, x0 (msg)
+    .long 0xAA0103F4         # mov x20, x1 (packed_loc)
+    .long 0xAA0203F5         # mov x21, x2 (file_path)
+    .long 0xAA0303F6         # mov x22, x3 (fn_name)
+    WORDS_END
+
+    # Write "error: panic: " + full msg (#640)
+    mov edi, 1; mov esi, dword ptr [rbp - 4]; call a64_emit_adr_rodata
+    mov edi, 0xD28001C2; call a64_emit32     # mov x2, #14
+    mov esi, r12d; call .Lap_bl              # bl panic_wr
+    mov edi, 0xAA1303E1; call a64_emit32     # mov x1, x19
+    mov esi, dword ptr [rbp - 24]; call .Lap_bl # bl panic_cstr
+
+    # Check optional location args (#547): x20 != 0, (x20 >> 30) == 0, x21 != 0, [x21] != 0
+    mov edi, 20; call a64_emit_cbz_ph; mov qword ptr [rbp - 32], rax
+    mov edi, 0xD35EFE89; call a64_emit32     # lsr x9, x20, #30
+    mov edi, 9; call a64_emit_cbnz_ph; mov qword ptr [rbp - 40], rax
+    mov edi, 21; call a64_emit_cbz_ph; mov qword ptr [rbp - 48], rax
+    mov edi, 0x394002A9; call a64_word_cbz_x9 # ldrb w9, [x21] ; cbz x9, .no_loc
+    mov qword ptr [rbp - 56], rax
+
+    # Branch on TRAP_REL_FLAG (bit 29): tbnz w20, #29, .rel_loc
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [rbp - 72], rax
+    mov edi, 0x37E80014; call a64_emit32     # tbnz w20, #29, .
+
+    # Debug: " at <file>:<line>:<col>[ or later]\n"
+    mov edi, 1; mov esi, dword ptr [rbp - 8]; call a64_emit_adr_rodata
+    mov edi, 0xD2800082; call a64_emit32     # mov x2, #4
+    mov esi, r12d; call .Lap_bl
+    mov edi, 0xAA1503E1; call a64_emit32     # mov x1, x21
+    mov esi, dword ptr [rbp - 24]; call .Lap_bl
+    WORDS
+    .long 0x910003EA         # mov x10, sp
+    .long 0x5280074C         # mov w12, #58 (':')
+    .long 0x3800154C         # strb w12, [x10], #1
+    .long 0xD34C728B         # ubfx x11, x20, #12, #17 (line)
+    .long 0x320043E9         # orr w9, wzr, #0x1FFFF (TRAP_LINE_MAX)
+    .long 0xEB09017F         # cmp x11, x9
+    .long 0x9A9F17F7         # cset x23, eq
+    WORDS_END
+    mov esi, r13d; call .Lap_bl              # bl panic_num
+    WORDS
+    .long 0x5280074C         # mov w12, #58 (':')
+    .long 0x3800154C         # strb w12, [x10], #1
+    .long 0x92402E8B         # and x11, x20, #0xFFF (col)
+    .long 0xF13FFD7F         # cmp x11, #4095
+    .long 0x9A9F16F7         # csinc x23, x23, xzr, ne
+    WORDS_END
+    mov esi, r13d; call .Lap_bl              # bl panic_num
+    WORD_PAIR 0x910003E1, 0xCB010142         # mov x1, sp ; sub x2, x10, x1
+    mov esi, r12d; call .Lap_bl
+    mov edi, 23; call a64_emit_cbz_ph; mov r14, rax
+    mov edi, 1; mov esi, dword ptr [rbp - 20]; call a64_emit_adr_rodata
+    mov edi, 0xD2800122; call a64_emit32     # mov x2, #9 (" or later")
+    mov esi, r12d; call .Lap_bl
+    mov edi, r14d; call a64_patch_b19_here
+    call a64_emit_b_ph; mov qword ptr [rbp - 80], rax # b .no_loc (writes "\n" + aborts)
+
+    # .rel_loc: patch tbnz w20, #29
+    mov edi, dword ptr [rbp - 72]
+    mov rsi, qword ptr [rip + g_code_len]
+    mov rax, qword ptr [rip + g_code_buf]
+    mov ecx, esi; sub ecx, edi; sar ecx, 2; and ecx, 0x3FFF; shl ecx, 5
+    or dword ptr [rax + rdi], ecx
+    # Release: " in function '<fn>' (defined at <file>:<line>[ or later])\n"
+    mov edi, 22; call a64_emit_cbz_ph; mov qword ptr [rbp - 64], rax
+    mov edi, 1; mov esi, dword ptr [rbp - 12]; call a64_emit_adr_rodata
+    mov edi, 0xD28001C2; call a64_emit32     # mov x2, #14 (" in function '")
+    mov esi, r12d; call .Lap_bl
+    mov edi, 0xAA1603E1; call a64_emit32     # mov x1, x22 (fn_name)
+    mov esi, dword ptr [rbp - 24]; call .Lap_bl
+    mov edi, 1; mov esi, dword ptr [rbp - 16]; call a64_emit_adr_rodata
+    mov edi, 0xD28001C2; call a64_emit32     # mov x2, #14 ("' (defined at ")
+    mov esi, r12d; call .Lap_bl
+    mov edi, 0xAA1503E1; call a64_emit32     # mov x1, x21 (file_path)
+    mov esi, dword ptr [rbp - 24]; call .Lap_bl
+    WORDS
+    .long 0x910003EA         # mov x10, sp
+    .long 0x5280074C         # mov w12, #58 (':')
+    .long 0x3800154C         # strb w12, [x10], #1
+    .long 0xD34C728B         # ubfx x11, x20, #12, #17 (line)
+    .long 0x320043E9         # orr w9, wzr, #0x1FFFF (TRAP_LINE_MAX)
+    .long 0xEB09017F         # cmp x11, x9
+    .long 0x9A9F17F7         # cset x23, eq
+    WORDS_END
+    mov esi, r13d; call .Lap_bl              # bl panic_num
+    WORD_PAIR 0x910003E1, 0xCB010142         # mov x1, sp ; sub x2, x10, x1
+    mov esi, r12d; call .Lap_bl
+    mov edi, 23; call a64_emit_cbz_ph; mov r14, rax
+    mov edi, 1; mov esi, dword ptr [rbp - 20]; call a64_emit_adr_rodata
+    mov edi, 0xD2800122; call a64_emit32     # mov x2, #9 (" or later")
+    mov esi, r12d; call .Lap_bl
+    mov edi, r14d; call a64_patch_b19_here
+    WORDS
+    .long 0x52800529         # mov w9, #41 (')')
+    .long 0x390003E9         # strb w9, [sp, #0]
+    .long 0x52800149         # mov w9, #10 ('\n')
+    .long 0x390007E9         # strb w9, [sp, #1]
+    .long 0x910003E1         # mov x1, sp
+    .long 0xD2800042         # mov x2, #2
+    WORDS_END
+    call a64_emit_b_ph; mov qword ptr [rbp - 88], rax # b .abort_write
+
+    # .no_loc (and debug trailing '\n'):
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 32]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 40]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 48]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 56]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 64]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 80]; call a64_patch_b26
+    WORDS
+    .long 0x52800149         # mov w9, #10 ('\n')
+    .long 0x390003E9         # strb w9, [sp, #0]
+    .long 0x910003E1         # mov x1, sp
+    .long 0xD2800022         # mov x2, #1
+    WORDS_END
+
+    # .abort_write:
+    mov edi, dword ptr [rbp - 88]; call a64_patch_b26_here
+    call a64_emit_stderr_abort
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
+.Lap_bl:
+    push rsi
+    mov rax, qword ptr [rip + g_code_len]
+    push rax
+    mov edi, 0x94000000                      # bl .
+    call a64_emit32
+    pop rdi
+    pop rsi
+    jmp a64_patch_b26
+
+SEC_RODATA
+.La64_p_later:  .ascii " or later"
+SEC_TEXT
 
 # a64_emit_trap_helper(): emits __rt_trap(x0=code, x1=index, x2=len, x3=fn_name, x4=mod_path)
 # Plus per-module trampolines if g_mod_count > 1.
@@ -624,26 +919,157 @@ a64_emit_trap_helper:
     leave
     ret
 
-# a64_emit_uefi_epilogue(): restore AAPCS64 callee-saved x19..x30 and return to UEFI
+# a64_emit_uefi_epilogue(): free extra string-arena slabs (#174), restore AAPCS64 x19..x30 & d8..d15 (#641) and return to UEFI
 a64_emit_uefi_epilogue:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 64
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+
+    # Free any extra UEFI string-arena pool slabs before returning to firmware (preserves x0 return status)
+    mov edi, 0xAA0003F3; call a64_emit32    # mov x19, x0 (save EFI_STATUS)
+    mov rbx, qword ptr [rip + g_code_len]
+    mov edi, 0x90000014; call a64_emit32    # adrp x20, data_page
+    mov edi, ebx; mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
+    mov edi, 0xF9401689; call a64_word_cbz_x9 # ldr x9, [x20, #40] (UEFI_DATA_ARENA_FLAG) ; cbz x9, .Lep_skip
+    mov qword ptr [rbp - 8], rax
+    mov edi, 0xF9400A89; call a64_word_cbz_x9 # ldr x9, [x20, #16] (UEFI_DATA_CONOUT) ; cbz x9, .Lep_skip (post-EBS)
+    mov qword ptr [rbp - 16], rax
+    mov edi, 0xF9400689; call a64_word_cbz_x9 # ldr x9, [x20, #8] (SystemTable) ; cbz x9, .Lep_skip
+    mov qword ptr [rbp - 24], rax
+    mov edi, 0xF9403135; call a64_emit32    # ldr x21, [x9, #0x60] (BootServices)
+    mov edi, 21; call a64_emit_cbz_ph; mov qword ptr [rbp - 32], rax
     WORDS
+    .long 0x91404296         # add x22, x20, #0x10, lsl #12 (bss+0x10000 arena_hdr)
+    .long 0xF9400AD7         # ldr x23, [x22, #16] (cur_slab)
+    .long 0xF9000ADF         # str xzr, [x22, #16]
+    WORDS_END
+    mov r12, qword ptr [rip + g_code_len]   # .Lep_l1:
+    mov edi, 23; call a64_emit_cbz_ph; mov r13, rax
+    WORDS
+    .long 0xF85F82F8         # ldur x24, [x23, #-8] (prev_slab)
+    .long 0xD10042E0         # sub x0, x23, #16 (raw pool ptr)
+    .long 0xF94026A8         # ldr x8, [x21, #0x48] (FreePool)
+    .long 0xD63F0100         # blr x8
+    .long 0xAA1803F7         # mov x23, x24
+    WORDS_END
+    call a64_emit_b_ph; call a64_patch_b26_r12
+    mov edi, r13d; call a64_patch_b19_here  # .Lep_l2_init:
+    WORDS
+    .long 0xF94016D7         # ldr x23, [x22, #40] (kept_slab)
+    .long 0xF90016DF         # str xzr, [x22, #40]
+    .long 0xF9001ADF         # str xzr, [x22, #48]
+    WORDS_END
+    mov r12, qword ptr [rip + g_code_len]   # .Lep_l2:
+    mov edi, 23; call a64_emit_cbz_ph; mov r14, rax
+    WORDS
+    .long 0xF85F82F8         # ldur x24, [x23, #-8]
+    .long 0xD10042E0         # sub x0, x23, #16
+    .long 0xF94026A8         # ldr x8, [x21, #0x48] (FreePool)
+    .long 0xD63F0100         # blr x8
+    .long 0xAA1803F7         # mov x23, x24
+    WORDS_END
+    call a64_emit_b_ph; call a64_patch_b26_r12
+    # .Lep_skip:
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 8];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 16]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 24]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 32]; call a64_patch_b19
+    mov edi, r14d; call a64_patch_b19
+    WORDS
+    .long 0xAA1303E0         # mov x0, x19 (restore EFI_STATUS)
+    .long 0x6D493FEE         # ldp d14, d15, [sp, #144]
+    .long 0x6D4837EC         # ldp d12, d13, [sp, #128]
+    .long 0x6D472FEA         # ldp d10, d11, [sp, #112]
+    .long 0x6D4627E8         # ldp d8, d9, [sp, #96]
     .long 0xA94573FB         # ldp x27, x28, [sp, #80]
     .long 0xA9446BF9         # ldp x25, x26, [sp, #64]
     .long 0xA94363F7         # ldp x23, x24, [sp, #48]
     .long 0xA9425BF5         # ldp x21, x22, [sp, #32]
     .long 0xA94153F3         # ldp x19, x20, [sp, #16]
-    .long 0xA8C67BFD         # ldp x29, x30, [sp], #96
+    .long 0xA8CA7BFD         # ldp x29, x30, [sp], #160
+    .long 0xD65F03C0         # ret
     WORDS_END
-    mov edi, 0xD65F03C0; jmp a64_emit32     # ret
 
-# a64_emit_stdout_write(): emit write(1, x1, x2), Windows WriteFile, or UEFI ConOut write
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
+# a64_emit_stdout_write(): emit write-all(1, x1, x2), Windows WriteFile, or UEFI ConOut write (#172)
+# Handles short writes, EINTR, EAGAIN (via poll/ppoll), and exits with code 1 on I/O error (/dev/full).
 a64_emit_stdout_write:
     cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
     je 1f
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
     je 2f
+    push r12; push r13; push r14
+    mov edi, 2; call a64_emit_cbz_ph; mov r12, rax # cbz x2, done
+    mov r13, qword ptr [rip + g_code_len]   # loop:
     mov edi, 0xD2800020; call a64_emit32    # mov x0, #1 (stdout)
-    mov edi, 64; mov esi, 4; jmp a64_emit_syscall
+    mov edi, 64; mov esi, 4; call a64_emit_syscall_checked
+    mov edi, 0xF100001F; call a64_word_b_le # cmp x0, #0 ; b.le err
+    mov r14, rax
+    WORD_PAIR 0x8B000021, 0xEB000042        # add x1, x1, x0 ; subs x2, x2, x0
+    call a64_b_hi                           # b.hi loop
+    mov edi, eax; mov esi, r13d; call a64_patch_b19
+    call a64_emit_b_ph; push rax            # [done_ok]
+    # err:
+    mov edi, r14d; call a64_patch_b19_here
+    mov edi, 0xB100101F; call a64_word_b_eq # cmn x0, #4 (-EINTR)
+    mov edi, eax; mov esi, r13d; call a64_patch_b19
+    mov edi, 0xB1002C1F                     # cmn x0, #11 (Linux -EAGAIN)
+    cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
+    je 3f
+    cmp qword ptr [rip + g_target], TARGET_FREEBSD_ARM64
+    jne 4f
+3:  mov edi, 0xB1008C1F                     # cmn x0, #35 (macOS/FreeBSD -EAGAIN)
+4:  call a64_word_b_ne; mov r14, rax        # b.ne fatal
+    # EAGAIN: save (x1, x2), poll(stdout, POLLOUT, -1), restore (x1, x2), retry
+    WORDS
+    .long 0xA9BE0BE1         # stp x1, x2, [sp, #-32]!
+    .long 0x52800029         # mov w9, #1
+    .long 0xB90013E9         # str w9, [sp, #16]
+    .long 0x52800089         # mov w9, #4 (POLLOUT)
+    .long 0xB90017E9         # str w9, [sp, #20]
+    .long 0x910043E0         # add x0, sp, #16
+    .long 0xD2800021         # mov x1, #1
+    WORDS_END
+    cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
+    je 5f
+    cmp qword ptr [rip + g_target], TARGET_FREEBSD_ARM64
+    je 6f
+    WORDS
+    .long 0xD2800002         # mov x2, #0
+    .long 0xD2800003         # mov x3, #0
+    .long 0xD2800104         # mov x4, #8
+    WORDS_END
+    mov edi, 73; xor esi, esi; call a64_emit_syscall
+    jmp 7f
+5:  mov edi, 0x92800002; call a64_emit32
+    xor edi, edi; mov esi, 230; call a64_emit_syscall
+    jmp 7f
+6:  mov edi, 0x92800002; call a64_emit32
+    xor edi, edi; mov esi, 209; call a64_emit_syscall
+7:  mov edi, 0xA8C20BE1; call a64_emit32    # ldp x1, x2, [sp], #32
+    mov edi, r13d; call a64_emit_b_to
+    # fatal:
+    mov edi, r14d; call a64_patch_b19_here
+    mov edi, 0xD2800020; call a64_emit32    # mov x0, #1
+    mov edi, 94; mov esi, 1; call a64_emit_syscall # exit_group(1) / exit(1)
+    # done:
+    pop rdi; call a64_patch_b26_here        # [done_ok]
+    mov edi, r12d; call a64_patch_b19_here
+    pop r14; pop r13; pop r12
+    ret
 1:  mov edi, 0xF81F0FFE; call a64_emit32    # str x30, [sp, #-16]!
     mov edi, HELPER_UEFI_WRITE
     mov esi, HBIT_UEFI_WRITE
@@ -668,21 +1094,42 @@ a64_emit_stderr_abort:
     mov edi, WIN_IAT_EXIT_PROCESS
     jmp a64_emit_win_call
 1:  push rbx
+    push r12
     mov edi, HELPER_UEFI_WRITE
     mov esi, HBIT_UEFI_WRITE
     call a64_emit_bl_helper                 # bl __rt_uefi_write(x1=ptr, x2=len)
     mov rbx, qword ptr [rip + g_code_len]
     call a64_adrp_x8    # adrp x8, data_page
     mov edi, ebx; mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
+    mov edi, 0xF940090A; call a64_word_cbz_x10  # ldr x10, [x8, #16] (UEFI_DATA_CONOUT) ; cbz x10, .Lpost_ebs
+    mov r12, rax
     WORD_PAIR 0xF9400D09, 0x9100013F  # ldr x9, [x8, #24] (UEFI_DATA_RSP) ; mov sp, x9
     xor edi, edi
     mov rsi, 0x8000000000000015             # EFI_ABORTED
     call a64_mov_imm64
+    call a64_emit_uefi_epilogue
+    mov edi, r12d; call a64_patch_b19_here
+    WORDS
+    .long 0xF9400509         # ldr x9, [x8, #8] (SystemTable)
+    .long 0xB4000129         # cbz x9, +36 (wfi)
+    .long 0xF9402D2A         # ldr x10, [x9, #0x58] (RuntimeServices)
+    .long 0xB40000EA         # cbz x10, +28 (wfi)
+    .long 0xD2800040         # mov x0, #2 (EfiResetShutdown)
+    .long 0xD2800001         # mov x1, #0
+    .long 0xD2800002         # mov x2, #0
+    .long 0xD2800003         # mov x3, #0
+    .long 0xF9403548         # ldr x8, [x10, #0x68] (ResetSystem)
+    .long 0xD63F0100         # blr x8
+    .long 0xD503207F         # wfi
+    .long 0x17FFFFFF         # b .-4
+    WORDS_END
+    pop r12
     pop rbx
-    jmp a64_emit_uefi_epilogue
+    ret
 
 # a64_emit_uefi_write_helper(): emits __rt_uefi_write(x1=utf8_ptr, x2=byte_len)
 # Converts UTF-8 (1/2/3-byte) to UTF-16LE CHAR16[128] chunks on stack, expanding bare '\n' to '\r\n',
+# replacing 4-byte UTF-8 (> U+FFFF) with '?' (#824: UEFI console takes 16-bit CHAR16),
 # and calls SystemTable->ConOut->OutputString(ConOut, buf). Preserves x19..x30 and sp.
 a64_emit_uefi_write_helper:
     push rbp
@@ -843,12 +1290,9 @@ a64_emit_uefi_write_helper:
 a64_emit_uefi_vendor_helper:
     push rbp
     mov rbp, rsp
-    sub rsp, 48
+    sub rsp, 32
     push rbx
     push r12
-    push r13
-    push r14
-    push r15
 
     mov rax, qword ptr [rip + g_code_len]
     lea rcx, [rip + g_helper_offs]
@@ -860,59 +1304,11 @@ a64_emit_uefi_vendor_helper:
     WORD_PAIR 0x91010100, 0x3900001F  # add x0, x8, #64 (UEFI_DATA_VENDOR) ; strb wzr, [x0]
     mov edi, 0xF9400509; call a64_word_cbz_x9  # ldr x9, [x8, #8] (UEFI_DATA_SYSTAB) ; cbz x9, .Ldone
     mov qword ptr [rbp - 8], rax
-    mov edi, 0xF9400D2A; call a64_word_cbz_x10    # ldr x10, [x9, #24] (FirmwareVendor) ; cbz x10, .Ldone
+    mov edi, 0xF9400D29; call a64_word_cbz_x9  # ldr x9, [x9, #24] (FirmwareVendor) ; cbz x9, .Ldone
     mov qword ptr [rbp - 16], rax
-    WORD_PAIR 0xAA0003EB, 0x9101F00C  # mov x11, x0 (dst) ; add x12, x0, #124 (limit)
-
-    # .Lloop (r12):
-    mov r12, qword ptr [rip + g_code_len]
-    mov edi, 0x7840254D; call a64_emit32    # ldrh w13, [x10], #2
-    mov edi, 13; call a64_emit_cbz_ph       # cbz x13, .Lend
-    mov qword ptr [rbp - 24], rax
-    mov edi, 0xEB0C017F; call a64_word_b_hs    # cmp x11, x12 ; b.hs .Lend
-    mov qword ptr [rbp - 32], rax
-    mov edi, 0x710201BF; call a64_word_b_hs    # cmp w13, #0x80 ; b.hs .Lu2
-    mov r14, rax
-    mov edi, 0x3800156D; call a64_word_b    # strb w13, [x11], #1
-    call a64_patch_b26_r12
-
-    # .Lu2:
-    mov edi, r14d; call a64_patch_b19_here
-    mov edi, 0x712001BF; call a64_word_b_hs    # cmp w13, #0x800 ; b.hs .Lu3
-    mov r14, rax
-    WORDS
-    .long 0x53067DAE         # lsr w14, w13, #6
-    .long 0x321A05CE         # orr w14, w14, #0xC0
-    .long 0x3800156E         # strb w14, [x11], #1
-    .long 0x120015AE         # and w14, w13, #0x3F
-    .long 0x321901CE         # orr w14, w14, #0x80
-    .long 0x3800156E         # strb w14, [x11], #1
-    WORDS_END
-    call a64_emit_b_ph
-    call a64_patch_b26_r12
-
-    # .Lu3:
-    mov edi, r14d; call a64_patch_b19_here
-    WORDS
-    .long 0x530C7DAE         # lsr w14, w13, #12
-    .long 0x321B09CE         # orr w14, w14, #0xE0
-    .long 0x3800156E         # strb w14, [x11], #1
-    .long 0x53067DAE         # lsr w14, w13, #6
-    .long 0x120015CE         # and w14, w14, #0x3F
-    .long 0x321901CE         # orr w14, w14, #0x80
-    .long 0x3800156E         # strb w14, [x11], #1
-    .long 0x120015AE         # and w14, w13, #0x3F
-    .long 0x321901CE         # orr w14, w14, #0x80
-    .long 0x3800156E         # strb w14, [x11], #1
-    WORDS_END
-    call a64_emit_b_ph
-    call a64_patch_b26_r12
-
-    # .Lend:
-    mov rsi, qword ptr [rip + g_code_len]
-    mov edi, dword ptr [rbp - 24]; call a64_patch_b19
-    mov edi, dword ptr [rbp - 32]; call a64_patch_b19
-    mov edi, 0x3900017F; call a64_emit32    # strb wzr, [x11]
+    WORD_PAIR 0xAA0003ED, 0x9101EC0E  # mov x13, x0 (dst) ; add x14, x0, #123 (limit: room for 4B UTF-8 + NUL)
+    xor edi, edi
+    call a64_emit_uefi_utf16_to_utf8
 
     # .Ldone:
     mov rsi, qword ptr [rip + g_code_len]
@@ -920,15 +1316,12 @@ a64_emit_uefi_vendor_helper:
     mov edi, dword ptr [rbp - 16]; call a64_patch_b19
     call a64_ret    # ret
 
-    pop r15
-    pop r14
-    pop r13
     pop r12
     pop rbx
     leave
     ret
 
-# a64_emit_uefi_mem_helper(): emits __rt_uefi_mem_bytes() -> x0 = total RAM bytes via GetMemoryMap
+# a64_emit_uefi_mem_helper(): emits __rt_uefi_mem_bytes() -> x0 = total RAM bytes known to the firmware (including runtime services and ACPI NVS) via GetMemoryMap
 a64_emit_uefi_mem_helper:
     push rbp
     mov rbp, rsp
@@ -1169,7 +1562,7 @@ a64_emit_uefi_conctl_helper:
     leave
     ret
 
-# a64_emit_uefi_key_helper(): __rt_uefi_key(x0=blocking 0/1) -> x0 = UnicodeChar or (ScanCode << 16) or -1
+# a64_emit_uefi_key_helper(): __rt_uefi_key(x0=blocking 0/1) -> x0 = UnicodeChar or (0x10000 | ScanCode) or -1
 a64_emit_uefi_key_helper:
     push rbp
     mov rbp, rsp
@@ -1211,10 +1604,14 @@ a64_emit_uefi_key_helper:
     mov qword ptr [rbp - 40], rax
     call a64_cbz_x21       # cbz x21, .Lnone
     mov qword ptr [rbp - 24], rax
+    mov edi, 9; movabs rsi, 0x8000000000000006; call a64_mov_imm64 # EFI_NOT_READY
+    mov edi, 0xEB09001F; call a64_word_b_ne # cmp x0, x9 ; b.ne .Lnone
+    mov r13, rax
     mov edi, 20; call a64_emit_cbz_ph       # cbz x20, .Lnone
     mov qword ptr [rbp - 32], rax
+    mov edi, 0xF9400A69; call a64_word_cbz_x9 # ldr x9, [x19, #16] (WaitForKey) ; cbz x9, .Lnone
+    mov r14, rax
     WORDS
-    .long 0xF9400A69         # ldr x9, [x19, #16] (WaitForKey)
     .long 0xF90007E9         # str x9, [sp, #8]
     .long 0xD2800020         # mov x0, #1
     .long 0x910023E1         # add x1, sp, #8
@@ -1222,6 +1619,8 @@ a64_emit_uefi_key_helper:
     .long 0xF9403288         # ldr x8, [x20, #0x60] (WaitForEvent)
     .long 0xD63F0100         # blr x8
     WORDS_END
+    call a64_cbnz_x0                        # cbnz x0, .Lnone
+    mov r15, rax
     call a64_emit_b_ph
     call a64_patch_b26_r12
 
@@ -1230,7 +1629,7 @@ a64_emit_uefi_key_helper:
     mov edi, 0x794007E0; call a64_emit32    # ldrh w0, [sp, #2] (UnicodeChar)
     call a64_cbnz_x0     # cbnz x0, .Ldone
     mov qword ptr [rbp - 48], rax
-    WORD_PAIR 0x794003E0, 0xD370BC00  # ldrh w0, [sp, #0] (ScanCode) ; lsl x0, x0, #16
+    WORD_PAIR 0x794003E0, 0xB2700000  # ldrh w0, [sp, #0] (ScanCode) ; orr x0, x0, #0x10000
     call a64_emit_b_ph
     mov qword ptr [rbp - 56], rax
 
@@ -1240,6 +1639,9 @@ a64_emit_uefi_key_helper:
     mov edi, dword ptr [rbp - 16]; call a64_patch_b19
     mov edi, dword ptr [rbp - 24]; call a64_patch_b19
     mov edi, dword ptr [rbp - 32]; call a64_patch_b19
+    mov edi, r13d; call a64_patch_b19
+    mov edi, r14d; call a64_patch_b19
+    mov edi, r15d; call a64_patch_b19
     mov edi, 0x92800000; call a64_emit32    # mov x0, #-1
 
     # .Ldone:
@@ -1343,6 +1745,391 @@ a64_emit_uefi_guid_sp:
     mov edi, 0xF90003E9; call a64_emit32    # str x9, [sp, #0]
     mov edi, 0xF90007EA; jmp a64_emit32     # str x10, [sp, #8]
 
+# a64_emit_uefi_utf8_to_utf16(edi=slash_to_backslash): shared UTF-8 -> UTF-16LE converter (#173, #802)
+# Runtime in:  x11 = NUL-terminated UTF-8 src, x9 = UTF-16LE dst, x10 = dst limit (NUL slot)
+# Runtime out: NUL-terminated UTF-16LE written; x9 points at terminating NUL (clobbers x11..x15)
+a64_emit_uefi_utf8_to_utf16:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 128
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+
+    mov ebx, edi                            # ebx = slash_to_backslash (0 or 1)
+    mov r12, qword ptr [rip + g_code_len]   # .Lu8_loop:
+    mov edi, 0x3840156C; call a64_word_cbz_x12 # ldrb w12, [x11], #1 ; cbz x12, .Lu8_done
+    mov qword ptr [rbp - 8], rax
+    mov edi, 0xEB0A013F; call a64_word_b_hs # cmp x9, x10 ; b.hs .Lu8_done
+    mov qword ptr [rbp - 16], rax
+    mov rax, qword ptr [rip + g_code_len]
+    mov qword ptr [rbp - 24], rax           # tbz w12, #7, .Lu8_ascii
+    mov edi, 0x3638000C; call a64_emit32
+
+    # 2-byte UTF-8: 110xxxxx 10xxxxxx
+    WORD_PAIR 0x121B098D, 0x710301BF        # and w13, w12, #0xE0 ; cmp w13, #0xC0
+    call a64_b_ne; mov r14, rax             # b.ne .Lu8_chk3
+    mov edi, 0x3940016D; call a64_emit32    # ldrb w13, [x11]
+    mov edi, 13; call a64_emit_cbz_ph; mov qword ptr [rbp - 32], rax
+    WORDS
+    .long 0x9100056B         # add x11, x11, #1
+    .long 0x1200118C         # and w12, w12, #0x1F
+    .long 0x531A658C         # lsl w12, w12, #6
+    .long 0x120015AD         # and w13, w13, #0x3F
+    .long 0x2A0D018C         # orr w12, w12, w13
+    WORDS_END
+    call a64_emit_b_ph; mov qword ptr [rbp - 40], rax # b .Lu8_store1
+
+    # .Lu8_chk3: 3-byte UTF-8: 1110xxxx 10xxxxxx 10xxxxxx
+    mov edi, r14d; call a64_patch_b19_here
+    WORD_PAIR 0x121C0D8D, 0x710381BF        # and w13, w12, #0xF0 ; cmp w13, #0xE0
+    call a64_b_ne; mov r14, rax             # b.ne .Lu8_chk4
+    mov edi, 0x3940016D; call a64_emit32    # ldrb w13, [x11]
+    mov edi, 13; call a64_emit_cbz_ph; mov qword ptr [rbp - 48], rax
+    mov edi, 0x3940056E; call a64_emit32    # ldrb w14, [x11, #1]
+    mov edi, 14; call a64_emit_cbz_ph; mov qword ptr [rbp - 56], rax
+    WORDS
+    .long 0x9100096B         # add x11, x11, #2
+    .long 0x12000D8C         # and w12, w12, #0x0F
+    .long 0x53144D8C         # lsl w12, w12, #12
+    .long 0x120015AD         # and w13, w13, #0x3F
+    .long 0x2A0D198C         # orr w12, w12, w13, lsl #6
+    .long 0x120015CE         # and w14, w14, #0x3F
+    .long 0x2A0E018C         # orr w12, w12, w14
+    WORDS_END
+    call a64_emit_b_ph; mov qword ptr [rbp - 64], rax # b .Lu8_store1
+
+    # .Lu8_chk4: 4-byte UTF-8 -> UTF-16LE surrogate pair
+    mov edi, r14d; call a64_patch_b19_here
+    WORD_PAIR 0x121D118D, 0x7103C1BF        # and w13, w12, #0xF8 ; cmp w13, #0xF0
+    call a64_b_ne; mov r14, rax             # b.ne .Lu8_bad
+    WORD_PAIR 0x9100092F, 0xEB0A01FF        # add x15, x9, #2 ; cmp x15, x10
+    call a64_b_hs; mov qword ptr [rbp - 72], rax # need room for 2 units + NUL
+    mov edi, 0x3940016D; call a64_emit32    # ldrb w13, [x11]
+    mov edi, 13; call a64_emit_cbz_ph; mov qword ptr [rbp - 80], rax
+    mov edi, 0x3940056E; call a64_emit32    # ldrb w14, [x11, #1]
+    mov edi, 14; call a64_emit_cbz_ph; mov qword ptr [rbp - 88], rax
+    mov edi, 0x3940096F; call a64_emit32    # ldrb w15, [x11, #2]
+    mov edi, 15; call a64_emit_cbz_ph; mov qword ptr [rbp - 96], rax
+    WORDS
+    .long 0x91000D6B         # add x11, x11, #3
+    .long 0x1200098C         # and w12, w12, #0x07
+    .long 0x530E358C         # lsl w12, w12, #18
+    .long 0x120015AD         # and w13, w13, #0x3F
+    .long 0x2A0D318C         # orr w12, w12, w13, lsl #12
+    .long 0x120015CE         # and w14, w14, #0x3F
+    .long 0x2A0E198C         # orr w12, w12, w14, lsl #6
+    .long 0x120015EF         # and w15, w15, #0x3F
+    .long 0x2A0F018C         # orr w12, w12, w15
+    .long 0x5140418C         # sub w12, w12, #0x10, lsl #12 (cp - 0x10000)
+    .long 0x530A7D8D         # lsr w13, w12, #10
+    .long 0x529B000E         # mov w14, #0xD800
+    .long 0x2A0E01AD         # orr w13, w13, w14 (high surrogate)
+    .long 0x7800252D         # strh w13, [x9], #2
+    .long 0x1200258D         # and w13, w12, #0x3FF
+    .long 0x529B800E         # mov w14, #0xDC00
+    .long 0x2A0E01AD         # orr w13, w13, w14 (low surrogate)
+    .long 0x7800252D         # strh w13, [x9], #2
+    WORDS_END
+    call a64_emit_b_ph; call a64_patch_b26_r12
+
+    # .Lu8_bad: invalid UTF-8 lead byte -> U+FFFD
+    mov edi, r14d; call a64_patch_b19_here
+    mov edi, 0x529FFFAC; call a64_emit32    # mov w12, #0xFFFD
+    test ebx, ebx
+    jz .Lu8_store1_lbl
+    call a64_emit_b_ph; mov r15, rax
+
+    # .Lu8_ascii: (only emits slash check when ebx != 0)
+    mov rsi, qword ptr [rip + g_code_len]
+    mov rdi, qword ptr [rbp - 24]
+    mov rax, qword ptr [rip + g_code_buf]
+    mov ecx, esi; sub ecx, edi; sar ecx, 2; and ecx, 0x3FFF; shl ecx, 5
+    or dword ptr [rax + rdi], ecx
+    mov edi, 0x7100BD9F; call a64_word_b_ne # cmp w12, #47 ('/')
+    mov r14, rax
+    mov edi, 0x52800B8C; call a64_emit32    # mov w12, #92 ('\')
+    mov edi, r14d; call a64_patch_b19_here
+    mov edi, r15d; call a64_patch_b26_here
+    jmp .Lu8_store1_body
+
+.Lu8_store1_lbl:
+    mov rsi, qword ptr [rip + g_code_len]
+    mov rdi, qword ptr [rbp - 24]
+    mov rax, qword ptr [rip + g_code_buf]
+    mov ecx, esi; sub ecx, edi; sar ecx, 2; and ecx, 0x3FFF; shl ecx, 5
+    or dword ptr [rax + rdi], ecx
+
+.Lu8_store1_body:
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 40]; call a64_patch_b26
+    mov edi, dword ptr [rbp - 64]; call a64_patch_b26
+    mov edi, 0x7800252C; call a64_word_b    # strh w12, [x9], #2 ; b .Lu8_loop
+    call a64_patch_b26_r12
+
+    # .Lu8_done:
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 8];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 16]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 32]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 48]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 56]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 72]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 80]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 88]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 96]; call a64_patch_b19
+    mov edi, 0x7900013F; call a64_emit32    # strh wzr, [x9]
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
+# a64_emit_uefi_utf16_to_utf8(edi=has_src_end): shared UTF-16LE -> UTF-8 converter w/ surrogate pairs (#173, #642)
+# Runtime in:  x9 = UTF-16LE src, x13 = UTF-8 dst, x14 = dst limit (room for 4B + NUL),
+#              [if has_src_end!=0: x15 = src end ptr]
+# Runtime out: NUL-terminated UTF-8 written; x13 points at NUL (clobbers x9..x13)
+a64_emit_uefi_utf16_to_utf8:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 64
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+
+    mov ebx, edi                            # ebx = has_src_end
+    mov r12, qword ptr [rip + g_code_len]   # .Lu16_loop:
+    test ebx, ebx
+    jz 1f
+    mov edi, 0xEB0F013F; call a64_word_b_hs # cmp x9, x15 ; b.hs .Lu16_done
+    mov qword ptr [rbp - 8], rax
+1:  mov edi, 0x7840252A; call a64_word_cbz_x10 # ldrh w10, [x9], #2 ; cbz x10, .Lu16_done
+    mov qword ptr [rbp - 16], rax
+    mov edi, 0xEB0E01BF; call a64_word_b_hs # cmp x13, x14 ; b.hs .Lu16_done
+    mov qword ptr [rbp - 24], rax
+    mov edi, 0x7102015F; call a64_word_b_hs # cmp w10, #0x80 ; b.hs .Lu16_u2
+    mov r14, rax
+    mov edi, 0x380015AA; call a64_word_b    # strb w10, [x13], #1 ; b .Lu16_loop
+    call a64_patch_b26_r12
+
+    # .Lu16_u2:
+    mov edi, r14d; call a64_patch_b19_here
+    mov edi, 0x7120015F; call a64_word_b_hs # cmp w10, #0x800 ; b.hs .Lu16_sur
+    mov r14, rax
+    WORDS
+    .long 0x53067D4B         # lsr w11, w10, #6
+    .long 0x321A056B         # orr w11, w11, #0xC0
+    .long 0x380015AB         # strb w11, [x13], #1
+    .long 0x1200154C         # and w12, w10, #0x3F
+    .long 0x3219018C         # orr w12, w12, #0x80
+    .long 0x380015AC         # strb w12, [x13], #1
+    WORDS_END
+    call a64_emit_b_ph; call a64_patch_b26_r12
+
+    # .Lu16_sur: check high surrogate 0xD800..0xDBFF ((w10 >> 10) == 0x36)
+    mov edi, r14d; call a64_patch_b19_here
+    WORD_PAIR 0x530A7D4B, 0x7100D97F        # lsr w11, w10, #10 ; cmp w11, #0x36
+    call a64_b_ne; mov r14, rax             # b.ne .Lu16_u3
+    mov dword ptr [rbp - 32], 0
+    test ebx, ebx
+    jz 2f
+    mov edi, 0xEB0F013F; call a64_word_b_hs # cmp x9, x15 ; b.hs .Lu16_u3
+    mov qword ptr [rbp - 32], rax
+2:  WORDS
+    .long 0x7940012B         # ldrh w11, [x9] (peek low surrogate)
+    .long 0x530A7D6C         # lsr w12, w11, #10
+    .long 0x7100DD9F         # cmp w12, #0x37 (0xDC00..0xDFFF)
+    WORDS_END
+    call a64_b_ne; mov r15, rax             # b.ne .Lu16_u3
+    WORDS
+    .long 0x91000929         # add x9, x9, #2 (consume low surrogate)
+    .long 0x1200254A         # and w10, w10, #0x3FF
+    .long 0x5316554A         # lsl w10, w10, #10
+    .long 0x1200256B         # and w11, w11, #0x3FF
+    .long 0x2A0B014A         # orr w10, w10, w11
+    .long 0x1140414A         # add w10, w10, #0x10, lsl #12 (+ 0x10000)
+    .long 0x53127D4B         # lsr w11, w10, #18
+    .long 0x321C0D6B         # orr w11, w11, #0xF0
+    .long 0x380015AB         # strb w11, [x13], #1
+    .long 0x530C7D4B         # lsr w11, w10, #12
+    .long 0x1200156B         # and w11, w11, #0x3F
+    .long 0x3219016B         # orr w11, w11, #0x80
+    .long 0x380015AB         # strb w11, [x13], #1
+    .long 0x53067D4B         # lsr w11, w10, #6
+    .long 0x1200156B         # and w11, w11, #0x3F
+    .long 0x3219016B         # orr w11, w11, #0x80
+    .long 0x380015AB         # strb w11, [x13], #1
+    .long 0x1200154C         # and w12, w10, #0x3F
+    .long 0x3219018C         # orr w12, w12, #0x80
+    .long 0x380015AC         # strb w12, [x13], #1
+    WORDS_END
+    call a64_emit_b_ph; call a64_patch_b26_r12
+
+    # .Lu16_u3:
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, r14d; call a64_patch_b19
+    mov edi, r15d; call a64_patch_b19
+    test ebx, ebx
+    jz 3f
+    mov edi, dword ptr [rbp - 32]; call a64_patch_b19
+3:  WORDS
+    .long 0x530C7D4B         # lsr w11, w10, #12
+    .long 0x321B096B         # orr w11, w11, #0xE0
+    .long 0x380015AB         # strb w11, [x13], #1
+    .long 0x53067D4B         # lsr w11, w10, #6
+    .long 0x1200156B         # and w11, w11, #0x3F
+    .long 0x3219016B         # orr w11, w11, #0x80
+    .long 0x380015AB         # strb w11, [x13], #1
+    .long 0x1200154C         # and w12, w10, #0x3F
+    .long 0x3219018C         # orr w12, w12, #0x80
+    .long 0x380015AC         # strb w12, [x13], #1
+    WORDS_END
+    call a64_emit_b_ph; call a64_patch_b26_r12
+
+    # .Lu16_done:
+    mov rsi, qword ptr [rip + g_code_len]
+    test ebx, ebx
+    jz 4f
+    mov edi, dword ptr [rbp - 8]; call a64_patch_b19
+4:  mov edi, dword ptr [rbp - 16]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 24]; call a64_patch_b19
+    mov edi, 0x390001BF; call a64_emit32    # strb wzr, [x13]
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
+# a64_emit_uefi_arena_alloc(): fallible UEFI string-arena allocation (#174)
+# Runtime in:  x0 = requested byte count, x23 = BootServices (may be 0)
+# Runtime out: x0 = 8B-aligned pointer in string arena (reclaimed by os.strRewind & image exit), or 0 on OOM
+# Clobbers: x0..x12, x30 (preserves x19..x28)
+a64_emit_uefi_arena_alloc:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 64
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+
+    cmp qword ptr [rip + g_bss_size], 0x60000
+    jae 1f
+    mov qword ptr [rip + g_bss_size], 0x60000
+1:  mov edi, 0xF100001F; call a64_word_b_le # cmp x0, #0 ; b.le .Lua_fail
+    mov qword ptr [rbp - 8], rax
+    mov edi, 0xD370FC09; call a64_word_cbnz_x9 # lsr x9, x0, #48 ; cbnz x9, .Lua_fail (guard huge sizes)
+    mov qword ptr [rbp - 16], rax
+    WORD_PAIR 0x91001C0C, 0x927DF18C        # add x12, x0, #7 ; and x12, x12, #-8 (aligned req)
+    mov rbx, qword ptr [rip + g_code_len]
+    call a64_adrp_x8                        # adrp x8, data_page
+    mov edi, ebx; mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
+    WORD_PAIR 0x9140410B, 0xA9402969        # add x11, x8, #0x10000 ; ldp x9, x10, [x11, #0]
+    call a64_cbnz_x9; mov r12, rax          # cbnz x9, .Lua_have_slab
+    mov edi, 0x91010169; call a64_emit32    # add x9, x11, #64 (UEFI 320KB BSS slab)
+    mov edi, 10; mov esi, 0x50000 - 64; call a64_mov_imm64
+    mov edi, r12d; call a64_patch_b19_here  # .Lua_have_slab:
+    mov edi, 0xEB0C015F; call a64_word_b_lo # cmp x10, x12 ; b.lo .Lua_need_pool
+    mov r13, rax
+    WORDS
+    .long 0xCB0C014A         # sub x10, x10, x12
+    .long 0x8B0C0120         # add x0, x9, x12
+    .long 0xA9002960         # stp x0, x10, [x11, #0]
+    .long 0xAA0903E0         # mov x0, x9
+    WORDS_END
+    call a64_emit_b_ph; mov qword ptr [rbp - 48], rax # b .Lua_done
+
+    # .Lua_need_pool: fallible BootServices->AllocatePool linked onto [arena+16]
+    mov edi, r13d; call a64_patch_b19_here
+    mov edi, 23; call a64_emit_cbz_ph; mov qword ptr [rbp - 24], rax # cbz x23, .Lua_fail
+    mov edi, 0xF9400909; call a64_word_cbz_x9 # ldr x9, [x8, #16] (UEFI_DATA_CONOUT, post-EBS guard) ; cbz x9, .Lua_fail
+    mov qword ptr [rbp - 64], rax
+    WORDS
+    .long 0x91004181         # add x1, x12, #16
+    .long 0x913FFC21         # add x1, x1, #4095
+    .long 0x9274CC21         # and x1, x1, #-4096
+    .long 0xF140403F         # cmp x1, #0x10, lsl #12 (65536)
+    WORDS_END
+    call a64_b_hs; mov r12, rax
+    mov edi, 0xD2A00021; call a64_emit32    # mov x1, #0x10000 (min 64KB refill slab)
+    mov edi, r12d; call a64_patch_b19_here
+    mov edi, 0xF144003F; call a64_word_b_ne # cmp x1, #0x100, lsl #12 (avoid 1MiB kept-slab cache)
+    mov r12, rax
+    mov edi, 0x91400421; call a64_emit32    # add x1, x1, #4096
+    mov edi, r12d; call a64_patch_b19_here
+    WORDS
+    .long 0xD10083FF         # sub sp, sp, #32
+    .long 0xF90003FF         # str xzr, [sp, #0] (&raw = 0)
+    .long 0xA900B3E1         # stp x1, x12, [sp, #8] (alloc_bytes, aligned_req)
+    .long 0xD2800040         # mov x0, #2 (EfiLoaderData)
+    .long 0x910003E2         # mov x2, sp (&raw)
+    .long 0xF94022E8         # ldr x8, [x23, #0x40] (AllocatePool)
+    .long 0xD63F0100         # blr x8
+    WORDS_END
+    call a64_cbnz_x0; mov qword ptr [rbp - 32], rax # AllocatePool failed -> .Lua_pool_fail
+    mov edi, 0xF94003E9; call a64_word_cbz_x9 # ldr x9, [sp, #0] (raw) ; cbz x9, .Lua_pool_fail
+    mov qword ptr [rbp - 40], rax
+    WORD_PAIR 0xA940B3EA, 0x910083FF        # ldp x10, x12, [sp, #8] ; add sp, sp, #32
+    mov rbx, qword ptr [rip + g_code_len]
+    call a64_adrp_x8                        # adrp x8, data_page
+    mov edi, ebx; mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
+    WORDS
+    .long 0xD2800020         # mov x0, #1
+    .long 0xF9001500         # str x0, [x8, #40] (UEFI_DATA_ARENA_FLAG = 1)
+    .long 0x9140410B         # add x11, x8, #0x10, lsl #12 (arena_hdr)
+    .long 0xF900012A         # str x10, [x9, #0] ([raw+0] = alloc_bytes)
+    .long 0xF9400960         # ldr x0, [x11, #16] (prev_slab)
+    .long 0xF9000520         # str x0, [x9, #8] ([raw+8] = prev_slab)
+    .long 0x91004129         # add x9, x9, #16 (ptr = raw + 16)
+    .long 0xF9000969         # str x9, [x11, #16] (cur_slab = ptr)
+    .long 0xD100414A         # sub x10, x10, #16 (usable)
+    .long 0xCB0C014A         # sub x10, x10, x12 (leftover)
+    .long 0xF140055F         # cmp x10, #4096
+    WORDS_END
+    call a64_b_lo; mov r12, rax             # dedicated big slab: keep active small slab cursor
+    WORD_PAIR 0x8B0C0120, 0xA9002960        # add x0, x9, x12 ; stp x0, x10, [x11, #0]
+    mov edi, r12d; call a64_patch_b19_here
+    mov edi, 0xAA0903E0; call a64_word_b    # mov x0, x9 ; b .Lua_done
+    mov qword ptr [rbp - 56], rax
+
+    # .Lua_pool_fail:
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 32]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 40]; call a64_patch_b19
+    mov edi, 0x910083FF; call a64_emit32    # add sp, sp, #32
+
+    # .Lua_fail:
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 8];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 16]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 24]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 64]; call a64_patch_b19
+    call a64_zero_x0                        # mov x0, #0
+
+    # .Lua_done:
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 48]; call a64_patch_b26
+    mov edi, dword ptr [rbp - 56]; call a64_patch_b26
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    leave
+    ret
+
 # a64_emit_uefi_fs_helper(): __rt_uefi_fs(x0=path, x1=out_opt, x2=op)
 #   op 0: fileExists, op 1: fileSize, op 2: readFile -> str?, op 3: cmdline -> str
 a64_emit_uefi_fs_helper:
@@ -1365,7 +2152,7 @@ a64_emit_uefi_fs_helper:
     .long 0xA9025BF5         # stp x21, x22, [sp, #32]
     .long 0xA90363F7         # stp x23, x24, [sp, #48]
     .long 0xA9046BF9         # stp x25, x26, [sp, #64]
-    .long 0xD11203FF         # sub sp, sp, #1152
+    .long 0xD11A03FF         # sub sp, sp, #1664 (#642: 1024B EFI_FILE_INFO at sp+576)
     WORDS_END
 
     WORD_PAIR 0xAA0203F3, 0xAA0003F4  # mov x19, x2 (op) ; mov x20, x0 (path)
@@ -1397,37 +2184,26 @@ a64_emit_uefi_fs_helper:
     mov edi, 0xF9400BE9; call a64_word_cbz_x9    # ldr x9, [sp, #16] (li)
     mov qword ptr [rbp - 40], rax
 
-    # op == 3: cmdline() from LoadedImage->LoadOptions
+    # op == 3: cmdline() from LoadedImage->LoadOptions (#173 UTF-16LE->UTF-8, #174 string arena)
     mov edi, 0xF1000E7F; call a64_word_b_ne    # cmp x19, #3
     mov r14, rax # b.ne .Lopen_vol
     WORD_PAIR 0xB9403139, 0xF9401D3A  # ldr w25, [x9, #48] (LoadOptionsSize) ; ldr x26, [x9, #56] (LoadOptions)
     mov edi, 0xD341FF39; call a64_emit32  # lsr x25, x25, #1 (nchars)
     mov edi, 25; call a64_emit_cbz_ph; mov qword ptr [rbp - 48], rax
     mov edi, 26; call a64_emit_cbz_ph; mov qword ptr [rbp - 56], rax
+    WORD_PAIR 0x8B190720, 0x91000400  # add x0, x25, x25, lsl #1 (nchars*3) ; add x0, x0, #1
+    call a64_emit_uefi_arena_alloc
+    call a64_cbz_x0; mov qword ptr [rbp - 72], rax
     WORDS
-    .long 0xF9000FFF         # str xzr, [sp, #24]
-    .long 0xD2800040         # mov x0, #2
-    .long 0x91000721         # add x1, x25, #1
-    .long 0x910063E2         # add x2, sp, #24
-    .long 0xF94022E8         # ldr x8, [x23, #0x40] (AllocatePool)
-    .long 0xD63F0100         # blr x8
+    .long 0xAA1A03E9         # mov x9, x26 (src)
+    .long 0x8B19074F         # add x15, x26, x25, lsl #1 (src_end)
+    .long 0xAA0003ED         # mov x13, x0 (dst)
+    .long 0x8B19040E         # add x14, x0, x25, lsl #1
+    .long 0x8B1901CE         # add x14, x14, x25 (dst + nchars*3)
     WORDS_END
-    call a64_cbnz_x0; mov qword ptr [rbp - 64], rax
-    mov edi, 0xF9400FE0; call a64_word_cbz_x0    # ldr x0, [sp, #24]
-    mov qword ptr [rbp - 72], rax
-    WORD_PAIR 0xAA0003E9, 0xD280000A  # mov x9, x0 ; mov x10, #0
-    mov r12, qword ptr [rip + g_code_len]
-    mov edi, 0xEB19015F; call a64_word_b_hs    # cmp x10, x25
-    mov r13, rax
-    mov edi, 0x786A7B4B; call a64_emit32    # ldrh w11, [x26, x10, lsl #1]
-    mov edi, 11; call a64_emit_cbz_ph; mov r15, rax
-    WORD_PAIR 0x3800152B, 0x9100054A  # strb w11, [x9], #1 ; add x10, x10, #1
-    call a64_emit_b_ph; call a64_patch_b26_r12
-    mov rsi, qword ptr [rip + g_code_len]
-    mov edi, r13d; call a64_patch_b19
-    mov edi, r15d; call a64_patch_b19
-    mov edi, 0x3900013F; call a64_word_b    # strb wzr, [x9]
-    mov qword ptr [rbp - 160], rax # b .Lret
+    mov edi, 1
+    call a64_emit_uefi_utf16_to_utf8
+    call a64_emit_b_ph; mov qword ptr [rbp - 160], rax # b .Lret
 
     # .Lopen_vol:
     mov edi, r14d; call a64_patch_b19_here
@@ -1458,23 +2234,11 @@ a64_emit_uefi_fs_helper:
     mov edi, 0xF94013F8; call a64_emit32    # ldr x24, [sp, #32] (root)
     mov edi, 24; call a64_emit_cbz_ph; mov qword ptr [rbp - 112], rax
 
-    # Convert path (x20) -> UTF-16LE at [sp + 64], '/' -> '\'
-    WORD_PAIR 0x910103E9, 0x9107F92A  # add x9, sp, #64 ; add x10, x9, #510
-    mov r12, qword ptr [rip + g_code_len]
-    mov edi, 0x3840168B; call a64_emit32    # ldrb w11, [x20], #1
-    mov edi, 11; call a64_emit_cbz_ph; mov r13, rax
-    mov edi, 0xEB0A013F; call a64_word_b_hs    # cmp x9, x10
-    mov r14, rax
-    mov edi, 0x7100BD7F; call a64_word_b_ne    # cmp w11, #47 ('/')
-    mov r15, rax
-    mov edi, 0x52800B8B; call a64_emit32    # mov w11, #92 ('\')
-    mov edi, r15d; call a64_patch_b19_here
-    mov edi, 0x7800252B; call a64_word_b    # strh w11, [x9], #2
-    call a64_patch_b26_r12
-    mov rsi, qword ptr [rip + g_code_len]
-    mov edi, r13d; call a64_patch_b19
-    mov edi, r14d; call a64_patch_b19
-    mov edi, 0x7900013F; call a64_emit32    # strh wzr, [x9]
+    # Convert path (x20) -> UTF-16LE at [sp + 64], '/' -> '\' (#173, #802)
+    WORD_PAIR 0xAA1403EB, 0x910103E9  # mov x11, x20 ; add x9, sp, #64
+    mov edi, 0x9107F92A; call a64_emit32  # add x10, x9, #510
+    mov edi, 1
+    call a64_emit_uefi_utf8_to_utf16
 
     # root->Open(root, &file, path16, READ=1, 0)
     WORDS
@@ -1505,13 +2269,13 @@ a64_emit_uefi_fs_helper:
     WORDS_END
     call a64_emit_b_ph; mov qword ptr [rbp - 168], rax
 
-    # GetInfo(file, EFI_FILE_INFO_ID, &infoSz=512, sp+576)
+    # GetInfo(file, EFI_FILE_INFO_ID, &infoSz=1024, sp+576) (#642)
     mov edi, r14d; call a64_patch_b19_here
     mov rdi, 0x11D26D3F09576E92             # EFI_FILE_INFO_ID
     mov rsi, 0x3B7269C9A000398E
     call a64_emit_uefi_guid_sp
     WORDS
-    .long 0xD2804009         # mov x9, #512
+    .long 0xD2808009         # mov x9, #1024
     .long 0xF9001BE9         # str x9, [sp, #48]
     .long 0xAA1903E0         # mov x0, x25
     .long 0x910003E1         # mov x1, sp
@@ -1537,18 +2301,11 @@ a64_emit_uefi_fs_helper:
     WORDS_END
     call a64_emit_b_ph; mov qword ptr [rbp - 176], rax
 
-    # op == 2: AllocatePool(2, x26 + 1, sp+56) & file->Read
+    # op == 2: fallible arena alloc (x26 + 1) & file->Read (#174)
     mov edi, r14d; call a64_patch_b19_here
-    WORDS
-    .long 0xF9001FFF         # str xzr, [sp, #56]
-    .long 0xD2800040         # mov x0, #2
-    .long 0x91000741         # add x1, x26, #1
-    .long 0x9100E3E2         # add x2, sp, #56
-    .long 0xF94022E8         # ldr x8, [x23, #0x40] (AllocatePool)
-    .long 0xD63F0100         # blr x8
-    WORDS_END
-    call a64_cbnz_x0; mov qword ptr [rbp - 144], rax
-    mov edi, 0xF9401FF6; call a64_emit32    # ldr x22, [sp, #56] (str_buf)
+    mov edi, 0x91000740; call a64_emit32    # add x0, x26, #1
+    call a64_emit_uefi_arena_alloc
+    mov edi, 0xAA0003F6; call a64_emit32    # mov x22, x0 (str_buf)
     mov edi, 22; call a64_emit_cbz_ph; mov qword ptr [rbp - 152], rax
     mov edi, 0xF9001BFA; call a64_emit32    # str x26, [sp, #48]
     mov edi, 26; call a64_emit_cbz_ph; mov r14, rax # if fsize == 0 skip Read
@@ -1559,15 +2316,10 @@ a64_emit_uefi_fs_helper:
     .long 0xF9401328         # ldr x8, [x25, #0x20] (Read)
     .long 0xD63F0100         # blr x8
     WORDS_END
-    call a64_cbz_x0; mov r15, rax # cbz x0, .Lread_ok
-    WORD_PAIR 0xAA1603E0, 0xF94026E8
-    call a64_blr_x8  # FreePool
-    call a64_emit_b_ph; mov r12, rax        # b .Lclose_both_fail
+    call a64_cbnz_x0; mov qword ptr [rbp - 144], rax # cbnz x0, .Lclose_both_fail
 
     # .Lread_ok:
-    mov rsi, qword ptr [rip + g_code_len]
-    mov edi, r14d; call a64_patch_b19
-    mov edi, r15d; call a64_patch_b19
+    mov edi, r14d; call a64_patch_b19_here
     WORDS
     .long 0xF9401BE9         # ldr x9, [sp, #48]
     .long 0x38296ADF         # strb wzr, [x22, x9]
@@ -1589,7 +2341,6 @@ a64_emit_uefi_fs_helper:
     mov edi, dword ptr [rbp - 136]; call a64_patch_b19
     mov edi, dword ptr [rbp - 144]; call a64_patch_b19
     mov edi, dword ptr [rbp - 152]; call a64_patch_b19
-    mov edi, r12d; call a64_patch_b26
     WORD_PAIR 0xAA1903E0, 0xF9400B28
     call a64_blr_x8
 
@@ -1609,7 +2360,6 @@ a64_emit_uefi_fs_helper:
     mov edi, dword ptr [rbp - 40];  call a64_patch_b19
     mov edi, dword ptr [rbp - 48];  call a64_patch_b19
     mov edi, dword ptr [rbp - 56];  call a64_patch_b19
-    mov edi, dword ptr [rbp - 64];  call a64_patch_b19
     mov edi, dword ptr [rbp - 72];  call a64_patch_b19
     mov edi, dword ptr [rbp - 80];  call a64_patch_b19
     mov edi, dword ptr [rbp - 88];  call a64_patch_b19
@@ -1647,7 +2397,7 @@ a64_emit_uefi_fs_helper:
     mov edi, r14d; call a64_patch_b26
     mov edi, r15d; call a64_patch_b26
     WORDS
-    .long 0x911203FF         # add sp, sp, #1152
+    .long 0x911A03FF         # add sp, sp, #1664
     .long 0xA9446BF9         # ldp x25, x26, [sp, #64]
     .long 0xA94363F7         # ldp x23, x24, [sp, #48]
     .long 0xA9425BF5         # ldp x21, x22, [sp, #32]
@@ -1753,25 +2503,16 @@ a64_emit_uefi_boot_helper:
     mov edi, r15d; call a64_patch_b19
     mov edi, 0xAA0903FA; call a64_emit32    # mov x26, x9 (baseLen)
 
-    # 4. Convert path (x19) -> UTF-16LE at [sp + 64], '/' -> '\', x21 = pathBytes (incl. NUL)
-    WORD_PAIR 0x910103E9, 0xAA0903EC  # add x9, sp, #64 ; mov x12, x9 (start)
+    # 4. Convert path (x19) -> UTF-16LE at [sp + 64], '/' -> '\', x21 = pathBytes (incl. NUL) (#173, #802)
+    WORD_PAIR 0xAA1303EB, 0x910103E9  # mov x11, x19 ; add x9, sp, #64
     mov edi, 0x9107F92A; call a64_emit32  # add x10, x9, #510
-    mov r12, qword ptr [rip + g_code_len]
-    mov edi, 0x3840166B; call a64_emit32    # ldrb w11, [x19], #1
-    mov edi, 11; call a64_emit_cbz_ph; mov r13, rax
-    mov edi, 0xEB0A013F; call a64_word_b_hs    # cmp x9, x10
-    mov r14, rax
-    mov edi, 0x7100BD7F; call a64_word_b_ne    # cmp w11, #47 ('/')
-    mov r15, rax
-    mov edi, 0x52800B8B; call a64_emit32    # mov w11, #92 ('\')
-    mov edi, r15d; call a64_patch_b19_here
-    mov edi, 0x7800252B; call a64_word_b    # strh w11, [x9], #2
-    call a64_patch_b26_r12
-    mov rsi, qword ptr [rip + g_code_len]
-    mov edi, r13d; call a64_patch_b19
-    mov edi, r14d; call a64_patch_b19
-    WORD_PAIR 0x7900013F, 0xCB0C0135  # strh wzr, [x9] ; sub x21, x9, x12
-    mov edi, 0x91000AB5; call a64_emit32  # add x21, x21, #2 (pathBytes)
+    mov edi, 1
+    call a64_emit_uefi_utf8_to_utf16
+    WORDS
+    .long 0x910103EC         # add x12, sp, #64
+    .long 0xCB0C0135         # sub x21, x9, x12
+    .long 0x91000AB5         # add x21, x21, #2 (pathBytes)
+    WORDS_END
 
     # 5. AllocatePool(2, x26 + x21 + 8, sp+32) -> x25 = dpBuf
     WORDS
@@ -1831,6 +2572,10 @@ a64_emit_uefi_boot_helper:
     .long 0xD63F0100
     WORDS_END
     mov edi, 26; call a64_emit_cbz_ph; mov r12, rax
+    mov edi, 0xF94017E0; call a64_emit32    # ldr x0, [sp, #40] (childHandle; non-NULL on EFI_SECURITY_VIOLATION)
+    call a64_cbz_x0; mov r13, rax           # cbz x0, .Lload_fail
+    WORD_PAIR 0xF94072E8, 0xD63F0100        # ldr x8, [x23, #0xE0] (UnloadImage) ; blr x8
+    mov edi, r13d; call a64_patch_b19_here  # .Lload_fail:
     mov edi, 0xAA1A03E0; call a64_word_b    # mov x0, x26
     mov qword ptr [rbp - 88], rax
 
@@ -1860,11 +2605,16 @@ a64_emit_uefi_boot_helper:
     call a64_cbnz_x0; mov qword ptr [rbp - 112], rax
     mov edi, 0xF9401BF8; call a64_emit32    # ldr x24, [sp, #48] (optBuf)
     mov edi, 24; call a64_emit_cbz_ph; mov qword ptr [rbp - 120], rax
-    mov edi, 0xD2800009; call a64_emit32    # mov x9, #0
-    mov r12, qword ptr [rip + g_code_len]
-    WORD_PAIR 0x38696A8A, 0x78297B0A  # ldrb w10, [x20, x9] ; strh w10, [x24, x9, lsl #1]
-    mov edi, 0x91000529; call a64_emit32  # add x9, x9, #1
-    mov edi, 10; call a64_emit_cbnz_ph; mov edi, eax; mov esi, r12d; call a64_patch_b19
+    # Convert cmdline (x20) UTF-8 -> UTF-16LE into optBuf (x24) and set exact LoadOptionsSize (#173)
+    WORDS
+    .long 0xAA1403EB         # mov x11, x20 (src)
+    .long 0xAA1803E9         # mov x9, x24  (dst)
+    .long 0xD1000B4A         # sub x10, x26, #2
+    .long 0x8B0A030A         # add x10, x24, x10 (limit)
+    WORDS_END
+    xor edi, edi
+    call a64_emit_uefi_utf8_to_utf16
+    WORD_PAIR 0xCB18013A, 0x91000B5A  # sub x26, x9, x24 ; add x26, x26, #2 (exact LoadOptionsSize)
     mov rdi, 0x11D295625B1B31A1             # LOADED_IMAGE_GUID
     mov rsi, 0x3B7269C9A0003F8E
     call a64_emit_uefi_guid_sp
@@ -1885,10 +2635,6 @@ a64_emit_uefi_boot_helper:
     mov rsi, qword ptr [rip + g_code_len]
     mov edi, dword ptr [rbp - 96];  call a64_patch_b19
     mov edi, dword ptr [rbp - 104]; call a64_patch_b19
-    mov edi, dword ptr [rbp - 112]; call a64_patch_b19
-    mov edi, dword ptr [rbp - 120]; call a64_patch_b19
-    mov edi, r13d; call a64_patch_b19
-    mov edi, r14d; call a64_patch_b19
     WORDS
     .long 0xAA1903E0         # mov x0, x25
     .long 0xD2800001         # mov x1, #0
@@ -1904,6 +2650,29 @@ a64_emit_uefi_boot_helper:
     mov edi, 0xAA1A03E0; call a64_word_b    # mov x0, x26
     mov r15, rax
 
+    # .Labort_null: (optBuf == NULL or childLI == NULL -> unload child without starting, #548)
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 120]; call a64_patch_b19
+    mov edi, r14d; call a64_patch_b19
+    mov edi, 0x92800000; call a64_emit32    # mov x0, #-1
+
+    # .Labort_status: (AllocatePool/HandleProtocol error -> free optBuf if set, unload child, return status)
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 112]; call a64_patch_b19
+    mov edi, r13d; call a64_patch_b19
+    mov edi, 0xAA0003FA; call a64_emit32    # mov x26, x0 (save status)
+    mov edi, 24; call a64_emit_cbz_ph; mov r12, rax
+    WORD_PAIR 0xAA1803E0, 0xF94026E8        # mov x0, x24 ; ldr x8, [x23, #0x48] (FreePool)
+    call a64_blr_x8
+    mov edi, r12d; call a64_patch_b19_here
+    WORDS
+    .long 0xAA1903E0         # mov x0, x25 (childHandle)
+    .long 0xF94072E8         # ldr x8, [x23, #0xE0] (UnloadImage)
+    .long 0xD63F0100         # blr x8
+    WORDS_END
+    mov edi, 0xAA1A03E0; call a64_word_b    # mov x0, x26
+    mov qword ptr [rbp - 128], rax
+
     # .Lerr:
     mov rsi, qword ptr [rip + g_code_len]
     mov edi, dword ptr [rbp - 8];  call a64_patch_b19
@@ -1917,10 +2686,11 @@ a64_emit_uefi_boot_helper:
 
     # .Ldone:
     mov rsi, qword ptr [rip + g_code_len]
-    mov edi, dword ptr [rbp - 64]; call a64_patch_b19
-    mov edi, dword ptr [rbp - 72]; call a64_patch_b19
-    mov edi, dword ptr [rbp - 80]; call a64_patch_b19
-    mov edi, dword ptr [rbp - 88]; call a64_patch_b26
+    mov edi, dword ptr [rbp - 64];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 72];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 80];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 88];  call a64_patch_b26
+    mov edi, dword ptr [rbp - 128]; call a64_patch_b26
     mov edi, r15d; call a64_patch_b26
     WORDS
     .long 0x910A03FF         # add sp, sp, #640
@@ -1965,12 +2735,17 @@ a64_emit_uefi_gop_helper:
     .long 0xAA0103F4         # mov x20, x1 (mode_arg)
     WORDS_END
 
+    # #825: check cached GOP protocol pointer at [data_page + 32] (UEFI_DATA_GOP)
     mov rbx, qword ptr [rip + g_code_len]
     call a64_adrp_x8    # adrp x8, data_page
     mov edi, ebx; mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
-    mov edi, 0xF9400508; call a64_emit32    # ldr x8, [x8, #8] (SystemTable)
-    mov edi, 8; call a64_emit_cbz_ph; mov qword ptr [rbp - 8], rax
-    mov edi, 0xF9403116; call a64_emit32    # ldr x22, [x8, #0x60] (BootServices)
+    mov edi, 0xF9401115; call a64_emit32    # ldr x21, [x8, #32] (UEFI_DATA_GOP)
+    mov edi, 21; call a64_emit_cbnz_ph; mov r15, rax # cbnz x21, .Lgop_have
+    mov edi, 0xF9400909; call a64_word_cbz_x9 # ldr x9, [x8, #16] (UEFI_DATA_CONOUT) ; cbz x9, .Lfail
+    mov qword ptr [rbp - 184], rax
+    mov edi, 0xF9400509; call a64_word_cbz_x9 # ldr x9, [x8, #8] (SystemTable) ; cbz x9, .Lfail
+    mov qword ptr [rbp - 8], rax
+    mov edi, 0xF9403136; call a64_emit32    # ldr x22, [x9, #0x60] (BootServices)
     mov edi, 22; call a64_emit_cbz_ph; mov qword ptr [rbp - 16], rax
 
     mov rdi, 0x4A3823DC9042A9DE
@@ -1987,6 +2762,11 @@ a64_emit_uefi_gop_helper:
     call a64_cbnz_x0; mov qword ptr [rbp - 24], rax
     mov edi, 0xF9400BF5; call a64_word_cbz_x21    # ldr x21, [sp, #16] (gop)
     mov qword ptr [rbp - 32], rax
+    mov rbx, qword ptr [rip + g_code_len]
+    call a64_adrp_x8    # adrp x8, data_page
+    mov edi, ebx; mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
+    mov edi, 0xF9001115; call a64_emit32    # str x21, [x8, #32] (cache UEFI_DATA_GOP)
+    mov edi, r15d; call a64_patch_b19_here  # .Lgop_have:
     mov edi, 0xF9400EA9; call a64_word_cbz_x9    # ldr x9, [x21, #0x18] (mode)
     mov qword ptr [rbp - 40], rax
 
@@ -2031,8 +2811,20 @@ a64_emit_uefi_gop_helper:
     call a64_b_ne; mov r14, rax
     mov edi, 0xB9400934; call a64_emit32    # ldr w20, [x9, #8] (height)
     mov edi, r14d; call a64_patch_b19_here
+    # Reload BootServices (cache hit skipped loading x22) before FreePool(qInfo)
+    mov rbx, qword ptr [rip + g_code_len]
+    call a64_adrp_x8    # adrp x8, data_page
+    mov edi, ebx; mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
+    mov edi, 0xF9400508; call a64_emit32    # ldr x8, [x8, #8] (SystemTable)
+    mov edi, 8; call a64_emit_cbz_ph; mov r14, rax
+    mov edi, 0xF9403116; call a64_emit32    # ldr x22, [x8, #0x60] (BootServices)
+    mov edi, 22; call a64_emit_cbz_ph; mov r15, rax
     WORD_PAIR 0xAA0903E0, 0xF94026C8  # mov x0, x9 ; ldr x8, [x22, #0x48] (FreePool)
-    WORD_PAIR 0xD63F0100, 0xAA1403E0  # blr x8 ; mov x0, x20
+    call a64_blr_x8
+    mov rsi, qword ptr [rip + g_code_len]
+    mov edi, r14d; call a64_patch_b19
+    mov edi, r15d; call a64_patch_b19
+    mov edi, 0xAA1403E0; call a64_emit32    # mov x0, x20
     call a64_emit_b_ph; mov qword ptr [rbp - 152], rax
     mov edi, r12d; call a64_patch_b19_here
 
@@ -2093,6 +2885,7 @@ a64_emit_uefi_gop_helper:
 
     # .Lfail: return -1 if op==3 or op==7 else 0
     mov rsi, qword ptr [rip + g_code_len]
+    mov edi, dword ptr [rbp - 184]; call a64_patch_b19
     mov edi, dword ptr [rbp - 8];   call a64_patch_b19
     mov edi, dword ptr [rbp - 16];  call a64_patch_b19
     mov edi, dword ptr [rbp - 24];  call a64_patch_b19
@@ -2141,11 +2934,11 @@ a64_emit_uefi_gop_helper:
     leave
     ret
 
-# a64_emit_uefi_blt_helper(): __rt_uefi_blt(x0=x, x1=y, x2=w, x3=h, x4=rgb)
+# a64_emit_uefi_blt_helper(): __rt_uefi_blt(x0=x, x1=y, x2=w, x3=h, x4=rgb) (#533 clipping, #825 GOP cache)
 a64_emit_uefi_blt_helper:
     push rbp
     mov rbp, rsp
-    sub rsp, 96
+    sub rsp, 128
     push rbx
     push r12
     push r13
@@ -2172,23 +2965,24 @@ a64_emit_uefi_blt_helper:
     .long 0xAA0403F7         # mov x23, x4 (rgb)
     WORDS_END
 
-    # Bounds guards: x < 0, y < 0, w <= 0, h <= 0 -> return
-    mov edi, 0xF100027F; call a64_word_b_lt    # cmp x19, #0
-    mov qword ptr [rbp - 8], rax   # b.lt done
-    mov edi, 0xF100029F; call a64_word_b_lt    # cmp x20, #0
-    mov qword ptr [rbp - 16], rax  # b.lt done
+    # Empty size guard: w <= 0 or h <= 0 -> return (negative x/y are clipped below, #533)
     mov edi, 0xF10002BF; call a64_word_b_le    # cmp x21, #0
-    mov qword ptr [rbp - 24], rax  # b.le done
+    mov qword ptr [rbp - 8], rax
     mov edi, 0xF10002DF; call a64_word_b_le    # cmp x22, #0
-    mov qword ptr [rbp - 32], rax  # b.le done
+    mov qword ptr [rbp - 16], rax
 
+    # #825: check cached GOP protocol pointer at [data_page + 32] (UEFI_DATA_GOP)
     mov rbx, qword ptr [rip + g_code_len]
     call a64_adrp_x8    # adrp x8, data_page
     mov edi, ebx; mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
+    mov edi, 0xF9401118; call a64_emit32    # ldr x24, [x8, #32] (UEFI_DATA_GOP)
+    mov edi, 24; call a64_emit_cbnz_ph; mov r12, rax
+    mov edi, 0xF9400909; call a64_word_cbz_x9 # ldr x9, [x8, #16] (UEFI_DATA_CONOUT)
+    mov qword ptr [rbp - 24], rax
     mov edi, 0xF9400508; call a64_emit32    # ldr x8, [x8, #8] (SystemTable)
-    mov edi, 8; call a64_emit_cbz_ph; mov qword ptr [rbp - 40], rax
+    mov edi, 8; call a64_emit_cbz_ph; mov qword ptr [rbp - 32], rax
     mov edi, 0xF9403108; call a64_emit32    # ldr x8, [x8, #0x60] (BootServices)
-    mov edi, 8; call a64_emit_cbz_ph; mov qword ptr [rbp - 48], rax
+    mov edi, 8; call a64_emit_cbz_ph; mov qword ptr [rbp - 40], rax
 
     mov rdi, 0x4A3823DC9042A9DE
     mov rsi, 0x6A5180D0DE7AFB96
@@ -2201,9 +2995,51 @@ a64_emit_uefi_blt_helper:
     .long 0xF940A109         # ldr x9, [x8, #0x140] (LocateProtocol)
     .long 0xD63F0120         # blr x9
     WORDS_END
-    call a64_cbnz_x0; mov qword ptr [rbp - 56], rax
-    mov edi, 0xF9400BE8; call a64_emit32    # ldr x8, [sp, #16] (gop)
-    mov edi, 8; call a64_emit_cbz_ph; mov qword ptr [rbp - 64], rax
+    call a64_cbnz_x0; mov qword ptr [rbp - 48], rax
+    mov edi, 0xF9400BF8; call a64_emit32    # ldr x24, [sp, #16] (gop)
+    mov edi, 24; call a64_emit_cbz_ph; mov qword ptr [rbp - 56], rax
+    mov rbx, qword ptr [rip + g_code_len]
+    call a64_adrp_x8    # adrp x8, data_page
+    mov edi, ebx; mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
+    mov edi, 0xF9001118; call a64_emit32    # str x24, [x8, #32] (cache UEFI_DATA_GOP)
+
+    # .Lblt_have_gop: clip rectangle against gop->Mode->Info (HorizontalResolution, VerticalResolution) (#533)
+    mov edi, r12d; call a64_patch_b19_here
+    mov edi, 0xF9400F09; call a64_word_cbz_x9 # ldr x9, [x24, #0x18] (mode) ; cbz x9, done
+    mov qword ptr [rbp - 64], rax
+    mov edi, 0xF9400529; call a64_word_cbz_x9 # ldr x9, [x9, #0x08] (info) ; cbz x9, done
+    mov qword ptr [rbp - 72], rax
+    WORD_PAIR 0xB940092A, 0xB9400529  # ldr w10, [x9, #8] (sh) ; ldr w9, [x9, #4] (sw)
+
+    # Clip X: if x < 0 { w += x; if w <= 0 return; x = 0; } if x >= sw return; w = min(w, sw - x)
+    mov edi, 0xF100027F; call a64_word_b_ge # cmp x19, #0 ; b.ge .Lcx_pos
+    mov r12, rax
+    mov edi, 0xAB1302B5; call a64_word_b_le # adds x21, x21, x19 ; b.le done
+    mov qword ptr [rbp - 80], rax
+    mov edi, 0xD2800013; call a64_emit32    # mov x19, #0
+    mov edi, r12d; call a64_patch_b19_here
+    mov edi, 0xEB09027F; call a64_word_b_ge # cmp x19, x9 ; b.ge done
+    mov qword ptr [rbp - 88], rax
+    WORDS
+    .long 0xCB13012B         # sub x11, x9, x19 (sw - x)
+    .long 0xEB0B02BF         # cmp x21, x11
+    .long 0x9A8BD2B5         # csel x21, x21, x11, le
+    WORDS_END
+
+    # Clip Y: if y < 0 { h += y; if h <= 0 return; y = 0; } if y >= sh return; h = min(h, sh - y)
+    mov edi, 0xF100029F; call a64_word_b_ge # cmp x20, #0 ; b.ge .Lcy_pos
+    mov r12, rax
+    mov edi, 0xAB1402D6; call a64_word_b_le # adds x22, x22, x20 ; b.le done
+    mov qword ptr [rbp - 96], rax
+    mov edi, 0xD2800014; call a64_emit32    # mov x20, #0
+    mov edi, r12d; call a64_patch_b19_here
+    mov edi, 0xEB0A029F; call a64_word_b_ge # cmp x20, x10 ; b.ge done
+    mov qword ptr [rbp - 104], rax
+    WORDS
+    .long 0xCB14014B         # sub x11, x10, x20 (sh - y)
+    .long 0xEB0B02DF         # cmp x22, x11
+    .long 0x9A8BD2D6         # csel x22, x22, x11, le
+    WORDS_END
 
     # Call gop->Blt(gop, &pixel, EfiBltVideoFill=0, 0, 0, x, y, w, h, 0)
     WORDS
@@ -2211,7 +3047,7 @@ a64_emit_uefi_blt_helper:
     .long 0xB9001BE9         # str w9, [sp, #24]
     .long 0xF90003F6         # str x22, [sp, #0] (Height)
     .long 0xF90007FF         # str xzr, [sp, #8] (Delta=0)
-    .long 0xAA0803E0         # mov x0, x8 (gop)
+    .long 0xAA1803E0         # mov x0, x24 (gop)
     .long 0x910063E1         # add x1, sp, #24 (&pixel)
     .long 0xAA1F03E2         # mov x2, xzr (EfiBltVideoFill)
     .long 0xAA1F03E3         # mov x3, xzr (SourceX)
@@ -2219,19 +3055,24 @@ a64_emit_uefi_blt_helper:
     .long 0xAA1303E5         # mov x5, x19 (DestX)
     .long 0xAA1403E6         # mov x6, x20 (DestY)
     .long 0xAA1503E7         # mov x7, x21 (Width)
-    .long 0xF9400909         # ldr x9, [x8, #0x10] (gop->Blt)
+    .long 0xF9400B09         # ldr x9, [x24, #0x10] (gop->Blt)
     .long 0xD63F0120         # blr x9
     WORDS_END
 
     mov rsi, qword ptr [rip + g_code_len]
-    mov edi, dword ptr [rbp - 8];  call a64_patch_b19
-    mov edi, dword ptr [rbp - 16]; call a64_patch_b19
-    mov edi, dword ptr [rbp - 24]; call a64_patch_b19
-    mov edi, dword ptr [rbp - 32]; call a64_patch_b19
-    mov edi, dword ptr [rbp - 40]; call a64_patch_b19
-    mov edi, dword ptr [rbp - 48]; call a64_patch_b19
-    mov edi, dword ptr [rbp - 56]; call a64_patch_b19
-    mov edi, dword ptr [rbp - 64]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 8];   call a64_patch_b19
+    mov edi, dword ptr [rbp - 16];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 24];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 32];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 40];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 48];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 56];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 64];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 72];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 80];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 88];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 96];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 104]; call a64_patch_b19
     WORDS
     .long 0x910103FF         # add sp, sp, #64
     .long 0xA94363F7
@@ -2356,10 +3197,27 @@ a64_emit_uefi_sys_helper:
     call a64_emit_b_ph; mov qword ptr [rbp - 72], rax  # jump to zero
     mov edi, r12d; call a64_patch_b19_here
 
-    # op == 2: exitBootServices() -> EFI_STATUS
-    mov edi, 0xF1000ABF; call a64_word_b_ne    # cmp x21, #2
+    # op == 2: exitBootServices() -> EFI_STATUS; op == 6: exitBootServicesMap(x0=out, x1=len) -> EFI_STATUS (#202, #825)
+    mov edi, 0xF1000ABF; call a64_word_b_eq    # cmp x21, #2 ; b.eq .Lebs_go
+    mov r13, rax
+    mov edi, 0xF1001ABF; call a64_word_b_ne    # cmp x21, #6 ; b.ne .Lop3
     mov r12, rax
+    mov edi, r13d; call a64_patch_b19_here
+    # Reject already-exited boot services and invalid out slice (op==6) before calling ExitBootServices (#202)
+    mov rbx, qword ptr [rip + g_code_len]
+    call a64_adrp_x8                        # adrp x8, data_page
+    mov edi, ebx; mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
+    mov edi, 0xF9400909; call a64_word_cbz_x9 # ldr x9, [x8, #16] (UEFI_DATA_CONOUT) ; cbz x9, .Lzero
+    mov qword ptr [rbp - 168], rax
+    mov edi, 0xF1001ABF; call a64_word_b_ne # cmp x21, #6 ; b.ne .Lebs_valid
+    mov r14, rax
+    mov edi, 19; call a64_emit_cbz_ph; mov qword ptr [rbp - 176], rax
+    mov edi, 0xF100129F; call a64_word_b_lt # cmp x20, #4 ; b.lt .Lzero
+    mov qword ptr [rbp - 184], rax
+    mov edi, r14d; call a64_patch_b19_here
     WORDS
+    .long 0xA902D3F3         # stp x19, x20, [sp, #40] (save out_ptr, out_len)
+    .long 0xF9001FF5         # str x21, [sp, #56] (save op)
     .long 0xF90003FF         # str xzr, [sp, #0] (mapSize=0)
     .long 0x910003E0         # mov x0, sp
     .long 0xAA1F03E1         # mov x1, xzr
@@ -2392,7 +3250,34 @@ a64_emit_uefi_sys_helper:
     call a64_cbnz_x0; mov qword ptr [rbp - 88], rax  # err -> done
     WORD_PAIR 0xAA1603E0, 0xF94007E1  # mov x0, x22 (ImageHandle) ; ldr x1, [sp, #8] (mapKey)
     WORD_PAIR 0xF9407708, 0xD63F0100  # ldr x8, [x24, #0xE8] (ExitBootServices) ; blr x8
-    call a64_cbz_x0; mov qword ptr [rbp - 96], rax   # ok -> done
+    call a64_cbnz_x0; mov r15, rax    # failed -> retry
+    mov rbx, qword ptr [rip + g_code_len]
+    call a64_adrp_x8                  # adrp x8, data_page
+    mov edi, ebx; mov esi, PATCH_DATA; xor edx, edx; call patch_add_plain
+    WORD_PAIR 0xF900091F, 0xF900111F  # str xzr, [x8, #16] (clear CONOUT) ; str xzr, [x8, #32] (clear GOP, #825)
+    # If op == 6 and out_len >= 4, write [mapBuf, mapSize, descSize, descVer] to out[0..3] (#202)
+    mov edi, 0xF9401FE9; call a64_emit32    # ldr x9, [sp, #56]
+    mov edi, 0xF100193F; call a64_word_b_ne # cmp x9, #6
+    mov r14, rax
+    mov edi, 0xA942ABE9; call a64_word_cbz_x9 # ldp x9, x10, [sp, #40] ; cbz x9, skip
+    push rax
+    mov edi, 0xF100115F; call a64_word_b_lt # cmp x10, #4 ; b.lt skip
+    push rax
+    WORDS
+    .long 0xF9000134         # str x20, [x9, #0] (mapBuf)
+    .long 0xF94003EB         # ldr x11, [sp, #0] (mapSize)
+    .long 0xF900052B         # str x11, [x9, #8]
+    .long 0xF9400BEB         # ldr x11, [sp, #16] (descSize)
+    .long 0xF900092B         # str x11, [x9, #16]
+    .long 0xB9401BEB         # ldr w11, [sp, #24] (descVer)
+    .long 0xF9000D2B         # str x11, [x9, #24]
+    WORDS_END
+    pop rdi; call a64_patch_b19_here
+    pop rdi; call a64_patch_b19_here
+    mov edi, r14d; call a64_patch_b19_here
+    call a64_zero_x0                  # mov x0, #0 (EFI_SUCCESS)
+    call a64_emit_b_ph; mov qword ptr [rbp - 96], rax   # ok -> done
+    mov edi, r15d; call a64_patch_b19_here
     mov edi, 0xF10006B5; call a64_word_b_ne    # subs x21, x21, #1
     mov r14, rax
     mov edi, r14d; mov rsi, r13; call a64_patch_b19
@@ -2414,7 +3299,7 @@ a64_emit_uefi_sys_helper:
     mov edi, 0xF9400BE0; call a64_word_b    # ldr x0, [sp, #16]
     mov qword ptr [rbp - 112], rax
 
-    # .Lzero:
+    # .Lzero: (returns -1 for op == 2 or op == 6 so EBS failures are always non-zero, #202)
     mov rsi, qword ptr [rip + g_code_len]
     mov edi, dword ptr [rbp - 8];   call a64_patch_b19
     mov edi, dword ptr [rbp - 16];  call a64_patch_b19
@@ -2428,14 +3313,24 @@ a64_emit_uefi_sys_helper:
     mov edi, dword ptr [rbp - 128]; call a64_patch_b19
     mov edi, dword ptr [rbp - 144]; call a64_patch_b26
     mov edi, dword ptr [rbp - 152]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 168]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 176]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 184]; call a64_patch_b19
     call a64_zero_x0    # mov x0, #0
+    mov edi, 0xF1000ABF; call a64_word_b_eq    # cmp x21, #2 ; b.eq .Lebs_err
+    mov r12, rax
+    mov edi, 0xF1001ABF; call a64_word_b_ne    # cmp x21, #6 ; b.ne .Ldone
+    mov r13, rax
+    mov edi, r12d; call a64_patch_b19_here
+    mov edi, 0x92800000; call a64_emit32       # mov x0, #-1
+    mov edi, r13d; call a64_patch_b19_here
 
     # .Ldone:
     mov rsi, qword ptr [rip + g_code_len]
     mov edi, dword ptr [rbp - 64];  call a64_patch_b26
     mov edi, dword ptr [rbp - 80];  call a64_patch_b19
     mov edi, dword ptr [rbp - 88];  call a64_patch_b19
-    mov edi, dword ptr [rbp - 96];  call a64_patch_b19
+    mov edi, dword ptr [rbp - 96];  call a64_patch_b26
     mov edi, dword ptr [rbp - 104]; call a64_patch_b26
     mov edi, dword ptr [rbp - 112]; call a64_patch_b26
     mov edi, dword ptr [rbp - 136]; call a64_patch_b26
@@ -2457,11 +3352,11 @@ a64_emit_uefi_sys_helper:
     leave
     ret
 
-# a64_emit_uefi_time_helper(): __rt_uefi_time(x0=field: 0=Y,1=Mo,2=D,3=H,4=Mi,5=S) -> x0
+# a64_emit_uefi_time_helper(): __rt_uefi_time(x0=field: 0=Y..5=S, or 6=all->out(x1,x2)) -> x0 (#643)
 a64_emit_uefi_time_helper:
     push rbp
     mov rbp, rsp
-    sub rsp, 96
+    sub rsp, 112
     push rbx
     push r12
     push r13
@@ -2472,8 +3367,23 @@ a64_emit_uefi_time_helper:
     lea rcx, [rip + g_helper_offs]
     mov qword ptr [rcx + HELPER_UEFI_TIME * 8], rax
 
-    WORD_PAIR 0xA9BE7BFD, 0xA90153F3  # stp x29, x30, [sp, #-32]! ; stp x19, x20, [sp, #16]
-    WORD_PAIR 0xD10083FF, 0xAA0003F3  # sub sp, sp, #32 ; mov x19, x0 (field)
+    WORDS
+    .long 0xA9BD7BFD         # stp x29, x30, [sp, #-48]!
+    .long 0xA90153F3         # stp x19, x20, [sp, #16]
+    .long 0xA9025BF5         # stp x21, x22, [sp, #32]
+    .long 0xD10083FF         # sub sp, sp, #32
+    .long 0xAA0003F3         # mov x19, x0 (field)
+    .long 0xAA0103F4         # mov x20, x1 (out_ptr for field==6)
+    .long 0xAA0203F5         # mov x21, x2 (out_len for field==6)
+    WORDS_END
+
+    # Validate out slice upfront when field == 6 (#643)
+    mov edi, 0xF1001A7F; call a64_word_b_ne # cmp x19, #6
+    mov r12, rax
+    mov edi, 20; call a64_emit_cbz_ph; mov qword ptr [rbp - 80], rax
+    mov edi, 0xF1001ABF; call a64_word_b_lt # cmp x21, #6 ; b.lt .Lzero
+    mov qword ptr [rbp - 88], rax
+    mov edi, r12d; call a64_patch_b19_here
 
     mov rbx, qword ptr [rip + g_code_len]
     call a64_adrp_x8    # adrp x8, data_page
@@ -2492,6 +3402,27 @@ a64_emit_uefi_time_helper:
     .long 0xD63F0120         # blr x9
     WORDS_END
     call a64_cbnz_x0; mov qword ptr [rbp - 24], rax
+
+    # field == 6: write all 6 fields atomically to out[0..5] and return 1 (#643)
+    mov edi, 0xF1001A7F; call a64_word_b_ne # cmp x19, #6
+    mov r12, rax
+    WORDS
+    .long 0x794003E9         # ldrh w9, [sp, #0] (Year)
+    .long 0xF9000289         # str x9, [x20, #0]
+    .long 0x39400BE9         # ldrb w9, [sp, #2] (Month)
+    .long 0xF9000689         # str x9, [x20, #8]
+    .long 0x39400FE9         # ldrb w9, [sp, #3] (Day)
+    .long 0xF9000A89         # str x9, [x20, #16]
+    .long 0x394013E9         # ldrb w9, [sp, #4] (Hour)
+    .long 0xF9000E89         # str x9, [x20, #24]
+    .long 0x394017E9         # ldrb w9, [sp, #5] (Minute)
+    .long 0xF9001289         # str x9, [x20, #32]
+    .long 0x39401BE9         # ldrb w9, [sp, #6] (Second)
+    .long 0xF9001689         # str x9, [x20, #40]
+    .long 0xD2800020         # mov x0, #1 (true)
+    WORDS_END
+    call a64_emit_b_ph; mov qword ptr [rbp - 96], rax
+    mov edi, r12d; call a64_patch_b19_here
 
     mov edi, 0xF100027F; call a64_word_b_ne    # cmp x19, #0
     mov r12, rax
@@ -2531,6 +3462,8 @@ a64_emit_uefi_time_helper:
     mov edi, dword ptr [rbp - 8];  call a64_patch_b19
     mov edi, dword ptr [rbp - 16]; call a64_patch_b19
     mov edi, dword ptr [rbp - 24]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 80]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 88]; call a64_patch_b19
     call a64_zero_x0    # mov x0, #0
 
     # .Ldone:
@@ -2541,8 +3474,14 @@ a64_emit_uefi_time_helper:
     mov edi, dword ptr [rbp - 56]; call a64_patch_b26
     mov edi, dword ptr [rbp - 64]; call a64_patch_b26
     mov edi, dword ptr [rbp - 72]; call a64_patch_b26
-    WORD_PAIR 0x910083FF, 0xA94153F3  # add sp, sp, #32 ; ldp x19, x20, [sp, #16]
-    WORD_PAIR 0xA8C27BFD, 0xD65F03C0  # ldp x29, x30, [sp], #32 ; ret
+    mov edi, dword ptr [rbp - 96]; call a64_patch_b26
+    WORDS
+    .long 0x910083FF         # add sp, sp, #32
+    .long 0xA9425BF5         # ldp x21, x22, [sp, #32]
+    .long 0xA94153F3         # ldp x19, x20, [sp, #16]
+    .long 0xA8C37BFD         # ldp x29, x30, [sp], #48
+    .long 0xD65F03C0         # ret
+    WORDS_END
 
     pop r15
     pop r14
@@ -2568,8 +3507,8 @@ a64_emit_uefi_fs_rw_helper:
     lea rcx, [rip + g_helper_offs]
     mov qword ptr [rcx + HELPER_UEFI_FS_RW * 8], rax
 
-    # Save x19..x30 (96B) + reserve 2112B stack:
-    # [0..15]=GUID, [16]=outPtr, [24]=ioSize, [64..575]=path16, [576..1599]=infoBuf, [1600..2111]=utf8Buf
+    # Save x19..x30 (96B) + reserve 2384B stack (#642: 784B UTF-8 name buffer):
+    # [0..15]=GUID, [16]=outPtr, [24]=ioSize, [64..575]=path16, [576..1599]=infoBuf, [1600..2383]=utf8Buf
     WORDS
     .long 0xA9BA7BFD         # stp x29, x30, [sp, #-96]!
     .long 0xA90153F3         # stp x19, x20, [sp, #16]
@@ -2577,7 +3516,7 @@ a64_emit_uefi_fs_rw_helper:
     .long 0xA90363F7         # stp x23, x24, [sp, #48]
     .long 0xA9046BF9         # stp x25, x26, [sp, #64]
     .long 0xA90573FB         # stp x27, x28, [sp, #80]
-    .long 0xD12103FF         # sub sp, sp, #2112
+    .long 0xD12543FF         # sub sp, sp, #2384
     WORDS_END
 
     WORD_PAIR 0xAA0003F3, 0xAA0103F4  # x19 = path ; x20 = arg1
@@ -2646,24 +3585,11 @@ a64_emit_uefi_fs_rw_helper:
     mov edi, 0xF9400BF8; call a64_emit32    # ldr x24, [sp, #16] (root)
     mov edi, 24; call a64_emit_cbz_ph; mov qword ptr [rbp - 80], rax
 
-    # Convert path (x19) to UTF-16LE at [sp+64..574], '/' -> '\'
+    # Convert path (x19) to UTF-16LE at [sp+64..574], '/' -> '\' (#173, #802)
     WORD_PAIR 0xAA1303EB, 0x910103E9  # mov x11, x19 ; add x9, sp, #64 (dst)
     mov edi, 0x9108FBEA; call a64_emit32  # add x10, sp, #574 (limit)
-    mov r12, qword ptr [rip + g_code_len]
-    mov edi, 0x3840156C; call a64_word_cbz_x12    # ldrb w12, [x11], #1
-    mov r13, rax
-    mov edi, 0xEB0A013F; call a64_word_b_hs    # cmp x9, x10
-    mov r14, rax # b.hs done
-    mov edi, 0x7100BD9F; call a64_word_b_ne    # cmp w12, #47 ('/')
-    mov r15, rax
-    mov edi, 0x52800B8C; call a64_emit32    # mov w12, #92 ('\')
-    mov edi, r15d; call a64_patch_b19_here
-    mov edi, 0x7800252C; call a64_word_b    # strh w12, [x9], #2
-    call a64_patch_b26_r12
-    mov rsi, qword ptr [rip + g_code_len]
-    mov edi, r13d; call a64_patch_b19
-    mov edi, r14d; call a64_patch_b19
-    mov edi, 0x7900013F; call a64_emit32    # strh wzr, [x9]
+    mov edi, 1
+    call a64_emit_uefi_utf8_to_utf16
 
     # Dispatch op (x22): 1=removeFile, 2=mkdir, 3=listDir, 4=readFileBytes, 0/5=write
     mov edi, 0xF10006DF; call a64_word_b_eq; mov qword ptr [rbp - 88], rax
@@ -2881,47 +3807,10 @@ a64_emit_uefi_fs_rw_helper:
     mov rsi, qword ptr [rip + g_code_len]
     mov edi, r12d; call a64_patch_b19
     mov edi, r13d; call a64_patch_b19
-    # Decode UTF-16LE [x9] -> UTF-8 at [sp+1600..2106]
-    WORD_PAIR 0x911903ED, 0x9120EBEE  # add x13, sp, #1600 (dst) ; add x14, sp, #2106 (limit)
-    mov r12, qword ptr [rip + g_code_len]
-    mov edi, 0x7840252A; call a64_word_cbz_x10    # ldrh w10, [x9], #2
-    mov r13, rax
-    mov edi, 0xEB0E01BF; call a64_word_b_hs    # cmp x13, x14
-    mov r14, rax # b.hs end_dec
-    mov edi, 0x7102015F; call a64_word_b_hs    # cmp w10, #0x80
-    mov r15, rax # b.hs u2
-    mov edi, 0x380015AA; call a64_word_b    # strb w10, [x13], #1
-    call a64_patch_b26_r12
-    mov edi, r15d; call a64_patch_b19_here # u2:
-    mov edi, 0x7120015F; call a64_word_b_hs    # cmp w10, #0x800
-    mov r15, rax # b.hs u3
-    WORDS
-    .long 0x53067D4B         # lsr w11, w10, #6
-    .long 0x321A056B         # orr w11, w11, #0xC0
-    .long 0x380015AB         # strb w11, [x13], #1
-    .long 0x1200154C         # and w12, w10, #0x3F
-    .long 0x3219018C         # orr w12, w12, #0x80
-    .long 0x380015AC         # strb w12, [x13], #1
-    WORDS_END
-    call a64_emit_b_ph; call a64_patch_b26_r12
-    mov edi, r15d; call a64_patch_b19_here # u3:
-    WORDS
-    .long 0x530C7D4B         # lsr w11, w10, #12
-    .long 0x321B096B         # orr w11, w11, #0xE0
-    .long 0x380015AB         # strb w11, [x13], #1
-    .long 0x53067D4B         # lsr w11, w10, #6
-    .long 0x1200156B         # and w11, w11, #0x3F
-    .long 0x3219016B         # orr w11, w11, #0x80
-    .long 0x380015AB         # strb w11, [x13], #1
-    .long 0x1200154C         # and w12, w10, #0x3F
-    .long 0x3219018C         # orr w12, w12, #0x80
-    .long 0x380015AC         # strb w12, [x13], #1
-    WORDS_END
-    call a64_emit_b_ph; call a64_patch_b26_r12
-    mov rsi, qword ptr [rip + g_code_len]
-    mov edi, r13d; call a64_patch_b19
-    mov edi, r14d; call a64_patch_b19
-    mov edi, 0x390001BF; call a64_emit32    # strb wzr, [x13]
+    # Decode UTF-16LE [x9] -> UTF-8 at [sp+1600..2376] w/ surrogate pairs (#642)
+    WORD_PAIR 0x911903ED, 0x912523EE  # add x13, sp, #1600 (dst) ; add x14, sp, #2376 (limit)
+    xor edi, edi
+    call a64_emit_uefi_utf16_to_utf8
     # Allocate in string arena & push onto out_vec
     mov edi, 0x911903EB; call a64_emit32    # add x11, sp, #1600
     mov edi, 0xCB0B01BA; call a64_emit32    # sub x26, x13, x11 (len)
@@ -2999,7 +3888,7 @@ a64_emit_uefi_fs_rw_helper:
     mov edi, dword ptr [rbp - 224]; call a64_patch_b26
     mov edi, dword ptr [rbp - 264]; call a64_patch_b26
     WORDS
-    .long 0x912103FF         # add sp, sp, #2112
+    .long 0x912543FF         # add sp, sp, #2384
     .long 0xA94573FB
     .long 0xA9446BF9
     .long 0xA94363F7
@@ -3082,28 +3971,18 @@ a64_emit_uefi_var_helper:
     mov qword ptr [rbp - 32], rax
     mov edi, r12d; call a64_patch_b19_here
 
-    # Convert name (x19) to UTF-16LE at [sp+64..574] & put LUMA_VAR_GUID at [sp+0..15]
+    # Convert name (x19) to UTF-16LE at [sp+64..574] & put LUMA_VAR_GUID at [sp+0..15] (#173, #802)
     mov rdi, 0x464955454C756D61
     mov rsi, 0x3156414D554C108A
     call a64_emit_uefi_guid_sp
     WORD_PAIR 0xAA1303EB, 0x910103E9  # mov x11, x19 ; add x9, sp, #64
     mov edi, 0x9108FBEA; call a64_emit32  # add x10, sp, #574
-    mov r12, qword ptr [rip + g_code_len]
-    mov edi, 0x3840156C; call a64_word_cbz_x12    # ldrb w12, [x11], #1
-    mov r13, rax
-    mov edi, 0xEB0A013F; call a64_word_b_hs    # cmp x9, x10
-    mov r14, rax
-    mov edi, 0x7800252C; call a64_word_b    # strh w12, [x9], #2
-    call a64_patch_b26_r12
-    mov rsi, qword ptr [rip + g_code_len]
-    mov edi, r13d; call a64_patch_b19
-    mov edi, r14d; call a64_patch_b19
-    mov edi, 0x7900013F; call a64_emit32    # strh wzr, [x9]
+    xor edi, edi
+    call a64_emit_uefi_utf8_to_utf16
 
-    # op == 0: getVar
+    # op == 0: getVar (#174 fallible string arena)
     mov edi, 0xF10002BF; call a64_word_b_ne    # cmp x21, #0
     mov r12, rax
-    mov edi, 23; call a64_emit_cbz_ph; mov qword ptr [rbp - 40], rax # need BootServices
     WORDS
     .long 0xF9000BFF         # str xzr, [sp, #16] (dataSize=0)
     .long 0x910103E0         # add x0, sp, #64 (name16)
@@ -3119,17 +3998,9 @@ a64_emit_uefi_var_helper:
     mov edi, 0xEB09001F; call a64_word_b_ne    # cmp x0, x9
     mov qword ptr [rbp - 48], rax
     mov edi, r13d; call a64_patch_b19_here
-    WORDS
-    .long 0xF9400BF8         # ldr x24, [sp, #16] (dataSize)
-    .long 0xF9000FFF         # str xzr, [sp, #24] (poolBuf=0)
-    .long 0xD2800040         # mov x0, #2 (EfiLoaderData)
-    .long 0x91000701         # add x1, x24, #1
-    .long 0x910063E2         # add x2, sp, #24 (&poolBuf)
-    .long 0xF94022E8         # ldr x8, [x23, #0x40] (AllocatePool)
-    .long 0xD63F0100
-    WORDS_END
-    call a64_cbnz_x0; mov qword ptr [rbp - 56], rax
-    mov edi, 0xF9400FF8; call a64_emit32    # ldr x24, [sp, #24] (poolBuf)
+    WORD_PAIR 0xF9400BF8, 0x91000700  # ldr x24, [sp, #16] (dataSize) ; add x0, x24, #1
+    call a64_emit_uefi_arena_alloc
+    mov edi, 0xAA0003F8; call a64_emit32    # mov x24, x0 (str_buf)
     mov edi, 24; call a64_emit_cbz_ph; mov qword ptr [rbp - 64], rax
     mov edi, 0xF9400BE9; call a64_word_cbz_x9    # ldr x9, [sp, #16] (dataSize)
     mov r13, rax
@@ -3138,17 +4009,12 @@ a64_emit_uefi_var_helper:
     .long 0x910003E1
     .long 0xD2800002
     .long 0x910043E3
-    .long 0xAA1803E4         # mov x4, x24 (poolBuf)
+    .long 0xAA1803E4         # mov x4, x24 (str_buf)
     .long 0xF94026C8         # GetVariable
     .long 0xD63F0100
     WORDS_END
-    call a64_cbz_x0; mov r14, rax
-    WORD_PAIR 0xAA1803E0, 0xF94026E8  # FreePool
-    call a64_blr_x8
-    call a64_emit_b_ph; mov qword ptr [rbp - 72], rax # b fail
-    mov rsi, qword ptr [rip + g_code_len]
-    mov edi, r13d; call a64_patch_b19
-    mov edi, r14d; call a64_patch_b19
+    call a64_cbnz_x0; mov qword ptr [rbp - 56], rax # fail (arena owns memory)
+    mov edi, r13d; call a64_patch_b19_here
     WORDS
     .long 0xF9400BE9         # ldr x9, [sp, #16]
     .long 0x38296B1F         # strb wzr, [x24, x9]
@@ -3206,11 +4072,9 @@ a64_emit_uefi_var_helper:
     mov edi, dword ptr [rbp - 8];  call a64_patch_b19
     mov edi, dword ptr [rbp - 16]; call a64_patch_b19
     mov edi, dword ptr [rbp - 24]; call a64_patch_b19
-    mov edi, dword ptr [rbp - 40]; call a64_patch_b19
     mov edi, dword ptr [rbp - 48]; call a64_patch_b19
     mov edi, dword ptr [rbp - 56]; call a64_patch_b19
     mov edi, dword ptr [rbp - 64]; call a64_patch_b19
-    mov edi, dword ptr [rbp - 72]; call a64_patch_b26
     mov edi, 0xF10002BF; call a64_word_b_ne    # cmp x21, #0
     mov r12, rax
     WORD_PAIR 0xF900029F, 0xF900069F  # str xzr, [x20, #0] ; str xzr, [x20, #8]
@@ -3242,7 +4106,8 @@ a64_emit_uefi_var_helper:
     pop rbx
     leave
     ret
-# application. Apply SO_NOSIGPIPE to each connected descriptor in x0.
+# macOS/FreeBSD: prevent SIGPIPE on closed sockets from terminating the
+# application. Apply SO_NOSIGPIPE to each connected descriptor in x0. (#826)
 a64_emit_no_sigpipe:
     cmp qword ptr [rip + g_target], TARGET_MACOS_ARM64
     je 2f

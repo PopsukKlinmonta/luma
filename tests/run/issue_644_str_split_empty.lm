@@ -1,0 +1,26 @@
+function main(): i64 {
+    const ascii = "abc".split("");
+    println(ascii.len());
+    println(ascii[0]);
+    println(ascii[1]);
+    println(ascii[2]);
+
+    const two = "añb".split("");
+    println(two.len());
+    println(two[0]);
+    println(two[1]);
+    println(two[1].len());
+    println(two[1] == "ñ");
+    println(two[2]);
+
+    const thai = "ไทย".split("");
+    println(thai.len());
+    println(thai[0]);
+    println(thai[1]);
+    println(thai[2]);
+    println(thai[0].len());
+    println(thai[1] == "ท");
+
+    println("".split("").len());
+    return 0;
+}

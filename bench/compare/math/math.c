@@ -1,6 +1,7 @@
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 static int64_t is_prime(int64_t n) {
     if (n < 2) return 0;
@@ -86,18 +87,32 @@ static int64_t bench_mod_pow(int64_t count) {
     return total;
 }
 
-int main(void) {
-    int64_t r1 = bench_primes(200000);
-    int64_t r2 = fib(34);
-    int64_t r3 = bench_collatz(200000);
-    int64_t r4 = bench_gcd(600);
-    int64_t r5 = bench_mod_pow(300000);
+static int64_t parse_arg(int argc, char **argv, int idx, int64_t fallback) {
+    if (argc <= idx) return fallback;
+    char *end = NULL;
+    long long v = strtoll(argv[idx], &end, 10);
+    if (end == argv[idx] || *end != '\0') return fallback;
+    return (int64_t)v;
+}
 
-    printf("primes(200000): %" PRId64 "\n", r1);
-    printf("fib(34): %" PRId64 "\n", r2);
-    printf("collatz(200000): %" PRId64 "\n", r3);
-    printf("gcd_sum(600): %" PRId64 "\n", r4);
-    printf("mod_pow(300000): %" PRId64 "\n", r5);
+int main(int argc, char **argv) {
+    int64_t primes_limit = parse_arg(argc, argv, 1, 200000);
+    int64_t fib_n = parse_arg(argc, argv, 2, 34);
+    int64_t collatz_limit = parse_arg(argc, argv, 3, 200000);
+    int64_t gcd_n = parse_arg(argc, argv, 4, 600);
+    int64_t mod_pow_count = parse_arg(argc, argv, 5, 300000);
+
+    int64_t r1 = bench_primes(primes_limit);
+    int64_t r2 = fib(fib_n);
+    int64_t r3 = bench_collatz(collatz_limit);
+    int64_t r4 = bench_gcd(gcd_n);
+    int64_t r5 = bench_mod_pow(mod_pow_count);
+
+    printf("primes(%" PRId64 "): %" PRId64 "\n", primes_limit, r1);
+    printf("fib(%" PRId64 "): %" PRId64 "\n", fib_n, r2);
+    printf("collatz(%" PRId64 "): %" PRId64 "\n", collatz_limit, r3);
+    printf("gcd_sum(%" PRId64 "): %" PRId64 "\n", gcd_n, r4);
+    printf("mod_pow(%" PRId64 "): %" PRId64 "\n", mod_pow_count, r5);
     printf("checksum: %" PRId64 "\n", r1 + r2 + r3 + r4 + r5);
     return 0;
 }

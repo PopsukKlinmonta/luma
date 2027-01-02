@@ -1,3 +1,4 @@
+// Protects auto-seeded random reduction loops across empty ranges, non-zero seeds, and XOR accumulation.
 import * as rand from "rand";
 
 function empty(start: u64, end: u64) {

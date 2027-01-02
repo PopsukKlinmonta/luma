@@ -8,7 +8,7 @@ import tempfile
 
 
 def check(compiler, root):
-    env = os.environ.copy()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=str(root / "gitconfig"), GIT_CONFIG_NOSYSTEM="1",
                GIT_TERMINAL_PROMPT="0")
 

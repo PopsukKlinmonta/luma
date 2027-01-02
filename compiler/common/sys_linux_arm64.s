@@ -20,6 +20,7 @@
 .equ SIGCHLD,            17
 
 // Linux AArch64 syscall numbers
+.equ L64_FCNTL,          25
 .equ L64_MKDIRAT,        34
 .equ L64_UNLINKAT,       35
 .equ L64_RENAMEAT,       38
@@ -33,7 +34,9 @@
 .equ L64_EXIT_GROUP,     94
 .equ L64_NANOSLEEP,      101
 .equ L64_SCHED_GETAFF,   123
+.equ L64_PRCTL,          167
 .equ L64_GETPID,         172
+.equ L64_GETPPID,        173
 .equ L64_CLONE,          220
 .equ L64_EXECVE,         221
 .equ L64_MMAP,           222
@@ -97,21 +100,55 @@ sys_is_runnable_target:
     cset w0, eq
     ret
 
+// multicore_detect() -> stores logical CPU count via sched_getaffinity (#552)
 .global multicore_detect
 multicore_detect:
-    adrp x9, g_cpu_count
-    add x9, x9, :lo12:g_cpu_count
-    mov x10, #1
-    str x10, [x9]
+    sub x28, x28, #128
+    mov x9, x28
+    add x10, x28, #128
+1:  stp xzr, xzr, [x9], #16
+    cmp x9, x10
+    b.lo 1b
+    mov x0, #0                        // pid = 0 (self)
+    mov x1, #128                      // cpusetsize = 128 bytes
+    mov x2, x28                       // mask
+    mov x8, #L64_SCHED_GETAFF
+    svc #0
+    cmp x0, #0
+    b.le 4f
+    cmp x0, #128
+    b.le 20f
+    mov x0, #128
+20: mov x9, #0                        // cpu count
+    mov x10, #0                       // byte index
+2:  cmp x10, x0
+    b.hs 3f
+    ldrb w11, [x28, x10]
+21: cbz w11, 22f
+    and w12, w11, #1
+    add x9, x9, x12
+    lsr w11, w11, #1
+    b 21b
+22: add x10, x10, #1
+    b 2b
+3:  cbnz x9, 5f
+4:  mov x9, #1
+5:  adrp x10, g_cpu_count
+    add x10, x10, :lo12:g_cpu_count
+    str x9, [x10]
+    add x28, x28, #128
     ret
 
 // Bridge for the inline x86_64 system calls in compiler/entry/main.s.
+// Preserves x1 (rdi), x2 (rsi), x3 (rdx), x4 (rcx) like x86-64 syscall (#782).
 //   x0=35 (SYS_NANOSLEEP) sleeps for the requested interval in x1.
 //   x0=84 (SYS_RMDIR): unlinkat(AT_FDCWD, x1=path, AT_REMOVEDIR)
 //   x0=57 (SYS_FORK):  clone(SIGCHLD, 0, 0, 0, 0)
 //   x0=61 (SYS_WAIT4): wait4(x1=pid, x2=status, x3=opts, x7=rusage)
 .global sys_linux_x64_syscall_shim
 sys_linux_x64_syscall_shim:
+    stp x1, x2, [x28, #-16]!
+    stp x3, x4, [x28, #-16]!
     cmp x0, #84
     b.eq 1f
     cmp x0, #57
@@ -121,13 +158,13 @@ sys_linux_x64_syscall_shim:
     cmp x0, #35                       // x86-64 nanosleep
     b.eq 4f
     mov x0, #-38                      // -ENOSYS
-    ret
+    b 5f
 1:  mov x0, #AT_FDCWD
     // x1 = path
     mov x2, #AT_REMOVEDIR
     mov x8, #L64_UNLINKAT
     svc #0
-    ret
+    b 5f
 2:  mov x0, #SIGCHLD
     mov x1, #0
     mov x2, #0
@@ -135,18 +172,20 @@ sys_linux_x64_syscall_shim:
     mov x4, #0
     mov x8, #L64_CLONE
     svc #0
-    ret
+    b 5f
 3:  mov x0, x1
     mov x1, x2
     mov x2, x3
     mov x3, x7                        // r10 -> x7
     mov x8, #L64_WAIT4
     svc #0
-    ret
+    b 5f
 4:  mov x0, x1
     mov x1, x2
     mov x8, #L64_NANOSLEEP
     svc #0
+5:  ldp x3, x4, [x28], #16
+    ldp x1, x2, [x28], #16
     ret
 
 .global sys_write
@@ -182,12 +221,15 @@ sys_close:
     svc #0
     ret
 
-.global sys_fstat
-sys_fstat:
-    mov x0, x1
-    mov x1, x2
-    mov x8, #L64_FSTAT
+// sys_sleep_ns(x1=ns) -> sleeps for x1 nanoseconds (< 1e9) (#599)
+.global sys_sleep_ns
+sys_sleep_ns:
+    stp xzr, x1, [x28, #-16]!
+    mov x0, x28
+    mov x1, #0
+    mov x8, #L64_NANOSLEEP
     svc #0
+    add x28, x28, #16
     ret
 
 .global sys_mmap_anon
@@ -313,159 +355,29 @@ sys_stat_dev_ino:
     add x28, x28, #144
     ret
 
-.global write_cstr
-write_cstr:
-    mov x0, x1
-    mov x1, x2
-    mov x9, x2
-1:  ldrb w10, [x9], #1
-    cbnz w10, 1b
-    sub x2, x9, x1
-    sub x2, x2, #1
-    mov x8, #L64_WRITE
-    svc #0
-    ret
-
-.global write_u64
-write_u64:
-    sub x28, x28, #32
-    add x9, x28, #31
-    mov x10, x9
-    mov x11, x2
-    mov x12, #10
-    cbnz x11, 1f
-    mov w13, #'0'
-    strb w13, [x10, #-1]!
-    b 2f
-1:  udiv x13, x11, x12
-    msub x14, x13, x12, x11
-    add w14, w14, #'0'
-    strb w14, [x10, #-1]!
-    mov x11, x13
-    cbnz x11, 1b
-2:  mov x0, x1
-    mov x1, x10
-    sub x2, x9, x10
-    mov x8, #L64_WRITE
-    svc #0
-    add x28, x28, #32
-    ret
-
-.global read_entire_file
-read_entire_file:
-    stp x19, x20, [x28, #-16]!
-    stp x21, x22, [x28, #-16]!
-    sub x28, x28, #144
-    mov x20, x2
-    mov x21, x3
-    mov x0, #AT_FDCWD
-    mov x2, #O_RDONLY
-    mov x3, #0
-    mov x8, #L64_OPENAT
-    svc #0
-    cmp x0, #0
-    b.lt .Llref_err
-    mov w19, w0
-    mov w0, w19
-    mov x1, x28
-    mov x8, #L64_FSTAT
-    svc #0
-    cmp x0, #0
-    b.lt .Llref_close_err
-    ldr x22, [x28, #L64_STAT_SIZE_OFF]
-    cmp x22, x21
-    b.hs .Llref_close_err
-    mov x21, #0
-.Llref_loop:
-    cmp x21, x22
-    b.hs .Llref_done
-    mov w0, w19
-    add x1, x20, x21
-    sub x2, x22, x21
-    mov x8, #L64_READ
-    svc #0
-    cmp x0, #0
-    b.le .Llref_close_err
-    add x21, x21, x0
-    b .Llref_loop
-.Llref_done:
-    strb wzr, [x20, x21]
-    mov w0, w19
-    mov x8, #L64_CLOSE
-    svc #0
-    mov x0, x21
-    b .Llref_ret
-.Llref_close_err:
-    mov w0, w19
-    mov x8, #L64_CLOSE
-    svc #0
-.Llref_err:
-    mov x0, #-1
-.Llref_ret:
-    add x28, x28, #144
-    ldp x21, x22, [x28], #16
-    ldp x19, x20, [x28], #16
-    ret
-
-.global write_entire_file
-write_entire_file:
-    stp x19, x20, [x28, #-16]!
-    stp x21, x22, [x28, #-16]!
-    mov x20, x2
-    mov x21, x3
-    mov x0, #AT_FDCWD
-    mov x2, #O_WCT
-    mov x3, x4
-    mov x8, #L64_OPENAT
-    svc #0
-    cmp x0, #0
-    b.lt .Llwef_ret                // preserve -errno for the build command
-    mov w19, w0
-    mov x22, #0
-.Llwef_loop:
-    cmp x22, x21
-    b.hs .Llwef_done
-    mov w0, w19
-    add x1, x20, x22
-    sub x2, x21, x22
-    mov x8, #L64_WRITE
-    svc #0
-    cmp x0, #0
-    b.le .Llwef_close_err
-    add x22, x22, x0
-    b .Llwef_loop
-.Llwef_done:
-    mov w0, w19
-    mov x8, #L64_CLOSE
-    svc #0
-    mov x0, #0
-    b .Llwef_ret
-.Llwef_close_err:
-    mov w0, w19
-    mov x8, #L64_CLOSE
-    svc #0
-    mov x0, #-1
-.Llwef_ret:
-    ldp x21, x22, [x28], #16
-    ldp x19, x20, [x28], #16
-    ret
-
-// run_elf_in_memory(x1=bin_buf, x2=bin_len) -> x0 (exit code or -1) via memfd_create + execveat
+// run_elf_in_memory(x1=bin_buf, x2=bin_len) -> x0 (exit code or -1) via memfd_create + execveat (#97, #296, #298)
 .global run_elf_in_memory
 run_elf_in_memory:
     stp x19, x20, [x28, #-16]!
     stp x21, x22, [x28, #-16]!
     str x30, [x28, #-8]!
-    sub x28, x28, #32
+    sub x28, x28, #48                 // +0..15: argv[2], +16: status, +24: parent_pid
     mov x20, x1
     mov x21, x2
     adrp x0, .Lmemfd_name
     add x0, x0, :lo12:.Lmemfd_name
-    mov x1, #0
+    mov x1, #0x11                     // MFD_CLOEXEC | MFD_EXEC (#570)
     mov x8, #L64_MEMFD_CREATE
     svc #0
-    cmp x0, #0
-    b.lt .Llrem_err
+    cmp x0, #-22                      // -EINVAL on kernels < 6.3
+    b.ne 10f
+    adrp x0, .Lmemfd_name
+    add x0, x0, :lo12:.Lmemfd_name
+    mov x1, #1                        // MFD_CLOEXEC
+    mov x8, #L64_MEMFD_CREATE
+    svc #0
+10: cmp x0, #0
+    b.lt .Llrem_memfd_err
     mov w19, w0
     mov x22, #0
 1:  cmp x22, x21
@@ -475,35 +387,74 @@ run_elf_in_memory:
     sub x2, x21, x22
     mov x8, #L64_WRITE
     svc #0
+    cmp x0, #-4
+    b.eq 1b
     cmp x0, #0
-    b.le .Llrem_close_err
+    b.le .Llrem_write_err
     add x22, x22, x0
     b 1b
-2:  mov x0, #SIGCHLD
+2:  mov x8, #L64_GETPID
+    svc #0
+    str x0, [x28, #24]
+    mov x0, #SIGCHLD
     mov x1, #0; mov x2, #0; mov x3, #0; mov x4, #0
     mov x8, #L64_CLONE
     svc #0
     cmp x0, #0
-    b.lt .Llrem_close_err
+    b.lt .Llrem_fork_err
     b.ne .Llrem_parent
-    // Child
-    adrp x9, .Lempty_str
-    add x9, x9, :lo12:.Lempty_str
-    str x9, [x28]
+    // Child: die with SIGTERM if parent terminates (#97)
+    mov x0, #1                        // PR_SET_PDEATHSIG
+    mov x1, #15                       // SIGTERM
+    mov x2, #0; mov x3, #0; mov x4, #0
+    mov x8, #L64_PRCTL
+    svc #0
+    mov x8, #L64_GETPPID
+    svc #0
+    ldr x9, [x28, #24]
+    cmp x0, x9
+    b.eq 20f
+    mov x0, #143
+    mov x8, #L64_EXIT_GROUP
+    svc #0
+    brk #1
+20: adrp x20, .Lempty_str
+    add x20, x20, :lo12:.Lempty_str
+    str x20, [x28]
     str xzr, [x28, #8]
     adrp x10, g_run_argv
     add x10, x10, :lo12:g_run_argv
-    ldr x2, [x10]
-    cbnz x2, 3f
-    mov x2, x28
+    ldr x21, [x10]
+    cbnz x21, 3f
+    mov x21, x28
 3:  adrp x10, g_envp
     add x10, x10, :lo12:g_envp
-    ldr x3, [x10]
+    ldr x22, [x10]
     mov w0, w19
-    mov x1, x9
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
     mov x4, #AT_EMPTY_PATH
     mov x8, #L64_EXECVEAT
     svc #0
+    cmp x0, #-2                       // -ENOENT under QEMU/Rosetta with FD_CLOEXEC (#570)
+    b.ne 30f
+    mov w0, w19
+    mov x1, #2                        // F_SETFD
+    mov x2, #0                        // clear FD_CLOEXEC
+    mov x8, #L64_FCNTL
+    svc #0
+    mov w0, w19
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    mov x4, #AT_EMPTY_PATH
+    mov x8, #L64_EXECVEAT
+    svc #0
+30: neg x20, x0
+    mov x1, #STDERR_FD; adrp x2, .Llerr_exec; add x2, x2, :lo12:.Llerr_exec; bl write_cstr
+    mov x1, #STDERR_FD; mov x2, x20; bl write_u64
+    mov x1, #STDERR_FD; adrp x2, .Llerr_pnl; add x2, x2, :lo12:.Llerr_pnl; bl write_cstr
     mov x0, #127
     mov x8, #L64_EXIT_GROUP
     svc #0
@@ -524,14 +475,33 @@ run_elf_in_memory:
     mov x8, #L64_CLOSE
     svc #0
     cmp w20, #0
-    b.lt .Llrem_err
+    b.lt .Llrem_wait_err
     ldr w0, [x28, #16]
     and w9, w0, #0x7F
     cbz w9, 5f
-    add w0, w9, #128
+    mov w1, w9
+    bl report_child_signal
     b .Llrem_ret
 5:  ubfx w0, w0, #8, #8
     b .Llrem_ret
+.Llrem_memfd_err:
+    neg x20, x0
+    mov x1, #STDERR_FD; adrp x2, .Llerr_memfd; add x2, x2, :lo12:.Llerr_memfd; bl write_cstr
+    mov x1, #STDERR_FD; mov x2, x20; bl write_u64
+    mov x1, #STDERR_FD; adrp x2, .Llerr_pnl; add x2, x2, :lo12:.Llerr_pnl; bl write_cstr
+    b .Llrem_err
+.Llrem_write_err:
+    mov x1, #STDERR_FD; adrp x2, .Llerr_mwr; add x2, x2, :lo12:.Llerr_mwr; bl write_cstr
+    b .Llrem_close_err
+.Llrem_fork_err:
+    neg x20, x0
+    mov x1, #STDERR_FD; adrp x2, .Llerr_fork; add x2, x2, :lo12:.Llerr_fork; bl write_cstr
+    mov x1, #STDERR_FD; mov x2, x20; bl write_u64
+    mov x1, #STDERR_FD; adrp x2, .Llerr_pnl; add x2, x2, :lo12:.Llerr_pnl; bl write_cstr
+    b .Llrem_close_err
+.Llrem_wait_err:
+    mov x1, #STDERR_FD; adrp x2, .Llerr_wait; add x2, x2, :lo12:.Llerr_wait; bl write_cstr
+    b .Llrem_err
 .Llrem_close_err:
     mov w0, w19
     mov x8, #L64_CLOSE
@@ -539,15 +509,13 @@ run_elf_in_memory:
 .Llrem_err:
     mov x0, #-1
 .Llrem_ret:
-    add x28, x28, #32
+    add x28, x28, #48
     ldr x30, [x28], #8
     ldp x21, x22, [x28], #16
     ldp x19, x20, [x28], #16
     ret
 
-// sys_spawn_tar / sys_spawn_git / sys_spawn_cc / sys_spawn_path
-.global sys_spawn_tar
-sys_spawn_tar:
+// sys_spawn_git / sys_spawn_cc / sys_spawn_path (unused sys_spawn_tar removed, #296)
 .global sys_spawn_git
 sys_spawn_git:
 .global sys_spawn_cc
@@ -600,8 +568,11 @@ sys_spawn_cc:
 sys_spawn_path:
     stp x19, x20, [x28, #-16]!
     str x30, [x28, #-8]!
-    sub x28, x28, #16
+    sub x28, x28, #32                 // +0: status, +8: parent_pid
     mov x20, x1
+    mov x8, #L64_GETPID
+    svc #0
+    str x0, [x28, #8]
     mov x0, #SIGCHLD
     mov x1, #0; mov x2, #0; mov x3, #0; mov x4, #0
     mov x8, #L64_CLONE
@@ -609,7 +580,21 @@ sys_spawn_path:
     cmp x0, #0
     b.lt 8f
     b.ne 1f
-    mov x0, x20
+    mov x0, #1                        // PR_SET_PDEATHSIG
+    mov x1, #15                       // SIGTERM
+    mov x2, #0; mov x3, #0; mov x4, #0
+    mov x8, #L64_PRCTL
+    svc #0
+    mov x8, #L64_GETPPID
+    svc #0
+    ldr x9, [x28, #8]
+    cmp x0, x9
+    b.eq 10f
+    mov x0, #143
+    mov x8, #L64_EXIT_GROUP
+    svc #0
+    brk #1
+10: mov x0, x20
     adrp x9, g_run_argv
     add x9, x9, :lo12:g_run_argv
     ldr x1, [x9]
@@ -618,6 +603,10 @@ sys_spawn_path:
     ldr x2, [x9]
     mov x8, #L64_EXECVE
     svc #0
+    neg x20, x0
+    mov x1, #STDERR_FD; adrp x2, .Llerr_exec; add x2, x2, :lo12:.Llerr_exec; bl write_cstr
+    mov x1, #STDERR_FD; mov x2, x20; bl write_u64
+    mov x1, #STDERR_FD; adrp x2, .Llerr_pnl; add x2, x2, :lo12:.Llerr_pnl; bl write_cstr
     mov x0, #127
     mov x8, #L64_EXIT_GROUP
     svc #0
@@ -641,7 +630,7 @@ sys_spawn_path:
 3:  ubfx w0, w0, #8, #8
     b 9f
 8:  mov w0, #-1
-9:  add x28, x28, #16
+9:  add x28, x28, #32
     ldr x30, [x28], #8
     ldp x19, x20, [x28], #16
     ret
@@ -649,3 +638,9 @@ sys_spawn_path:
 .section .rodata
 .Lmemfd_name: .asciz "luma_run"
 .Lempty_str:  .asciz ""
+.Llerr_memfd: .asciz "error: failed to create in-memory executable (memfd_create errno "
+.Llerr_mwr:   .asciz "error: failed to write in-memory executable\n"
+.Llerr_fork:  .asciz "error: failed to fork process (errno "
+.Llerr_wait:  .asciz "error: failed waiting for program\n"
+.Llerr_exec:  .asciz "error: could not start the program (errno "
+.Llerr_pnl:   .asciz ")\n"

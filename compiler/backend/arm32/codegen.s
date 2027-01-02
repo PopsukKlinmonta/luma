@@ -37,6 +37,8 @@ a32_mark_bytes:   .quad 0
 a32_bool_offset:  .quad 0
 a32_has_sb:       .quad 0
 a32_loop_depth:   .quad 0
+a32_sw_depth:     .quad 0
+a32_sw_lstack:    .space 256
 a32_brk_cnt:      .quad 0
 a32_cnt_cnt:      .quad 0
 a32_brk_offs:     .quad 0

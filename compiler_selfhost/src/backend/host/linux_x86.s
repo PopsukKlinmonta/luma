@@ -42,15 +42,20 @@
     je .Lread
     test eax, eax
     jle .Leof
-    cmp byte ptr [ecx], 13
-    je .Lread
     cmp byte ptr [ecx], 10
-    je .Lendline
+    je .Lnl
     inc ecx
     mov eax, ecx
     sub eax, esi
     cmp eax, 3583
     jb .Lread
+    jmp .Lendline
+.Lnl:
+    cmp ecx, esi
+    je .Lendline
+    cmp byte ptr [ecx-1], 13
+    jne .Lendline
+    dec ecx
 .Lendline:
     mov byte ptr [ecx], 0
     mov eax, esi

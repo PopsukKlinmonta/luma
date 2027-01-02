@@ -1,3 +1,4 @@
+// Protects in-place multiply/arithmetic strength-reduction rewrites across small, negative, and large constants.
 function scale(n: i64): i64 {
     let a = n;
     a = a * 3;

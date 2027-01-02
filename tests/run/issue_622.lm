@@ -1,0 +1,31 @@
+// Regression test for #622: deep self tail calls in void else/both branches and f64 return.
+function down(n: i64, acc: i64) {
+    if (n == 0) {
+        println(acc);
+    } else {
+        down(n - 1, acc + 2);
+    }
+}
+
+function bounce(n: i64, acc: i64) {
+    if (n == 0) {
+        println(acc);
+    } else if (n % 2 == 0) {
+        bounce(n - 1, acc + 1);
+    } else {
+        bounce(n - 1, acc + 3);
+    }
+}
+
+function half(n: i64, acc: f64): f64 {
+    if (n == 0) { return acc; }
+    return half(n - 1, acc + 0.5);
+}
+
+function main() {
+    down(3, 0);
+    down(2000000, 1);
+    bounce(2000000, 0);
+    println(half(3, 0.0));
+    println(half(2000000, 1.0));
+}

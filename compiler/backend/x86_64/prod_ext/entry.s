@@ -1,11 +1,11 @@
 # compiler/backend/x86_64/prod_ext/entry.s
 # 100% Pure Hand-Written x86_64 Assembly Production Runtime Engine (0 C, 0 libc, 0 relocations)
 # Entry ABI:
-#   rdi = op (0..46)
+#   rdi = op (0..95)
 #   rsi = args_ptr (ProdArgs on stack: pairs of {ptr_or_val, len} at +0,+16,+32,+48,+64,+80)
 #   r9  = alloc_fn (Luma arena allocator: rdi=size -> rax=ptr)
 #   r10 = bss_ptr  (4096-byte zero-initialized state block)
-#   r11 = os_flag  (0 = Linux x86_64, 1 = macOS x86_64)
+#   r11 = os_flag  (0 = Linux x86_64, 1 = macOS x86_64, 2 = FreeBSD x86_64)
 # Preserves rbx, rbp, r12..r15.
 .intel_syntax noprefix
 .text
@@ -29,7 +29,7 @@ _luma_x64_prod_ext_start:
     mov r14, r10
     mov r15, r11
 
-    cmp rdi, 95
+    cmp rdi, 96
     ja .Lxpe_ret_neg1
     # 8-byte aligned branch table (each slot = `jmp rel32` (5B) + 3 NOPs = 8B, 0 relocations!)
     lea rax, [rip + .Lxpe_btab]
@@ -138,6 +138,7 @@ _luma_x64_prod_ext_start:
     XPE_J .Lxpe_op_b64u_enc
     XPE_J .Lxpe_op_base32_enc
     XPE_J .Lxpe_op_url_enc
+    XPE_J .Lxpe_op_net_udp_send_bytes6
 
 .Lxpe_ret_neg1:
     mov rax, -1

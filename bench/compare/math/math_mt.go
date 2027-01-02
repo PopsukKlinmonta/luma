@@ -1,10 +1,19 @@
+//go:build ignore
+
 package main
 
 import (
 	"fmt"
+	"os"
 	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
+)
+
+const (
+	fibSeqCutoff int64 = 25
+	gcdChunk     int64 = 1
 )
 
 func isPrime(n int64) int64 {
@@ -27,7 +36,7 @@ func isPrime(n int64) int64 {
 	return 1
 }
 
-func parallelSum(start, endIncl, chunk int64, fn func(int64) int64) int64 {
+func parallelSum(start, endIncl, chunk int64, fn func(lo, hi int64) int64) int64 {
 	workers := runtime.NumCPU()
 	var next atomic.Int64
 	next.Store(start)
@@ -47,9 +56,7 @@ func parallelSum(start, endIncl, chunk int64, fn func(int64) int64) int64 {
 				if hi > endIncl {
 					hi = endIncl
 				}
-				for x := lo; x <= hi; x++ {
-					local += fn(x)
-				}
+				local += fn(lo, hi)
 			}
 			total.Add(local)
 		}()
@@ -59,7 +66,13 @@ func parallelSum(start, endIncl, chunk int64, fn func(int64) int64) int64 {
 }
 
 func benchPrimes(limit int64) int64 {
-	return parallelSum(2, limit, 1024, isPrime)
+	return parallelSum(2, limit, 1024, func(lo, hi int64) int64 {
+		var sum int64
+		for n := lo; n <= hi; n++ {
+			sum += isPrime(n)
+		}
+		return sum
+	})
 }
 
 func fibSeq(n int64) int64 {
@@ -69,8 +82,8 @@ func fibSeq(n int64) int64 {
 	return fibSeq(n-1) + fibSeq(n-2)
 }
 
-func fibPar(n int64, depth int) int64 {
-	if n <= 22 || depth == 0 {
+func fibPar(n int64) int64 {
+	if n <= fibSeqCutoff {
 		return fibSeq(n)
 	}
 	var a int64
@@ -78,9 +91,9 @@ func fibPar(n int64, depth int) int64 {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		a = fibPar(n-1, depth-1)
+		a = fibPar(n - 1)
 	}()
-	b := fibPar(n-2, depth-1)
+	b := fibPar(n - 2)
 	wg.Wait()
 	return a + b
 }
@@ -100,7 +113,13 @@ func collatzSteps(start int64) int64 {
 }
 
 func benchCollatz(limit int64) int64 {
-	return parallelSum(1, limit, 1024, collatzSteps)
+	return parallelSum(1, limit, 1024, func(lo, hi int64) int64 {
+		var sum int64
+		for i := lo; i <= hi; i++ {
+			sum += collatzSteps(i)
+		}
+		return sum
+	})
 }
 
 func gcd(a, b int64) int64 {
@@ -111,30 +130,15 @@ func gcd(a, b int64) int64 {
 }
 
 func benchGcd(n int64) int64 {
-	workers := runtime.NumCPU()
-	var next atomic.Int64
-	next.Store(1)
-	var total atomic.Int64
-	var wg sync.WaitGroup
-	wg.Add(workers)
-	for w := 0; w < workers; w++ {
-		go func() {
-			defer wg.Done()
-			var local int64
-			for {
-				i := next.Add(1) - 1
-				if i > n {
-					break
-				}
-				for j := int64(1); j <= n; j++ {
-					local += gcd(i, j)
-				}
+	return parallelSum(1, n, gcdChunk, func(lo, hi int64) int64 {
+		var sum int64
+		for i := lo; i <= hi; i++ {
+			for j := int64(1); j <= n; j++ {
+				sum += gcd(i, j)
 			}
-			total.Add(local)
-		}()
-	}
-	wg.Wait()
-	return total.Load()
+		}
+		return sum
+	})
 }
 
 func modPow(baseIn, expIn, modVal int64) int64 {
@@ -153,47 +157,43 @@ func modPow(baseIn, expIn, modVal int64) int64 {
 
 func benchModPow(count int64) int64 {
 	const modVal int64 = 1000000007
-	workers := runtime.NumCPU()
-	var next atomic.Int64
-	next.Store(1)
-	var total atomic.Int64
-	var wg sync.WaitGroup
-	wg.Add(workers)
-	for w := 0; w < workers; w++ {
-		go func() {
-			defer wg.Done()
-			var local int64
-			for {
-				lo := next.Add(2048) - 2048
-				if lo > count {
-					break
-				}
-				hi := lo + 2047
-				if hi > count {
-					hi = count
-				}
-				for i := lo; i <= hi; i++ {
-					local = (local + modPow(i+2, i+10, modVal)) % modVal
-				}
-			}
-			total.Add(local)
-		}()
+	return parallelSum(1, count, 2048, func(lo, hi int64) int64 {
+		var sum int64
+		for i := lo; i <= hi; i++ {
+			sum = (sum + modPow(i+2, i+10, modVal)) % modVal
+		}
+		return sum
+	}) % modVal
+}
+
+func parseArg(idx int, fallback int64) int64 {
+	if len(os.Args) <= idx {
+		return fallback
 	}
-	wg.Wait()
-	return total.Load() % modVal
+	v, err := strconv.ParseInt(os.Args[idx], 10, 64)
+	if err != nil {
+		return fallback
+	}
+	return v
 }
 
 func main() {
-	r1 := benchPrimes(200000)
-	r2 := fibPar(34, 5)
-	r3 := benchCollatz(200000)
-	r4 := benchGcd(600)
-	r5 := benchModPow(300000)
+	primesLimit := parseArg(1, 200000)
+	fibN := parseArg(2, 34)
+	collatzLimit := parseArg(3, 200000)
+	gcdN := parseArg(4, 600)
+	modPowCount := parseArg(5, 300000)
 
-	fmt.Printf("primes(200000): %d\n", r1)
-	fmt.Printf("fib(34): %d\n", r2)
-	fmt.Printf("collatz(200000): %d\n", r3)
-	fmt.Printf("gcd_sum(600): %d\n", r4)
-	fmt.Printf("mod_pow(300000): %d\n", r5)
+	r1 := benchPrimes(primesLimit)
+	r2 := fibPar(fibN)
+	r3 := benchCollatz(collatzLimit)
+	r4 := benchGcd(gcdN)
+	r5 := benchModPow(modPowCount)
+
+	fmt.Printf("primes(%d): %d\n", primesLimit, r1)
+	fmt.Printf("fib(%d): %d\n", fibN, r2)
+	fmt.Printf("collatz(%d): %d\n", collatzLimit, r3)
+	fmt.Printf("gcd_sum(%d): %d\n", gcdN, r4)
+	fmt.Printf("mod_pow(%d): %d\n", modPowCount, r5)
 	fmt.Printf("checksum: %d\n", r1+r2+r3+r4+r5)
 }

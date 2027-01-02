@@ -5,6 +5,11 @@ import * as json from "json";
 extern "C" function g_string_chunk_new(size: i64): ptr;
 extern "C" function g_string_chunk_insert_len(chunk: ptr, bytes: ptr, n: i64): str;
 extern "C" function g_string_chunk_free(chunk: ptr);
+extern "C" function g_free(text: str);
+
+export unsafe function freeText(text: str) {
+    g_free(text);
+}
 
 export unsafe function scratch(): ptr {
     return g_string_chunk_new(1024);

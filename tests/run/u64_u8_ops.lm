@@ -1,3 +1,4 @@
+// Protects u64 wrapping arithmetic/bit shifts (SplitMix64) and u8 byte operations.
 function splitmix100(): i64 {
     let state: u64 = 0x123456789ABCDEF0;
     let acc: u64 = 0;

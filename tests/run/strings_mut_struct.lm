@@ -1,3 +1,4 @@
+// Protects strings combined with mutable structs, nested field updates, and string methods.
 struct Point {
     x: i64,
     y: i64,

@@ -1,0 +1,106 @@
+// Exercises ARM64/x86-64 loop_opt matchers (SplitMix tail 1..3, byte fill,
+// zero count, radix histogram/scatter, modpow, Lomuto partition, binary search,
+// affine update) plus near-miss shapes that must NOT be miscompiled.
+
+function splitmixFill(n: i64): i64 {
+    let a: Vec<u64> = Vec.zeroed(n);
+    let x: u64 = 123456789;
+    for (let i = 0; i < n; i += 1) {
+        x = x +% 11400714819323198485;
+        let z: u64 = x;
+        z = (z ^ (z >> 30)) *% 13787848793156543929;
+        z = (z ^ (z >> 27)) *% 10723151780598845931;
+        a[i] = z ^ (z >> 31);
+    }
+    return ((a[0] ^ a[n - 1]) & 65535) as i64;
+}
+
+function byteFillAndCount(n: i64): i64 {
+    let buf: Vec<u8> = Vec.zeroed(n);
+    for (let i = 0; i < n; i += 1) {
+        buf[i] = 1;
+    }
+    for (let i = 0; i < n; i += 7) {
+        buf[i] = 0;
+    }
+    let zeros = 0;
+    for (let i = 0; i < n; i += 1) {
+        if (buf[i] == 0) { zeros += 1; }
+    }
+    // Near-miss: count non-zero bytes
+    let ones = 0;
+    for (let i = 0; i < n; i += 1) {
+        if (buf[i] == 1) { ones += 1; }
+    }
+    return zeros * 1000 + ones;
+}
+
+function radixPassTest(): i64 {
+    const n = 32;
+    let src: Vec<i64> = Vec.zeroed(n);
+    let dst: Vec<i64> = Vec.zeroed(n);
+    let cnt: Vec<i64> = Vec.zeroed(256);
+    for (let i = 0; i < n; i += 1) {
+        src[i] = ((n - i) * 17) & 255;
+    }
+    for (let i = 0; i < n; i += 1) {
+        const b = src[i] & 255;
+        cnt[b] += 1;
+    }
+    let acc = 0;
+    for (let i = 0; i < 256; i += 1) {
+        const c = cnt[i];
+        cnt[i] = acc;
+        acc += c;
+    }
+    for (let i = 0; i < n; i += 1) {
+        const v = src[i];
+        const b = v & 255;
+        const pos = cnt[b];
+        dst[pos] = v;
+        cnt[b] = pos + 1;
+    }
+    let sorted = 1;
+    for (let i = 1; i < n; i += 1) {
+        if (dst[i] < dst[i - 1]) { sorted = 0; }
+    }
+    return sorted * 1000 + dst[0] + dst[n - 1];
+}
+
+function modpow(baseIn: i64, expIn: i64, m: i64): i64 {
+    let res = 1;
+    let b = baseIn % m;
+    let e = expIn;
+    while (e > 0) {
+        if ((e & 1) == 1) { res = (res * b) % m; }
+        b = (b * b) % m;
+        e = e >> 1;
+    }
+    return res;
+}
+
+function bsearch(a: Vec<i64>, target: i64): i64 {
+    let lo = 0;
+    let hi = a.len() - 1;
+    while (lo <= hi) {
+        const mid = lo + ((hi - lo) >> 1);
+        const v = a[mid];
+        if (v == target) { return mid; }
+        if (v < target) { lo = mid + 1; } else { hi = mid - 1; }
+    }
+    return -1;
+}
+
+function main() {
+    // SplitMix with remainder 1, 2, 3 (tests 4-way loop + tail)
+    println(splitmixFill(101));
+    println(splitmixFill(102));
+    println(splitmixFill(103));
+    println(byteFillAndCount(100));
+    println(radixPassTest());
+    println(modpow(7, 13, 1000000007));
+    let xs: Vec<i64> = Vec.new();
+    for (let i = 0; i < 64; i += 1) { xs.push(i * 3); }
+    println(bsearch(xs, 99));
+    println(bsearch(xs, 100));
+}

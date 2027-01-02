@@ -13,8 +13,7 @@ import subprocess
 import tempfile
 import time
 
-from fresh import reserve_ports
-from persistent import orders, pinned
+from persistent import orders, pinned, require_linux, reserve_ports, run_server, versions
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCES = {"serial": "scripts/http_server.lm", "epoll": "http_epoll/main.lm"}
@@ -63,24 +62,8 @@ def batch(address, clients, pause):
 def sample(exe, args):
     port, = reserve_ports(1)
     address = ("127.0.0.1", port)
-    with subprocess.Popen([*pinned(exe, args.cpu), str(port)], stdout=subprocess.PIPE) as proc:
-        try:
-            deadline = time.monotonic() + 5
-            while True:
-                try:
-                    with socket.create_connection(address, timeout=2) as peer:
-                        peer.sendall(HEADER + b"\r\n")
-                        with peer.makefile("rb") as stream:
-                            if stream.read(len(REPLY) + 1) != REPLY:
-                                raise RuntimeError("warmup failed")
-                    break
-                except ConnectionRefusedError:
-                    if time.monotonic() > deadline or proc.poll() is not None:
-                        raise
-                    time.sleep(0.005)
-            return batch(address, args.clients, args.pause_ms / 1000)
-        finally:
-            proc.terminate()
+    with run_server([*pinned(exe, args.cpu), str(port)], port, probe=(HEADER + b"\r\n", REPLY)):
+        return batch(address, args.clients, args.pause_ms / 1000)
 
 
 def main():
@@ -93,10 +76,13 @@ def main():
     parser.add_argument("--rounds", type=int, default=40)
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
+    require_linux(parser, "slow_header.py")
     if not (0 < args.clients <= 256 and 0 <= args.pause_ms <= 1000 and args.rounds > 0):
         parser.error("use 1–256 clients, 0–1000 ms and a positive round count")
     if args.cpu == args.client_cpu or not {args.cpu, args.client_cpu} <= os.sched_getaffinity(0):
         parser.error("choose two distinct available CPUs")
+    info = versions(args, include_rust=False)
+    print(info, flush=True)
     with tempfile.TemporaryDirectory() as tmp:
         for name, path in SOURCES.items():
             subprocess.run([args.luma, "build", "--single-core", "--release",
@@ -109,7 +95,7 @@ def main():
         for name, values in results.items():
             print(f"{name} median p99 {statistics.median(values):.3f} ms")
         if args.json:
-            args.json.write_text(json.dumps({"options": vars(args), "p99_ms": results},
+            args.json.write_text(json.dumps({"options": vars(args), "info": info, "p99_ms": results},
                                              default=str, indent=2) + "\n")
 
 

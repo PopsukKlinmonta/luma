@@ -121,6 +121,8 @@ def main() -> None:
     print(f"edge_cases_ok: {'true' if edge_ok else 'false'}")
     print(f"all_sorted_ok: {'true' if all_sorted else 'false'}")
     print(f"checksum: {checksum}")
+    if not (edge_ok and all_sorted):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

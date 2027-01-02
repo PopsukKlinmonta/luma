@@ -62,43 +62,7 @@ cg_emit_net_args:
     mov ebx, eax
     call emit_mov_edx_op             # mov edx, imm32
     mov edi, ebx; call emit_u32
-    # On Linux x86_64 with known positive length, inline fast-path sendto syscall (falls back on EINTR/partial)
-    cmp qword ptr [rip + g_target], TARGET_X86_64; jne .Lcc_net_call
-    test ebx, ebx; jle .Lcc_net_call
-    lea rdi, [rip + .Llin_sn_fast]
-    mov esi, .Llin_sn_fast_call - .Llin_sn_fast
-    call emit_bytes
-    mov edi, HELPER_NET_SEND; mov esi, HBIT_NET_SEND; call emit_call_helper
-    lea rdi, [rip + .Llin_sn_fast_after]
-    mov esi, .Llin_sn_fast_end - .Llin_sn_fast_after
-    call emit_bytes
-    jmp .Lce_ret
-
-.Llin_sn_fast:
-    xor r8d, r8d
-    xor r9d, r9d
-1:  mov eax, 44
-    syscall
-    cmp rax, rdx
-    je .Llin_sn_fast_end
-    cmp rax, -4
-    je 1b
-    test rax, rax
-    jle .Llin_sn_fast_end
-    push rax
-    add rsi, rax
-    sub rdx, rax
-.Llin_sn_fast_call:
-    .byte 0xE8
-    .long 0
-.Llin_sn_fast_after:
-    pop rcx
-    test rax, rax
-    jle 2f
-    add rax, rcx
-    jmp .Llin_sn_fast_end
-2:  mov rax, rcx
-.Llin_sn_fast_end:
+    jmp .Lcc_net_call
 
 # cg_known_cstr_len(rdi=argument node) -> eax = length or -1. Only follow
 # immutable initializers whose address cannot have been used to rebind them.
@@ -188,10 +152,16 @@ cg_known_binding_len:
     lea rdi, [rip + .Llin_cl_inl]; mov esi, .Llin_cl_inl_end - .Llin_cl_inl; call emit_bytes
     jmp .Lce_ret
 .Llin_ta_inl:
+    mov rax, -1
+    cmp rdi, 0x7fffffff; ja 95f
     xor esi, esi; xor edx, edx; mov eax, 43; syscall
+95:
 .Llin_ta_inl_end:
 .Llin_cl_inl:
+    mov rax, -1
+    cmp rdi, 0x7fffffff; ja 95f
     mov eax, 3; syscall
+95:
 .Llin_cl_inl_end:
 .Lcc_net_helper_call:
     mov edi, r14d; mov esi, r15d; call emit_call_helper
@@ -211,16 +181,18 @@ cg_known_binding_len:
 .Lcc_net_lb_common:
     cmp dword ptr [r12 + NODE_OFF_EXTRA], 2
     je .Lcc_net_lb_2arg
-    # 1-arg: (port) -> rdi = port, rsi = 0 (0.0.0.0)
+    # 1-arg: (port) -> rdi = port, rsi = 0 (0.0.0.0), edx = reuse (0 or 1)
     call cg_expr_a_to_rdi  # mov rdi, rax
     cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_NET_TCP_LISTEN_REUSE
-    jne 1f
-    mov edi, 0xCF8148; call emit_u32; mov edi, 0x100; call emit_u24
+    je 10f
+    mov edi, 0xD231; call emit_u16          # xor edx, edx
+    jmp 1f
+10: mov edi, 0xBA; call emit_u8; mov edi, 1; call emit_u32 # mov edx, 1
 1:  mov edi, 0xF631; call emit_u16  # xor esi, esi
     mov edi, r14d; mov esi, r15d; call emit_call_helper
     jmp .Lce_ret
 .Lcc_net_lb_2arg:
-    # 2-arg: (ip_str, port) -> parse_ipv4(ip) -> rsi, port -> rdi
+    # 2-arg: (ip_str, port) -> parse_ipv4(ip) -> rsi, port -> rdi, reuse -> edx
     mov r13, qword ptr [r12 + NODE_OFF_A]
     call cg_expr_r13
     call emit_mov_rdi_rax  # mov rdi, rax
@@ -231,8 +203,10 @@ cg_known_binding_len:
     call cg_emit_expr
     call emit_mov_rdi_rax  # mov rdi, rax (port)
     cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_NET_TCP_LISTEN_REUSE
-    jne 1f
-    mov edi, 0xCF8148; call emit_u32; mov edi, 0x100; call emit_u24
+    je 11f
+    mov edi, 0xD231; call emit_u16          # xor edx, edx
+    jmp 1f
+11: mov edi, 0xBA; call emit_u8; mov edi, 1; call emit_u32 # mov edx, 1
 1:  mov edi, 0x5E; call emit_u8                     # pop rsi (ip_net)
     mov edi, r14d; mov esi, r15d; call emit_call_helper
     jmp .Lce_ret

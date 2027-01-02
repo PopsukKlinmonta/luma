@@ -1,8 +1,13 @@
 // Minimal HTTP/1.1 server benchmark in Luma (zero libc, built-in "net")
 import * as net from "net";
+import * as os from "os";
 
 function main() {
-    const srv = net.tcpListen("127.0.0.1", 18951);
+    let port: i64 = 18951;
+    if (os.argc() > 1) {
+        try { port = i64.parse(os.argStr(1))?; } catch (e) { return; }
+    }
+    const srv = net.tcpListen("127.0.0.1", port);
     if (srv < 0) {
         println("error: bind failed");
         return;

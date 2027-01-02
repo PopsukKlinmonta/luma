@@ -1,0 +1,15 @@
+// expect-error: overflow_dowhile_body.lm:7:
+// expect-release: integer overflow in function 'climb'
+function climb(start: i64, limit: i64): i64 {
+    let n = start;
+    n += 4000000000000000000;
+    while (n < limit) {
+        n += 4000000000000000000;
+    }
+    return n;
+}
+
+function main() {
+    println(climb(0, 1));
+    println(climb(0, 9000000000000000000));
+}

@@ -110,14 +110,20 @@
     ldr r0, [sp, #4]
     cbz r0, .Leof
     ldrb r0, [r6, r7]
-    cmp r0, #13
-    beq .Lread
     cmp r0, #10
-    beq .Lendline
+    beq .Lnl
     adds r7, #1
     movw r0, #4095
     cmp r7, r0
     blo .Lread
+    b .Lendline
+.Lnl:
+    cbz r7, .Lendline
+    sub r0, r7, #1
+    ldrb r0, [r6, r0]
+    cmp r0, #13
+    bne .Lendline
+    subs r7, #1
 .Lendline:
     movs r0, #0
     strb r0, [r6, r7]

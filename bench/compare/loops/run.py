@@ -13,7 +13,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from batch import LUMA, timed_run
+from batch import EXE, LUMA, timed_run
 from profiles import compare, compile_binary, profile, profiles
 
 
@@ -45,20 +45,20 @@ def run(args, folder):
     tools, builds = {}, {}
     for ext, label, cmd in profiles(args):
         source = HERE / ("loops." + ext)
-        exe = folder / label
+        exe = folder / (label + EXE)
         if cmd[0] not in tools:
             version = subprocess.check_output([cmd[0], "--version"], text=True)
             tools[cmd[0]] = version.splitlines()[0]
         compile_binary(cmd, source, exe)
         builds[exe] = dict(flags=cmd, language=ext, bytes=exe.stat().st_size)
         if args.pgo and label.endswith("_lto"):
-            pgo = folder / (label + "_pgo")
+            pgo = folder / (label + "_pgo" + EXE)
             row = profile(cmd, source, pgo, ext, tools[cmd[0]], lambda path: train(path, args.seed))
             row.pop("samples_ms")
             builds[pgo] = dict(row, language=ext)
 
     result = dict(platform=platform.platform(), tools=tools, seed=args.seed, cases={},
-                  builds={exe.name: meta for exe, meta in builds.items()})
+                  builds={exe.stem: meta for exe, meta in builds.items()})
     if hasattr(os, "sched_getaffinity"):
         result["cpus"] = sorted(os.sched_getaffinity(0))
     print(tools)
@@ -74,9 +74,9 @@ def run(args, folder):
                 if i:
                     rows[exe]["samples_ms"].append(ns / 1e6)
         for exe in builds:
-            print(f"  {exe.name:16} {statistics.median(rows[exe]['samples_ms']):.4f} ms")
+            print(f"  {exe.stem:16} {statistics.median(rows[exe]['samples_ms']):.4f} ms")
         result["cases"][case] = dict(expected=expected, paired=compare(rows) if args.n >= 5 else [],
-                                     samples_ms={x.name: r["samples_ms"] for x, r in rows.items()})
+                                     samples_ms={x.stem: r["samples_ms"] for x, r in rows.items()})
     if args.json:
         args.json.write_text(json.dumps(result, indent=2) + "\n", encoding="utf8")
 

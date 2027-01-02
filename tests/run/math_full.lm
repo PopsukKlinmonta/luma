@@ -1,56 +1,66 @@
+// Protects full math stdlib functions (trig, exp/log, pow, rounding, NaN/Inf, f32/f64) with named checks.
 import * as math from "math";
 
 function near(a: f64, b: f64): bool {
     return math.abs(a - b) < 0.0000000001;
 }
 
+function check(name: str, ok: bool) {
+    if (!ok) { panic(name); }
+}
+
 function main() {
-    let ok = true;
-    ok = ok && near(math.pi(), 3.141592653589793);
-    ok = ok && near(math.e(), 2.718281828459045);
-    ok = ok && (math.floor(-2.3) == -3.0) && (math.floor(2.9) == 2.0);
-    ok = ok && (math.ceil(-2.3) == -2.0) && (math.ceil(2.1) == 3.0);
-    ok = ok && (math.round(-2.5) == -3.0) && (math.round(2.5) == 3.0);
-    ok = ok && (math.trunc(-2.9) == -2.0) && (math.trunc(2.9) == 2.0);
-    ok = ok && (math.min(-3.0, 5.0) == -3.0) && (math.max(-3.0, 5.0) == 5.0);
-    ok = ok && near(math.fmod(10.5, 3.0), 1.5);
-    ok = ok && near(math.fmod(-10.5, 3.0), -1.5);
-    ok = ok && near(math.sin(0.0), 0.0);
-    ok = ok && near(math.sin(math.pi() / 2.0), 1.0);
-    ok = ok && near(math.cos(0.0), 1.0);
-    ok = ok && near(math.cos(math.pi()), -1.0);
-    ok = ok && near(math.tan(math.pi() / 4.0), 1.0);
-    ok = ok && near(math.sin(1.23) * math.sin(1.23) + math.cos(1.23) * math.cos(1.23), 1.0);
-    ok = ok && near(math.exp(0.0), 1.0);
-    ok = ok && near(math.exp(1.0), math.e());
-    ok = ok && near(math.ln(math.e()), 1.0);
-    ok = ok && near(math.ln(math.exp(3.7)), 3.7);
-    ok = ok && near(math.log2(1024.0), 10.0);
-    ok = ok && near(math.log10(1000.0), 3.0);
-    ok = ok && near(math.pow(2.0, 10.0), 1024.0);
-    ok = ok && near(math.pow(2.5, 3.7), 29.67413253642086);
-    ok = ok && near(math.pow(-2.0, 3.0), -8.0);
-    ok = ok && near(math.pow(-2.0, 4.0), 16.0);
-    ok = ok && near(math.atan(1.0), math.pi() / 4.0);
-    ok = ok && near(math.atan2(1.0, -1.0), 3.0 * math.pi() / 4.0);
-    ok = ok && near(math.atan2(-1.0, -1.0), -3.0 * math.pi() / 4.0);
-    ok = ok && near(math.asin(0.5), math.pi() / 6.0);
-    ok = ok && near(math.acos(0.5), math.pi() / 3.0);
+    check("pi", near(math.pi(), 3.141592653589793));
+    check("e", near(math.e(), 2.718281828459045));
+    check("floor(-2.3)", math.floor(-2.3) == -3.0);
+    check("floor(2.9)", math.floor(2.9) == 2.0);
+    check("ceil(-2.3)", math.ceil(-2.3) == -2.0);
+    check("ceil(2.1)", math.ceil(2.1) == 3.0);
+    check("round(-2.5)", math.round(-2.5) == -3.0);
+    check("round(2.5)", math.round(2.5) == 3.0);
+    check("trunc(-2.9)", math.trunc(-2.9) == -2.0);
+    check("trunc(2.9)", math.trunc(2.9) == 2.0);
+    check("min(-3.0, 5.0)", math.min(-3.0, 5.0) == -3.0);
+    check("max(-3.0, 5.0)", math.max(-3.0, 5.0) == 5.0);
+    check("fmod(10.5, 3.0)", near(math.fmod(10.5, 3.0), 1.5));
+    check("fmod(-10.5, 3.0)", near(math.fmod(-10.5, 3.0), -1.5));
+    check("sin(0.0)", near(math.sin(0.0), 0.0));
+    check("sin(pi/2)", near(math.sin(math.pi() / 2.0), 1.0));
+    check("cos(0.0)", near(math.cos(0.0), 1.0));
+    check("cos(pi)", near(math.cos(math.pi()), -1.0));
+    check("tan(pi/4)", near(math.tan(math.pi() / 4.0), 1.0));
+    check("sin^2+cos^2", near(math.sin(1.23) * math.sin(1.23) + math.cos(1.23) * math.cos(1.23), 1.0));
+    check("exp(0.0)", near(math.exp(0.0), 1.0));
+    check("exp(1.0)", near(math.exp(1.0), math.e()));
+    check("ln(e)", near(math.ln(math.e()), 1.0));
+    check("ln(exp(3.7))", near(math.ln(math.exp(3.7)), 3.7));
+    check("log2(1024.0)", near(math.log2(1024.0), 10.0));
+    check("log10(1000.0)", near(math.log10(1000.0), 3.0));
+    check("pow(2.0, 10.0)", near(math.pow(2.0, 10.0), 1024.0));
+    check("pow(2.5, 3.7)", near(math.pow(2.5, 3.7), 29.67413253642086));
+    check("pow(-2.0, 3.0)", near(math.pow(-2.0, 3.0), -8.0));
+    check("pow(-2.0, 4.0)", near(math.pow(-2.0, 4.0), 16.0));
+    check("atan(1.0)", near(math.atan(1.0), math.pi() / 4.0));
+    check("atan2(1.0, -1.0)", near(math.atan2(1.0, -1.0), 3.0 * math.pi() / 4.0));
+    check("atan2(-1.0, -1.0)", near(math.atan2(-1.0, -1.0), -3.0 * math.pi() / 4.0));
+    check("asin(0.5)", near(math.asin(0.5), math.pi() / 6.0));
+    check("acos(0.5)", near(math.acos(0.5), math.pi() / 3.0));
     const nan = math.ln(-1.0);
     const inf = math.exp(1000.0);
-    ok = ok && math.isNaN(nan) && !math.isInf(nan);
-    ok = ok && math.isInf(inf) && !math.isNaN(inf);
-    ok = ok && !math.isNaN(1.0) && !math.isInf(1.0);
+    check("isNaN(nan)", math.isNaN(nan));
+    check("!isInf(nan)", !math.isInf(nan));
+    check("isInf(inf)", math.isInf(inf));
+    check("!isNaN(inf)", !math.isNaN(inf));
+    check("!isNaN(1.0)", !math.isNaN(1.0));
+    check("!isInf(1.0)", !math.isInf(1.0));
     const two: f32 = 2.0;
     const root: f32 = math.sqrt(two);
     const singleNaN = math.sqrt(-two);
-    ok = ok && (root as f64 != math.sqrt(2.0));
-    ok = ok && math.isInf(f32.MAX * two) && math.isNaN(singleNaN);
-    ok = ok && singleNaN != singleNaN && !(singleNaN <= singleNaN);
-    ok = ok && math.pow(two, two) == 4.0;
-    if (ok) {
-        println("MATH_OK");
-    } else {
-        println("MATH_FAIL");
-    }
+    check("f32 sqrt precision", root as f64 != math.sqrt(2.0));
+    check("f32 overflow isInf", math.isInf(f32.MAX * two));
+    check("f32 sqrt(-2) isNaN", math.isNaN(singleNaN));
+    check("f32 NaN != NaN", singleNaN != singleNaN);
+    check("f32 !(NaN <= NaN)", !(singleNaN <= singleNaN));
+    check("f32 pow(2, 2)", math.pow(two, two) == 4.0);
+    println("MATH_OK");
 }

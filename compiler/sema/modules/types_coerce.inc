@@ -276,12 +276,53 @@ sema_coerce:
     je .Lco_ok
     cmp r12d, TY_F32
     jne .Lco_bad
+    # Exact single-rounded decimal-to-f32 conversion (#609) and f32 overflow check (#691)
+    mov rcx, qword ptr [rbx + NODE_OFF_A]
+    mov rdx, rcx
+    shr rcx, 63
+    shl ecx, 31                             # ecx = f32 sign bit (0 or 0x80000000)
+    shl rdx, 1
+    jz .Lco_f32_store_zero                  # +/-0.0, underflow, or already-errored f64 overflow
+    mov eax, dword ptr [rbx + NODE_OFF_TOK]
+    test eax, eax
+    js .Lco_f32_fallback
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    cmp dword ptr [rax + TOK_OFF_KIND], TOK_FLOAT
+    jne .Lco_f32_fallback
+    push rcx                                # preserve sign bit across call
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    call sema_parse_f32_exact               # eax = IEEE-754 f32 magnitude bits (0x7F800000 on overflow)
+    pop rcx
+    jmp .Lco_f32_chk_ovf
+.Lco_f32_fallback:
     movq xmm0, qword ptr [rbx + NODE_OFF_A]
     cvtsd2ss xmm0, xmm0
     movd eax, xmm0
+    and eax, 0x7FFFFFFF
+.Lco_f32_chk_ovf:
+    cmp eax, 0x7F800000
+    je .Lco_f32_ovf
+    or eax, ecx
     mov qword ptr [rbx + NODE_OFF_A], rax
     mov dword ptr [rbx + NODE_OFF_TYPE], TY_F32
     jmp .Lco_ok
+.Lco_f32_store_zero:
+    mov eax, ecx
+    mov qword ptr [rbx + NODE_OFF_A], rax
+    mov dword ptr [rbx + NODE_OFF_TYPE], TY_F32
+    jmp .Lco_ok
+.Lco_f32_ovf:
+    mov edi, dword ptr [rbx + NODE_OFF_TOK]
+    lea rsi, [rip + .Le_f32_ovf_code]
+    lea rdx, [rip + .Le_f32_ovf_title]
+    lea rcx, [rip + .Le_f32_ovf_cause]
+    lea r8, [rip + .Le_f32_ovf_help]
+    xor r9d, r9d
+    call diag_report_fn
+    mov eax, -2
+    jmp .Lco_ret
 1:  cmp dword ptr [rbx + NODE_OFF_KIND], NODE_INT
     jne .Lco_widen
     test dword ptr [rbx + NODE_OFF_FLAGS], FLAG_LIT
@@ -741,8 +782,10 @@ sema_slice_arg:
     add r12, qword ptr [rip + g_nodes]
     mov r13d, esi
     cmp dword ptr [r12 + NODE_OFF_KIND], NODE_IDENT
+    je 5f
+    cmp dword ptr [r12 + NODE_OFF_KIND], NODE_SLICE_EXPR
     jne .Lssa_bad
-    mov eax, dword ptr [r12 + NODE_OFF_TYPE]
+5:  mov eax, dword ptr [r12 + NODE_OFF_TYPE]
     movzx ecx, al
     cmp ecx, TY_VEC_BASE + 1
     jb .Lssa_bad
@@ -800,4 +843,515 @@ sema_slice_arg:
     pop r12
     pop rbx
     ret
+
+# ============================================================================
+# Exact IEEE-754 Round-to-Nearest-Even Decimal-to-f32 Converter (#609, #691)
+# sema_parse_f32_exact(rdi=src_ptr, rsi=len) -> eax=ieee754_u32_bits (0x7F800000 on overflow)
+# Uses two 64-limb (2048-bit) stack big-ints N and M (zero heap, zero tables).
+# ============================================================================
+.Lsf32_mul_add:
+    xor r8d, r8d                    # i = 0
+    mov r9, rcx                     # carry = add_u32
+1:  cmp r8, rsi
+    jae 2f
+    mov eax, dword ptr [rdi + r8 * 4]
+    imul rax, rdx
+    add rax, r9
+    mov dword ptr [rdi + r8 * 4], eax
+    shr rax, 32
+    mov r9, rax
+    inc r8
+    jmp 1b
+2:  test r9, r9
+    jz 3f
+    cmp rsi, 64
+    jae 3f
+    mov dword ptr [rdi + rsi * 4], r9d
+    inc rsi
+3:  mov rax, rsi
+    ret
+
+.Lsf32_shl:
+    test rsi, rsi
+    jz 9f
+    test rdx, rdx
+    jz 9f
+    mov r8, rdx
+    shr r8, 5                       # word_shift
+    and edx, 31                     # bit_shift (0..31)
+    test r8, r8
+    jz 3f
+    mov r9, rsi
+    dec r9                          # i = len - 1
+1:  mov r10, r9
+    add r10, r8
+    cmp r10, 64
+    jae 2f
+    mov eax, dword ptr [rdi + r9 * 4]
+    mov dword ptr [rdi + r10 * 4], eax
+2:  dec r9
+    jns 1b
+    xor r9d, r9d
+21: cmp r9, r8
+    jae 22f
+    cmp r9, 64
+    jae 22f
+    mov dword ptr [rdi + r9 * 4], 0
+    inc r9
+    jmp 21b
+22: add rsi, r8
+    cmp rsi, 64
+    jbe 3f
+    mov rsi, 64
+3:  test edx, edx
+    jz 9f
+    xor r8d, r8d                    # i = 0
+    xor r9d, r9d                    # carry = 0
+    mov ecx, edx
+4:  cmp r8, rsi
+    jae 5f
+    mov eax, dword ptr [rdi + r8 * 4]
+    shl rax, cl
+    or rax, r9
+    mov dword ptr [rdi + r8 * 4], eax
+    shr rax, 32
+    mov r9, rax
+    inc r8
+    jmp 4b
+5:  test r9, r9
+    jz 9f
+    cmp rsi, 64
+    jae 9f
+    mov dword ptr [rdi + rsi * 4], r9d
+    inc rsi
+9:  mov rax, rsi
+    ret
+
+.Lsf32_cmp:
+    cmp rsi, rcx
+    ja 1f
+    jb 2f
+    test rsi, rsi
+    jz 3f
+    mov r8, rsi
+    dec r8
+4:  mov eax, dword ptr [rdi + r8 * 4]
+    mov r9d, dword ptr [rdx + r8 * 4]
+    cmp eax, r9d
+    ja 1f
+    jb 2f
+    dec r8
+    jns 4b
+3:  xor eax, eax
+    ret
+1:  mov eax, 1
+    ret
+2:  mov eax, -1
+    ret
+
+.Lsf32_cmp_2n_m:
+    mov r8, rsi                     # nlen2 = nlen
+    test rsi, rsi
+    jz 10f
+    mov eax, dword ptr [rdi + rsi * 4 - 4]
+    shr eax, 31
+    add r8, rax
+10: cmp r8, rcx
+    ja 1f
+    jb 2f
+    test rcx, rcx
+    jz 3f
+    mov r9, rcx
+    dec r9                          # i = mlen - 1
+4:  xor eax, eax
+    cmp r9, rsi
+    jae 5f
+    mov eax, dword ptr [rdi + r9 * 4]
+    shl eax, 1
+5:  test r9, r9
+    jz 6f
+    mov r10d, dword ptr [rdi + r9 * 4 - 4]
+    shr r10d, 31
+    or eax, r10d
+6:  mov r11d, dword ptr [rdx + r9 * 4]
+    cmp eax, r11d
+    ja 1f
+    jb 2f
+    dec r9
+    jns 4b
+3:  xor eax, eax
+    ret
+1:  mov eax, 1
+    ret
+2:  mov eax, -1
+    ret
+
+.Lsf32_sub:
+    xor r8d, r8d                    # i = 0
+    xor r9d, r9d                    # borrow = 0
+1:  cmp r8, rsi
+    jae 3f
+    mov eax, dword ptr [rdi + r8 * 4]
+    xor r10d, r10d
+    cmp r8, rcx
+    jae 2f
+    mov r10d, dword ptr [rdx + r8 * 4]
+2:  sub rax, r10
+    sub rax, r9
+    mov dword ptr [rdi + r8 * 4], eax
+    shr rax, 63
+    mov r9, rax
+    inc r8
+    jmp 1b
+3:  test rsi, rsi
+    jz 4f
+    cmp dword ptr [rdi + rsi * 4 - 4], 0
+    jne 4f
+    dec rsi
+    jmp 3b
+4:  mov rax, rsi
+    ret
+
+.Lsf32_bitlen:
+    test rsi, rsi
+    jz 1f
+    mov eax, dword ptr [rdi + rsi * 4 - 4]
+    bsr eax, eax
+    inc eax
+    lea rcx, [rsi - 1]
+    shl rcx, 5
+    add rax, rcx
+    ret
+1:  xor eax, eax
+    ret
+
+.Lsf32_mul_pow10:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov rbx, rsi
+    mov r13, rdx
+1:  cmp r13, 9
+    jb 2f
+    mov rdi, r12
+    mov rsi, rbx
+    mov edx, 1000000000
+    xor ecx, ecx
+    call .Lsf32_mul_add
+    mov rbx, rax
+    sub r13, 9
+    jmp 1b
+2:  test r13, r13
+    jz 3f
+    mov rdi, r12
+    mov rsi, rbx
+    mov edx, 10
+    xor ecx, ecx
+    call .Lsf32_mul_add
+    mov rbx, rax
+    dec r13
+    jmp 2b
+3:  mov rax, rbx
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+sema_parse_f32_exact:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 552                    # [rbp-296..-41]=N[64], [rbp-552..-297]=M[64], locals at [rbp-576..-553]
+    mov r12, rdi                    # src ptr
+    mov r13, rsi                    # len
+    xor ebx, ebx                    # idx = 0
+    xor r14d, r14d                  # sig_count = 0
+    xor r15d, r15d                  # e10 = 0 (signed)
+    mov qword ptr [rbp - 560], 0    # nlen = 0
+    mov dword ptr [rbp - 572], 0    # in_frac = 0
+    mov dword ptr [rbp - 576], 0    # trunc_sticky = 0
+
+.Lsf32_scan:
+    cmp rbx, r13
+    jae .Lsf32_after_exp
+    movzx eax, byte ptr [r12 + rbx]
+    cmp al, '_'
+    je .Lsf32_scan_nx
+    cmp al, '.'
+    jne 1f
+    mov dword ptr [rbp - 572], 1
+    jmp .Lsf32_scan_nx
+1:  cmp al, 'e'
+    je .Lsf32_exp
+    cmp al, 'E'
+    je .Lsf32_exp
+    cmp al, '0'
+    jb .Lsf32_after_exp
+    cmp al, '9'
+    ja .Lsf32_after_exp
+    sub eax, '0'
+    test r14d, r14d
+    jnz 2f
+    test eax, eax
+    jnz 2f
+    cmp dword ptr [rbp - 572], 0
+    je .Lsf32_scan_nx
+    dec r15
+    jmp .Lsf32_scan_nx
+2:  cmp r14d, 256
+    jae 3f
+    lea rdi, [rbp - 296]
+    mov rsi, qword ptr [rbp - 560]
+    mov edx, 10
+    mov ecx, eax
+    call .Lsf32_mul_add
+    mov qword ptr [rbp - 560], rax
+    inc r14d
+    cmp dword ptr [rbp - 572], 0
+    je .Lsf32_scan_nx
+    dec r15
+    jmp .Lsf32_scan_nx
+3:  cmp dword ptr [rbp - 572], 0
+    jne 4f
+    inc r15
+4:  test eax, eax
+    jz .Lsf32_scan_nx
+    mov dword ptr [rbp - 576], 1
+.Lsf32_scan_nx:
+    inc rbx
+    jmp .Lsf32_scan
+
+.Lsf32_exp:
+    inc rbx
+    xor ecx, ecx                    # exp_neg
+    xor edx, edx                    # exp_mag
+    cmp rbx, r13
+    jae .Lsf32_after_exp
+    movzx eax, byte ptr [r12 + rbx]
+    cmp al, '+'
+    je 1f
+    cmp al, '-'
+    jne 2f
+    mov ecx, 1
+1:  inc rbx
+2:  cmp rbx, r13
+    jae 3f
+    movzx eax, byte ptr [r12 + rbx]
+    cmp al, '_'
+    je 21f
+    cmp al, '0'
+    jb 3f
+    cmp al, '9'
+    ja 3f
+    sub eax, '0'
+    cmp edx, 100000
+    jae 21f
+    imul edx, edx, 10
+    add edx, eax
+21: inc rbx
+    jmp 2b
+3:  test ecx, ecx
+    jz 4f
+    sub r15, rdx
+    jmp .Lsf32_after_exp
+4:  add r15, rdx
+
+.Lsf32_after_exp:
+    test r14d, r14d
+    jz .Lsf32_ret_zero
+    cmp dword ptr [rbp - 576], 0
+    je 1f
+    lea rdi, [rbp - 296]
+    mov rsi, qword ptr [rbp - 560]
+    mov edx, 10
+    mov ecx, 1
+    call .Lsf32_mul_add
+    mov qword ptr [rbp - 560], rax
+    dec r15
+    inc r14d
+1:  # e_sci = e10 + sig_count - 1
+    lea rax, [r15 + r14 - 1]
+    cmp rax, 39
+    jg .Lsf32_ret_inf
+    cmp rax, -47
+    jl .Lsf32_ret_zero
+
+    # M = 1
+    mov dword ptr [rbp - 552], 1
+    mov qword ptr [rbp - 568], 1
+
+    # Apply 10^e10 to N (if e10 > 0) or M (if e10 < 0)
+    test r15, r15
+    jz .Lsf32_scale2
+    js 2f
+    lea rdi, [rbp - 296]
+    mov rsi, qword ptr [rbp - 560]
+    mov rdx, r15
+    call .Lsf32_mul_pow10
+    mov qword ptr [rbp - 560], rax
+    jmp .Lsf32_scale2
+2:  neg r15
+    lea rdi, [rbp - 552]
+    mov rsi, qword ptr [rbp - 568]
+    mov rdx, r15
+    call .Lsf32_mul_pow10
+    mov qword ptr [rbp - 568], rax
+
+.Lsf32_scale2:
+    # e2_hi = bitlen(N) - bitlen(M), clamped to >= -125 (f32 emin + 1)
+    lea rdi, [rbp - 296]
+    mov rsi, qword ptr [rbp - 560]
+    call .Lsf32_bitlen
+    mov rbx, rax
+    lea rdi, [rbp - 552]
+    mov rsi, qword ptr [rbp - 568]
+    call .Lsf32_bitlen
+    sub rbx, rax                    # rbx = e2_hi
+    cmp rbx, -125
+    jge 1f
+    mov rbx, -125
+1:  test rbx, rbx
+    jz .Lsf32_norm1
+    js 2f
+    lea rdi, [rbp - 552]
+    mov rsi, qword ptr [rbp - 568]
+    mov rdx, rbx
+    call .Lsf32_shl
+    mov qword ptr [rbp - 568], rax
+    jmp .Lsf32_norm1
+2:  lea rdi, [rbp - 296]
+    mov rsi, qword ptr [rbp - 560]
+    mov rdx, rbx
+    neg rdx
+    call .Lsf32_shl
+    mov qword ptr [rbp - 560], rax
+
+.Lsf32_norm1:
+    # While N >= M: M <<= 1; e2_hi++
+    lea rdi, [rbp - 296]
+    mov rsi, qword ptr [rbp - 560]
+    lea rdx, [rbp - 552]
+    mov rcx, qword ptr [rbp - 568]
+    call .Lsf32_cmp
+    test eax, eax
+    js .Lsf32_norm2
+    lea rdi, [rbp - 552]
+    mov rsi, qword ptr [rbp - 568]
+    mov edx, 1
+    call .Lsf32_shl
+    mov qword ptr [rbp - 568], rax
+    inc rbx
+    jmp .Lsf32_norm1
+
+.Lsf32_norm2:
+    # While e2_hi > -125 and 2*N < M: N <<= 1; e2_hi--
+    cmp rbx, -125
+    jle .Lsf32_div
+    lea rdi, [rbp - 296]
+    mov rsi, qword ptr [rbp - 560]
+    lea rdx, [rbp - 552]
+    mov rcx, qword ptr [rbp - 568]
+    call .Lsf32_cmp_2n_m
+    test eax, eax
+    jns .Lsf32_div
+    lea rdi, [rbp - 296]
+    mov rsi, qword ptr [rbp - 560]
+    mov edx, 1
+    call .Lsf32_shl
+    mov qword ptr [rbp - 560], rax
+    dec rbx
+    jmp .Lsf32_norm2
+
+.Lsf32_div:
+    # Extract 24 bits of quotient q in r14
+    xor r14d, r14d
+    mov r15d, 24
+.Lsf32_div_lp:
+    lea rdi, [rbp - 296]
+    mov rsi, qword ptr [rbp - 560]
+    mov edx, 1
+    call .Lsf32_shl
+    mov qword ptr [rbp - 560], rax
+    shl r14, 1
+    lea rdi, [rbp - 296]
+    mov rsi, qword ptr [rbp - 560]
+    lea rdx, [rbp - 552]
+    mov rcx, qword ptr [rbp - 568]
+    call .Lsf32_cmp
+    test eax, eax
+    js 1f
+    lea rdi, [rbp - 296]
+    mov rsi, qword ptr [rbp - 560]
+    lea rdx, [rbp - 552]
+    mov rcx, qword ptr [rbp - 568]
+    call .Lsf32_sub
+    mov qword ptr [rbp - 560], rax
+    or r14, 1
+1:  dec r15d
+    jnz .Lsf32_div_lp
+
+    # Round to nearest, ties to even: compare 2*rem with M
+    lea rdi, [rbp - 296]
+    mov rsi, qword ptr [rbp - 560]
+    mov edx, 1
+    call .Lsf32_shl
+    mov qword ptr [rbp - 560], rax
+    lea rdi, [rbp - 296]
+    mov rsi, qword ptr [rbp - 560]
+    lea rdx, [rbp - 552]
+    mov rcx, qword ptr [rbp - 568]
+    call .Lsf32_cmp
+    test eax, eax
+    js .Lsf32_pack_ieee
+    jg 2f
+    test r14, 1
+    jz .Lsf32_pack_ieee
+2:  inc r14
+    cmp r14, 0x1000000
+    jne .Lsf32_pack_ieee
+    shr r14, 1
+    inc rbx
+
+.Lsf32_pack_ieee:
+    cmp r14, 0x800000
+    jae 1f
+    # Subnormal (biased exp = 0)
+    mov eax, r14d
+    jmp .Lsf32_ret
+1:  add rbx, 126                    # biased exp = (e2_hi - 1) + 127
+    cmp rbx, 255
+    jge .Lsf32_ret_inf
+    shl ebx, 23
+    and r14d, 0x7FFFFF
+    or r14d, ebx
+    mov eax, r14d
+    jmp .Lsf32_ret
+
+.Lsf32_ret_zero:
+    xor eax, eax
+    jmp .Lsf32_ret
+.Lsf32_ret_inf:
+    mov eax, 0x7F800000
+.Lsf32_ret:
+    lea rsp, [rbp - 40]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+
+SEC_RODATA
+.Le_f32_ovf_code:  .asciz "E0001"
+.Le_f32_ovf_title: .asciz "float literal is too large"
+.Le_f32_ovf_cause: .asciz "the literal overflows IEEE-754 f32 (largest finite value is 3.4028235e38)"
+.Le_f32_ovf_help:  .asciz "use a smaller value, f32.MAX, or f64"
+SEC_TEXT
+
 

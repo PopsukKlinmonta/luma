@@ -9,13 +9,24 @@ export function encode(at: i64, total: i64, failed: i64): str {
 
 export function publish(dir: str, total: i64, failed: i64): bool {
     // Don't truncate a leftover file or follow a pre-existing symlink.
-    const staging = dir + "/.health-" + os.pid().toString() + ".tmp";
-    switch (fs.mkdir(staging)) {
-        case err(_): return false;
-        case ok(_): {}
+    const now = os.nowMs();
+    const prefix = dir + "/.health-" + os.pid().toString() + "-" + now.toString();
+    let staging = "";
+    let attempt = 0;
+    while (attempt < 16 && staging.len() == 0) {
+        let candidate = prefix + ".tmp";
+        if (attempt != 0) {
+            candidate = prefix + "-" + attempt.toString() + ".tmp";
+        }
+        switch (fs.mkdir(candidate)) {
+            case ok(_): staging = candidate;
+            case err(_): {}
+        }
+        attempt += 1;
     }
+    if (staging.len() == 0) { return false; }
     const next = staging + "/health.json";
-    const report = encode(os.nowMs(), total, failed);
+    const report = encode(now, total, failed);
     switch (fs.writeFile(next, report)) {
         case err(_): {}
         case ok(n): {

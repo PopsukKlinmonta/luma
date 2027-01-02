@@ -1,14 +1,25 @@
 """Check stack slots on both sides of the register allocation limit."""
 
 from pathlib import Path
-import shutil
+import platform
 import subprocess
 import sys
 import tempfile
 
 
+def host_target():
+    mach = platform.machine().lower()
+    if sys.platform == "darwin":
+        return "macos-arm64" if mach in ("arm64", "aarch64") else "macos-x86_64"
+    if sys.platform == "win32":
+        return "windows-arm64" if mach in ("arm64", "aarch64") else "windows-x86_64"
+    if mach in ("arm64", "aarch64"):
+        return "linux-arm64"
+    return "x86_64"
+
+
 def check(compiler):
-    runner = shutil.which("qemu-aarch64")
+    host = host_target()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         source = root / "locals.lm"
@@ -26,22 +37,22 @@ def check(compiler):
         )
         for target in ("x86_64", "linux-arm64", "macos-arm64", "windows-arm64",
                        "macos-x86_64", "windows-x86_64"):
+            ext = ".exe" if target.startswith("windows") else ""
+            exe = root / f"app_{target}{ext}"
             for flags in ([], ["--release"]):
                 command = [compiler, "build", "--target", target, "--single-core",
-                           *flags, source, "-o", root / "app"]
+                           *flags, source, "-o", exe]
                 subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
-                expected = (root / "app").read_bytes()
+                expected = exe.read_bytes()
                 subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
-                if (root / "app").read_bytes() != expected:
+                if exe.read_bytes() != expected:
                     raise AssertionError(f"inconsistent {target} output with {flags}")
-                if target == "x86_64" or (target == "linux-arm64" and runner):
-                    prefix = [] if target == "x86_64" else [runner]
-                    result = subprocess.check_output([*prefix, root / "app"], timeout=10)
+                if target == host:
+                    result = subprocess.check_output([exe], timeout=10).replace(b"\r\n", b"\n")
                     if result != f"{sum(range(513)) + 256 + 512}\n".encode():
-                        raise AssertionError(result)
+                        raise AssertionError((target, flags, result))
 
-        # x86-64 tracks at most 4096 variables for register allocation and
-        # range analysis. Cross the limit, then shrink and regrow the set.
+        # Cross the 4096-variable tracking threshold, then shrink and regrow the set.
         def with_locals(name, count):
             return (
                 f"function {name}(seed: i64): i64 {{\n"
@@ -56,12 +67,14 @@ def check(compiler):
             + with_locals("narrow", 9)
             + "function main() { println(wide(1) + tiny() + narrow(2)); }\n"
         )
+        ext = ".exe" if host.startswith("windows") else ""
+        exe = root / f"wide_{host}{ext}"
         for flags in ([], ["--release"]):
-            subprocess.run([compiler, "build", "--target", "x86_64", *flags,
-                            source, "-o", root / "app"], check=True, stdout=subprocess.DEVNULL)
-            result = subprocess.check_output([root / "app"], timeout=10)
+            subprocess.run([compiler, "build", "--target", host, "--single-core", *flags,
+                            source, "-o", exe], check=True, stdout=subprocess.DEVNULL)
+            result = subprocess.check_output([exe], timeout=15).replace(b"\r\n", b"\n")
             if result != b"4116\n":
-                raise AssertionError(result)
+                raise AssertionError((host, flags, result))
 
         # Depth 257 must not wrap onto the register reserved for depth 1.
         source.write_text(
@@ -70,12 +83,14 @@ def check(compiler):
             + "score += i0 + i256;\n" + "}\n" * 257
             + "return score;\n}\nfunction main() { println(nested()); }\n"
         )
+        exe = root / f"nested_{host}{ext}"
         for flags in ([], ["--release"]):
-            subprocess.run([compiler, "build", "--target", "x86_64", "--single-core", *flags,
-                            source, "-o", root / "app"], check=True, stdout=subprocess.DEVNULL)
-            result = subprocess.check_output([root / "app"], timeout=10)
+            subprocess.run([compiler, "build", "--target", host, "--single-core", *flags,
+                            source, "-o", exe], check=True, stdout=subprocess.DEVNULL)
+            result = subprocess.check_output([exe], timeout=15).replace(b"\r\n", b"\n")
             if result != b"256\n":
-                raise AssertionError(result)
+                raise AssertionError((host, flags, result))
+        print(f"PASS large_frames ({host})")
 
 
 if __name__ == "__main__":

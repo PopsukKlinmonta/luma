@@ -2,6 +2,31 @@ import { execute, schedule, watch, fail } from "./checks";
 import { decimal } from "./rules";
 import * as os from "os";
 
+function normalizePath(raw: str): str {
+    let n = raw.len();
+    if (n == 0) { return ""; }
+    let absolute = raw[0] == 47 || raw[0] == 92;
+    let out = StringBuilder.new();
+    let i = 0;
+    if (absolute) {
+        out.appendByte(47);
+    }
+    let hasPart = false;
+    while (i < n) {
+        while (i < n && (raw[i] == 47 || raw[i] == 92)) { i += 1; }
+        if (i >= n) { break; }
+        const start = i;
+        while (i < n && raw[i] != 47 && raw[i] != 92) { i += 1; }
+        const part = raw.slice(start, i);
+        if (part == ".") { continue; }
+        if (hasPart) { out.appendByte(47); }
+        out.append(part);
+        hasPart = true;
+    }
+    if (!hasPart && !absolute) { return "."; }
+    return out.toString();
+}
+
 function main() {
     let json = false;
     let validate = false;
@@ -58,8 +83,16 @@ function main() {
     if (config.len() == 0) { fail(json, 0, "missing config path, see --help"); }
     if (interval != 0) {
         if (validate) { fail(json, 0, "cannot combine --check and --watch-ms"); }
-        if (dir.len() != 0 && (config == dir + "/health.json" || stop == dir + "/health.json")) {
-            fail(json, 0, "health.json is reserved for the status file");
+        const normConfig = normalizePath(config);
+        const normStop = normalizePath(stop);
+        if (stop.len() != 0 && normStop == normConfig) {
+            fail(json, 0, "stop file cannot match config path");
+        }
+        if (dir.len() != 0) {
+            const statusPath = normalizePath(dir + "/health.json");
+            if (normConfig == statusPath || (stop.len() != 0 && normStop == statusPath)) {
+                fail(json, 0, "health.json is reserved for the status file");
+            }
         }
         watch(config, json, schedule(window, interval, timeout), stop, dir);
         return;

@@ -1,0 +1,14 @@
+// expect-error: integer overflow at issue_225_ovf.lm:11:13
+// expect-release: integer overflow
+function main() {
+    let v = Vec<i64>.new();
+    for (const i of 0..65) {
+        v.push(1000000000);
+    }
+    let acc: i64 = 9223372036854775800;
+    for (const i of 0..4) {
+        v[0] = i;
+        acc += v.sum();
+    }
+    println(acc);
+}

@@ -1,0 +1,21 @@
+// Protects f64.toString() parity with println(x) across exponents, Inf, -Inf, NaN, -0.0, and subnormals (issue #738).
+function same(x: f64): void {
+    println(x.toString());
+    println(x);
+}
+
+function main() {
+    const z = 0.0;
+    same(1e20);
+    same(1e-100);
+    same(-3.5e-7);
+    same(9.9999999e20);
+    same(1e15);
+    same(999999999999999.0);
+    same(1.0 / z);
+    same(-1.0 / z);
+    same(z / z);
+    same(-0.0);
+    same(0.0001);
+    same(5e-324);
+}

@@ -52,8 +52,9 @@ leave it at `all` to run all four.
 | `fields` | Host and X-Request-ID values change length on every GET. HTTP/1.1 keeps the connection open without an explicit Connection field. |
 
 Luma checks each candidate against up to two validated GETs from the same
-connection. This can help when a client polls two routes. Moving the end
-of the Host line in `fields` forces a fresh parse on every request. After
+connection. This can help when a client polls two routes. `load.c` prebuilds
+eight batches so `fields` cycles through eight distinct Host widths even at
+depth 1, forcing a fresh parse on every request. After
 three full parses in one read, the current epoll example skips further
 comparisons for the rest of that read.
 The Luma example accepts a small HTTP subset. Elysia uses static
@@ -124,6 +125,13 @@ Changing field lengths reversed the result at that depth. Elysia served
 | 8 | 128 | 16 | 10,810,675 / 10,380,363 | 9,355,763 / 9,023,654 |
 
 ### Changing field lengths
+
+> **Note on historical depth-1 rows:** The two depth-1 rows below (1 worker / 8
+> clients and 8 workers / 128 clients) were recorded with an earlier 2-batch
+> `load.c` that alternated only two requests at depth 1, which `http_epoll`'s
+> 2-entry connection cache recognized without re-parsing. `load.c` now prebuilds
+> 8 batches so depth 1 forces a fresh parse on every request; re-run `run.py`
+> on Linux x86-64 to replace those two historical rows.
 
 | Workers | Clients | Depth | Luma median / min | Elysia median / min |
 | ---: | ---: | ---: | ---: | ---: |

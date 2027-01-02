@@ -25,11 +25,28 @@ def main():
     ]:
         with patch.object(Path, "read_bytes", return_value=status):
             assert measure.peak_rss_kib(1) == expected
-            assert run_all.read_vmhwm_kib(1) == (expected or 0)
+            assert run_all.read_vmhwm_kib(1) == expected
     for error in (FileNotFoundError, PermissionError, ProcessLookupError):
         with patch.object(Path, "read_bytes", side_effect=error):
             assert measure.peak_rss_kib(1) is None
-            assert run_all.read_vmhwm_kib(1) == 0
+            assert run_all.read_vmhwm_kib(1) is None
+
+    # Failed GNU time measurements must return None (never 0) and warn once (#350).
+    stderr = io.StringIO()
+    with patch.object(run_all, "TIME_BIN", "/no/such/time"), \
+            patch.object(run_all, "_WARNED_NO_GNU_TIME", False), \
+            contextlib.redirect_stderr(stderr):
+        assert run_all.measure_rss_kib([sys.executable, "-c", "pass"]) is None
+    assert "GNU time" in stderr.getvalue(), stderr.getvalue()
+
+    stderr = io.StringIO()
+    fake_fail = type("Proc", (), {"returncode": 1, "stderr": "illegal option -- f"})()
+    with patch.object(run_all, "TIME_BIN", sys.executable), \
+            patch.object(run_all, "_WARNED_NO_GNU_TIME", False), \
+            patch.object(run_all.subprocess, "run", return_value=fake_fail), \
+            contextlib.redirect_stderr(stderr):
+        assert run_all.measure_rss_kib([sys.executable, "-c", "pass"]) is None
+    assert "GNU time" in stderr.getvalue(), stderr.getvalue()
 
     batches = [([[1, 3], [2, 4]], [42], []),
                ([[5, 7], [6, 8]], [42], [100]),

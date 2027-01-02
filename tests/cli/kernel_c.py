@@ -1,14 +1,16 @@
 """Test portable component builds, symbol visibility and failed output handling."""
 import os
 from pathlib import Path
+import shlex
 import subprocess
+import sys
 import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
-LUMA = Path(os.environ.get("LUMA", ROOT / "build/luma")).resolve()
+LUMA = Path(sys.argv[1] if len(sys.argv) > 1 else os.environ.get("LUMA", ROOT / "build/luma")).resolve()
 KERNEL = ("--target", "linux-kernel-c")
-CC = ("cc", "-std=gnu11", "-ffreestanding", "-O2", "-Wall", "-Wextra", "-Werror")
+CC = (*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-ffreestanding", "-O2", "-Wall", "-Wextra", "-Werror")
 
 
 def run(*cmd, error=None):
@@ -97,7 +99,6 @@ export "C" function lm_tmp_div(n: i64): i64 { return 48 / n; }
         'export function get(xs: readonly i64[]): i64 { return xs[0]; }',
         'extern "C" function set(xs: u8[]);',
         'function main() { const s = "hosted"; }',
-        'function f(p: i64) { unsafe { if (memWrite(p, 1)) { return; } } }',
         'function f(p: i64) { unsafe { const x = memWrite(p, 1); } }',
         'function f(p: i64) { unsafe { memRead(memWrite(p, 1)); } }',
     ):
@@ -111,6 +112,7 @@ export "C" function lm_tmp_div(n: i64): i64 { return 48 / n; }
         ('function f(): i64 { unsafe { return fnPtr(missing); } }', "E0302"),
         ('extern "C" function other(); function f(): i64 { unsafe { return fnPtr(other); } }',
          "E0401"),
+        ('function f(p: i64) { unsafe { if (memWrite(p, 1)) { return; } } }', "E0401"),
     ):
         source.write_text(code + "\n")
         for command in ("check", "build"):

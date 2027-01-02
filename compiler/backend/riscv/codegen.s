@@ -7,7 +7,7 @@
 
 .equ RV_MAX_JUMPS,  JUMPS_MAX
 .equ RV_MAX_TRAPS,  65536
-.equ RV_SCOPE_VARS, 256                         # same limit as cg_check_str_loop
+.equ RV_SCOPE_VARS, 256                         # limit of the RISC-V backend only
 
 # RV64 register indices
 .equ RV_ZERO, 0
@@ -80,6 +80,8 @@ rv_cur_fn_idx:    .quad 0
 rv_fn_loc:        .quad 0
 rv_trap_loc:      .quad 0
 rv_loop_depth:    .quad 0
+rv_sw_depth:      .quad 0
+rv_sw_lstack:     .space 256
 rv_brk_cnt:       .quad 0
 rv_cnt_cnt:       .quad 0
 rv_brk_offs:      .quad 0
@@ -100,6 +102,10 @@ rv_ensure_bufs:
     jne 1f
     mov rdi, (RV_MAX_JUMPS * 4) * 4 + (RV_MAX_TRAPS * 16)
     call sys_mmap_anon
+    test rax, rax
+    jns 2f
+    jmp fatal_arena_oom
+2:
     mov qword ptr [rip + rv_brk_offs], rax
     add rax, RV_MAX_JUMPS * 4
     mov qword ptr [rip + rv_brk_depths], rax

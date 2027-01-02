@@ -106,6 +106,11 @@ r32_emit_stmt:
     mov rdi, qword ptr [r12 + NODE_OFF_B]; call r32_emit_expr
     mov edi, R32_T2; call r32_pop
     cmp dword ptr [r12 + NODE_OFF_EXTRA], TOK_ASSIGN; je 1f
+    mov edi, dword ptr [r12 + NODE_OFF_EXTRA]
+    mov esi, dword ptr [r12 + NODE_OFF_TYPE]
+    mov rdx, qword ptr [r12 + NODE_OFF_B]
+    mov rcx, r12
+    call r32_fix_shift_cnt
     mov edi, dword ptr [r12 + NODE_OFF_TYPE]; call r32_is_64
     test eax, eax; jnz 10f
     RV_I 0x13, 0, R32_A1, R32_A0, 0
@@ -137,6 +142,11 @@ r32_emit_stmt:
     mov rdi, qword ptr [r12 + NODE_OFF_B]; call r32_emit_expr
     mov edi, R32_T2; call r32_pop
     cmp dword ptr [r12 + NODE_OFF_EXTRA], TOK_ASSIGN; je 1f
+    mov edi, dword ptr [r12 + NODE_OFF_EXTRA]
+    mov esi, dword ptr [r12 + NODE_OFF_TYPE]
+    mov rdx, qword ptr [r12 + NODE_OFF_B]
+    mov rcx, r12
+    call r32_fix_shift_cnt
     mov edi, dword ptr [r12 + NODE_OFF_TYPE]; call r32_is_64
     test eax, eax; jnz 10f
     RV_I 0x13, 0, R32_A1, R32_A0, 0
@@ -332,7 +342,14 @@ r32_emit_stmt:
     mov rcx, qword ptr [rip + r32_brk_cnt]
     cmp rcx, R32_MAX_JUMPS; jae .Lr32s_too_many_jumps
     mov rdx, qword ptr [rip + r32_brk_offs]; mov dword ptr [rdx + rcx * 4], eax
-    mov rdx, qword ptr [rip + r32_brk_depths]; mov r8, qword ptr [rip + r32_loop_depth]; mov dword ptr [rdx + rcx * 4], r8d
+    mov r8d, dword ptr [rip + r32_loop_depth]
+    mov r9, qword ptr [rip + r32_sw_depth]
+    test r9, r9; jz 1f
+    cmp r9, 64; jae 1f
+    lea r10, [rip + r32_sw_lstack]
+    cmp dword ptr [r10 + r9 * 4], r8d; jne 1f
+    mov r8d, r9d; or r8d, 0x40000000
+1:  mov rdx, qword ptr [rip + r32_brk_depths]; mov dword ptr [rdx + rcx * 4], r8d
     inc qword ptr [rip + r32_brk_cnt]
     jmp .Lr32s_ret
 
@@ -379,8 +396,10 @@ r32_emit_stmt:
     leave; ret
 
 r32_patch_breaks:
+    mov esi, dword ptr [rip + r32_loop_depth]
+r32_patch_breaks_tag:
     push rbx; push r12
-    mov rbx, rdi; mov r12, qword ptr [rip + r32_loop_depth]; xor ecx, ecx
+    mov rbx, rdi; mov r12d, esi; xor ecx, ecx
 1:  cmp rcx, qword ptr [rip + r32_brk_cnt]; jae 3f
     mov rdx, qword ptr [rip + r32_brk_depths]; cmp dword ptr [rdx + rcx * 4], r12d; jne 2f
     push rcx; mov rdx, qword ptr [rip + r32_brk_offs]
@@ -458,7 +477,14 @@ r32_emit_switch:
     test r14d, r14d; jnz 10f
     mov edi, dword ptr [r12 + NODE_OFF_SYM]; mov esi, r13d; call r32_store_var_typed; jmp 11f
 10: mov edi, dword ptr [r12 + NODE_OFF_SYM]; mov esi, R32_A0; call r32_store_var
-11: mov rbx, qword ptr [r12 + NODE_OFF_B]
+11: mov rax, qword ptr [rip + r32_sw_depth]
+    inc rax
+    mov qword ptr [rip + r32_sw_depth], rax
+    cmp rax, 64; jae 110f
+    lea rcx, [rip + r32_sw_lstack]
+    mov edx, dword ptr [rip + r32_loop_depth]
+    mov dword ptr [rcx + rax * 4], edx
+110: mov rbx, qword ptr [r12 + NODE_OFF_B]
 .Lr32sw_loop:
     cmp rbx, -1; je .Lr32sw_def
     mov r15, rbx; shl r15, NODE_SHIFT; add r15, qword ptr [rip + g_nodes]
@@ -548,6 +574,11 @@ r32_emit_switch:
     call r32_emit_block
 .Lr32sw_end:
     mov edi, dword ptr [rbp - 8]; call riscv_patch_exits
+    mov rdi, qword ptr [rip + g_code_len]
+    mov esi, dword ptr [rip + r32_sw_depth]
+    or esi, 0x40000000
+    call r32_patch_breaks_tag
+    dec qword ptr [rip + r32_sw_depth]
     pop r15; pop r14; pop r13; pop r12; pop rbx
     leave; ret
 

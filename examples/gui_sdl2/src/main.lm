@@ -1,5 +1,5 @@
-// Cross-platform Native GUI Window Example via SDL2 C FFI
-// Build & run on Linux (with SDL2 dev package installed):
+// SDL2 window example for Linux x86-64 via C FFI
+// Build & run on Linux x86-64 (with SDL2 dev package installed):
 //   luma build examples/gui_sdl2/src/main.lm -lSDL2 -o luma_gui && ./luma_gui
 
 extern "C" function SDL_Init(flags: u32): i32;
@@ -41,6 +41,11 @@ function main() {
             panic("SDL_CreateWindow failed");
         }
         const ren = SDL_CreateRenderer(win, -1, 2);
+        if (ren == 0) {
+            SDL_DestroyWindow(win);
+            SDL_Quit();
+            panic("SDL_CreateRenderer failed");
+        }
 
         let running = true;
         while (running) {

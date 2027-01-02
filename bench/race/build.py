@@ -44,7 +44,6 @@ func load(name string) []byte {
 import * as os from "os";
 function load(path: str): str {
     try { return fs.readFile(path)?; } catch (e) { panic("read failed"); }
-    return "";
 }
 """,
     "rs": "#![allow(unused_parens, unused_mut, unused_variables)]\n",

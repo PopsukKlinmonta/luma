@@ -45,55 +45,117 @@ xfe_sub:
     mov qword ptr [rdi + 16], r10; mov qword ptr [rdi + 24], r11
     ret
 
-# xfe_mul(rdi=out, rsi=a, rdx=b)
-xfe_mul:
-    push rbp; mov rbp, rsp
-    push rbx; push r12; push r13; push r14; push r15
-    sub rsp, 88
-    # [rsp+0..63]: prod[0..7]
-    mov r12, rdi; mov r13, rsi; mov r14, rdx
+# xmul_4x4(rdi=out64, rsi=a32, rdx=b32) — 256x256 -> 512-bit unsigned product
+xmul_4x4:
+    push rbx
+    mov r11, rdx
     xor eax, eax
-    mov qword ptr [rsp+0], rax;  mov qword ptr [rsp+8], rax
-    mov qword ptr [rsp+16], rax; mov qword ptr [rsp+24], rax
-    mov qword ptr [rsp+32], rax; mov qword ptr [rsp+40], rax
-    mov qword ptr [rsp+48], rax; mov qword ptr [rsp+56], rax
+    mov qword ptr [rdi+0], rax;  mov qword ptr [rdi+8], rax
+    mov qword ptr [rdi+16], rax; mov qword ptr [rdi+24], rax
+    mov qword ptr [rdi+32], rax; mov qword ptr [rdi+40], rax
+    mov qword ptr [rdi+48], rax; mov qword ptr [rdi+56], rax
     xor ecx, ecx
-1:  mov r8, qword ptr [r13 + rcx * 8]
-    xor r9d, r9d
-    xor ebx, ebx
-2:  mov rax, r8; mul qword ptr [r14 + r9 * 8]
+1:  mov r8, qword ptr [rsi + rcx * 8]
+    xor r9d, r9d; xor ebx, ebx
+2:  mov rax, r8; mul qword ptr [r11 + r9 * 8]
     lea r10, [rcx + r9]
-    add rax, qword ptr [rsp + r10 * 8]; adc rdx, 0
+    add rax, qword ptr [rdi + r10 * 8]; adc rdx, 0
     add rax, rbx; adc rdx, 0
-    mov qword ptr [rsp + r10 * 8], rax
-    mov rbx, rdx
+    mov qword ptr [rdi + r10 * 8], rax; mov rbx, rdx
     inc r9; cmp r9, 4; jb 2b
-    lea r10, [rcx + 4]
-    mov qword ptr [rsp + r10 * 8], rbx
+    lea r10, [rcx + 4]; mov qword ptr [rdi + r10 * 8], rbx
     inc rcx; cmp rcx, 4; jb 1b
+    pop rbx; ret
 
-    mov r8,  qword ptr [rsp + 0]
-    mov r9,  qword ptr [rsp + 8]
-    mov r10, qword ptr [rsp + 16]
-    mov r11, qword ptr [rsp + 24]
-    mov r15d, 38
-    xor ebx, ebx                                    # top carry
-    mov rax, qword ptr [rsp + 32]; mul r15; add r8,  rax; adc r9,  rdx; adc r10, 0; adc r11, 0; adc rbx, 0
-    mov rax, qword ptr [rsp + 40]; mul r15; add r9,  rax; adc r10, rdx; adc r11, 0; adc rbx, 0
-    mov rax, qword ptr [rsp + 48]; mul r15; add r10, rax; adc r11, rdx; adc rbx, 0
-    mov rax, qword ptr [rsp + 56]; mul r15; add r11, rax; adc rbx, rdx
-    imul rbx, rbx, 38
-    add r8, rbx; adc r9, 0; adc r10, 0; adc r11, 0
+# xfe_mul(rdi=out, rsi=a, rdx=b) — fully unrolled register-resident 4x4 + mod 2^255-19
+.p2align 4
+xfe_mul:
+    push rbp; push rbx; push r12; push r13; push r14; push r15
+    mov rbp, rdx                                    # rbp = b
+    # Row 0: a[0] * b[0..3] -> r8..r12
+    mov rbx, qword ptr [rsi + 0]
+    mov rax, qword ptr [rbp + 0];  mul rbx; mov r8,  rax; mov rcx, rdx
+    mov rax, qword ptr [rbp + 8];  mul rbx; add rax, rcx; adc rdx, 0; mov r9,  rax; mov rcx, rdx
+    mov rax, qword ptr [rbp + 16]; mul rbx; add rax, rcx; adc rdx, 0; mov r10, rax; mov rcx, rdx
+    mov rax, qword ptr [rbp + 24]; mul rbx; add rax, rcx; adc rdx, 0; mov r11, rax; mov r12, rdx
+    # Row 1: a[1] * b[0..3] += r9..r12, -> r13
+    mov rbx, qword ptr [rsi + 8]
+    mov rax, qword ptr [rbp + 0];  mul rbx; add r9,  rax; adc rdx, 0; mov rcx, rdx
+    mov rax, qword ptr [rbp + 8];  mul rbx; add rax, rcx; adc rdx, 0; add r10, rax; adc rdx, 0; mov rcx, rdx
+    mov rax, qword ptr [rbp + 16]; mul rbx; add rax, rcx; adc rdx, 0; add r11, rax; adc rdx, 0; mov rcx, rdx
+    mov rax, qword ptr [rbp + 24]; mul rbx; add rax, rcx; adc rdx, 0; add r12, rax; adc rdx, 0; mov r13, rdx
+    # Row 2: a[2] * b[0..3] += r10..r13, -> r14
+    mov rbx, qword ptr [rsi + 16]
+    mov rax, qword ptr [rbp + 0];  mul rbx; add r10, rax; adc rdx, 0; mov rcx, rdx
+    mov rax, qword ptr [rbp + 8];  mul rbx; add rax, rcx; adc rdx, 0; add r11, rax; adc rdx, 0; mov rcx, rdx
+    mov rax, qword ptr [rbp + 16]; mul rbx; add rax, rcx; adc rdx, 0; add r12, rax; adc rdx, 0; mov rcx, rdx
+    mov rax, qword ptr [rbp + 24]; mul rbx; add rax, rcx; adc rdx, 0; add r13, rax; adc rdx, 0; mov r14, rdx
+    # Row 3: a[3] * b[0..3] += r11..r14, -> r15
+    mov rbx, qword ptr [rsi + 24]
+    mov rax, qword ptr [rbp + 0];  mul rbx; add r11, rax; adc rdx, 0; mov rcx, rdx
+    mov rax, qword ptr [rbp + 8];  mul rbx; add rax, rcx; adc rdx, 0; add r12, rax; adc rdx, 0; mov rcx, rdx
+    mov rax, qword ptr [rbp + 16]; mul rbx; add rax, rcx; adc rdx, 0; add r13, rax; adc rdx, 0; mov rcx, rdx
+    mov rax, qword ptr [rbp + 24]; mul rbx; add rax, rcx; adc rdx, 0; add r14, rax; adc rdx, 0; mov r15, rdx
+    # Reduce (r8..r11) += 38 * (r12..r15)
+    mov ebp, 38
+    mov rax, r12; mul rbp; add r8,  rax; mov rcx, rdx; adc rcx, 0
+    mov rax, r13; mul rbp; add rax, rcx; adc rdx, 0; add r9,  rax; mov rcx, rdx; adc rcx, 0
+    mov rax, r14; mul rbp; add rax, rcx; adc rdx, 0; add r10, rax; mov rcx, rdx; adc rcx, 0
+    mov rax, r15; mul rbp; add rax, rcx; adc rdx, 0; add r11, rax; adc rdx, 0
+    imul rdx, rdx, 38
+    add r8, rdx; adc r9, 0; adc r10, 0; adc r11, 0
     sbb rax, rax; and eax, 38
     add r8, rax
-    mov qword ptr [r12 + 0], r8;  mov qword ptr [r12 + 8], r9
-    mov qword ptr [r12 + 16], r10; mov qword ptr [r12 + 24], r11
-    add rsp, 88
+    mov qword ptr [rdi + 0], r8;  mov qword ptr [rdi + 8], r9
+    mov qword ptr [rdi + 16], r10; mov qword ptr [rdi + 24], r11
     pop r15; pop r14; pop r13; pop r12; pop rbx; pop rbp; ret
 
+# xfe_sq(rdi=out, rsi=a) — dedicated 10-mul register-resident squaring + mod 2^255-19
+.p2align 4
 xfe_sq:
-    mov rdx, rsi
-    jmp xfe_mul
+    push rbp; push rbx; push r12; push r13; push r14; push r15
+    # 6 off-diagonal products -> r9..r14
+    mov rbx, qword ptr [rsi + 0]
+    mov rax, qword ptr [rsi + 8];  mul rbx; mov r9,  rax; mov r10, rdx
+    mov rax, qword ptr [rsi + 16]; mul rbx; add r10, rax; adc rdx, 0; mov r11, rdx
+    mov rax, qword ptr [rsi + 24]; mul rbx; add r11, rax; adc rdx, 0; mov r12, rdx
+    mov rbx, qword ptr [rsi + 8]
+    mov rax, qword ptr [rsi + 16]; mul rbx; add r11, rax; adc rdx, 0; mov rcx, rdx
+    mov rax, qword ptr [rsi + 24]; mul rbx; add rax, rcx; adc rdx, 0; add r12, rax; adc rdx, 0; mov r13, rdx
+    mov rbx, qword ptr [rsi + 16]
+    mov rax, qword ptr [rsi + 24]; mul rbx; add r13, rax; adc rdx, 0; mov r14, rdx
+    # Double off-diagonal sum into r9..r15
+    xor r15d, r15d
+    add r9,  r9
+    adc r10, r10
+    adc r11, r11
+    adc r12, r12
+    adc r13, r13
+    adc r14, r14
+    adc r15, r15
+    # Add 4 diagonal squares a[0]^2 .. a[3]^2
+    xor ebx, ebx
+    mov rax, qword ptr [rsi + 0];  mul rax; mov r8, rax
+    add r9, rdx; setc bl
+    mov rax, qword ptr [rsi + 8];  mul rax; add rax, rbx; adc rdx, 0
+    add r10, rax; adc r11, rdx; setc bl
+    mov rax, qword ptr [rsi + 16]; mul rax; add rax, rbx; adc rdx, 0
+    add r12, rax; adc r13, rdx; setc bl
+    mov rax, qword ptr [rsi + 24]; mul rax; add rax, rbx; adc rdx, 0
+    add r14, rax; adc r15, rdx
+    # Reduce (r8..r11) += 38 * (r12..r15)
+    mov ebp, 38
+    mov rax, r12; mul rbp; add r8,  rax; mov rcx, rdx; adc rcx, 0
+    mov rax, r13; mul rbp; add rax, rcx; adc rdx, 0; add r9,  rax; mov rcx, rdx; adc rcx, 0
+    mov rax, r14; mul rbp; add rax, rcx; adc rdx, 0; add r10, rax; mov rcx, rdx; adc rcx, 0
+    mov rax, r15; mul rbp; add rax, rcx; adc rdx, 0; add r11, rax; adc rdx, 0
+    imul rdx, rdx, 38
+    add r8, rdx; adc r9, 0; adc r10, 0; adc r11, 0
+    sbb rax, rax; and eax, 38
+    add r8, rax
+    mov qword ptr [rdi + 0], r8;  mov qword ptr [rdi + 8], r9
+    mov qword ptr [rdi + 16], r10; mov qword ptr [rdi + 24], r11
+    pop r15; pop r14; pop r13; pop r12; pop rbx; pop rbp; ret
 
 # xfe_mul_a24(rdi=out, rsi=a) — a * 121665
 xfe_mul_a24:
@@ -133,24 +195,45 @@ xfe_freeze:
     mov qword ptr [rdi + 16], r10; mov qword ptr [rdi + 24], r11
     ret
 
+# .Lxfe_sqn(rdi=dst, rsi=src, ebx=count) — dst = src^(2^count)
+.Lxfe_sqn:
+    call xfe_sq
+    mov rsi, rdi
+    dec ebx; jnz .Lxfe_sqn
+    ret
+
+# xfe_inv(rdi=out, rsi=a) — RFC 7748 addition chain: z^(2^255 - 21) in 254 sq + 11 mul!
 xfe_inv:
     push rbp; mov rbp, rsp
-    push rbx; push r12
-    sub rsp, 64
-    # [rsp+0..31]: res, [rsp+32..63]: base
-    mov r12, rdi
-    lea rdi, [rsp + 32]; mov edx, 32; call xpe_memcpy
-    mov qword ptr [rsp + 0], 1; mov qword ptr [rsp + 8], 0
-    mov qword ptr [rsp + 16], 0; mov qword ptr [rsp + 24], 0
-    xor ebx, ebx
-1:  cmp ebx, 2; je 2f
-    cmp ebx, 4; je 2f
-    mov rdi, rsp; mov rsi, rsp; lea rdx, [rsp + 32]; call xfe_mul
-2:  lea rdi, [rsp + 32]; lea rsi, [rsp + 32]; call xfe_sq
-    inc ebx; cmp ebx, 255; jb 1b
+    push rbx; push r12; push r13
+    sub rsp, 136
+    # [rsp+0]: t0, [rsp+32]: s1 (z2/z_5_0/z_20_0/z_50_0), [rsp+64]: s2 (z9/z_10_0/z_100_0), [rsp+96]: z11
+    mov r12, rdi; mov r13, rsi
+    lea rdi, [rsp + 32]; mov rsi, r13; call xfe_sq                  # z2 = z^2
+    mov rdi, rsp; lea rsi, [rsp + 32]; mov ebx, 2; call .Lxfe_sqn   # t0 = z^8
+    lea rdi, [rsp + 64]; mov rsi, rsp; mov rdx, r13; call xfe_mul   # z9 = z^9
+    lea rdi, [rsp + 96]; lea rsi, [rsp + 64]; lea rdx, [rsp + 32]; call xfe_mul # z11 = z^11
+    mov rdi, rsp; lea rsi, [rsp + 96]; call xfe_sq                  # t0 = z^22
+    lea rdi, [rsp + 32]; mov rsi, rsp; lea rdx, [rsp + 64]; call xfe_mul # z_5_0 = z^(2^5-1)
+    mov rdi, rsp; lea rsi, [rsp + 32]; mov ebx, 5; call .Lxfe_sqn   # t0 = z^(2^10-2^5)
+    lea rdi, [rsp + 64]; mov rsi, rsp; lea rdx, [rsp + 32]; call xfe_mul # z_10_0 = z^(2^10-1)
+    mov rdi, rsp; lea rsi, [rsp + 64]; mov ebx, 10; call .Lxfe_sqn  # t0 = z^(2^20-2^10)
+    lea rdi, [rsp + 32]; mov rsi, rsp; lea rdx, [rsp + 64]; call xfe_mul # z_20_0 = z^(2^20-1)
+    mov rdi, rsp; lea rsi, [rsp + 32]; mov ebx, 20; call .Lxfe_sqn  # t0 = z^(2^40-2^20)
+    mov rdi, rsp; mov rsi, rsp; lea rdx, [rsp + 32]; call xfe_mul   # t0 = z^(2^40-1)
+    mov rdi, rsp; mov rsi, rsp; mov ebx, 10; call .Lxfe_sqn         # t0 = z^(2^50-2^10)
+    lea rdi, [rsp + 32]; mov rsi, rsp; lea rdx, [rsp + 64]; call xfe_mul # z_50_0 = z^(2^50-1)
+    mov rdi, rsp; lea rsi, [rsp + 32]; mov ebx, 50; call .Lxfe_sqn  # t0 = z^(2^100-2^50)
+    lea rdi, [rsp + 64]; mov rsi, rsp; lea rdx, [rsp + 32]; call xfe_mul # z_100_0 = z^(2^100-1)
+    mov rdi, rsp; lea rsi, [rsp + 64]; mov ebx, 100; call .Lxfe_sqn # t0 = z^(2^200-2^100)
+    mov rdi, rsp; mov rsi, rsp; lea rdx, [rsp + 64]; call xfe_mul   # t0 = z^(2^200-1)
+    mov rdi, rsp; mov rsi, rsp; mov ebx, 50; call .Lxfe_sqn         # t0 = z^(2^250-2^50)
+    mov rdi, rsp; mov rsi, rsp; lea rdx, [rsp + 32]; call xfe_mul   # t0 = z^(2^250-1)
+    mov rdi, rsp; mov rsi, rsp; mov ebx, 5; call .Lxfe_sqn          # t0 = z^(2^255-32)
+    mov rdi, rsp; mov rsi, rsp; lea rdx, [rsp + 96]; call xfe_mul   # t0 = z^(2^255-21)
     mov rdi, r12; mov rsi, rsp; call xfe_freeze
-    add rsp, 64
-    pop r12; pop rbx; pop rbp; ret
+    add rsp, 136
+    pop r13; pop r12; pop rbx; pop rbp; ret
 
 # ============================================================================
 # 2. X25519 (RFC 7748): xpe_x25519_raw(rdi=out32, rsi=scalar32, rdx=u32) -> 32 or -1
@@ -336,28 +419,12 @@ xed_sc_muladd:
     push rbp; mov rbp, rsp
     push rbx; push r12; push r14; push r15
     sub rsp, 64
-    mov r12, rdi; mov r14, rsi; mov r15, rdx; push rcx
-    xor eax, eax
-    mov qword ptr [rsp+8], rax;  mov qword ptr [rsp+16], rax
-    mov qword ptr [rsp+24], rax; mov qword ptr [rsp+32], rax
-    mov qword ptr [rsp+40], rax; mov qword ptr [rsp+48], rax
-    mov qword ptr [rsp+56], rax; mov qword ptr [rsp+64], rax
-    xor ecx, ecx
-1:  mov r8, qword ptr [r14 + rcx * 8]
-    xor r9d, r9d; xor ebx, ebx
-2:  mov rax, r8; mul qword ptr [r15 + r9 * 8]
-    lea r10, [rcx + r9]
-    add rax, qword ptr [rsp + 8 + r10 * 8]; adc rdx, 0
-    add rax, rbx; adc rdx, 0
-    mov qword ptr [rsp + 8 + r10 * 8], rax; mov rbx, rdx
-    inc r9; cmp r9, 4; jb 2b
-    lea r10, [rcx + 4]; mov qword ptr [rsp + 8 + r10 * 8], rbx
-    inc rcx; cmp rcx, 4; jb 1b
-    pop rcx
-    mov rax, qword ptr [rcx+0];  add qword ptr [rsp+0], rax
-    mov rax, qword ptr [rcx+8];  adc qword ptr [rsp+8], rax
-    mov rax, qword ptr [rcx+16]; adc qword ptr [rsp+16], rax
-    mov rax, qword ptr [rcx+24]; adc qword ptr [rsp+24], rax
+    mov r12, rdi; mov r14, rcx
+    mov rdi, rsp; call xmul_4x4
+    mov rax, qword ptr [r14+0];  add qword ptr [rsp+0], rax
+    mov rax, qword ptr [r14+8];  adc qword ptr [rsp+8], rax
+    mov rax, qword ptr [r14+16]; adc qword ptr [rsp+16], rax
+    mov rax, qword ptr [r14+24]; adc qword ptr [rsp+24], rax
     adc qword ptr [rsp+32], 0; adc qword ptr [rsp+40], 0
     adc qword ptr [rsp+48], 0; adc qword ptr [rsp+56], 0
     mov rdi, r12; mov rsi, rsp; call xed_sc_reduce
@@ -467,23 +534,8 @@ xp256_mul:
     push rbp; mov rbp, rsp
     push rbx; push r12; push r13; push r14; push r15
     sub rsp, 72
-    mov r12, rdi; mov r13, rsi; mov r14, rdx
-    xor eax, eax
-    mov qword ptr [rsp+0], rax;  mov qword ptr [rsp+8], rax
-    mov qword ptr [rsp+16], rax; mov qword ptr [rsp+24], rax
-    mov qword ptr [rsp+32], rax; mov qword ptr [rsp+40], rax
-    mov qword ptr [rsp+48], rax; mov qword ptr [rsp+56], rax
-    xor ecx, ecx
-1:  mov r8, qword ptr [r13 + rcx * 8]
-    xor r9d, r9d; xor ebx, ebx
-2:  mov rax, r8; mul qword ptr [r14 + r9 * 8]
-    lea r10, [rcx + r9]
-    add rax, qword ptr [rsp + r10 * 8]; adc rdx, 0
-    add rax, rbx; adc rdx, 0
-    mov qword ptr [rsp + r10 * 8], rax; mov rbx, rdx
-    inc r9; cmp r9, 4; jb 2b
-    lea r10, [rcx + 4]; mov qword ptr [rsp + r10 * 8], rbx
-    inc rcx; cmp rcx, 4; jb 1b
+    mov r12, rdi
+    mov rdi, rsp; call xmul_4x4
 
     mov r8,  qword ptr [rsp+32]; mov r9,  qword ptr [rsp+40]
     mov r10, qword ptr [rsp+48]; mov r11, qword ptr [rsp+56]
@@ -624,37 +676,17 @@ xp256_swap32:
 .Lxpe_op_ed25519_pub:
     cmp qword ptr [r12+8], 32;  jb .Lxpe_ret_neg1
     cmp qword ptr [r12+24], 32; jb .Lxpe_ret_neg1
-    sub rsp, 320
-    mov rdi, qword ptr [r12+0]; mov esi, 32; mov rdx, rsp; xor ecx, ecx; call xpe_sha512_raw
-    and byte ptr [rsp+0], 248; and byte ptr [rsp+31], 63; or byte ptr [rsp+31], 64
-    lea rdi, [rsp+64];  call xed_base_pt
-    lea rdi, [rsp+192]; lea rsi, [rsp+64]; mov rdx, rsp; call xed_scalarmult
-    mov rdi, qword ptr [r12+16]; lea rsi, [rsp+192]; call xed_encode
-    add rsp, 320; mov eax, 32; jmp .Lxpe_ret
+    mov rdi, qword ptr [r12+0]; mov rsi, qword ptr [r12+16]
+    call xpe_ed25519_pub_raw
+    mov eax, 32; jmp .Lxpe_ret
 
 .Lxpe_op_ed25519_sign:
     cmp qword ptr [r12+8], 32;  jb .Lxpe_ret_neg1
     cmp qword ptr [r12+40], 64; jb .Lxpe_ret_neg1
-    sub rsp, 512
-    mov rdi, qword ptr [r12+0]; mov esi, 32; mov rdx, rsp; xor ecx, ecx; call xpe_sha512_raw
-    and byte ptr [rsp+0], 248; and byte ptr [rsp+31], 63; or byte ptr [rsp+31], 64
-    lea rdi, [rsp+224]; call xed_base_pt
-    lea rdi, [rsp+352]; lea rsi, [rsp+224]; mov rdx, rsp; call xed_scalarmult
-    lea rdi, [rsp+64];  lea rsi, [rsp+352]; call xed_encode
-    mov rdi, qword ptr [r12+24]; add rdi, 64; call r13; mov rbx, rax
-    mov rdi, rbx; lea rsi, [rsp+32]; mov edx, 32; call xpe_memcpy
-    lea rdi, [rbx+32]; mov rsi, qword ptr [r12+16]; mov rdx, qword ptr [r12+24]; call xpe_memcpy
-    mov rdi, rbx; mov rsi, qword ptr [r12+24]; add rsi, 32; lea rdx, [rsp+96]; xor ecx, ecx; call xpe_sha512_raw
-    lea rdi, [rsp+160]; lea rsi, [rsp+96]; call xed_sc_reduce
-    lea rdi, [rsp+352]; lea rsi, [rsp+224]; lea rdx, [rsp+160]; call xed_scalarmult
-    mov rdi, qword ptr [r12+32]; lea rsi, [rsp+352]; call xed_encode
-    mov rdi, rbx; mov rsi, qword ptr [r12+32]; mov edx, 32; call xpe_memcpy
-    lea rdi, [rbx+32]; lea rsi, [rsp+64]; mov edx, 32; call xpe_memcpy
-    lea rdi, [rbx+64]; mov rsi, qword ptr [r12+16]; mov rdx, qword ptr [r12+24]; call xpe_memcpy
-    mov rdi, rbx; mov rsi, qword ptr [r12+24]; add rsi, 64; lea rdx, [rsp+96]; xor ecx, ecx; call xpe_sha512_raw
-    lea rdi, [rsp+192]; lea rsi, [rsp+96]; call xed_sc_reduce
-    mov rdi, qword ptr [r12+32]; add rdi, 32; lea rsi, [rsp+192]; mov rdx, rsp; lea rcx, [rsp+160]; call xed_sc_muladd
-    add rsp, 512; mov eax, 64; jmp .Lxpe_ret
+    mov rdi, qword ptr [r12+0]; mov rsi, qword ptr [r12+16]
+    mov rdx, qword ptr [r12+24]; mov rcx, qword ptr [r12+32]
+    call xpe_ed25519_sign_raw
+    mov eax, 64; jmp .Lxpe_ret
 
 .Lxpe_op_ed25519_verify:
     cmp qword ptr [r12+8], 32;  jb 8f

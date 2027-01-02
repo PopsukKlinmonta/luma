@@ -236,6 +236,58 @@
     jo 8f
     and rax, -4096
     mov r14, rax
+    cmp r14, 262144
+    ja .Lfvg_alloc
+.Lfvg_vcache:
+    lea r8, [rip + 0]
+.Lfvg_lock:
+    lock bts dword ptr [r8], 0
+    jnc .Lfvg_have
+    pause
+    jmp .Lfvg_lock
+.Lfvg_have:
+    xor ebx, ebx
+    mov r9, -1
+    lea rcx, [r8 + 16]
+    mov edx, 4
+.Lfvg_scan:
+    mov rax, qword ptr [rcx]
+    test rax, rax
+    jz .Lfvg_snext
+    mov rsi, qword ptr [rcx + 8]
+    cmp rsi, r14
+    jb .Lfvg_snext
+    cmp rsi, r9
+    jae .Lfvg_snext
+    mov rbx, rcx
+    mov r9, rsi
+.Lfvg_snext:
+    add rcx, 16
+    dec edx
+    jnz .Lfvg_scan
+    test rbx, rbx
+    jz .Lfvg_miss
+    mov rax, qword ptr [rbx]
+    mov qword ptr [rbx], 0
+    mov qword ptr [rbx + 8], 0
+    sub qword ptr [r8 + 8], r9
+    mov dword ptr [r8], 0
+    mov r14, r9
+    cmp qword ptr [r12], 0
+    jne .Lfvg_have_mem
+    mov rcx, qword ptr [r12 + 8]
+    test rcx, rcx
+    jz .Lfvg_have_mem
+    push rax
+    lea rdi, [rax + 16]
+    imul rcx, r13
+    xor eax, eax
+    rep stosb
+    pop rax
+    jmp .Lfvg_have_mem
+.Lfvg_miss:
+    mov dword ptr [r8], 0
+.Lfvg_alloc:
     xor edi, edi
     mov rsi, r14
     mov edx, 3                              # PROT_READ | PROT_WRITE
@@ -247,6 +299,7 @@
     jc 8f
     test rax, rax
     jle 8f
+.Lfvg_have_mem:
     mov qword ptr [rax], r14
     mov qword ptr [rax + 8], 0
     lea r15, [rax + 16]
@@ -283,66 +336,43 @@
     push rax
     lea rdi, [rsi - 16]
     mov rsi, qword ptr [rdi]
+    cmp rsi, 262144
+    ja .Lfvf_unmap
+.Lfvf_vcache:
+    lea r8, [rip + 0]
+.Lfvf_lock:
+    lock bts dword ptr [r8], 0
+    jnc .Lfvf_have
+    pause
+    jmp .Lfvf_lock
+.Lfvf_have:
+    mov rdx, qword ptr [r8 + 8]
+    add rdx, rsi
+    cmp rdx, 524288
+    ja .Lfvf_unlock_unmap
+    lea rcx, [r8 + 16]
+    lea r9, [r8 + 80]
+.Lfvf_scan:
+    cmp qword ptr [rcx], 0
+    je .Lfvf_store
+    add rcx, 16
+    cmp rcx, r9
+    jb .Lfvf_scan
+.Lfvf_unlock_unmap:
+    mov dword ptr [r8], 0
+.Lfvf_unmap:
     mov eax, 73                             # FreeBSD SYS_munmap
     syscall
     pop rax
 1:  ret
-.Lfbsd_vec_free_end:
-
-# __rt_fs_read_line(rdi=&out_opt) on FreeBSD x86_64
-.Lfbsd_fs_rl_start:
-    push rbp; mov rbp, rsp
-    push rbx; push r12; push r13
-    sub rsp, 56
-    mov r12, rdi
-    xor r13d, r13d
-    mov qword ptr [rbp - 48], 0
-    mov qword ptr [rbp - 40], 0
-    mov qword ptr [rbp - 32], 0
-1:  mov eax, 3                              # FreeBSD SYS_read
-    xor edi, edi
-    lea rsi, [rbp - 56]
-    mov edx, 1
-    syscall
-    jnc 11f
-    cmp eax, 4; je 1b                       # EINTR
-    jmp 3f
-11: cmp rax, 1
-    jne 3f
-    mov r13d, 1
-    movzx esi, byte ptr [rbp - 56]
-    cmp esi, 10
-    je 2f
-    lea rdi, [rbp - 48]
-    .byte 0xE8; .long 0
-.Lfrl_p_sbb:
-    jmp 1b
-2:  mov rax, qword ptr [rbp - 40]
-    test rax, rax
-    jz 4f
-    mov rcx, qword ptr [rbp - 48]
-    cmp byte ptr [rcx + rax - 1], 13
-    jne 4f
-    dec qword ptr [rbp - 40]
-    jmp 4f
-3:  test r13d, r13d
-    jnz 4f
-    mov qword ptr [r12], 0
-    mov qword ptr [r12 + 8], 0
-    jmp 5f
-4:  lea rdi, [rbp - 48]
-    .byte 0xE8; .long 0
-.Lfrl_p_sbt:
-    mov qword ptr [r12], 1
-    mov qword ptr [r12 + 8], rax
-    lea rdi, [rbp - 48]
-    .byte 0xE8; .long 0
-.Lfrl_p_free:
-5:  mov rax, r12
-    lea rsp, [rbp - 24]
-    pop r13; pop r12; pop rbx; pop rbp
+.Lfvf_store:
+    mov qword ptr [rcx], rdi
+    mov qword ptr [rcx + 8], rsi
+    mov qword ptr [r8 + 8], rdx
+    mov dword ptr [r8], 0
+    pop rax
     ret
-.Lfbsd_fs_rl_end:
+.Lfbsd_vec_free_end:
 
 # HELPER_FS_RAW_IO(rdi=path, rsi=buf, rdx=len, rcx=0(read)|mode(write)) -> rax=bytes|-1
 .Lfbsd_fs_raw_start:
@@ -836,17 +866,33 @@
     jz 2f
     or ebx, 0x20                            # EV_CLEAR
 2:  # Filter 1: EVFILT_READ (-1)
-    test r14d, 1
-    jnz 3f
+    # On mod/del (r15d != 0), always EV_DELETE first so EV_CLEAR changes take effect (#216).
     test r15d, r15d
-    jz 4f                                   # add without EPOLLIN -> skip
-    mov r8d, 2                              # EV_DELETE
-    jmp 31f
-3:  mov r8d, ebx
-31: xor eax, eax
+    jz 3f
     mov qword ptr [rsp + 0], r13            # ident = fd
     mov word ptr  [rsp + 8], -1             # EVFILT_READ
-    mov word ptr  [rsp + 10], r8w           # flags
+    mov word ptr  [rsp + 10], 2             # EV_DELETE
+    mov dword ptr [rsp + 12], 0
+    mov qword ptr [rsp + 16], 0
+    mov qword ptr [rsp + 24], 0
+    mov qword ptr [rsp + 32], 0
+    mov qword ptr [rsp + 40], 0
+    mov qword ptr [rsp + 48], 0
+    mov qword ptr [rsp + 56], 0
+    mov rdi, r12; mov rsi, rsp; mov edx, 1
+    xor r10d, r10d; xor r8d, r8d; xor r9d, r9d
+    mov eax, 560                            # FreeBSD SYS_kevent
+    syscall
+    jnc 3f
+    cmp eax, 2                              # ignore ENOENT on EV_DELETE
+    je 3f
+    neg rax
+    jmp 9f
+3:  test r14d, 1
+    jz 4f
+    mov qword ptr [rsp + 0], r13            # ident = fd
+    mov word ptr  [rsp + 8], -1             # EVFILT_READ
+    mov word ptr  [rsp + 10], bx            # EV_ADD | EV_ENABLE [| EV_CLEAR]
     mov dword ptr [rsp + 12], 0
     mov qword ptr [rsp + 16], 0
     mov qword ptr [rsp + 24], 0
@@ -859,23 +905,35 @@
     mov eax, 560                            # FreeBSD SYS_kevent
     syscall
     jnc 4f
-    test r14d, 1
-    jnz 32f
-    cmp eax, 2                              # ignore ENOENT on EV_DELETE only
-    je 4f
-32: neg rax
+    neg rax
     jmp 9f
 4:  # Filter 2: EVFILT_WRITE (-2)
-    test r14d, 4
-    jnz 5f
     test r15d, r15d
-    jz 8f
-    mov r8d, 2                              # EV_DELETE
-    jmp 51f
-5:  mov r8d, ebx
-51: mov qword ptr [rsp + 0], r13
+    jz 5f
+    mov qword ptr [rsp + 0], r13
     mov word ptr  [rsp + 8], -2             # EVFILT_WRITE
-    mov word ptr  [rsp + 10], r8w
+    mov word ptr  [rsp + 10], 2             # EV_DELETE
+    mov dword ptr [rsp + 12], 0
+    mov qword ptr [rsp + 16], 0
+    mov qword ptr [rsp + 24], 0
+    mov qword ptr [rsp + 32], 0
+    mov qword ptr [rsp + 40], 0
+    mov qword ptr [rsp + 48], 0
+    mov qword ptr [rsp + 56], 0
+    mov rdi, r12; mov rsi, rsp; mov edx, 1
+    xor r10d, r10d; xor r8d, r8d; xor r9d, r9d
+    mov eax, 560
+    syscall
+    jnc 5f
+    cmp eax, 2                              # ignore ENOENT on EV_DELETE
+    je 5f
+    neg rax
+    jmp 9f
+5:  test r14d, 4
+    jz 8f
+    mov qword ptr [rsp + 0], r13
+    mov word ptr  [rsp + 8], -2             # EVFILT_WRITE
+    mov word ptr  [rsp + 10], bx            # EV_ADD | EV_ENABLE [| EV_CLEAR]
     mov dword ptr [rsp + 12], 0
     mov qword ptr [rsp + 16], 0
     mov qword ptr [rsp + 24], 0
@@ -888,11 +946,7 @@
     mov eax, 560
     syscall
     jnc 8f
-    test r14d, 4
-    jnz 52f
-    cmp eax, 2
-    je 8f
-52: neg rax
+    neg rax
     jmp 9f
 8:  xor eax, eax
 9:  add rsp, 64
@@ -932,14 +986,24 @@
     neg rax
     jmp .Lfne_w_ret
 41: test rax, rax; jle .Lfne_w_ret
-    xor ecx, ecx
-5:  cmp rcx, rax; jae .Lfne_w_ret
+    xor ecx, ecx                            # i = 0
+    xor r11d, r11d                          # stored = 0 (#527 deduplicate fds)
+5:  cmp rcx, rax; jae 59f
     mov r9, rcx
     shl r9, 6                               # i * 64
     mov r10, qword ptr [rsp + 16 + r9]      # kevent.ident
-    mov qword ptr [r12 + rcx * 8], r10
-    inc rcx
+    xor edx, edx                            # j = 0
+51: cmp rdx, r11; jae 52f
+    cmp qword ptr [r12 + rdx * 8], r10
+    je 53f
+    inc rdx
+    jmp 51b
+52: mov qword ptr [r12 + r11 * 8], r10
+    inc r11
+53: inc rcx
     jmp 5b
+59: mov rax, r11
+    jmp .Lfne_w_ret
 .Lfne_w_zero:
     xor eax, eax
 .Lfne_w_ret:
@@ -968,13 +1032,13 @@
     mov rdx, rcx; shl rdx, 4; add rdx, r14    # peer_i
     mov r8, r12; shr r8, 32
     test r8d, r8d; jnz 20f
-    # recvfrom(fd, buf_i, stride, 0, peer_i, &addrlen)
+    # recvfrom(fd, buf_i, stride, MSG_DONTWAIT=0x80, peer_i, &addrlen)
     mov dword ptr [rsp], 16
     push rcx
     mov edi, r12d
     mov rsi, rax
     mov rdx, rbp
-    xor r10d, r10d
+    mov r10d, 0x80                          # FreeBSD MSG_DONTWAIT
     mov r8, rcx; shl r8, 4; add r8, r14
     lea r9, [rsp + 8]
     mov eax, 29                             # FreeBSD SYS_recvfrom
@@ -999,7 +1063,6 @@
     syscall
     pop rcx
     jc 70f
-    mov qword ptr [r15 + rcx * 8], rax
     inc rcx
     jmp 10b
 70: test rcx, rcx; jnz 80f                  # already transferred >= 1 packet
@@ -1032,6 +1095,7 @@
     cmp edi, 14; je .Lfso_crecv
     cmp edi, 15; je .Lfso_cclose
     cmp edi, 16; je .Lfso_cfree
+    cmp edi, 17; je .Lfso_spawn
     xor eax, eax
     ret
 
@@ -1202,8 +1266,8 @@
 .Lfso_csend:
     push rbx; push r12
     mov rbx, rsi; mov r12, rdx
-1:  mov rsi, rbx; call .Lfso_mlock
-    cmp dword ptr [rbx + 4], 0; jne 4f
+    mov rsi, rbx; call .Lfso_mlock
+1:  cmp dword ptr [rbx + 4], 0; jne 4f
     mov rax, qword ptr [rbx + 24]
     cmp rax, qword ptr [rbx + 16]; jae 3f
     mov rcx, qword ptr [rbx + 40]
@@ -1214,27 +1278,32 @@
 2:  mov qword ptr [rbx + 40], rcx
     inc qword ptr [rbx + 24]
     inc dword ptr [rbx + 8]
+    mov r12d, dword ptr [rbx + 56]
     mov rsi, rbx; call .Lfso_munlock
+    test r12d, r12d; jz 5f
     lea rdi, [rbx + 8]; mov esi, 16; mov edx, 1; xor r10d, r10d; xor r8d, r8d
     mov eax, 454; syscall
-    mov eax, 1
+5:  mov eax, 1
     pop r12; pop rbx; ret
 3:  mov eax, dword ptr [rbx + 12]
+    inc dword ptr [rbx + 60]
     push rax
     mov rsi, rbx; call .Lfso_munlock
     pop rdx
     lea rdi, [rbx + 12]; mov esi, 15; xor r10d, r10d; xor r8d, r8d
     mov eax, 454; syscall
+    mov rsi, rbx; call .Lfso_mlock
+    dec dword ptr [rbx + 60]
     jmp 1b
 4:  mov rsi, rbx; call .Lfso_munlock
     xor eax, eax
     pop r12; pop rbx; ret
 
 .Lfso_crecv:
-    push rbx; push r12; push r13
+    push rbx; push r12; push r13; push r14
     mov rbx, rsi; mov r12, rdx
-1:  mov rsi, rbx; call .Lfso_mlock
-    cmp qword ptr [rbx + 24], 0; jz 3f
+    mov rsi, rbx; call .Lfso_mlock
+1:  cmp qword ptr [rbx + 24], 0; jz 3f
     mov rcx, qword ptr [rbx + 32]
     mov r13, qword ptr [rbx + 64 + rcx * 8]
     inc rcx
@@ -1243,38 +1312,47 @@
 2:  mov qword ptr [rbx + 32], rcx
     dec qword ptr [rbx + 24]
     inc dword ptr [rbx + 12]
+    mov r14d, dword ptr [rbx + 60]
     mov rsi, rbx; call .Lfso_munlock
+    test r14d, r14d; jz 5f
     lea rdi, [rbx + 12]; mov esi, 16; mov edx, 1; xor r10d, r10d; xor r8d, r8d
     mov eax, 454; syscall
-    mov qword ptr [r12 + 0], 1
+5:  mov qword ptr [r12 + 0], 1
     mov qword ptr [r12 + 8], r13
     mov rax, r12
-    pop r13; pop r12; pop rbx; ret
+    pop r14; pop r13; pop r12; pop rbx; ret
 3:  cmp dword ptr [rbx + 4], 0; jne 4f
     mov r13d, dword ptr [rbx + 8]
+    inc dword ptr [rbx + 56]
     mov rsi, rbx; call .Lfso_munlock
     lea rdi, [rbx + 8]; mov esi, 15; mov edx, r13d; xor r10d, r10d; xor r8d, r8d
     mov eax, 454; syscall
+    mov rsi, rbx; call .Lfso_mlock
+    dec dword ptr [rbx + 56]
     jmp 1b
 4:  mov rsi, rbx; call .Lfso_munlock
     mov qword ptr [r12 + 0], 0
     mov qword ptr [r12 + 8], 0
     mov rax, r12
-    pop r13; pop r12; pop rbx; ret
+    pop r14; pop r13; pop r12; pop rbx; ret
 
 .Lfso_cclose:
-    push rbx
+    push rbx; push r12; push r13
     mov rbx, rsi
     mov rsi, rbx; call .Lfso_mlock
     mov dword ptr [rbx + 4], 1
     inc dword ptr [rbx + 8]
     inc dword ptr [rbx + 12]
+    mov r12d, dword ptr [rbx + 56]
+    mov r13d, dword ptr [rbx + 60]
     mov rsi, rbx; call .Lfso_munlock
+    test r12d, r12d; jz 1f
     lea rdi, [rbx + 8]; mov esi, 16; mov edx, 0x7FFFFFFF; xor r10d, r10d; xor r8d, r8d
     mov eax, 454; syscall
+1:  test r13d, r13d; jz 2f
     lea rdi, [rbx + 12]; mov esi, 16; mov edx, 0x7FFFFFFF; xor r10d, r10d; xor r8d, r8d
     mov eax, 454; syscall
-    pop rbx
+2:  pop r13; pop r12; pop rbx
     ret
 
 .Lfso_cfree:

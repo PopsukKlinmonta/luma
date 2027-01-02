@@ -1,3 +1,4 @@
+// Protects signed and unsigned right-shift range guards (x >> 21, x >> 1) against incorrect width folding.
 function inRange(x: i64): bool {
     if ((x >> 21) != 0) { return false; }
     return true;

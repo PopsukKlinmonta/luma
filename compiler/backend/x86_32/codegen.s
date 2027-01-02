@@ -21,6 +21,8 @@ x32_catch:        .quad 0                       # active catch landing pad
 x32_cur_vmeta:    .quad 0
 x32_cur_fn_idx:   .quad 0
 x32_loop_depth:   .quad 0
+x32_sw_depth:     .quad 0
+x32_sw_lstack:    .space 256
 x32_brk_cnt:      .quad 0
 x32_cnt_cnt:      .quad 0
 x32_brk_offs:     .quad 0

@@ -72,11 +72,7 @@
 .Lcc_uefi_setcursor:
     mov r14d, 2
 .Lcc_uefi_conctl_2arg:
-    call cg_first_arg_push  # push rax (arg0)
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call cg_emit_expr
-    mov edi, 0x5EC28948; call emit_u32  # mov rdx, rax ; pop rsi
+    mov edi, 2; mov esi, 1; call .Lcc_uefi_eval_args  # rsi = arg0, rdx = arg1
     call emit_mov_edi_r14  # mov edi, op
     mov edi, HELPER_UEFI_CONCTL; mov esi, HBIT2_UEFI_CONCTL; call emit_call_helper2
     jmp .Lce_ret
@@ -136,10 +132,7 @@
     jmp .Lce_ret
 
 .Lcc_uefi_bootimg:
-    call cg_first_arg_push  # push rax (path)
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call cg_expr_to_rsi  # mov rsi, rax (cmdline) ; pop rdi (path)
+    mov edi, 2; xor esi, esi; call .Lcc_uefi_eval_args  # rdi = path, rsi = cmdline
     mov edi, HELPER_UEFI_BOOT; mov esi, HBIT2_UEFI_BOOT; call emit_call_helper2
     jmp .Lce_ret
 
@@ -151,20 +144,7 @@
     jmp .Lce_ret
 
 .Lcc_uefi_gop_rect:
-    call cg_first_arg_push  # push x
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
-    call cg_expr_r13_push  # push y
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
-    call cg_expr_r13_push  # push w
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
-    call cg_expr_r13_push  # push h
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call cg_emit_expr
-    mov edi, 0x59C08949; call emit_u32; mov edi, 0x5F5E5A; call emit_u24  # mov r8, rax (rgb) ; pop rcx (h) ; pop rdx (w) ; pop rsi (y) ; pop rdi (x)
+    mov edi, 5; xor esi, esi; call .Lcc_uefi_eval_args  # rdi=x, rsi=y, rdx=w, rcx=h, r8=rgb
     mov edi, HELPER_UEFI_BLT; mov esi, HBIT2_UEFI_BLT; call emit_call_helper2
     jmp .Lce_ret
 
@@ -180,10 +160,7 @@
 .Lcc_uefi_loc_proto:
     mov r14d, 3
 .Lcc_uefi_sys_2arg:
-    call cg_first_arg_push  # push arg0
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call cg_expr_to_rsi  # mov rsi, rax (arg1) ; pop rdi (arg0)
+    mov edi, 2; xor esi, esi; call .Lcc_uefi_eval_args  # rdi = arg0, rsi = arg1
     call emit_mov_edx_op; mov edi, r14d; call emit_u32  # mov edx, op
     mov edi, HELPER_UEFI_SYS; mov esi, HBIT2_UEFI_SYS; call emit_call_helper2
     jmp .Lce_ret
@@ -254,11 +231,8 @@
     jmp .Lce_ret
 
 .Lcc_uefi_writefile:
-    call cg_first_arg_push  # push path
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call cg_expr_to_rsi
-    mov edi, 0xC931; call emit_u16  # mov rsi, data ; pop rdi (path) ; xor ecx, ecx (op=0)
+    mov edi, 2; xor esi, esi; call .Lcc_uefi_eval_args  # rdi = path, rsi = data
+    mov edi, 0xC931; call emit_u16  # xor ecx, ecx (op=0)
     call .Lcc_call_uefi_fs_rw
     jmp .Lce_ret
 
@@ -281,21 +255,18 @@
 
 .Lcc_uefi_read_bytes:
     call cg_first_arg_push  # push path
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call .Lcc_push_u8buf                                       # push ptr, push cap
+    call .Lcc_uefi_next_arg
+    mov rdi, r13; call .Lcc_push_u8buf                         # push ptr, push cap
     movabs rdi, 0x4B95F5E5A; call emit_u64  # pop rdx (cap) ; pop rsi (ptr) ; pop rdi (path) ; mov ecx, 4
     call .Lcc_call_uefi_fs_rw
     jmp .Lce_ret
 
 .Lcc_uefi_write_bytes:
     call cg_first_arg_push  # push path
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd r14, dword ptr [rax + NODE_OFF_NEXT]
-    mov rdi, r14; call .Lcc_push_u8buf                         # push ptr, push cap
-    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call cg_emit_expr                                          # rax = req_len
+    call .Lcc_uefi_next_arg
+    mov rdi, r13; call .Lcc_push_u8buf                         # push ptr, push cap
+    call .Lcc_uefi_next_arg
+    call cg_expr_r13                                           # rax = req_len
     movabs rdi, 0x5AC0310279C08548; call emit_u64  # test rax, rax ; jns +2 ; xor eax, eax ; pop rdx (cap)
     movabs rdi, 0x5ED0420F48D03948; call emit_u64  # cmp rax, rdx ; cmovb rdx, rax ; pop rsi (ptr)
     mov edi, 0x5B95F; call emit_u32; xor edi, edi; call emit_u16  # pop rdi (path) ; mov ecx, 5
@@ -310,10 +281,7 @@
     jmp .Lce_ret
 
 .Lcc_uefi_setvar:
-    call cg_first_arg_push  # push name
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call cg_expr_to_rsi  # mov rsi, val ; pop rdi (name)
+    mov edi, 2; xor esi, esi; call .Lcc_uefi_eval_args  # rdi = name, rsi = val
     call emit_mov_edx_op; mov edi, 1; call emit_u32     # mov edx, 1
     call .Lcc_call_uefi_var
     jmp .Lce_ret
@@ -328,4 +296,55 @@
     call emit_mov_edx_op; mov edi, 3; call emit_u32     # mov edx, 3
     call .Lcc_call_uefi_var
     jmp .Lce_ret
+
+# Advance r13 to the next argument node index.
+.Lcc_uefi_next_arg:
+    mov rax, r13
+    shl rax, NODE_SHIFT
+    add rax, qword ptr [rip + g_nodes]
+    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
+    ret
+
+# Evaluate edi (1..5) arguments from [r12 + NODE_OFF_A] left-to-right and place
+# them into consecutive SysV ABI registers starting at esi (0=rdi, 1=rsi).
+.Lcc_uefi_eval_args:
+    push rbx
+    push r14
+    push r15
+    mov r14d, edi
+    mov r15d, esi
+    mov ebx, r15d
+    add ebx, r14d
+    dec ebx
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+.Lcc_uefi_ea_loop:
+    cmp r14d, 1
+    jle .Lcc_uefi_ea_last
+    call cg_expr_r13_push
+    call .Lcc_uefi_next_arg
+    dec r14d
+    jmp .Lcc_uefi_ea_loop
+.Lcc_uefi_ea_last:
+    call cg_expr_r13
+    mov edi, 0xC78948                       # mov rdi, rax
+    cmp ebx, 1; jne 1f; mov edi, 0xC68948; jmp 5f   # mov rsi, rax
+1:  cmp ebx, 2; jne 2f; mov edi, 0xC28948; jmp 5f   # mov rdx, rax
+2:  cmp ebx, 3; jne 3f; mov edi, 0xC18948; jmp 5f   # mov rcx, rax
+3:  cmp ebx, 4; jne 5f; mov edi, 0xC08949           # mov r8, rax
+5:  call emit_u24
+.Lcc_uefi_ea_pop:
+    dec ebx
+    cmp ebx, r15d
+    jl .Lcc_uefi_ea_done
+    mov edi, 0x5F                           # pop rdi
+    cmp ebx, 1; jne 6f; mov edi, 0x5E; jmp 9f       # pop rsi
+6:  cmp ebx, 2; jne 7f; mov edi, 0x5A; jmp 9f       # pop rdx
+7:  cmp ebx, 3; jne 9f; mov edi, 0x59               # pop rcx
+9:  call emit_u8
+    jmp .Lcc_uefi_ea_pop
+.Lcc_uefi_ea_done:
+    pop r15
+    pop r14
+    pop rbx
+    ret
 

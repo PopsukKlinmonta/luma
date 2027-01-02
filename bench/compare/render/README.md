@@ -35,6 +35,10 @@ native CPU tuning in C and Rust. `--checked` adds the C `-ftrapv` and Rust
 - **rays** tests each pixel against each visible face. **spans** finds the
   boundaries of three nested squares per face using Q31 fixed-point edges,
   then fills each row. Both process all 1,024 camera phases at 40 × 40.
+  In `workloads.lm`, the Luma scanline version (`draw_spans`) is inlined by
+  hand for speed rather than split into the small struct-returning helpers
+  (`orient`, `bound`, `edge_at`, `fill_span`) used in `workloads.c` and
+  `workloads.rs`.
   Python computes the reference with integer projection and verifies the
   recorded checksum of the first 256 frames. Each executable compares all
   1,638,400 bytes for each renderer and 32 guard bytes on both sides of
@@ -72,6 +76,19 @@ medians in milliseconds.
 | Scanlines, 1,024 frames | 0.8194 | 0.6241 | 0.6790 | 0.6760 |
 | Trial division | 1.2232 | 4.2889 | 3.7263 | 3.7120 |
 | Wheel trial division | 1.4663 | 1.2047 | 1.2756 | 1.2717 |
+
+The second table gives medians in milliseconds from the `--native --checked`
+run on CPU 10 (`render-native` in [samples.csv](samples.csv)). Builds marked
+`(checked)` stop on integer overflow (`Luma` always checks signed and unsigned
+overflow; `GCC-trap` and `Clang-trap` add `-ftrapv` for signed traps;
+`Rust-checked` adds `-C overflow-checks=yes`):
+
+| Workload | Luma (checked) | GCC | Clang | Rust | GCC-trap (checked) | Clang-trap (checked) | Rust-checked (checked) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Per-pixel, 1,024 frames | 30.9983 | 16.4287 | 15.6796 | 5.6623 | 98.2304 | 17.7443 | 13.4492 |
+| Scanlines, 1,024 frames | 0.8393 | 0.6216 | 0.6836 | 0.6688 | 1.2216 | 0.7379 | 0.7693 |
+| Trial division | 1.2431 | 4.3020 | 3.7447 | 3.7636 | 6.1593 | 3.7596 | 3.7466 |
+| Wheel trial division | 1.4958 | 1.2465 | 1.2787 | 1.2888 | 1.2538 | 1.2870 | 1.2949 |
 
 The scanline algorithm improved all four results. The per-pixel gap
 is especially large against Rust. GCC's wheel implementation also

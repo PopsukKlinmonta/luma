@@ -62,6 +62,12 @@ The [temporary string workload](../../../../bench20/linux_io_memory.py) stayed n
 measurement floor. Its executable grew from 2,867 to 2,955 bytes. The retained case grew from
 2,249 to 2,255 bytes.
 
+```sh
+python3 -B bench/compare/linux-2027-01-01/assembly/runtime/run.py strings \
+  --next build/luma --base "$MAIN" --release "$RELEASE" \
+  --cpu 9 --warmups 2 --rounds 40 --output strings.json
+```
+
 ## HTTP
 
 The [HTTP samples](samples/http.json) use the unchanged `http_fast` example with
@@ -82,6 +88,13 @@ Changing the headers removed the clear advantage at depth 64. The release compil
 5,243,985 replies/s for identical headers at depth 64. The patch grew the server from
 14,727 to 14,871 bytes. The separate sequential bench20 TCP/HTTP server was byte-identical
 across all three builds.
+
+```sh
+python3 -B bench/compare/linux-2027-01-01/assembly/runtime/run.py http \
+  --next build/luma --base "$MAIN" --release "$RELEASE" \
+  --server-cpu 3 --client-cpus 4,6,8,15 --threads 4 --clients 64 \
+  --warm-ms 120 --ms 350 --rounds 40 --output http.json
+```
 
 ## TCP
 
@@ -112,3 +125,10 @@ larger limits varied. For example, with 128 MiB and 4 KiB reads, the separate
 wall time medians rose from 47.48 to 55.22 ms despite a nearly flat paired change.
 The larger transfer gave the opposite result. These tests measure a continuous
 stream and do not establish a latency improvement for short requests.
+
+```sh
+python3 -B bench/compare/linux-2027-01-01/assembly/runtime/run.py tcp \
+  --next build/luma --base "$MAIN" --release "$RELEASE" \
+  --receiver-cpu 7 --sender-cpu 10 --sizes 128 256 --limits 1024 2048 4096 \
+  --warmups 2 --rounds 40 --output tcp.json
+```

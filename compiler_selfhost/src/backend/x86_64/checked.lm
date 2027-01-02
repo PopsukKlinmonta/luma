@@ -47,10 +47,6 @@ export function indexGuard(ir: i64[], mem: u8[], index: i64, length: i64) {
     // operand in cmp length,index, so use jbe in that case.
     let cc = 0x83;
     if (index < 0) { cc = 0x86; }
-    if (ir[ST_TARGET()] != TGT_LINUX_X64()) {
-        trapIf(ir, mem, cc, HLP_BOUNDS());
-        return;
-    }
     if (index == 1 && length == 2) {
         trapIf(ir, mem, cc, HLP_INDEX_DETAIL());
         return;
@@ -64,9 +60,7 @@ export function indexGuard(ir: i64[], mem: u8[], index: i64, length: i64) {
 // A scalar check or a failed span check has materialized the original
 // failing index in RCX and its length in RDX.
 export function jumpIndexError(ir: i64[], mem: u8[]) {
-    let helper = HLP_BOUNDS();
-    if (ir[ST_TARGET()] == TGT_LINUX_X64()) { helper = HLP_INDEX_DETAIL(); }
     emit8(ir, mem, 0xE9);
-    addPatch(ir, ir[ST_CODE_LEN()], PAT_HELPER(), helper, 0);
+    addPatch(ir, ir[ST_CODE_LEN()], PAT_HELPER(), HLP_INDEX_DETAIL(), 0);
     emit32(ir, mem, 0);
 }

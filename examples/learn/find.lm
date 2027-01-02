@@ -36,6 +36,7 @@ function main() {
     }
     const topics = ["cli", "errors", "modules", "syntax", "safety", "ffi", "baremetal"];
     let total = search("docs/human/learn/reference.md", term);
+    total += search("docs/human/learn/builtins.md", term);
     for (const topic of topics) {
         total += search("docs/ai/parts/" + topic + ".md", term);
     }

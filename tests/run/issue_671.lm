@@ -1,0 +1,24 @@
+// Issue #671: x / v after v = x * 0.5 must produce NaN for Infinity (not fold to 2.0).
+function folded(x: f64): f64 {
+    let v = x;
+    if (v > 1.0) { v = v * 0.5; } else { v = 1.0; }
+    for (const i of 0..2) { v = 1.0 + x / v; }
+    return v;
+}
+
+function plain(x: f64): f64 {
+    let v = x;
+    if (v > 1.0) { v = v * 0.5; } else { v = 1.0; }
+    let i = 0;
+    while (i < 2) { v = 1.0 + x / v; i += 1; }
+    return v;
+}
+
+function main() {
+    let big = 1.0;
+    for (const i of 0..400) { big = big * 10.0; }
+    println(folded(8.0));
+    println(plain(8.0));
+    println(folded(big));
+    println(plain(big));
+}

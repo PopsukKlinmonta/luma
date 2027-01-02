@@ -86,6 +86,10 @@ export "C" function draw_rays(pixels: i64, axes: i64) {
 // axes, each a triple of i64s with unit length 1024. Each visible face
 // consists of three nested squares. Paint the outer shade first, then
 // overwrite the interior. Every square intersects a row in one span.
+//
+// Unlike workloads.c and workloads.rs, which factor out small struct-returning
+// helpers (orient, bound, edge_at, fill_span) and rely on their compilers to
+// inline them, draw_spans writes those four steps inline here for speed.
 export "C" function draw_spans(pixels: i64, axes: i64) {
     unsafe {
         for (const face of 0..3) {
@@ -96,7 +100,7 @@ export "C" function draw_spans(pixels: i64, axes: i64) {
             const h = 5*az - 1024;
             if (h <= 0) { continue; }
 
-            // At (x, y), the old ray test was max(abs(U), abs(V)) <= size*D.
+            // At (x, y), draw_rays tested max(abs(U), abs(V)) <= size*D.
             // D, U and V are linear, with these steps per column and row.
             const bz = memRead(b + 16);
             const cz = memRead(c + 16);
@@ -113,9 +117,9 @@ export "C" function draw_spans(pixels: i64, axes: i64) {
             let startU = -1024*108*bz - 39*((ux + uy) >> 1);
             let startV = -1024*108*cz - 39*((vx + vy) >> 1);
 
-            // The four x coefficients are size*dx +/- ux and size*dx +/- vx.
-            // Flipping either texture axis or exchanging the axes leaves the
-            // square unchanged. Order them once for all three nested squares.
+            // orient (workloads.c): the four x coefficients are size*dx +/- ux
+            // and size*dx +/- vx. Flipping either texture axis or exchanging the
+            // axes leaves the square unchanged. Order them once for all three nested squares.
             if (ux < 0) { ux = -ux; uy = -uy; startU = -startU; }
             if (vx < 0) { vx = -vx; vy = -vy; startV = -startV; }
             if (vx > ux) {
@@ -156,7 +160,7 @@ export "C" function draw_spans(pixels: i64, axes: i64) {
                 const uMinusY = sizeY - uy;
                 const uMinusC = sizeOrigin - startU;
 
-                // The extreme rows occur where a lower x bound
+                // bound (workloads.c): the extreme rows occur where a lower x bound
                 // meets an upper bound. U+ sets a lower bound and U- an upper one.
                 // Pair each V edge with the opposing U edge and eliminate x.
                 // Round the first row up and the last row down, then clip.
@@ -176,7 +180,7 @@ export "C" function draw_spans(pixels: i64, axes: i64) {
                 if (bottom > 39) { bottom = 39; }
                 if (bottom < top) { break; }
 
-                // Step the four intercepts in Q31. The initial division
+                // edge_at (workloads.c): step the four intercepts in Q31. The initial division
                 // and 39 increments lose less than 40 units in total.
                 // The bias of 41 restores exact integer boundaries. Since
                 // abs(X) <= 20971520, the nearest distinct fraction is
@@ -230,8 +234,8 @@ export "C" function draw_spans(pixels: i64, axes: i64) {
                         lo = row - lo;
                         hi += row;
 
-                        // width is the last index minus the first. Overlap
-                        // the two end stores without crossing either edge.
+                        // fill_span (workloads.c): width is the last index minus the first.
+                        // Overlap the two end stores without crossing either edge.
                         if (width >= 7) {
                             memWrite(lo, fill);
                             if (width >= 16) {

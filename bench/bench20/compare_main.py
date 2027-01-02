@@ -16,7 +16,7 @@ import time
 from compute import linux_specs, measure, suite
 
 
-def compare_compilers(compilers, work, source, expected, rounds, launches):
+def compare_compilers(compilers, work, source, expected, rounds, launches, skipped_out=None):
     """Check each executable before comparing launch order and kernel times."""
     program = work / "loops.lm"
     program.write_text(source)
@@ -34,7 +34,38 @@ def compare_compilers(compilers, work, source, expected, rounds, launches):
                         "timings_ms": {}, "programs": {},
                         "kernels_ms": {k: [] for k in suite.KERNEL_NAMES}}
 
+    # Preflight: candidate must accept every case; if only a base compiler rejects
+    # a case (e.g. PR uses a new language feature), skip that case as not comparable.
+    comparable_cases = {}
+    not_comparable = {}
     for label, src in cases.items():
+        if "candidate" in compilers:
+            cand_cmd = [compilers["candidate"], "check"]
+            if label == "loops":
+                cand_cmd.append("--single-core")
+            cand_cmd.append(src)
+            subprocess.run(cand_cmd, stdout=subprocess.DEVNULL, check=True)
+        rejected_by = []
+        for name, compiler in compilers.items():
+            if name == "candidate":
+                continue
+            cmd = [compiler, "check"]
+            if label == "loops":
+                cmd.append("--single-core")
+            cmd.append(src)
+            proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            if proc.returncode != 0:
+                rejected_by.append(name)
+        if rejected_by:
+            reason = f"not comparable (rejected by {', '.join(rejected_by)})"
+            not_comparable[label] = reason
+            print(f"{label}: {reason}")
+        else:
+            comparable_cases[label] = src
+    if skipped_out is not None:
+        skipped_out.update(not_comparable)
+
+    for label, src in comparable_cases.items():
         for mode in ("check", "build"):
             for i in range(rounds + 3):
                 rng.shuffle(order)
@@ -58,18 +89,23 @@ def compare_compilers(compilers, work, source, expected, rounds, launches):
                         if result[name]["programs"].setdefault(label, meta) != meta:
                             raise SystemExit(f"Unstable {label} binary from {name}")
 
-    for i in range(launches):
-        order = order[1:] + order[:1]
-        for name in order:
-            values, actual, _ = measure.measure_compute(name, [str(work / name)])
-            if actual != expected:
-                raise SystemExit(f"Bad answers from {name}, launch {i+1}")
-            for kernel, times in zip(suite.KERNEL_NAMES, values, strict=True):
-                result[name]["kernels_ms"][kernel].extend(times)
+    if "loops" in comparable_cases:
+        for i in range(launches):
+            order = order[1:] + order[:1]
+            for name in order:
+                values, actual, _ = measure.measure_compute(name, [str(work / name)])
+                if actual != expected:
+                    raise SystemExit(f"Bad answers from {name}, launch {i+1}")
+                for kernel, times in zip(suite.KERNEL_NAMES, values, strict=True):
+                    result[name]["kernels_ms"][kernel].extend(times)
     for name, row in result.items():
         times = {k: round(statistics.median(v), 4) for k, v in row["timings_ms"].items()}
-        row["compute_ms"] = sum(statistics.median(v) for v in row["kernels_ms"].values())
-        print(name, times, round(row["compute_ms"], 4))
+        if "loops" in comparable_cases:
+            row["compute_ms"] = sum(statistics.median(v) for v in row["kernels_ms"].values())
+            print(name, times, round(row["compute_ms"], 4))
+        else:
+            row["compute_ms"] = None
+            print(name, times, "not comparable")
     return result
 
 
@@ -77,6 +113,9 @@ def paired_times(row):
     # The seeds within one process share the same scheduling conditions.
     # Count that launch once when comparing it with its partner.
     n = measure.SAMPLES
+    has_kernels = all(row["kernels_ms"].values())
+    if not has_kernels:
+        return dict(row["timings_ms"])
     kernels = {k: [statistics.median(times[i:i+n]) for i in range(0, len(times), n)]
                for k, times in row["kernels_ms"].items()}
     totals = [sum(values) for values in zip(*kernels.values(), strict=True)]
@@ -98,11 +137,18 @@ def slowdown(before, after):
 def ci_summary(report):
     rows = report["results"]
     base, pr = (paired_times(rows[k]) for k in ("baseline", "candidate"))
-    lines = ["### Assembly compiler performance on Linux x86-64", "",
-             f"{report['rounds']} pairs per command and {report['launches']} pairs of launches. "
-             f"All {len(report['answers'])} answers matched on each launch.", "",
-             "| Workload | Base median (ms) | PR median (ms) | Median paired change |",
-             "| --- | ---: | ---: | ---: |"]
+    lines = ["### Assembly compiler performance on Linux x86-64", ""]
+    not_comp = report.get("not_comparable") or {}
+    if not_comp:
+        skipped_desc = ", ".join(f"`{k}` ({v})" for k, v in not_comp.items())
+        lines += [f"Not comparable: {skipped_desc}.", ""]
+    if "loops" in not_comp:
+        lines += [f"{report['rounds']} pairs per comparable command. Compute kernels skipped (not comparable).", ""]
+    else:
+        lines += [f"{report['rounds']} pairs per command and {report['launches']} pairs of launches. "
+                  f"All {len(report['answers'])} answers matched on each launch.", ""]
+    lines += ["| Workload | Base median (ms) | PR median (ms) | Median paired change |",
+              "| --- | ---: | ---: | ---: |"]
     for name, before in base.items():
         after = pr[name]
         change, warn = slowdown(before, after)
@@ -145,14 +191,18 @@ if __name__ == "__main__":
     compilers = {"baseline": args.baseline.resolve(), "candidate": suite.ROOT / "build/luma"}
     if args.previous:
         compilers["previous"] = args.previous.resolve()
+    skipped = {}
     with suite.compute_cases() as (work, languages, make_bad), chdir(work):
         source = linux_specs(languages, make_bad)["Luma"]["src"]
         answers = [f(seed) for f in suite.kernels.TESTS
                    for seed in range(1, measure.WARM + measure.SAMPLES + 1)]
-        rows = compare_compilers(compilers, work, source, answers, args.rounds, args.launches)
+        rows = compare_compilers(compilers, work, source, answers, args.rounds, args.launches,
+                                 skipped_out=skipped)
     report = {"revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=suite.ROOT, text=True).strip(),
               "platform": platform.platform(), "cpu_affinity": sorted(os.sched_getaffinity(0)),
               "rounds": args.rounds, "launches": args.launches, "answers": answers, "results": rows}
+    if skipped:
+        report["not_comparable"] = skipped
     args.output.write_text(json.dumps(report, indent=2) + "\n")
     if args.ci:
         ci_summary(report)

@@ -35,6 +35,8 @@ wa32_frame_sz:     .quad 0
 wa32_cur_vmeta:    .quad 0
 wa32_cur_fn_idx:   .quad 0
 wa32_loop_depth:   .quad 0
+wa32_sw_depth:     .quad 0
+wa32_sw_lstack:    .space 256
 wa32_catch_off:    .quad 0
 wa32_mark_bytes:   .quad 0
 wa32_brk_cnt:      .quad 0
@@ -476,6 +478,48 @@ wa32_is_unsigned:
     xor eax, eax; ret
 1:  mov eax, 1; ret
 
+# wa32_store_sp_off(edi=src_reg, esi=off): [sp + off] = src_reg (clobbers r12 if off>=4096)
+wa32_store_sp_off:
+    push rbx; push r12
+    mov ebx, edi; mov r12d, esi
+    cmp r12d, 4096; jae 1f
+    mov edi, 0xF8CD
+    mov esi, ebx; shl esi, 12; or esi, r12d
+    call wa32_t2
+    pop r12; pop rbx; ret
+1:  mov edi, 12; mov esi, r12d; call wa32_mov_imm32
+    mov edi, 0x0C0CEB0D; call emit_word             # add.w r12, sp, r12
+    mov edi, 0xF8CC
+    mov esi, ebx; shl esi, 12
+    call wa32_t2
+    pop r12; pop rbx; ret
+
+# wa32_fix_shift_cnt(edi=op, esi=lhs_ty, rdx=rhs_node_idx): align shift count width
+# with LHS width right after emitting RHS into r0 (or r1:r0).
+wa32_fix_shift_cnt:
+    cmp edi, TOK_SHL; je 1f
+    cmp edi, TOK_SHR; jne 9f
+1:  push rbx; push r12; push r13
+    mov ebx, esi
+    mov rax, rdx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov r12d, dword ptr [rax + NODE_OFF_TYPE]
+    mov edi, ebx; call wa32_is_64; mov r13d, eax
+    mov edi, r12d; call wa32_is_64
+    cmp r13d, eax; je 8f
+    test r13d, r13d; jz 2f
+    # 64-bit value with narrower count: zero- or sign-extend count into r1
+    mov edi, r12d; call wa32_is_unsigned
+    test eax, eax; jnz 3f
+    mov edi, 0xEA4F; mov esi, 0x71E0; call wa32_t2  # asr.w r1, r0, #31
+    jmp 8f
+3:  call wa32_zero_r1
+    jmp 8f
+2:  # Narrow value with 64-bit count: trap if high word != 0
+    mov edi, 0x0F00F1B1; call emit_word             # cmp.w r1, #0
+    mov edi, W_NE; mov esi, TRAP_SHIFT; call wa32_emit_b_trap
+8:  pop r13; pop r12; pop rbx
+9:  ret
+
 wa32_emit_wrap:
     cmp edi, TY_I8;   je 1f
     cmp edi, TY_U8;   je 2f
@@ -571,15 +615,21 @@ wa32_emit_init_agg:
     jmp .Lwia_lit
 10: mov rdi, r12; call wa32_emit_expr
     mov edi, 1; xor esi, esi; call wa32_mov_rr
-    mov edi, ebx; mov esi, 2; call wa32_lea_var
-    movzx eax, r13b
+    mov edi, ebx; mov esi, 2
+    test r13d, VMETA_BYREF; jnz 11f
+    call wa32_lea_var; jmp 12f
+11: call wa32_load_var
+12: movzx eax, r13b
     cmp eax, TY_ARRAY_BASE; jb 1f
     cmp eax, TY_ARRAY_BASE + 16; jae 1f
     and eax, 15
     lea rcx, [rip + .Lwa32_ty_size]
     movzx eax, byte ptr [rcx + rax]
     mov ecx, r13d; shr ecx, 16; imul eax, ecx; jmp 2f
-1:  mov edi, r13d; call ty_agg_size
+1:  mov edi, r13d; and edi, ~VMETA_BYREF
+    cmp r13b, TY_STRUCT_BASE; jb 13f
+    call ty_exact_size; jmp 2f
+13: call ty_agg_size
 2:  mov edi, eax; call wa32_emit_memcpy
     jmp .Lwia_ret
 .Lwia_lit:
@@ -642,6 +692,7 @@ win_arm32_codegen:
     mov qword ptr [rip + g_used_helpers2], 0
     mov qword ptr [rip + g_bss_size], 0
     mov qword ptr [rip + wa32_loop_depth], 0
+    mov qword ptr [rip + wa32_sw_depth], 0
     mov qword ptr [rip + wa32_mark_bytes], 0
     call cg_detect_prog_mt
     mov qword ptr [rip + wa32_brk_cnt], 0
@@ -993,7 +1044,7 @@ wa32_emit_stmt:
     cmp ecx, TY_SLICE_BASE; jb .Lws_agg
     cmp ecx, TY_ARRAY_BASE; jb .Lws_sc
     cmp ecx, TY_ENUM_BASE; jb .Lws_agg
-    mov edi, r14d; call ty_agg_size
+    mov edi, r14d; and edi, ~VMETA_BYREF; call ty_agg_size
     test eax, eax; jz .Lws_sc                       # unit enum
 .Lws_agg:
     # A shallow copy would let two mutable builders share the same storage.
@@ -1022,6 +1073,10 @@ wa32_emit_stmt:
     mov rdi, qword ptr [r12 + NODE_OFF_B]; call wa32_emit_expr
     mov edi, 2; call wa32_pop
     cmp dword ptr [r12 + NODE_OFF_EXTRA], TOK_ASSIGN; je 1f
+    mov edi, dword ptr [r12 + NODE_OFF_EXTRA]
+    mov esi, dword ptr [r12 + NODE_OFF_TYPE]
+    mov rdx, qword ptr [r12 + NODE_OFF_B]
+    call wa32_fix_shift_cnt
     mov edi, dword ptr [r12 + NODE_OFF_TYPE]; call wa32_is_64
     test eax, eax; jnz 10f
     xor edi, edi; call wa32_push
@@ -1055,6 +1110,10 @@ wa32_emit_stmt:
     mov rdi, qword ptr [r12 + NODE_OFF_B]; call wa32_emit_expr
     mov edi, 2; call wa32_pop
     cmp dword ptr [r12 + NODE_OFF_EXTRA], TOK_ASSIGN; je 2f
+    mov edi, dword ptr [r12 + NODE_OFF_EXTRA]
+    mov esi, dword ptr [r12 + NODE_OFF_TYPE]
+    mov rdx, qword ptr [r12 + NODE_OFF_B]
+    call wa32_fix_shift_cnt
     mov edi, dword ptr [r12 + NODE_OFF_TYPE]; call wa32_is_64
     test eax, eax; jnz 10f
     xor edi, edi; call wa32_push
@@ -1261,7 +1320,14 @@ wa32_emit_stmt:
     mov edi, dword ptr [r12 + NODE_OFF_SYM]; mov esi, dword ptr [r12 + NODE_OFF_AUX]
     call wa32_store_var_typed; jmp 11f
 10: mov edi, dword ptr [r12 + NODE_OFF_SYM]; xor esi, esi; call wa32_store_var
-11: xor ebx, ebx
+11: mov rax, qword ptr [rip + wa32_sw_depth]
+    inc rax
+    mov qword ptr [rip + wa32_sw_depth], rax
+    cmp rax, 64; jae 110f
+    lea rcx, [rip + wa32_sw_lstack]
+    mov edx, dword ptr [rip + wa32_loop_depth]
+    mov dword ptr [rcx + rax * 4], edx
+110: xor ebx, ebx
     mov r13, qword ptr [r12 + NODE_OFF_B]
 .Lws_case:
     cmp r13, -1; je .Lws_default
@@ -1340,16 +1406,29 @@ wa32_emit_stmt:
     jmp .Lws_case
 .Lws_default:
     mov rdi, qword ptr [r12 + NODE_OFF_C]; call wa32_emit_block
-1:  test ebx, ebx; jz .Lws_ret
+1:  test ebx, ebx; jz 2f
     pop rdi; call wa32_patch_here
     dec ebx; jmp 1b
+2:  mov rdi, qword ptr [rip + g_code_len]
+    mov esi, dword ptr [rip + wa32_sw_depth]
+    or esi, 0x40000000
+    call wa32_patch_breaks_tag
+    dec qword ptr [rip + wa32_sw_depth]
+    jmp .Lws_ret
 
 .Lws_break:
     call wa32_b_al
     mov rcx, qword ptr [rip + wa32_brk_cnt]
     cmp rcx, WA32_MAX_JUMPS; jae .Lws_too_many_jumps
     mov rdx, qword ptr [rip + wa32_brk_offs];   mov dword ptr [rdx + rcx * 4], eax
-    mov rdx, qword ptr [rip + wa32_brk_depths]; mov eax, dword ptr [rip + wa32_loop_depth]
+    mov eax, dword ptr [rip + wa32_loop_depth]
+    mov r8, qword ptr [rip + wa32_sw_depth]
+    test r8, r8; jz 1f
+    cmp r8, 64; jae 1f
+    lea r9, [rip + wa32_sw_lstack]
+    cmp dword ptr [r9 + r8 * 4], eax; jne 1f
+    mov eax, r8d; or eax, 0x40000000
+1:  mov rdx, qword ptr [rip + wa32_brk_depths]
     mov dword ptr [rdx + rcx * 4], eax
     inc qword ptr [rip + wa32_brk_cnt]; jmp .Lws_ret
 
@@ -1418,8 +1497,10 @@ wa32_bind_payload:
 2:  ret
 
 wa32_patch_breaks:
+    mov esi, dword ptr [rip + wa32_loop_depth]
+wa32_patch_breaks_tag:
     push rbx; push r12; push r13
-    mov r12, rdi; mov r13, qword ptr [rip + wa32_loop_depth]
+    mov r12, rdi; mov r13d, esi
     mov rbx, qword ptr [rip + wa32_brk_cnt]
 1:  test rbx, rbx; jz 2f
     dec rbx
@@ -2029,10 +2110,17 @@ wa32_emit_expr:
     cmp ebx, TOK_AND; je .Lwe_and
     cmp ebx, TOK_OR;  je .Lwe_or
     mov r13d, dword ptr [r12 + NODE_OFF_AUX]
-    mov edi, r13d; call wa32_is_64; test eax, eax; jnz .Lwe_binary64
+    mov rax, qword ptr [r12 + NODE_OFF_A]
+    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov eax, dword ptr [rax + NODE_OFF_TYPE]
+    cmp eax, TY_ENUM_BASE; jb 0f
+    cmp eax, TY_FN_BASE; jae 0f
+    mov r13d, TY_I32
+0:  mov edi, r13d; call wa32_is_64; test eax, eax; jnz .Lwe_binary64
     call wa32_expr_a
     xor edi, edi; call wa32_push
     mov rdi, qword ptr [r12 + NODE_OFF_B]; call wa32_emit_expr
+    mov edi, ebx; mov esi, r13d; mov rdx, qword ptr [r12 + NODE_OFF_B]; call wa32_fix_shift_cnt
     mov edi, 1; xor esi, esi; call wa32_mov_rr
     xor edi, edi; call wa32_pop
     cmp r13d, TY_STR; jne 1f
@@ -2051,6 +2139,7 @@ wa32_emit_expr:
     call wa32_expr_a
     mov edi, 0x0003E92D; call emit_word  # push.w {r0, r1}
     mov rdi, qword ptr [r12 + NODE_OFF_B]; call wa32_emit_expr
+    mov edi, ebx; mov esi, r13d; mov rdx, qword ptr [r12 + NODE_OFF_B]; call wa32_fix_shift_cnt
     mov edi, 2; xor esi, esi; call wa32_mov_rr      # r2 = rhs lo
     mov edi, 3; mov esi, 1; call wa32_mov_rr        # r3 = rhs hi
     mov edi, 0x0003E8BD; call emit_word  # pop.w {r0, r1}
@@ -2289,11 +2378,11 @@ wa32_emit_expr:
     CASE ebx, BUILTIN_ASSERT, .Lwc_assert
     CASE ebx, BUILTIN_SB_NEW, .Lwc_sb_new
     CASE ebx, BUILTIN_STR_EQ, .Lwc_str_eq
-    CASE ebx, BUILTIN_MEM_READ, .Lwc_mrd32
+    CASE ebx, BUILTIN_MEM_READ, .Lwc_mrd64
     CASE ebx, BUILTIN_MEM_READ8, .Lwc_mrd8
     CASE ebx, BUILTIN_MEM_READ16, .Lwc_mrd16
     CASE ebx, BUILTIN_MEM_READ32, .Lwc_mrd32
-    CASE ebx, BUILTIN_MEM_WRITE, .Lwc_mwr32
+    CASE ebx, BUILTIN_MEM_WRITE, .Lwc_mwr64
     CASE ebx, BUILTIN_MEM_WRITE8, .Lwc_mwr8
     CASE ebx, BUILTIN_MEM_WRITE16, .Lwc_mwr16
     CASE ebx, BUILTIN_MEM_WRITE32, .Lwc_mwr32
@@ -2321,69 +2410,81 @@ wa32_emit_expr:
     CASE ebx, BUILTIN_OS_EXEC, .Lwc_os_exec
     SWITCH_END
 
-    # User function call (stack args right-to-left)
+    # User function call (reserve outgoing stack area, evaluate args left-to-right)
     cmp rbx, qword ptr [rip + g_fn_count]
     jae .Lwe_unsupported
     mov r14, rbx; shl r14, FN_SHIFT; add r14, qword ptr [rip + g_fns]
     test dword ptr [r14 + FN_OFF_FLAGS], FLAG_EXTERN
     jnz .Lwe_unsupported
-    sub rsp, 256
+    # Pass 1: count total 4-byte outgoing slots
     xor r15d, r15d
-    mov r13, qword ptr [r12 + NODE_OFF_A]
-1:  cmp r13, -1; je 2f
-    cmp r15d, 32; jae 2f
-    mov qword ptr [rsp + r15 * 8], r13; inc r15d
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]; jmp 1b
-2:  xor ecx, ecx
-    mov r8d, r15d
-3:  test r8d, r8d; jz 4f
-    dec r8d
-    push rcx; push r8
-    mov r13, qword ptr [rsp + 16 + r8 * 8]
+    test dword ptr [r14 + FN_OFF_FLAGS], FLAG_FN_SRET; jz 1f
+    inc r15d
+1:  mov r13, qword ptr [r12 + NODE_OFF_A]
+2:  cmp r13, -1; je 3f
     mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     mov edx, dword ptr [rax + NODE_OFF_TYPE]
     movzx esi, dl
-    cmp esi, TY_ARRAY_BASE; jb 31f
-    cmp esi, TY_ARRAY_BASE + 16; jae 31f
-    mov r9d, dword ptr [rax + NODE_OFF_SYM]
-    push r9
-    xor edi, edi; mov esi, edx; shr esi, 16; call wa32_mov_imm32
-    xor edi, edi; call wa32_push
-    pop rdi; xor esi, esi; call wa32_lea_var
-    xor edi, edi; call wa32_push
-    pop r8; pop rcx; add ecx, 2; jmp 3b
-31: cmp esi, TY_SLICE_BASE; jb 32f
-    cmp esi, TY_ARRAY_BASE; jae 32f
-    mov r9d, dword ptr [rax + NODE_OFF_SYM]
-    push r9
-    lea edi, [r9d + 1]; xor esi, esi; call wa32_load_var
-    xor edi, edi; call wa32_push
-    pop rdi; xor esi, esi; call wa32_load_var
-    xor edi, edi; call wa32_push
-    pop r8; pop rcx; add ecx, 2; jmp 3b
-32: push rdx
-    mov rdi, r13; call wa32_emit_expr
-    pop rdi; call wa32_is_64; test eax, eax; jnz 33f
-    xor edi, edi; call wa32_push
-    pop r8; pop rcx; inc ecx; jmp 3b
-33: mov edi, 0x0003E92D; call emit_word  # push.w {r0, r1}
-    pop r8; pop rcx; add ecx, 2; jmp 3b
-4:  test dword ptr [r14 + FN_OFF_FLAGS], FLAG_FN_SRET; jz 5f
-    push rcx
+    cmp esi, TY_SLICE_BASE; jb 21f
+    cmp esi, TY_ARRAY_BASE + 16; jae 21f
+    add r15d, 2; jmp 22f
+21: mov edi, edx; call wa32_is_64
+    test eax, eax; jz 23f
+    add r15d, 2; jmp 22f
+23: inc r15d
+22: mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]; jmp 2b
+3:  shl r15d, 2                                     # r15d = outgoing bytes
+    test r15d, r15d; jz 4f
+    mov edi, 12; mov esi, r15d; call wa32_mov_imm32
+    mov edi, 0x0D0CEBAD; call emit_word             # sub.w sp, sp, r12
+4:  # Pass 2: store sret ptr (if any) at [sp], then evaluate args left-to-right
+    xor ecx, ecx
+    test dword ptr [r14 + FN_OFF_FLAGS], FLAG_FN_SRET; jz 40f
     mov edi, dword ptr [r12 + NODE_OFF_D]; xor esi, esi; call wa32_lea_var
-    xor edi, edi; call wa32_push
-    pop rcx; inc ecx
-5:  add rsp, 256
-    push rcx
-    mov r13, qword ptr [rip + g_code_len]
+    xor edi, edi; xor esi, esi; call wa32_store_sp_off
+    mov ecx, 4
+40: mov r14d, ecx                                   # r14d = cur_off
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+41: cmp r13, -1; je 5f
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov edx, dword ptr [rax + NODE_OFF_TYPE]
+    movzx esi, dl
+    cmp esi, TY_ARRAY_BASE; jb 42f
+    cmp esi, TY_ARRAY_BASE + 16; jae 42f
+    push rdx
+    mov edi, dword ptr [rax + NODE_OFF_SYM]; xor esi, esi; call wa32_lea_var
+    xor edi, edi; mov esi, r14d; call wa32_store_sp_off
+    pop rdx
+    xor edi, edi; mov esi, edx; shr esi, 16; call wa32_mov_imm32
+    xor edi, edi; lea esi, [r14d + 4]; call wa32_store_sp_off
+    add r14d, 8; jmp 45f
+42: cmp esi, TY_SLICE_BASE; jb 43f
+    cmp esi, TY_ARRAY_BASE; jae 43f
+    mov eax, dword ptr [rax + NODE_OFF_SYM]
+    push rax
+    mov edi, eax; xor esi, esi; call wa32_load_var
+    xor edi, edi; mov esi, r14d; call wa32_store_sp_off
+    pop rax
+    lea edi, [eax + 1]; xor esi, esi; call wa32_load_var
+    xor edi, edi; lea esi, [r14d + 4]; call wa32_store_sp_off
+    add r14d, 8; jmp 45f
+43: push rdx
+    mov rdi, r13; call wa32_emit_expr
+    pop rdi; call wa32_is_64; test eax, eax; jnz 44f
+    xor edi, edi; mov esi, r14d; call wa32_store_sp_off
+    add r14d, 4; jmp 45f
+44: xor edi, edi; mov esi, r14d; call wa32_store_sp_off
+    mov edi, 1; lea esi, [r14d + 4]; call wa32_store_sp_off
+    add r14d, 8
+45: mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]; jmp 41b
+5:  mov r13, qword ptr [rip + g_code_len]
     mov edi, 0xD000F000; call emit_word
     mov edi, r13d; mov esi, PATCH_CALL_FN; mov edx, ebx; call patch_add_plain
-    pop rcx
-    test ecx, ecx; jz .Lwe_ret
-    shl ecx, 2
-    mov edi, 12; mov esi, ecx; call wa32_mov_imm32
-    mov edi, 0x0D0CEB0D; call emit_word  # add.w sp, sp, r12
+    test r15d, r15d; jz .Lwe_ret
+    mov edi, 12; mov esi, r15d; call wa32_mov_imm32
+    mov edi, 0x0D0CEB0D; call emit_word             # add.w sp, sp, r12
     jmp .Lwe_ret
 
 .Lwc_print:   xor r14d, r14d; jmp 1f
@@ -2439,6 +2540,7 @@ wa32_emit_expr:
     xor edi, edi; call wa32_pop
     mov edi, HELPER_STR_EQ; call wa32_emit_bl_helper; jmp .Lwe_ret
 
+.Lwc_mrd64: mov r14d, TY_I64; jmp .Lwc_mrd
 .Lwc_mrd8:  mov r14d, TY_U8;  jmp .Lwc_mrd
 .Lwc_mrd16: mov r14d, TY_U16; jmp .Lwc_mrd
 .Lwc_mrd32: mov r14d, TY_U32
@@ -2446,10 +2548,9 @@ wa32_emit_expr:
     call wa32_expr_a
     mov edi, 2; xor esi, esi; call wa32_mov_rr
     mov edi, r14d; call wa32_load_r2
-    cmp ebx, BUILTIN_MEM_READ; jne .Lwe_ret
-    call wa32_zero_r1
     jmp .Lwe_ret
 
+.Lwc_mwr64: mov r14d, TY_I64; jmp .Lwc_mwr
 .Lwc_mwr8:  mov r14d, TY_U8;  jmp .Lwc_mwr
 .Lwc_mwr16: mov r14d, TY_U16; jmp .Lwc_mwr
 .Lwc_mwr32: mov r14d, TY_U32
@@ -2457,8 +2558,18 @@ wa32_emit_expr:
     mov r13, qword ptr [r12 + NODE_OFF_A]
     mov rdi, r13; call wa32_emit_expr; xor edi, edi; call wa32_push
     mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]; call wa32_emit_expr
-    mov edi, 2; call wa32_pop
+    movsxd r15, dword ptr [rax + NODE_OFF_NEXT]
+    mov rdi, r15; call wa32_emit_expr
+    cmp r14d, TY_I64; jne 1f
+    mov rax, r15; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov r15d, dword ptr [rax + NODE_OFF_TYPE]
+    mov edi, r15d; call wa32_is_64; test eax, eax; jnz 1f
+    mov edi, r15d; call wa32_is_unsigned; test eax, eax; jnz 2f
+    cmp r15d, TY_BOOL; je 2f
+    cmp r15d, TY_PTR; je 2f
+    mov edi, 0xEA4F; mov esi, 0x71E0; call wa32_t2; jmp 1f # asr.w r1, r0, #31
+2:  call wa32_zero_r1
+1:  mov edi, 2; call wa32_pop
     mov edi, r14d; call wa32_store_r2; jmp .Lwe_ret
 
 .Lwc_addr_of:
@@ -2507,7 +2618,18 @@ wa32_emit_expr:
     jmp .Lwe_ret
 
 .Lwc_os_now_ms:
+    mov edi, 0x4668B082; call emit_word     # sub sp, #8 ; mov r0, sp
     mov edi, WIN_IAT_GET_TICK_CNT64; call wa32_emit_api_call
+    mov edi, 0x99019800; call emit_word     # ldr r0, [sp, #0] ; ldr r1, [sp, #4]
+    mov edi, 0xBF00B002; call emit_word     # add sp, #8 ; nop
+    mov edi, 2; mov esi, 0xD53E8000; call wa32_mov_imm32
+    mov edi, 3; mov esi, 0x019DB1DE; call wa32_mov_imm32
+    mov edi, 0x0002EBB0; call emit_word     # subs.w r0, r0, r2
+    mov edi, 0x0103EB61; call emit_word     # sbc.w  r1, r1, r3
+    mov edi, 2; mov esi, 10000; call wa32_movw
+    mov edi, 3; xor esi, esi; call wa32_movw
+    mov edi, 12; mov esi, 1; call wa32_movw
+    mov edi, WA32_HELPER_DIVMOD64; call wa32_emit_bl_helper
     jmp .Lwe_ret
 
 .Lwc_os_argc:
@@ -3773,6 +3895,7 @@ wa32_emit_runtime_helpers:
     mov qword ptr [r12 + HELPER_FS_PATH_OP * 8], rax
     call wa32_emit_api_enter
     mov edi, 4; mov esi, 2; call wa32_mov_rr
+    mov edi, 2; call wa32_movw_1             # r2 = 1 (MOVEFILE_REPLACE_EXISTING for MoveFileExA, #169)
     WORDS
     .long 0xC000F8D3         # ldr.w r12, [r3]
     .long 0xBF0047E0         # blx r12

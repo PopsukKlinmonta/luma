@@ -1,7 +1,8 @@
-export function lumaAdd(a: i64, b: i64): i64 {
+// Luma library template (C ABI exportable)
+export "C" function lumaAdd(a: i64, b: i64): i64 {
     return a + b;
 }
 
 function main() {
-    println(lumaAdd(20, 22));
+    println(lumaAdd(10, 32));
 }

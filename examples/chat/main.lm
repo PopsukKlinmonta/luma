@@ -38,16 +38,22 @@ extern "C" function gtk_stack_switcher_set_stack(switcher: ptr, stack: ptr): voi
 extern "C" function gtk_stack_sidebar_new(): ptr;
 extern "C" function gtk_stack_sidebar_set_stack(sidebar: ptr, stack: ptr): void;
 extern "C" function gtk_scrolled_window_new(horizontal: ptr, vertical: ptr): ptr;
+extern "C" function gtk_scrolled_window_get_vadjustment(scroll: ptr): ptr;
+extern "C" function gtk_adjustment_get_value(adj: ptr): f64;
+extern "C" function gtk_adjustment_get_upper(adj: ptr): f64;
+extern "C" function gtk_adjustment_get_page_size(adj: ptr): f64;
 extern "C" function gtk_text_view_new(): ptr;
 extern "C" function gtk_text_view_set_editable(view: ptr, editable: i32): void;
 extern "C" function gtk_text_view_set_wrap_mode(view: ptr, mode: i32): void;
 extern "C" function gtk_text_view_get_buffer(view: ptr): ptr;
-extern "C" function gtk_text_view_scroll_to_iter(view: ptr, at: ptr, margin: f64, align: i32, x: f64, y: f64): i32;
+extern "C" function gtk_text_view_scroll_to_mark(view: ptr, mark: ptr, margin: f64, align: i32, x: f64, y: f64): void;
 extern "C" function gtk_text_buffer_set_text(buffer: ptr, text: str, length: i32): void;
 extern "C" function gtk_text_buffer_get_line_count(buffer: ptr): i32;
 extern "C" function gtk_text_buffer_get_start_iter(buffer: ptr, at: ptr): void;
 extern "C" function gtk_text_buffer_get_end_iter(buffer: ptr, at: ptr): void;
 extern "C" function gtk_text_buffer_get_iter_at_line(buffer: ptr, at: ptr, line: i32): void;
+extern "C" function gtk_text_buffer_create_mark(buffer: ptr, name: str, at: ptr, leftGravity: i32): ptr;
+extern "C" function gtk_text_buffer_get_mark(buffer: ptr, name: str): ptr;
 extern "C" function gtk_text_buffer_insert(buffer: ptr, at: ptr, text: str, length: i32): void;
 extern "C" function gtk_text_buffer_delete(buffer: ptr, first: ptr, last: ptr): void;
 extern "C" function gtk_text_buffer_get_text(buffer: ptr, first: ptr, last: ptr, hidden: i32): str;
@@ -56,10 +62,45 @@ extern "C" function gtk_entry_get_text(entry: ptr): str;
 extern "C" function gtk_entry_set_text(entry: ptr, text: str): void;
 extern "C" function gtk_entry_set_max_length(entry: ptr, length: i32): void;
 extern "C" function g_signal_connect_data(obj: ptr, signal: str, callback: ptr, data: ptr, destroy: ptr, flags: i32): u64;
+extern "C" function g_object_set_data(obj: ptr, key: str, data: ptr): void;
+extern "C" function g_object_get_data(obj: ptr, key: str): ptr;
+extern "C" function g_idle_add(callback: ptr, data: ptr): u32;
+extern "C" function g_source_remove(id: u32): i32;
+extern "C" function g_main_context_pending(context: ptr): i32;
+extern "C" function g_main_context_iteration(context: ptr, block: i32): i32;
 extern "C" function g_free(text: str): void;
 
 export "C" function closeWindow(window: ptr, data: ptr) {
     unsafe { gtk_main_quit(); }
+}
+
+export "C" function scrollToEnd(view: ptr): i32 {
+    unsafe {
+        g_object_set_data(view, "scroll_idle", 0);
+        const buffer = gtk_text_view_get_buffer(view);
+        const mark = gtk_text_buffer_get_mark(buffer, "end");
+        if (mark != 0) {
+            gtk_text_view_scroll_to_mark(view, mark, 0.0, 0, 0.0, 0.0);
+        }
+    }
+    return 0;
+}
+
+export "C" function cancelScroll(view: ptr, data: ptr) {
+    unsafe {
+        const id = g_object_get_data(view, "scroll_idle") as u32;
+        if (id != 0) {
+            g_object_set_data(view, "scroll_idle", 0);
+            g_source_remove(id);
+        }
+    }
+}
+
+unsafe function queueScroll(view: ptr) {
+    if (g_object_get_data(view, "scroll_idle") == 0) {
+        const id = g_idle_add(fnPtr(scrollToEnd), view);
+        g_object_set_data(view, "scroll_idle", id as ptr);
+    }
 }
 
 export "C" function clickSend(button: ptr, entry: ptr) {
@@ -88,10 +129,51 @@ export "C" function chatSend(entry: ptr, view: ptr) {
             gtk_text_buffer_get_iter_at_line(buffer, addrOf(b), lines - 201);
             gtk_text_buffer_delete(buffer, addrOf(a), addrOf(b));
         }
-        gtk_text_buffer_get_end_iter(buffer, addrOf(a));
-        gtk_text_view_scroll_to_iter(view, addrOf(a), 0.0, 0, 0.0, 0.0);
+        queueScroll(view);
         gtk_widget_grab_focus(entry);
     }
+}
+
+unsafe function settleEvents() {
+    for (const step of 0..40) {
+        while (g_main_context_pending(0) != 0) {
+            g_main_context_iteration(0, 0);
+        }
+        os.sleepMs(5);
+    }
+    while (g_main_context_pending(0) != 0) {
+        g_main_context_iteration(0, 0);
+    }
+}
+
+unsafe function assertAtEnd(scroll: ptr) {
+    const adj = gtk_scrolled_window_get_vadjustment(scroll);
+    const end = gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj);
+    const val = gtk_adjustment_get_value(adj);
+    assert(end > 0.0);
+    assert(val >= end - 0.5 && val <= end + 0.5);
+}
+
+unsafe function checkScroll(entry: ptr, button: ptr, view: ptr, scroll: ptr) {
+    const buffer = gtk_text_view_get_buffer(view);
+    gtk_text_buffer_set_text(buffer, "", -1);
+    settleEvents();
+    for (const i of 0..30) {
+        gtk_entry_set_text(entry, "short message");
+        gtk_button_clicked(button);
+        while (g_main_context_pending(0) != 0) { g_main_context_iteration(0, 0); }
+    }
+    settleEvents();
+    assertAtEnd(scroll);
+
+    let longText = "";
+    for (const i of 0..24) { longText = longText + "0123456789abcdefghij"; }
+    for (const i of 0..20) {
+        gtk_entry_set_text(entry, longText);
+        gtk_button_clicked(button);
+    }
+    settleEvents();
+    assertAtEnd(scroll);
 }
 
 unsafe function checkComposer(entry: ptr, button: ptr, view: ptr) {
@@ -144,7 +226,12 @@ unsafe function channel(stack: ptr, name: str, topic: str, history: str, test: b
     gtk_text_view_set_wrap_mode(view, 3);
     gtk_container_set_border_width(view, 16);
     gtk_text_view_set_pixels_above_lines(view, 8);
-    gtk_text_buffer_set_text(gtk_text_view_get_buffer(view), history, -1);
+    const buffer = gtk_text_view_get_buffer(view);
+    gtk_text_buffer_set_text(buffer, history, -1);
+    let endIter: i64[16] = [0; 16];
+    gtk_text_buffer_get_end_iter(buffer, addrOf(endIter));
+    gtk_text_buffer_create_mark(buffer, "end", addrOf(endIter), 0);
+    g_signal_connect_data(view, "destroy", fnPtr(cancelScroll), 0, 0, 0);
     gtk_container_add(scroll, view);
 
     const bar = gtk_box_new(0, 8);
@@ -164,7 +251,13 @@ unsafe function channel(stack: ptr, name: str, topic: str, history: str, test: b
     gtk_stack_add_titled(stack, page, name, name);
     g_signal_connect_data(entry, "activate", fnPtr(chatSend), view, 0, 0);
     g_signal_connect_data(button, "clicked", fnPtr(clickSend), entry, 0, 0);
-    if (test) { checkComposer(entry, button, view); }
+    if (test) {
+        checkComposer(entry, button, view);
+        g_object_set_data(stack, "test_entry", entry);
+        g_object_set_data(stack, "test_button", button);
+        g_object_set_data(stack, "test_view", view);
+        g_object_set_data(stack, "test_scroll", scroll);
+    }
 }
 
 unsafe function server(servers: ptr, name: str): ptr {
@@ -213,6 +306,12 @@ function main() {
         channel(lab, "# help", "Ask a question", "Ari   How do I run a single test?\n", false);
         gtk_widget_show_all(window);
         if (test) {
+            checkScroll(
+                g_object_get_data(club, "test_entry"),
+                g_object_get_data(club, "test_button"),
+                g_object_get_data(club, "test_view"),
+                g_object_get_data(club, "test_scroll")
+            );
             search.checkKeys(window, "Search this channel");
             gtk_stack_set_visible_child_name(club, "# music");
             gtk_stack_set_visible_child_name(servers, "Workshop");

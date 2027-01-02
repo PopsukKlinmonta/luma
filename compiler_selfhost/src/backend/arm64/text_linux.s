@@ -232,7 +232,7 @@
     b .Ldone
 
 // Read one part, then update the caller-owned cursor. The final part may
-// be empty. An empty delimiter splits one byte at a time.
+// be empty. An empty delimiter splits one UTF-8 codepoint at a time.
 .Lsplit:
     mov x21, x19
     ldr x19, [x21]
@@ -241,10 +241,28 @@
     cbnz w1, 1f
     ldrb w1, [x19]
     cbz w1, 3f
-    mov x24, #1
-    ldrb w1, [x19, #1]
+    mov x2, #1
+    cmp w1, #0xC0
+    b.lo 5f
+    cmp w1, #0xF8
+    b.hs 5f
+    mov x2, #2
+    cmp w1, #0xE0
+    b.lo 5f
+    mov x2, #3
+    cmp w1, #0xF0
+    b.lo 5f
+    mov x2, #4
+5:  mov x24, #1
+6:  cmp x24, x2
+    b.hs 7f
+    ldrb w1, [x19, x24]
     cbz w1, 3f
-    add x1, x19, #1
+    add x24, x24, #1
+    b 6b
+7:  ldrb w1, [x19, x24]
+    cbz w1, 3f
+    add x1, x19, x24
     b 4f
 1:  ldrb w1, [x19, x24]
     cbz w1, 3f

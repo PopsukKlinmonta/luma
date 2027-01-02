@@ -14,10 +14,12 @@
     cmp dword ptr [r12 + NODE_OFF_EXTRA], 2
     je .Lac_net_lb_2arg
     call a64_expr_a
+    mov edi, 0xD2800002                     # mov x2, #0 (no SO_REUSEPORT)
     cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_NET_TCP_LISTEN_REUSE
     jne 1f
-    mov edi, 0xB2700000; call a64_emit32    # orr x0, x0, #0x10000 (SO_REUSEPORT flag)
-1:  mov edi, 0xD2800001; call a64_emit32    # mov x1, #0 (0.0.0.0)
+    mov edi, 0xD2800022                     # mov x2, #1 (SO_REUSEPORT)
+1:  call a64_emit32
+    mov edi, 0xD2800001; call a64_emit32    # mov x1, #0 (0.0.0.0)
     mov edi, r14d; mov esi, r15d; call a64_emit_bl_helper
     jmp .Lae_ret
 .Lac_net_lb_2arg:
@@ -28,10 +30,12 @@
     mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
     call a64_emit_expr                      # x0 = port
+    mov edi, 0xD2800002                     # mov x2, #0 (no SO_REUSEPORT)
     cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_NET_TCP_LISTEN_REUSE
     jne 1f
-    mov edi, 0xB2700000; call a64_emit32    # orr x0, x0, #0x10000 (SO_REUSEPORT flag)
-1:  call a64_pop_x1                # x1 = ip_net
+    mov edi, 0xD2800022                     # mov x2, #1 (SO_REUSEPORT)
+1:  call a64_emit32
+    call a64_pop_x1                # x1 = ip_net
     mov edi, r14d; mov esi, r15d; call a64_emit_bl_helper
     jmp .Lae_ret
 

@@ -1,3 +1,4 @@
+// Protects loop range tracking and modular exponentiation across negative bases, zero exponents, and nested loops.
 function mod_pow(b: i64, e: i64, m: i64): i64 {
     let result = 1;
     let base = b % m;
@@ -42,7 +43,9 @@ function nested(n: i64): i64 {
 
 function main() {
     println(mod_pow(2, 10, 1000000007));
+    println(mod_pow(3, 0, 1000000007));
     println(mod_pow(-3, 5, 1000000007));
+    println(mod_pow(-7, 13, 1000000007));
     println(mod_pow(123456789, 987654321, 1000000007));
     println(flip(1000000006));
     println(flip(-1));

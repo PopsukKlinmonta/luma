@@ -1,0 +1,19 @@
+// Regression test for #655: net.findHeaderEnd clamps negative limit and negative start to 0.
+import * as net from "net";
+
+function main() {
+    let b: u8[40] = [120; 40];
+    b[10] = 13;
+    b[11] = 10;
+    b[12] = 13;
+    b[13] = 10;
+    println(net.findHeaderEnd(b, 0, 40));
+    println(net.findHeaderEnd(b, 0, 5));
+    println(net.findHeaderEnd(b, 0, 0));
+    println(net.findHeaderEnd(b, 0, -1));
+    println(net.findHeaderEnd(b, 0, -11));
+    println(net.findHeaderEnd(b, 20, -1));
+    println(net.findHeaderEnd(b, -5, 40));
+    println(net.findHeaderEnd(b, -5, -1));
+    println(net.findHeaderEnd(b, 0, 100));
+}

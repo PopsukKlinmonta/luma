@@ -56,6 +56,18 @@ A slow disk can delay startup. Once the server is running, clients
 can join and read cached history even while a write is waiting on disk.
 The GTK client never opens the database.
 
+If startup reports an invalid row or cannot open the database, the error
+names the file and row sequence. Back up the file before repairing or
+inspecting it with `sqlite3`:
+
+```sh
+cp room.db room.db.bak
+sqlite3 room.db "SELECT seq, id, seat, length(body) FROM chat_messages WHERE seq = 1;"
+```
+
+When all eight seats are taken in a saved room, a ninth window displays
+**Room is full** and retries until a seat becomes free.
+
 ## Search the current page
 
 Press **Alt+F** to find text in the messages currently displayed.
@@ -112,7 +124,9 @@ accepts it, so an interrupted send can lose a message.
 
 In either mode, a draft typed while offline stays in the entry. Wait
 for a seat name and press Enter to send it. Closing a window discards
-its draft and any unconfirmed send.
+its draft and any unconfirmed send. In a temporary plain-text room, the
+server also has eight seats and closes a ninth connection without a
+reason frame.
 
 ## How a saved message travels
 
@@ -148,7 +162,8 @@ digits, hyphens or underscores. The client limits drafts to 512 characters.
 The server accepts up to 2,048 UTF-8 bytes of single-line text. Both the
 input frame and the encoded broadcast must fit in 4,096 bytes. Malformed
 frames and database errors close the connection without acknowledging
-a write. The client retries every 1.5 seconds while the window stays open.
+a write. While offline, the client retries connecting every 1.5 seconds
+and resends any unconfirmed message once after rejoining.
 
 The room accepts up to eight pending writes per connection and 64 in
 total, including the operation in progress. A write beyond either limit

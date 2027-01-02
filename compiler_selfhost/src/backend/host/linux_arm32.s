@@ -45,13 +45,18 @@
     cmp r0, #0
     ble .Leof
     ldrb r0, [r1]
-    cmp r0, #13
-    beq .Lread
     cmp r0, #10
-    beq .Lendline
+    beq .Lnl
     add r1, r1, #1
     cmp r1, r4
     blo .Lread
+    b .Lendline
+.Lnl:
+    cmp r1, r3
+    beq .Lendline
+    ldrb r0, [r1, #-1]
+    cmp r0, #13
+    subeq r1, r1, #1
 .Lendline:
     mov r0, #0
     strb r0, [r1]

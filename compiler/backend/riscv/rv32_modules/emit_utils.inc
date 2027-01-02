@@ -382,6 +382,33 @@ r32_is_unsigned:
     mov eax, 1
 1:  ret
 
+# r32_fix_shift_cnt(edi=op, esi=lhs_ty, rdx=rhs_node_idx, rcx=loc_node_ptr):
+# align shift count width with LHS width right after emitting RHS into a0 (or a1:a0).
+r32_fix_shift_cnt:
+    cmp edi, TOK_SHL; je 1f
+    cmp edi, TOK_SHR; jne 9f
+1:  push rbx; push r12; push r13; push r14
+    mov ebx, esi; mov r14, rcx
+    mov rax, rdx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov r12d, dword ptr [rax + NODE_OFF_TYPE]
+    mov edi, ebx; call r32_is_64; mov r13d, eax
+    mov edi, r12d; call r32_is_64
+    cmp r13d, eax; je 8f
+    test r13d, r13d; jz 2f
+    # 64-bit value with narrower count: zero- or sign-extend count into a1
+    mov edi, r12d; call r32_is_unsigned
+    test eax, eax; jnz 3f
+    RV_I 0x13, 5, R32_A1, R32_A0, 0x41F             # srai a1, a0, 31
+    jmp 8f
+3:  RV32_ADDI R32_A1, R32_ZERO, 0
+    jmp 8f
+2:  # Narrow value with 64-bit count: trap if high word != 0
+    mov rdi, r14; call r32_set_loc
+    mov edi, 1; mov esi, R32_A1; mov edx, R32_ZERO; mov ecx, TRAP_SHIFT
+    call r32_emit_b_trap
+8:  pop r14; pop r13; pop r12; pop rbx
+9:  ret
+
 # r32_emit_elem_addr(edi=base var_id, esi=arr_or_slice_type, edx=1 to bounds-check, ecx=idx_is_64)
 # Input: a0 (or a1:a0) = index. Output: t2 = element address.
 r32_emit_elem_addr:

@@ -1,0 +1,66 @@
+// Regression test for #659: SIMD string equality across lengths 0..64, alignments, and mismatches.
+function buildStr(len: i64, diffPos: i64): str {
+    let sb = StringBuilder.new();
+    for (const i of 0..len) {
+        let ch: u8 = (65 + (i % 26)) as u8;
+        if (i == diffPos) { ch = (97 + (i % 26)) as u8; }
+        sb.appendByte(ch);
+    }
+    return sb.toString();
+}
+
+function main() {
+    // Self-equality and empty strings
+    const empty1 = buildStr(0, -1);
+    const empty2 = buildStr(0, -1);
+    assert(empty1 == empty1);
+    assert(empty1 == empty2);
+    assert(!(empty1 == "a"));
+    assert(!("a" == empty1));
+
+    // Compare lengths 0..64 across different starting alignments (via slice) and every mismatch position
+    for (const len of 0..65) {
+        const a = buildStr(len, -1);
+        const b = buildStr(len, -1);
+        assert(a == a);
+        assert(a == b);
+        assert(b == a);
+
+        // Compare slices at varying offsets (0..15) to exercise misaligned pointer pairs
+        const padA = "0123456789abcdef" + a;
+        const padB = "fedcba9876543210" + b;
+        for (const off of 0..16) {
+            const sa = padA.slice(16 - off, 16 - off + len);
+            const sb = padB.slice(16 - ((off + 7) % 16), 16 - ((off + 7) % 16) + len);
+            if (off == 0) {
+                assert(sa == a);
+            }
+            if ((off + 7) % 16 == 0) {
+                assert(sb == b);
+            }
+        }
+
+        // Difference at every position 0..len-1
+        for (const pos of 0..len) {
+            const c = buildStr(len, pos);
+            assert(!(a == c));
+            assert(!(c == a));
+            assert(a != c);
+        }
+
+        // Length difference by 1
+        const longer = a + "!";
+        assert(!(a == longer));
+        assert(!(longer == a));
+    }
+
+    // Long strings spanning multiple 4KiB pages (> 10000 bytes)
+    const long1 = "abcdefghijklmno".repeat(700) + "Z";
+    const long2 = "abcdefghijklmno".repeat(700) + "Z";
+    const long3 = "abcdefghijklmno".repeat(700) + "Y";
+    assert(long1 == long1);
+    assert(long1 == long2);
+    assert(!(long1 == long3));
+    assert(!(long3 == long1));
+    println("ok");
+}

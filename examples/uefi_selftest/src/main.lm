@@ -13,6 +13,8 @@ import os from "os";
 
 // Comprehensive UEFI PE32+ self-test exercising all 58 `uefi.*` builtins + pure stdlib.
 // Works identically on both `--target uefi` (x86_64) and `--target uefi-arm64` (AArch64).
+// Place an empty `/luma_autoshutdown` marker file on the boot volume to power off automatically
+// after printing the summary (for non-interactive test scripts).
 //
 // Build & boot:
 //   make uefi-selftest && ./tools/run_uefi_qemu.sh build/uefi_selftest.efi
@@ -49,6 +51,17 @@ function twoDigit(n: i64): str {
 function main() {
     let counts: i64[2] = [0, 0]; // [passed, total]
 
+    // Clean up any state left behind by an interrupted earlier run.
+    uefi.deleteVar("LumaSelfTest");
+    const staleEntries = uefi.listDir("/luma_st");
+    for (let i: i64 = 0; i < staleEntries.len(); i++) {
+        const name = staleEntries[i];
+        if (name != "." && name != "..") {
+            uefi.removeFile("/luma_st/" + name);
+        }
+    }
+    uefi.removeFile("/luma_st");
+
     // Probe & switch GOP mode BEFORE printing the console report (SetMode clears screen).
     const origW = uefi.gopWidth();
     const origH = uefi.gopHeight();
@@ -60,6 +73,7 @@ function main() {
     let gopAvailable = origW > 0 && origH > 0 && origFmt >= 0;
     let gopModesOk = false;
     let gopPixelOk = false;
+    let gopFail = "";
     let switchedInfo = "none";
 
     if (gopAvailable) {
@@ -90,7 +104,12 @@ function main() {
         } else {
             switchedInfo = origW.toString() + "x" + origH.toString() + ", 1 mode";
         }
-        gopModesOk = curMatch && oobOk && swOk && origStride >= origW && origSz >= origW * origH * 4;
+        const geomOk = origStride >= origW && origSz >= origW * origH * 4;
+        gopModesOk = curMatch && oobOk && swOk && geomOk;
+        if (!curMatch) { gopFail = "current mode mismatch"; }
+        else if (!oobOk) { gopFail = "out-of-bounds mode accepted"; }
+        else if (!swOk) { gopFail = "mode switch failed"; }
+        else if (!geomOk) { gopFail = "invalid stride or framebuffer size"; }
 
         uefi.gopFillRect(0, 0, 8, 8, 0x00123456);
         let px: i64 = 0;
@@ -101,7 +120,20 @@ function main() {
                 px = memRead32(fb) as i64;
             }
         }
-        gopPixelOk = fb != 0 && ((px & 0x00FFFFFF) == 0x00123456 || px != 0);
+        // EFI_GRAPHICS_PIXEL_FORMAT: 0 = RGBX (LE: 0x00BBGGRR), 1 = BGRX (LE: 0x00RRGGBB), 3 = BltOnly
+        let expectedPx = 0x00123456;
+        if (origFmt == 0) { expectedPx = 0x00563412; }
+        if (origFmt == 3) {
+            gopPixelOk = true;
+        } else if (origFmt == 0 || origFmt == 1) {
+            gopPixelOk = fb != 0 && (px & 0x00FFFFFF) == expectedPx;
+        } else {
+            gopPixelOk = fb != 0 && (px & 0x00FFFFFF) != 0;
+        }
+        if (gopFail.len() == 0 && !gopPixelOk) {
+            if (fb == 0) { gopFail = "framebuffer pointer is null"; }
+            else { gopFail = "pixel mismatch (fmt=" + origFmt.toString() + ", got=" + (px & 0x00FFFFFF).toString() + ", expected=" + expectedPx.toString() + ")"; }
+        }
     }
 
     // 1. Console control + header
@@ -130,22 +162,41 @@ function main() {
         stPtr = uefi.systemTable();
         ihPtr = uefi.imageHandle();
     }
-    const sysOk = (arch == "x86_64" || arch == "aarch64") &&
-                  vendor.len() > 0 && sMaj >= 2 && sMin >= 0 &&
-                  memMb >= 32 && stPtr != 0 && ihPtr != 0;
-    report(counts, "System info & handles", sysOk,
-           arch + ", " + vendor + ", UEFI " + sMaj.toString() + "." + sMin.toString() +
-           ", rev=" + fwRev.toString() + ", " + memMb.toString() + " MB");
+    const archOk = arch == "x86_64" || arch == "aarch64";
+    const vendorOk = vendor.len() > 0;
+    const specOk = sMaj >= 2 && sMin >= 0;
+    const memOk = memMb >= 32;
+    const sysOk = archOk && vendorOk && specOk && memOk && stPtr != 0 && ihPtr != 0;
+    let sysDetail = arch + ", " + vendor + ", UEFI " + sMaj.toString() + "." + sMin.toString() +
+                    ", rev=" + fwRev.toString() + ", " + memMb.toString() + " MB";
+    if (!sysOk) {
+        if (!archOk) { sysDetail = "unexpected arch: " + arch; }
+        else if (!vendorOk) { sysDetail = "empty vendor"; }
+        else if (!specOk) { sysDetail = "invalid spec version"; }
+        else if (!memOk) { sysDetail = "memory below 32 MB"; }
+        else if (stPtr == 0) { sysDetail = "null systemTable"; }
+        else { sysDetail = "null imageHandle"; }
+    }
+    report(counts, "System info & handles", sysOk, sysDetail);
 
-    const wdogOk = uefi.setWatchdog(0) && uefi.setWatchdog(300) &&
-                   uefi.setWatchdog(0) && !uefi.setWatchdog(-1);
-    report(counts, "Boot watchdog timer", wdogOk, "setWatchdog(0/300/-1)");
+    const wd0 = uefi.setWatchdog(0);
+    const wd300 = uefi.setWatchdog(300);
+    const wdOff = uefi.setWatchdog(0);
+    const wdNeg = !uefi.setWatchdog(-1);
+    const wdogOk = wd0 && wd300 && wdOff && wdNeg;
+    let wdDetail = "setWatchdog(0/300/-1)";
+    if (!wd0) { wdDetail = "setWatchdog(0) failed"; }
+    else if (!wd300) { wdDetail = "setWatchdog(300) failed"; }
+    else if (!wdOff) { wdDetail = "second setWatchdog(0) failed"; }
+    else if (!wdNeg) { wdDetail = "setWatchdog(-1) accepted"; }
+    report(counts, "Boot watchdog timer", wdogOk, wdDetail);
 
-    // 3. Console geometry & non-blocking readKey
+    // 3. Console geometry & non-blocking readKey (report readKey result without counting it as a check)
     const rk = uefi.readKey();
-    const conOk = cols >= 40 && rows >= 15 && rk >= -1;
-    report(counts, "Console & non-blocking input", conOk,
-           cols.toString() + "x" + rows.toString() + ", cmdline='" + cmdline + "'");
+    const conOk = cols >= 40 && rows >= 15;
+    let conDetail = cols.toString() + "x" + rows.toString() + ", readKey=" + rk.toString() + ", cmdline='" + cmdline + "'";
+    if (!conOk) { conDetail = "console too small: " + cols.toString() + "x" + rows.toString(); }
+    report(counts, "Console & non-blocking input", conOk, conDetail);
 
     // 4. RTC clock & stall timer
     const yr = uefi.timeYear();
@@ -157,13 +208,16 @@ function main() {
     uefi.sleepMs(20);
     const rtcOk = yr >= 2020 && mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31 &&
                   hr >= 0 && hr <= 23 && mi >= 0 && mi <= 59 && sc >= 0 && sc <= 59;
-    report(counts, "RTC clock & sleepMs", rtcOk,
-           yr.toString() + "-" + twoDigit(mo) + "-" + twoDigit(dy) + " " +
-           twoDigit(hr) + ":" + twoDigit(mi) + ":" + twoDigit(sc) + " UTC");
+    let rtcDetail = yr.toString() + "-" + twoDigit(mo) + "-" + twoDigit(dy) + " " +
+                    twoDigit(hr) + ":" + twoDigit(mi) + ":" + twoDigit(sc) + " UTC";
+    if (!rtcOk) { rtcDetail = "invalid RTC date/time: " + rtcDetail; }
+    report(counts, "RTC clock & sleepMs", rtcOk, rtcDetail);
 
     // 5. GOP graphics & mode switching
     if (gopAvailable) {
-        report(counts, "GOP modes, Blt & framebuffer", gopModesOk && gopPixelOk, switchedInfo);
+        let gopDetail = switchedInfo;
+        if (!(gopModesOk && gopPixelOk)) { gopDetail = gopFail; }
+        report(counts, "GOP modes, Blt & framebuffer", gopModesOk && gopPixelOk, gopDetail);
     } else {
         report(counts, "GOP graphics", false, "no GOP device attached (add -device ramfb)");
     }
@@ -208,23 +262,42 @@ function main() {
 
     const fsOk = mkOk && wrLong && szLong && wrShort && szShort && rdShortOk &&
                  wrEmpty && wbOk && rbOk && listOk && rmOk && bootMissOk;
-    report(counts, "ESP R/W, truncate, binary, listDir, remove, bootImage", fsOk,
-           entries.len().toString() + " dir entries verified & cleaned");
+    let fsDetail = entries.len().toString() + " dir entries verified & cleaned";
+    if (!mkOk) { fsDetail = "mkdir(/luma_st) failed"; }
+    else if (!wrLong) { fsDetail = "writeFile(long) failed"; }
+    else if (!szLong) { fsDetail = "fileSize(long) mismatch"; }
+    else if (!wrShort) { fsDetail = "writeFile(short) failed"; }
+    else if (!szShort) { fsDetail = "fileSize(short) mismatch"; }
+    else if (!rdShortOk) { fsDetail = "readFile(short) mismatch"; }
+    else if (!wrEmpty) { fsDetail = "empty file write/size failed"; }
+    else if (!wbOk) { fsDetail = "writeFileBytes failed"; }
+    else if (!rbOk) { fsDetail = "readFileBytes mismatch"; }
+    else if (!listOk) { fsDetail = "listDir entries mismatch"; }
+    else if (!rmOk) { fsDetail = "removeFile cleanup failed"; }
+    else if (!bootMissOk) { fsDetail = "bootImage(missing) returned 0"; }
+    report(counts, "ESP R/W, truncate, binary, listDir, remove, bootImage", fsOk, fsDetail);
 
     // 7. NVRAM variables & Secure Boot
     const sb = uefi.secureBoot();
     const nvInit = uefi.getVar("LumaSelfTest") == null;
     const nvSet1 = uefi.setVar("LumaSelfTest", "nvram-payload-ok");
     const nvGet1 = uefi.getVar("LumaSelfTest");
+    const nvGet1Ok = nvGet1 != null && nvGet1 == "nvram-payload-ok";
     const nvSetEmpty = uefi.setVar("LumaSelfTest", "");
     const nvGetEmpty = uefi.getVar("LumaSelfTest");
+    const nvGetEmptyOk = nvGetEmpty != null && nvGetEmpty == "";
     const nvDel = uefi.deleteVar("LumaSelfTest") && uefi.getVar("LumaSelfTest") == null;
-    const nvOk = nvInit && nvSet1 && (nvGet1 != null && nvGet1 == "nvram-payload-ok") &&
-                 nvSetEmpty && (nvGetEmpty != null && nvGetEmpty == "") && nvDel;
+    const nvOk = nvInit && nvSet1 && nvGet1Ok && nvSetEmpty && nvGetEmptyOk && nvDel;
     let sbLabel = "SecureBoot=OFF";
     if (sb) { sbLabel = "SecureBoot=ON"; }
-    report(counts, "NVRAM variables & Secure Boot", nvOk,
-           sbLabel + ", set/get/empty/delete OK");
+    let nvDetail = sbLabel + ", set/get/empty/delete OK";
+    if (!nvInit) { nvDetail = sbLabel + ", initial getVar not null"; }
+    else if (!nvSet1) { nvDetail = sbLabel + ", setVar failed"; }
+    else if (!nvGet1Ok) { nvDetail = sbLabel + ", getVar mismatch"; }
+    else if (!nvSetEmpty) { nvDetail = sbLabel + ", setVar(empty) failed"; }
+    else if (!nvGetEmptyOk) { nvDetail = sbLabel + ", getVar(empty) mismatch"; }
+    else if (!nvDel) { nvDetail = sbLabel + ", deleteVar failed"; }
+    report(counts, "NVRAM variables & Secure Boot", nvOk, nvDetail);
 
     // 8. Page allocator, LocateProtocol & Configuration Table (unsafe)
     let pgOk = false;
@@ -257,7 +330,11 @@ function main() {
         }
         cfgOk = zeroTbl == 0 && (acpi != 0 || smbios != 0) && rsdpMagic;
     }
-    report(counts, "Page alloc, locateProtocol & configTable", pgOk && locOk && cfgOk, cfgDesc);
+    let lowDetail = cfgDesc;
+    if (!pgOk) { lowDetail = "allocatePages/memRead failed"; }
+    else if (!locOk) { lowDetail = "locateProtocol failed"; }
+    else if (!cfgOk) { lowDetail = "configTable/RSDP check failed"; }
+    report(counts, "Page alloc, locateProtocol & configTable", pgOk && locOk && cfgOk, lowDetail);
 
     // 9. Pure Luma stdlib on UEFI
     rand.seed(42);
@@ -294,9 +371,15 @@ function main() {
     const markOk = tmpS == "arena-rewind";
     os.strRewind(mark);
 
-    report(counts, "Pure stdlib (rand/Vec.sum/crypto/encoding/json/regex/path/math)",
-           randOk && vecOk && shaOk && encOk && miscOk && markOk,
-           "SHA-256, HMAC, MD5, Base64, Hex, WyRand, Vec.sum");
+    const stdOk = randOk && vecOk && shaOk && encOk && miscOk && markOk;
+    let stdDetail = "SHA-256, HMAC, MD5, Base64, Hex, WyRand, Vec.sum";
+    if (!randOk) { stdDetail = "rand check failed"; }
+    else if (!vecOk) { stdDetail = "Vec.sum check failed"; }
+    else if (!shaOk) { stdDetail = "crypto hash check failed"; }
+    else if (!encOk) { stdDetail = "encoding check failed"; }
+    else if (!miscOk) { stdDetail = "json/regex/path/math check failed"; }
+    else if (!markOk) { stdDetail = "strMark/strRewind check failed"; }
+    report(counts, "Pure stdlib (rand/Vec.sum/crypto/encoding/json/regex/path/math)", stdOk, stdDetail);
 
     // Draw a visible GOP test color bar in the bottom-right corner if GOP is active
     if (gopAvailable && origW >= 240 && origH >= 80) {
@@ -316,6 +399,11 @@ function main() {
     } else {
         uefi.setColor(0x0C, 0x00);
         println("SOME CHECKS FAILED (" + counts[0].toString() + "/" + counts[1].toString() + ")");
+    }
+
+    if (uefi.fileExists("/luma_autoshutdown")) {
+        println("Auto-shutdown marker found, shutting down...");
+        uefi.shutdown();
     }
 
     // Interactive waitKey / exitBootServices / reboot / shutdown menu

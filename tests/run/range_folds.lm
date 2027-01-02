@@ -48,7 +48,7 @@ function dot() {
             }
         }
     }
-    println(total as i64);
+    println((total * 2.0) as i64);
     // Summing in pairs would lose the last unit.
     let c = [10000000000000000.0, 1.0, -10000000000000000.0, 1.0];
     let ones = [1.0; 4];

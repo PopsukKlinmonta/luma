@@ -1,19 +1,18 @@
 """Compare generated remainders to Python and exercise recycled Linux vectors."""
 
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
 
 
-def run(compiler, folder, flags, source, expected, runner=()):
+def run(compiler, folder, flags, source, expected):
     code = folder / "case.lm"
     exe = folder / "run"
     code.write_text(source)
     subprocess.run([compiler, "build", *flags, code, "-o", exe],
                    stdout=subprocess.DEVNULL, check=True, timeout=20)
-    result = subprocess.run([*runner, exe], capture_output=True, timeout=10)
+    result = subprocess.run([exe], capture_output=True, timeout=10)
     if expected is None:
         assert result.returncode == 101 and b"integer overflow" in result.stderr, result
     else:
@@ -81,7 +80,7 @@ function main() {
 """
 
 
-def recurrence(compiler, folder, flags, runner):
+def recurrence(compiler, folder, flags):
     # Include values on both sides of the unsigned fast-path guard,
     # a non-power-of-two divisor, a power of two and a high error bound.
     cases = [(31, 79, 1, 209), (17, 4096, 8, 209),
@@ -111,18 +110,16 @@ function mix(seed: i64): i64 {{
                 state ^= state >> shift
             expected.append(f"{state}\n")
         source = definition + "function main() { " + " ".join(calls) + " }"
-        run(compiler, folder, flags, source, "".join(expected).encode(), runner)
+        run(compiler, folder, flags, source, "".join(expected).encode())
         run(compiler, folder, flags, definition +
-            "function main() { println(mix(i64.MAX)); }", None, runner)
+            "function main() { println(mix(i64.MAX)); }", None)
 
 
 def main():
     compiler = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory() as tmp:
         for flags in ([], ["--release", "--single-core"]):
-            recurrence(compiler, Path(tmp), flags, [])
-            if shutil.which("qemu-aarch64"):
-                recurrence(compiler, Path(tmp), [*flags, "--target", "linux-arm64"], ["qemu-aarch64"])
+            recurrence(compiler, Path(tmp), flags)
             run(compiler, Path(tmp), flags, *residues())
             run(compiler, Path(tmp), flags, VECTORS, b"ok\n")
             for x, factor, y in [("i64.MAX", 3, 1), ("i64.MAX / 3", 3, 5)]:

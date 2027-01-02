@@ -127,6 +127,7 @@ sys_rename:
     mov rbp, rsp
     and rsp, -16
     call _rename
+    cdqe
     leave
     ret
 
@@ -156,6 +157,7 @@ sys_close:
     mov rbp, rsp
     and rsp, -16
     call _close
+    cdqe
     leave
     ret
 
@@ -196,6 +198,7 @@ sys_mkdir:
     mov rbp, rsp
     and rsp, -16
     call _mkdir
+    cdqe
     leave
     ret
 
@@ -206,6 +209,7 @@ sys_chmod:
     mov rbp, rsp
     and rsp, -16
     call _chmod
+    cdqe
     leave
     ret
 
@@ -216,6 +220,7 @@ sys_unlink:
     mov rbp, rsp
     and rsp, -16
     call _unlink
+    cdqe
     leave
     ret
 
@@ -274,190 +279,30 @@ multicore_detect:
     leave
     ret
 
-# write_cstr(rdi=fd, rsi=cstr) -> rax
-.global write_cstr
-write_cstr:
-    push rbx
-    push r12
-    sub rsp, 8
-    mov rbx, rdi
-    mov r12, rsi
-    mov rdi, rsi
-    call cstr_len
-    mov rdi, rbx
-    mov rsi, r12
-    mov rdx, rax
-    call sys_write
-    add rsp, 8
-    pop r12
-    pop rbx
-    ret
+SEC_BSS
+.p2align 2
+g_dar_child_pid: .long 0
+g_dar_got_sig:   .long 0
 
-# write_u64(rdi=fd, rsi=value)
-.global write_u64
-write_u64:
+SEC_TEXT
+# C-ABI signal handler: forwards SIGINT/SIGTERM/SIGHUP to running child (#97)
+darwin_fwd_sig:
     push rbp
     mov rbp, rsp
-    sub rsp, 48
-    mov r8, rdi
-    mov rax, rsi
-    lea rcx, [rbp - 1]
-    mov byte ptr [rcx], 0
-    test rax, rax
-    jnz .Ldwu_loop
-    dec rcx
-    mov byte ptr [rcx], '0'
-    jmp .Ldwu_emit
-.Ldwu_loop:
-    xor edx, edx
-    mov r9, 10
-    div r9
-    add dl, '0'
-    dec rcx
-    mov byte ptr [rcx], dl
-    test rax, rax
-    jnz .Ldwu_loop
-.Ldwu_emit:
-    lea rdx, [rbp - 1]
-    sub rdx, rcx
-    mov rdi, r8
-    mov rsi, rcx
-    call sys_write
-    leave
-    ret
-
-# read_entire_file(rdi=path, rsi=dst_buf, rdx=max_cap) -> rax (bytes read or -1)
-.global read_entire_file
-read_entire_file:
-    push rbp
-    mov rbp, rsp
-    push rbx
-    push r12
-    push r13
-    push r14
-    sub rsp, 192
     and rsp, -16
-
-    mov r12, rsi
-    mov r13, rdx
-
-    xor esi, esi                        # O_RDONLY
-    xor edx, edx
-    call sys_open
+    mov dword ptr [rip + g_dar_got_sig], edi
+    mov eax, dword ptr [rip + g_dar_child_pid]
     test eax, eax
-    js .Ldref_err
-    mov ebx, eax
-
-    mov edi, ebx
-    lea rsi, [rbp - 192]
-    call _fstat$INODE64
-    test eax, eax
-    js .Ldref_close_err
-
-    mov r14, qword ptr [rbp - 192 + DARWIN_STAT_SIZE_OFF]
-    cmp r14, r13
-    jae .Ldref_close_err
-
-    xor r13d, r13d
-.Ldref_loop:
-    cmp r13, r14
-    jae .Ldref_done
-    mov edi, ebx
-    lea rsi, [r12 + r13]
-    mov rdx, r14
-    sub rdx, r13
-    call sys_read
-    test rax, rax
-    jle .Ldref_close_err    # file ended before the size reported by fstat
-    add r13, rax
-    jmp .Ldref_loop
-
-.Ldref_done:
-    mov byte ptr [r12 + r13], 0
-    mov edi, ebx
-    call sys_close
-    mov rax, r13
-    jmp .Ldref_ret
-
-.Ldref_close_err:
-    mov edi, ebx
-    call sys_close
-.Ldref_err:
-    mov rax, -1
-.Ldref_ret:
-    lea rsp, [rbp - 32]
-    pop r14
-    pop r13
-    pop r12
-    pop rbx
-    leave
-    ret
-
-# write_entire_file(rdi=path, rsi=buf, rdx=len, rcx=mode) -> rax (0 ok, -1 err)
-.global write_entire_file
-write_entire_file:
-    push rbp
-    mov rbp, rsp
-    push rbx
-    push r12
-    push r13
-    push r14
-    mov r12, rsi
-    mov r13, rdx
-    mov rbx, rdi
-    mov r14, rcx
-    # macOS keeps the signature of an executable that has run. New contents
-    # in the same file would be killed at launch, so start a new file.
-    test ecx, 0111
     jz 1f
-    call sys_replace_mode
-    test eax, eax
-    js 1f
-    mov rdi, rbx
-    call sys_unlink
-1:  mov rdi, rbx
-    mov rdx, r14
-    mov esi, O_WCT
-    call sys_open
-    test eax, eax
-    js .Ldwef_err
-    mov ebx, eax
-
-    xor r14d, r14d
-.Ldwef_loop:
-    cmp r14, r13
-    jae .Ldwef_done
-    mov edi, ebx
-    lea rsi, [r12 + r14]
-    mov rdx, r13
-    sub rdx, r14
-    call sys_write
-    test rax, rax
-    jle .Ldwef_close_err
-    add r14, rax
-    jmp .Ldwef_loop
-
-.Ldwef_done:
-    mov edi, ebx
-    call sys_close
-    xor eax, eax
-    jmp .Ldwef_ret
-
-.Ldwef_close_err:
-    mov edi, ebx
-    call sys_close
-.Ldwef_err:
-    mov rax, -1
-.Ldwef_ret:
-    pop r14
-    pop r13
-    pop r12
-    pop rbx
-    leave
+    mov esi, edi
+    mov edi, eax
+    call _kill
+1:  leave
     ret
 
 # run_elf_in_memory(rdi=bin_buf, rsi=bin_len) -> rax (child exit code or -1)
-# On macOS, writes a signed temp Mach-O executable to /tmp/luma_run_<pid>, runs it, and unlinks it.
+# On macOS, writes a signed temp Mach-O executable to /tmp/luma_run_<pid>, installs
+# signal forwarding, runs it, waits across EINTR, and always unlinks it (#97, #297, #298).
 .global run_elf_in_memory
 run_elf_in_memory:
     push rbp
@@ -466,7 +311,9 @@ run_elf_in_memory:
     push r12
     push r13
     push r14
-    sub rsp, 128                        # [rbp-96]: tmp path, [rbp-112]: argv[2], [rbp-116]: status
+    # [rbp-96]: tmp path, [rbp-112]: argv[2], [rbp-116]: status,
+    # [rbp-136]: new sigaction (16B), [rbp-152]: old SIGINT, [rbp-168]: old SIGTERM, [rbp-184]: old SIGHUP
+    sub rsp, 208
     and rsp, -16
 
     mov r12, rdi                        # bin_buf
@@ -511,14 +358,35 @@ run_elf_in_memory:
     mov ecx, 0755
     call write_entire_file
     test rax, rax
-    js .Ldrem_err
+    js .Ldrem_write_err
+
+    mov dword ptr [rip + g_dar_child_pid], 0
+    mov dword ptr [rip + g_dar_got_sig], 0
+
+    lea rax, [rip + darwin_fwd_sig]
+    mov qword ptr [rbp - 136], rax
+    mov qword ptr [rbp - 128], 0        # sa_mask = 0, sa_flags = 0
+
+    mov edi, 2;  lea rsi, [rbp - 136]; lea rdx, [rbp - 152]; call _sigaction
+    mov edi, 15; lea rsi, [rbp - 136]; lea rdx, [rbp - 168]; call _sigaction
+    mov edi, 1;  lea rsi, [rbp - 136]; lea rdx, [rbp - 184]; call _sigaction
+
+    mov eax, dword ptr [rip + g_dar_got_sig]
+    test eax, eax
+    jnz .Ldrem_sig_abort
 
     call _fork
     test eax, eax
-    js .Ldrem_unlink_err
+    js .Ldrem_fork_err
     jnz .Ldrem_parent
 
     # --- Child process ---
+    mov qword ptr [rbp - 136], 0        # SIG_DFL
+    mov qword ptr [rbp - 128], 0
+    mov edi, 2;  lea rsi, [rbp - 136]; xor edx, edx; call _sigaction
+    mov edi, 15; lea rsi, [rbp - 136]; xor edx, edx; call _sigaction
+    mov edi, 1;  lea rsi, [rbp - 136]; xor edx, edx; call _sigaction
+
     lea rdi, [rbp - 96]
     mov qword ptr [rbp - 112], rdi
     mov qword ptr [rbp - 104], 0
@@ -527,43 +395,63 @@ run_elf_in_memory:
     lea rsi, [rbp - 112]    # isolated test runner
 3:  mov rdx, qword ptr [rip + g_envp]
     call _execve
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lderr_exec]
+    call write_cstr
     mov edi, 127
     call sys_exit
 
 .Ldrem_parent:
     mov ebx, eax                        # child pid
+    mov dword ptr [rip + g_dar_child_pid], ebx
+    mov esi, dword ptr [rip + g_dar_got_sig]
+    test esi, esi
+    jz .Ldrem_wait_loop
+    mov edi, ebx
+    call _kill
+
+.Ldrem_wait_loop:
     mov dword ptr [rbp - 116], 0
     mov edi, ebx
     lea rsi, [rbp - 116]
     xor edx, edx
     call _waitpid
-    mov ebx, eax                        # save waitpid result
+    test eax, eax
+    jns .Ldrem_wait_done
+    call ___error
+    cmp dword ptr [rax], 4              # EINTR
+    je .Ldrem_wait_loop
+    mov eax, -1
+.Ldrem_wait_done:
+    mov ebx, eax
+    mov dword ptr [rip + g_dar_child_pid], 0
+    mov edi, 2;  lea rsi, [rbp - 152]; xor edx, edx; call _sigaction
+    mov edi, 15; lea rsi, [rbp - 168]; xor edx, edx; call _sigaction
+    mov edi, 1;  lea rsi, [rbp - 184]; xor edx, edx; call _sigaction
     lea rdi, [rbp - 96]
     call sys_unlink
+
+    mov r12d, dword ptr [rip + g_dar_got_sig]
+    test r12d, r12d
+    jz .Ldrem_chk_wait
+    call _getpid
+    mov edi, eax
+    mov esi, r12d
+    call _kill
+    lea eax, [r12 + 128]
+    jmp .Ldrem_ret
+
+.Ldrem_chk_wait:
     test ebx, ebx
-    js .Ldrem_err
+    js .Ldrem_wait_err
 
     mov eax, dword ptr [rbp - 116]
     mov ecx, eax
     and ecx, 0x7F
     jz .Ldrem_exited
 
-    mov r12d, ecx
-    mov edi, STDERR_FD
-    lea rsi, [rip + .Ldsig_msg]
-    call write_cstr
-    mov edi, STDERR_FD
-    mov esi, r12d
-    call write_u64
-    lea rsi, [rip + .Ldsig_other]
-    cmp r12d, 4;  jne 1f; lea rsi, [rip + .Ldsig_ill]
-1:  cmp r12d, 6;  jne 2f; lea rsi, [rip + .Ldsig_abrt]
-2:  cmp r12d, 10; jne 3f; lea rsi, [rip + .Ldsig_bus]   # macOS SIGBUS = 10
-3:  cmp r12d, 8;  jne 4f; lea rsi, [rip + .Ldsig_fpe]
-4:  cmp r12d, 11; jne 5f; lea rsi, [rip + .Ldsig_segv]
-5:  mov edi, STDERR_FD
-    call write_cstr
-    lea eax, [r12 + 128]
+    mov edi, ecx
+    call report_child_signal
     jmp .Ldrem_ret
 
 .Ldrem_exited:
@@ -571,9 +459,39 @@ run_elf_in_memory:
     and eax, 0xFF
     jmp .Ldrem_ret
 
-.Ldrem_unlink_err:
+.Ldrem_sig_abort:
+    mov r12d, eax
+    mov edi, 2;  lea rsi, [rbp - 152]; xor edx, edx; call _sigaction
+    mov edi, 15; lea rsi, [rbp - 168]; xor edx, edx; call _sigaction
+    mov edi, 1;  lea rsi, [rbp - 184]; xor edx, edx; call _sigaction
     lea rdi, [rbp - 96]
     call sys_unlink
+    call _getpid
+    mov edi, eax
+    mov esi, r12d
+    call _kill
+    lea eax, [r12 + 128]
+    jmp .Ldrem_ret
+
+.Ldrem_write_err:
+    lea rdi, [rbp - 96]
+    call sys_unlink
+    mov edi, STDERR_FD; lea rsi, [rip + .Lderr_write]; call write_cstr
+    mov edi, STDERR_FD; lea rsi, [rbp - 96]; call write_cstr
+    mov edi, STDERR_FD; lea rsi, [rip + .Lderr_nl]; call write_cstr
+    jmp .Ldrem_err
+
+.Ldrem_fork_err:
+    mov edi, 2;  lea rsi, [rbp - 152]; xor edx, edx; call _sigaction
+    mov edi, 15; lea rsi, [rbp - 168]; xor edx, edx; call _sigaction
+    mov edi, 1;  lea rsi, [rbp - 184]; xor edx, edx; call _sigaction
+    lea rdi, [rbp - 96]
+    call sys_unlink
+    mov edi, STDERR_FD; lea rsi, [rip + .Lderr_fork]; call write_cstr
+    jmp .Ldrem_err
+
+.Ldrem_wait_err:
+    mov edi, STDERR_FD; lea rsi, [rip + .Lderr_wait]; call write_cstr
 .Ldrem_err:
     mov rax, -1
 .Ldrem_ret:
@@ -591,19 +509,31 @@ sys_getpid:
 
 .global sys_spawn_git
 sys_spawn_git:
+    mov eax, 1
+    jmp .Ldar_spawn_common
 .global sys_spawn_cc
 sys_spawn_cc:
+    xor eax, eax
+.Ldar_spawn_common:
     push rbp
     mov rbp, rsp
     sub rsp, 16
     push rbx
     push r12
     mov r12, rdi
+    mov ebx, eax
     call _fork
     test eax, eax
     js 8f
     jnz 1f
-    mov rdi, qword ptr [r12]
+    test ebx, ebx
+    jz 0f
+    lea rdi, [rip + .Ldgit_idx]; call _unsetenv
+    lea rdi, [rip + .Ldgit_obj]; call _unsetenv
+    lea rdi, [rip + .Ldgit_alt]; call _unsetenv
+    lea rdi, [rip + .Ldgit_com]; call _unsetenv
+    lea rdi, [rip + .Ldgit_ref]; lea rsi, [rip + .Ldgit_files]; mov edx, 1; call _setenv
+0:  mov rdi, qword ptr [r12]
     mov rsi, r12
     call _execvp
     mov edi, 127
@@ -625,6 +555,14 @@ sys_spawn_cc:
     pop rbx
     leave
     ret
+.section __TEXT,__const
+.Ldgit_idx:   .asciz "GIT_INDEX_FILE"
+.Ldgit_obj:   .asciz "GIT_OBJECT_DIRECTORY"
+.Ldgit_alt:   .asciz "GIT_ALTERNATE_OBJECT_DIRECTORIES"
+.Ldgit_com:   .asciz "GIT_COMMON_DIR"
+.Ldgit_ref:   .asciz "GIT_DEFAULT_REF_FORMAT"
+.Ldgit_files: .asciz "files"
+.text
 
 .global sys_spawn_path
 sys_spawn_path:
@@ -641,15 +579,23 @@ sys_spawn_path:
     mov rdi, r12
     mov rsi, qword ptr [rip + g_run_argv]
     call _execvp
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lderr_exec]
+    call write_cstr
     mov edi, 127
     call sys_exit
-1:  mov edi, eax
+1:  mov ebx, eax
+10: mov edi, ebx
     lea rsi, [rbp - 8]
     xor edx, edx
     call _waitpid
     test eax, eax
-    js 8f
-    mov eax, dword ptr [rbp - 8]
+    jns 11f
+    call ___error
+    cmp dword ptr [rax], 4
+    je 10b
+    jmp 8f
+11: mov eax, dword ptr [rbp - 8]
     mov ecx, eax
     and ecx, 0x7F
     jz 2f
@@ -668,12 +614,10 @@ SEC_RODATA
 .Lsc_ncpu:      .asciz "hw.logicalcpu"
 .Lsc_arm64:     .asciz "hw.optional.arm64"
 .Ldtmp_pref:    .asciz "/tmp/luma_run_"
-.Ldsig_msg:     .asciz "error: program terminated by signal "
-.Ldsig_ill:     .asciz " (SIGILL: illegal instruction)\n"
-.Ldsig_abrt:    .asciz " (SIGABRT: aborted)\n"
-.Ldsig_bus:     .asciz " (SIGBUS: bus error)\n"
-.Ldsig_fpe:     .asciz " (SIGFPE: integer division by zero or overflow)\n"
-.Ldsig_segv:    .asciz " (SIGSEGV: invalid memory access or stack overflow)\n"
-.Ldsig_other:   .asciz "\n"
+.Lderr_write:   .asciz "error: failed to write temporary program "
+.Lderr_fork:    .asciz "error: failed to fork process\n"
+.Lderr_wait:    .asciz "error: failed waiting for program\n"
+.Lderr_exec:    .asciz "error: could not start the program\n"
+.Lderr_nl:      .asciz "\n"
 
 .include "compiler/common/sha256_x64.inc"

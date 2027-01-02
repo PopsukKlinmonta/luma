@@ -1,9 +1,12 @@
 # Streaming byte I/O
 
-Use persistent file handles to process files incrementally. The first
-implementation supports **Linux x86_64 with the full compiler**. Other
-targets report `E0501`; the standalone self-hosted compiler does not yet
-implement these APIs.
+Use persistent file handles to process files incrementally. Both the full
+compiler and the standalone self-hosted compiler support the six built-in
+`fs` handle functions (`fs.openRead`, `fs.openWrite`, `fs.openAppend`,
+`fs.read`, `fs.write`, `fs.close`) for **Linux x86_64**; other targets
+report `E0501`. The buffered helpers in [stream.lm](stream.lm) currently
+require the full compiler (the self-hosted compiler rejects `stream.lm`
+helper calls such as `Reader.read` with `E0401`).
 
 The built-in `fs` operations need no package or native library. Import
 [stream.lm](stream.lm) by its relative path for buffered readers/writers,
@@ -67,11 +70,13 @@ so callers can propagate errors with `?`.
 | --- | --- |
 | `readExact(fd, data: u8[], count)` | Fill the first `count` bytes; premature EOF is `err(61)` (`ENODATA`). |
 | `writeAll(fd, data: readonly u8[], count)` | Write the first `count` bytes, handling short writes. |
-| `copy(input, output, buffer: u8[])` | Copy until EOF with bounded storage; return total bytes copied. |
+| `writeAllFrom(fd, data: readonly u8[], offset, count)` | Write `count` bytes starting at `offset`, handling short writes. |
+| `copy(input, output, buffer: u8[])` | Copy until EOF on blocking descriptors with bounded storage; return total bytes copied. |
 | `reader(fd)` | Create a `Reader` with an empty buffer position. |
 | `Reader.read(buffer: u8[], output: u8[])` | Refill if needed, then return up to one buffered chunk. |
-| `writer(fd)` | Create a `Writer` with zero pending bytes. |
-| `Writer.write(buffer: u8[], data: readonly u8[])` | Accept all of `data`, flushing when more space is needed. |
+| `writer(fd)` | Create a `Writer` with zero pending bytes (`used == 0`, `accepted == 0`). |
+| `Writer.write(buffer: u8[], data: readonly u8[])` | Accept all of `data`, flushing when more space is needed; records `accepted` on error. |
+| `Writer.writeRange(buffer: u8[], data: readonly u8[], offset, count)` | Accept `count` bytes starting at `offset`; records `accepted` on error. |
 | `Writer.flush(buffer: u8[])` | Drain pending bytes and return the number written. |
 
 Keep the same nonempty scratch buffer with each reader/writer, separate
@@ -101,13 +106,70 @@ function countBytes(fd: i64): Result<i64, i64> {
 ```
 
 An error may follow partial progress: `readExact` may fill a prefix and
-`writeAll`/`copy` may have written a prefix. A failed buffered `flush`
-retains only the unwritten suffix, so retrying **flush** after resolving
-the error does not duplicate bytes. A failed `Writer.write` may already
-have accepted a prefix; do not retry its entire input. None of these
+`writeAll`/`writeAllFrom`/`copy` may have written a prefix. None of these
 operations rolls back prior I/O. A zero-progress write becomes `err(5)`
 (`EIO`) rather than an infinite loop. An empty copy/scratch buffer is
 `err(22)`; an empty reader destination returns `ok(0)` without reading.
+
+### Continuing after `EAGAIN` on nonblocking descriptors
+
+- **`Writer.write` / `Writer.writeRange` / `Writer.flush`**: A failed
+  `Writer.flush` retains only the unwritten suffix in `buffer[0..w.used]`,
+  so retrying `flush` after the descriptor becomes writable does not
+  duplicate bytes. A failed `Writer.write` or `Writer.writeRange` records
+  the prefix length already accepted from the slice in `w.accepted`. After
+  `EAGAIN` (11), drain pending bytes with `w.flush(scratch)` first, then
+  continue from `sent + w.accepted` with `w.writeRange` (or call `flush`
+  first and pass at most `scratch.len() - w.used` bytes per call):
+
+```ts
+import { writer } from "./std/io/stream.lm";
+
+function writeNonblocking(fd: i64, data: readonly u8[]): Result<i64, i64> {
+    let scratch: u8[4096] = [0; 4096];
+    let w = writer(fd);
+    let sent = 0;
+    while (sent < data.len()) {
+        switch (w.writeRange(scratch, data, sent, data.len() - sent)) {
+            case ok(n): { sent += n; }
+            case err(code): {
+                sent += w.accepted;
+                if (code != 11) { return err(code); }
+                // Wait until fd is writable, then flush buffered bytes.
+                while (w.used > 0) {
+                    switch (w.flush(scratch)) {
+                        case ok(_): {}
+                        case err(fc): {
+                            if (fc != 11) { return err(fc); }
+                            // Wait until fd is writable again.
+                        }
+                    }
+                }
+            }
+        }
+    }
+    while (w.used > 0) {
+        switch (w.flush(scratch)) {
+            case ok(_): {}
+            case err(fc): {
+                if (fc != 11) { return err(fc); }
+                // Wait until fd is writable again.
+            }
+        }
+    }
+    return ok(sent);
+}
+```
+
+- **`writeAll` / `writeAllFrom`**: `writeAll` and `writeAllFrom` return
+  only the error code on failure, not the number of bytes written before the
+  error. For nonblocking descriptors, call `fs.write(fd, data, offset, count)`
+  directly — it already accepts a starting `offset` and returns the exact
+  byte count written — or use `Writer` above. Use `writeAllFrom` when you
+  already know the starting offset in `data`.
+- **`copy`**: `copy` is intended for blocking descriptors and cannot be
+  continued after an error because it does not report how many bytes were
+  written before failure.
 
 The [tests](../../tests/fs/streams.py) exercise debug and release builds,
 binary data, short reads, nonblocking partial writes and flush retries,

@@ -33,6 +33,38 @@
     mov edi, 0xC0C748; call emit_u24; mov edi, -1; call emit_u32
     mov edi, 0x20C48348; call emit_u32
     jmp .Lce_ret
+.Lcc_net_local_port:
+    call cg_expr_a # rax = fd
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64
+    jne 1f
+    # mov rax, -1 (48 C7 C0 FF FF FF FF)
+    mov edi, 0xC0C748; call emit_u24
+    mov edi, -1; call emit_u32
+    jmp .Lce_ret
+1:  # sub rsp, 32 (48 83 EC 20); mov dword [rsp+28], 28 (C7 44 24 1C 1C 00 00 00)
+    movabs rdi, 0x1C2444C720EC8348; call emit_u64
+    mov edi, 28; call emit_u32
+    # mov rdi, rax (48 89 C7); mov rsi, rsp (48 89 E6); lea rdx, [rsp+28] (48 8D 54 24 1C)
+    movabs rdi, 0x8D48E68948C78948; call emit_u64; mov edi, 0x1C2454; call emit_u24
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64
+    je 2f
+    cmp qword ptr [rip + g_target], TARGET_FREEBSD_X64
+    je 21f
+    # Linux: mov eax, 51 (B8 33 00 00 00); syscall (0F 05); test rax, rax (48 85 C0); js +11 (78 0B)
+    movabs rdi, 0x48050F00000033B8; call emit_u64; mov edi, 0xB78C085; call emit_u32
+    jmp 3f
+2:  # macOS: mov eax, 0x02000020; syscall; jc +11 (72 0B)
+    movabs rdi, 0x72050F02000020B8; call emit_u64; mov edi, 0xB; call emit_u8
+    jmp 3f
+21: # FreeBSD: mov eax, 32; syscall; jc +11 (72 0B)
+    movabs rdi, 0x72050F00000020B8; call emit_u64; mov edi, 0xB; call emit_u8
+3:  # movzx eax, word [rsp+2] (0F B7 44 24 02); rol ax, 8 (66 C1 C0 08); jmp +7 (EB 07)
+    # mov rax, -1 (48 C7 C0 FF FF FF FF); add rsp, 32 (48 83 C4 20)
+    movabs rdi, 0xC0C166022444B70F; call emit_u64
+    mov edi, 0x07EB08; call emit_u24
+    mov edi, 0xC0C748; call emit_u24; mov edi, -1; call emit_u32
+    mov edi, 0x20C48348; call emit_u32
+    jmp .Lce_ret
 .Lcc_net_ep_create:
     mov edi, 0xBF; call emit_u8; mov edi, 1; call emit_u32
     mov edi, HELPER_NET_EPOLL; mov esi, HBIT2_NET_EPOLL; call emit_call_helper2
@@ -139,19 +171,37 @@
     mov edi, HELPER_SYNC_OP; mov esi, HBIT2_SYNC_OP; call emit_call_helper2
     jmp .Lce_ret
 
-# x86 bare-metal port I/O: inb(port: u16): u8 -> mov edx, eax; xor eax, eax; in al, dx
+# x86 bare-metal port I/O: inb/inw/inl(port: u16) -> mov edx, eax; [xor eax, eax;] in al/ax/eax, dx (#808)
 .Lcc_inb:
     call cg_expr_a
     mov edi, 0xC031C289; call emit_u32; mov edi, 0xEC; call emit_u8
     jmp .Lce_ret
+.Lcc_inw:
+    call cg_expr_a
+    mov edi, 0xC031C289; call emit_u32; mov edi, 0xED66; call emit_u16
+    jmp .Lce_ret
+.Lcc_inl:
+    call cg_expr_a
+    mov edi, 0xEDC289; call emit_u24        # mov edx, eax ; in eax, dx (zero-extends eax -> rax)
+    jmp .Lce_ret
 
-# x86 bare-metal port I/O: outb(port: u16, val: u8): void -> out dx, al
+# x86 bare-metal port I/O: outb/outw/outl(port: u16, val: u8/u16/u32): void -> out dx, al/ax/eax (#808)
 .Lcc_outb:
+    mov r14d, 0xEE5A; mov r15d, 2; jmp .Lcc_out_common
+.Lcc_outw:
+    mov r14d, 0xEF665A; mov r15d, 3; jmp .Lcc_out_common
+.Lcc_outl:
+    mov r14d, 0xEF5A; mov r15d, 2
+.Lcc_out_common:
     call cg_first_arg_push  # push port
     mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call cg_emit_expr                       # al = val
-    mov edi, 0xEE5A; call emit_u16  # pop rdx (dx = port) ; out dx, al
+    call cg_emit_expr                       # al/ax/eax = val
+    mov edi, r14d
+    cmp r15d, 3; je 1f
+    call emit_u16                           # pop rdx ; out dx, al/eax
+    jmp .Lce_ret
+1:  call emit_u24                           # pop rdx ; out dx, ax
     jmp .Lce_ret
 
 # asm_dotbyte(rdi=item, rsi=length) -> eax = value of `.byte N` or `.byte 0xNN`,
@@ -167,8 +217,9 @@ asm_dotbyte:
     add rdi, 6; sub rsi, 6
     mov eax, -2
 1:  test rsi, rsi; jz 9f
-    cmp byte ptr [rdi], 32; jne 2f
-    inc rdi; dec rsi; jmp 1b
+    cmp byte ptr [rdi], 32; je 10f
+    cmp byte ptr [rdi], 9; jne 2f
+10: inc rdi; dec rsi; jmp 1b
 2:  xor ecx, ecx
     mov r8d, 10                             # base
     cmp rsi, 3; jb 3f
@@ -222,7 +273,7 @@ asm_dotbyte:
     call asm_dotbyte
     pop rsi; pop rdi
     cmp eax, -1; je .Lca_tab_scan
-    test eax, eax; js .Lca_bad
+    test eax, eax; js .Lca_bad_byte
     mov edi, eax; call emit_u8
     jmp .Lca_loop
 .Lca_tab_scan:
@@ -250,6 +301,16 @@ asm_dotbyte:
     call text_err
     inc qword ptr [rip + g_err_count]
     jmp .Lce_ret
+.Lca_bad_byte:
+    mov edi, STDERR_FD
+    lea rsi, [rip + .Lasm_err_byte]
+    call write_cstr
+    inc qword ptr [rip + g_err_count]
+    jmp .Lce_ret
+
+SEC_RODATA
+.Lasm_err_byte: .asciz "error[E0501]: inline asm `.byte` value must be an integer in range 0..255\n"
+SEC_TEXT
 
 .Lce_ret:
     pop r15

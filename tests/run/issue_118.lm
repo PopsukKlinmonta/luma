@@ -1,0 +1,59 @@
+// Issue #118: if, while, and for conditions with 16, 17, and 40 && conjuncts.
+function allow16(x: i64): i64 {
+    if (x != 1 && x != 2 && x != 3 && x != 4 && x != 5 && x != 6 && x != 7 && x != 8 &&
+        x != 9 && x != 10 && x != 11 && x != 12 && x != 13 && x != 14 && x != 15 && x != 16) {
+        return 1;
+    }
+    return 0;
+}
+
+function allow17(x: i64): i64 {
+    if (x != 1 && x != 2 && x != 3 && x != 4 && x != 5 && x != 6 && x != 7 && x != 8 &&
+        x != 9 && x != 10 && x != 11 && x != 12 && x != 13 && x != 14 && x != 15 && x != 16 && x != 17) {
+        return 1;
+    }
+    return 0;
+}
+
+function allow40(x: i64): i64 {
+    if (x != 1 && x != 2 && x != 3 && x != 4 && x != 5 && x != 6 && x != 7 && x != 8 &&
+        x != 9 && x != 10 && x != 11 && x != 12 && x != 13 && x != 14 && x != 15 && x != 16 &&
+        x != 17 && x != 18 && x != 19 && x != 20 && x != 21 && x != 22 && x != 23 && x != 24 &&
+        x != 25 && x != 26 && x != 27 && x != 28 && x != 29 && x != 30 && x != 31 && x != 32 &&
+        x != 33 && x != 34 && x != 35 && x != 36 && x != 37 && x != 38 && x != 39 && x != 40) {
+        return 1;
+    }
+    return 0;
+}
+
+function countWhile17(): i64 {
+    let x = 18;
+    let n = 0;
+    while (x != 1 && x != 2 && x != 3 && x != 4 && x != 5 && x != 6 && x != 7 && x != 8 &&
+           x != 9 && x != 10 && x != 11 && x != 12 && x != 13 && x != 14 && x != 15 && x != 16 && x != 17) {
+        n += 1;
+        x -= 1;
+    }
+    return n;
+}
+
+function countFor17(): i64 {
+    let n = 0;
+    for (let x = 18; x != 1 && x != 2 && x != 3 && x != 4 && x != 5 && x != 6 && x != 7 && x != 8 &&
+         x != 9 && x != 10 && x != 11 && x != 12 && x != 13 && x != 14 && x != 15 && x != 16 && x != 17; x -= 1) {
+        n += 1;
+    }
+    return n;
+}
+
+function main() {
+    println(allow16(0));
+    println(allow16(16));
+    println(allow17(0));
+    println(allow17(1));
+    println(allow17(17));
+    println(allow40(0));
+    println(allow40(40));
+    println(countWhile17());
+    println(countFor17());
+}

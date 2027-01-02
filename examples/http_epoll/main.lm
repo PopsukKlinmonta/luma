@@ -59,24 +59,45 @@ function parse(data: readonly u8[], start: i64, end: i64, persistent: bool): Act
         }
         if (colon == pos || colon == end) { return Action.Bad; }
         let value = colon + 1;
-        while (value < end && data[value] == 32) { value += 1; }
+        while (value < end && (data[value] == 32 || data[value] == 9)) { value += 1; }
         let stop = value;
         while (stop < end) {
             const c = data[stop];
             if (c == 13) { break; }
-            if (c < 32 || c > 126) { return Action.Bad; }
+            if ((c < 32 || c > 126) && c != 9) { return Action.Bad; }
             stop += 1;
         }
         if (stop + 1 >= end || data[stop + 1] != 10) { return Action.Bad; }
+        let trimmed = stop;
+        while (trimmed > value && (data[trimmed - 1] == 32 || data[trimmed - 1] == 9)) {
+            trimmed -= 1;
+        }
         const nameLen = colon - pos;
         // Fold the four ASCII letters of "host" in one word.
         if (nameLen == 4 && (net.readU32BE(data, pos) | 0x20202020) == 0x686f7374) {
-            if (host || value == stop) { return Action.Bad; }
+            if (host || value == trimmed) { return Action.Bad; }
             host = true;
         } else if (nameLen == 10 && matchesIgnoreCase(data, pos, colon, "connection")) {
-            if (connection != 0) { return Action.Bad; }
-            if (matchesIgnoreCase(data, value, stop, "keep-alive")) { connection = 2; }
-            else if (matchesIgnoreCase(data, value, stop, "close")) { connection = 1; }
+            if (connection != 0 || value == trimmed) { return Action.Bad; }
+            let sawClose = false;
+            let sawKeep = false;
+            let item = value;
+            while (item <= trimmed) {
+                while (item < trimmed && (data[item] == 32 || data[item] == 9)) { item += 1; }
+                const tokStart = item;
+                while (item < trimmed && data[item] != 44) { item += 1; }
+                let tokEnd = item;
+                while (tokEnd > tokStart && (data[tokEnd - 1] == 32 || data[tokEnd - 1] == 9)) {
+                    tokEnd -= 1;
+                }
+                if (matchesIgnoreCase(data, tokStart, tokEnd, "close")) { sawClose = true; }
+                else if (matchesIgnoreCase(data, tokStart, tokEnd, "keep-alive")) { sawKeep = true; }
+                else { return Action.Bad; }
+                if (item == trimmed) { break; }
+                item += 1;
+            }
+            if (sawClose) { connection = 1; }
+            else if (sawKeep) { connection = 2; }
             else { return Action.Bad; }
         } else if ((nameLen == 14 && matchesIgnoreCase(data, pos, colon, "content-length"))
         || (nameLen == 17 && matchesIgnoreCase(data, pos, colon, "transfer-encoding"))) { return Action.Bad; }
@@ -304,6 +325,11 @@ function sendStatus(fd: i64, path: str, maxAge: i64, keep: bool): bool {
     return false;
 }
 
+function usage() {
+    println("Usage: http_epoll [port] [--pipeline | --state-dir DIR [--max-age-ms MS]]");
+    os.exit(2);
+}
+
 function main() {
     let port = 8080;
     let path = "";
@@ -311,14 +337,14 @@ function main() {
     if (os.argc() > 1) { port = decimal(os.argStr(1)); }
     const pipeline = os.argc() == 3 && os.argStr(2) == "--pipeline";
     if (!pipeline && os.argc() > 2) {
-        if (os.argStr(2) != "--state-dir" || os.argStr(3).len() == 0) { os.exit(2); }
+        if (os.argStr(2) != "--state-dir" || os.argc() < 4 || os.argStr(3).len() == 0) { usage(); }
         path = os.argStr(3) + "/health.json";
         if (os.argc() > 4) {
-            if (os.argc() != 6 || os.argStr(4) != "--max-age-ms") { os.exit(2); }
+            if (os.argc() != 6 || os.argStr(4) != "--max-age-ms") { usage(); }
             maxAge = decimal(os.argStr(5));
         }
     }
-    if (port < 1 || port > 65535 || maxAge < 1 || maxAge > 86400000) { os.exit(2); }
+    if (port < 1 || port > 65535 || maxAge < 1 || maxAge > 86400000) { usage(); }
     const srv = net.tcpListen("127.0.0.1", port);
     const ep = net.epollCreate();
     if (srv < 0 || ep < 0 || net.setNonBlocking(srv) < 0 || net.epollAdd(ep, srv, 1) < 0) {

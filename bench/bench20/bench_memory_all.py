@@ -2,13 +2,17 @@
 """
 22-Language Memory & Compiler Footprint Benchmark Suite on macOS Apple Silicon.
 Measures peak physical memory footprint (`peak memory footprint`) and `maximum resident set size`
-via `/usr/bin/time -l`, plus wall time, across ALL languages installed on this machine
-with maximum optimization flags.
+via `/usr/bin/time -l`, plus wall time, across ALL languages installed on this machine.
+Compiler memory reports `maximum resident set size` (which covers waited-for child processes,
+showing the largest single process rather than the sum of concurrent workers).
 """
 
+import argparse
+from datetime import datetime, timezone
 import json
-import os
+import platform
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -17,9 +21,12 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "bench"))
+import bench_tools
+
 LUMA = str(ROOT / "build/luma")
 SELFHOST = str(ROOT / "build/dist/luma-macos-arm64")
-BLOOD = "/Users/popsuk/.blood/bin/blood"
+BLOOD = bench_tools.tool_name("blood")
 
 N_CHURN = 200_000
 # Expected total for i in 0..199999: len("item_" + str(i) + "_payload_0123456789abcdef")
@@ -28,25 +35,33 @@ EXPECTED_CHURN_TOTAL = sum(30 + len(str(i)) for i in range(N_CHURN))
 EXPECTED_CHURN_LAST = f"item_{N_CHURN - 1}_payload_0123456789abcdef"
 
 
-def measure_cmd(cmd, cwd=None, runs=3, warmup=True):
+def parse_time_memory(stderr):
+    """Parse maximum resident set size and peak memory footprint from `/usr/bin/time -l` stderr."""
+    m_rss = re.search(r"(\d+)\s+maximum resident set size", stderr)
+    if not m_rss:
+        raise RuntimeError("missing 'maximum resident set size' line in /usr/bin/time -l output")
+    m_fp = re.search(r"(\d+)\s+peak memory footprint", stderr)
+    if not m_fp:
+        raise RuntimeError("missing 'peak memory footprint' line in /usr/bin/time -l output")
+    return int(m_rss.group(1)), int(m_fp.group(1))
+
+
+def measure_cmd(cmd, cwd=None, runs=3, warmup=True, timeout=60):
     """Run command under /usr/bin/time -l and return median (ms, rss_bytes, footprint_bytes, stdout)."""
     if warmup:
-        r0 = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60)
+        r0 = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
         if r0.returncode != 0:
             raise RuntimeError(f"cmd failed ({r0.returncode}): {cmd}\n{r0.stderr}\n{r0.stdout}")
     times, rsses, fps = [], [], []
     last_out = ""
     for _ in range(runs):
         t0 = time.perf_counter()
-        r = subprocess.run(["/usr/bin/time", "-l", *cmd], cwd=cwd, capture_output=True, text=True, timeout=60)
+        r = subprocess.run(["/usr/bin/time", "-l", *cmd], cwd=cwd, capture_output=True, text=True, timeout=timeout)
         dt = (time.perf_counter() - t0) * 1000.0
         if r.returncode != 0:
             raise RuntimeError(f"cmd failed ({r.returncode}): {cmd}\n{r.stderr}\n{r.stdout}")
         last_out = r.stdout.strip()
-        m_rss = re.search(r"(\d+)\s+maximum resident set size", r.stderr)
-        m_fp = re.search(r"(\d+)\s+peak memory footprint", r.stderr)
-        rss = int(m_rss.group(1)) if m_rss else 0
-        fp = int(m_fp.group(1)) if m_fp else rss
+        rss, fp = parse_time_memory(r.stderr)
         times.append(dt)
         rsses.append(rss)
         fps.append(fp)
@@ -60,25 +75,8 @@ def measure_cmd(cmd, cwd=None, runs=3, warmup=True):
 
 def build_and_measure_compiler(cmd, cwd=None, runs=3):
     """Measure compiler peak RSS, peak footprint, and build time (no warmup skipped for accurate cold/warm median)."""
-    times, rsses, fps = [], [], []
-    for _ in range(runs):
-        t0 = time.perf_counter()
-        r = subprocess.run(["/usr/bin/time", "-l", *cmd], cwd=cwd, capture_output=True, text=True, timeout=120)
-        dt = (time.perf_counter() - t0) * 1000.0
-        if r.returncode != 0:
-            raise RuntimeError(f"build failed ({r.returncode}): {cmd}\n{r.stderr}\n{r.stdout}")
-        m_rss = re.search(r"(\d+)\s+maximum resident set size", r.stderr)
-        m_fp = re.search(r"(\d+)\s+peak memory footprint", r.stderr)
-        rss = int(m_rss.group(1)) if m_rss else 0
-        fp = int(m_fp.group(1)) if m_fp else rss
-        times.append(dt)
-        rsses.append(rss)
-        fps.append(fp)
-    return (
-        round(statistics.median(times), 2),
-        int(statistics.median(rsses)),
-        int(statistics.median(fps)),
-    )
+    ms, rss, fp, _ = measure_cmd(cmd, cwd=cwd, runs=runs, warmup=False, timeout=120)
+    return ms, rss, fp
 
 
 # ---------------------------------------------------------------------------
@@ -111,7 +109,8 @@ SOURCES = {
         "min_file": "min_sh.lm",
         "min_src": 'function main() { println("hello_42"); }\n',
         "churn_file": "churn_sh.lm",
-        "churn_src": f"""function appendInt(sb: u8[], pos: i64, v: i64): i64 {{
+        "churn_src": f"""function appendInt(sb: u8[], start: i64, v: i64): i64 {{
+    let pos = start;
     if (v == 0) {{ sb[pos] = 48; return pos + 1; }}
     let tmp: u8[24] = [0; 24];
     let n: i64 = 0;
@@ -154,7 +153,7 @@ function main() {{
     println(outSb.toString());
 }}
 """,
-        "build": lambda src, out, cwd: [SELFHOST, "build", src, "-o", out],
+        "build": lambda src, out, cwd: [SELFHOST, "build", "--release", src, "-o", out],
     },
     "C": {
         "compiled": True,
@@ -567,11 +566,45 @@ console.log(last);
 }
 
 
-def main():
+def _git_revision():
+    if (ROOT / ".git").exists() and shutil.which("git"):
+        r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True)
+        if r.returncode == 0:
+            return r.stdout.strip()
+    return "unknown"
+
+
+def main(argv=None):
+    valid_langs = list(SOURCES)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--only", help="comma-separated language names to benchmark")
+    parser.add_argument("--output", type=Path, required=True, help="new JSON output file")
+    args = parser.parse_args(argv)
+
+    out_path = args.output.resolve()
+    if out_path.exists():
+        parser.error(f"output file already exists: {out_path}")
+
+    if args.only is not None:
+        selected = [s.strip() for s in args.only.split(",")]
+        unknown = [n for n in selected if n not in SOURCES]
+        if unknown or not selected:
+            parser.error(
+                f"unknown language(s): {', '.join(unknown)}; valid: {', '.join(valid_langs)}"
+            )
+        if len(set(selected)) != len(selected):
+            parser.error("duplicate language in --only")
+        selected_set = set(selected)
+    else:
+        selected_set = set(valid_langs)
+
     results = {}
+    failed = False
     with tempfile.TemporaryDirectory(prefix="luma_mem22_") as td:
         tdp = Path(td)
         for name, spec in SOURCES.items():
+            if name not in selected_set:
+                continue
             print(f"[{name:13s}] benchmarking...", flush=True)
             ldir = tdp / name.replace("+", "p").replace(".", "_").replace("-", "_")
             ldir.mkdir(parents=True, exist_ok=True)
@@ -593,6 +626,19 @@ def main():
             churn_src.write_text(spec["churn_src"])
 
             entry = {"name": name, "compiled": spec["compiled"]}
+            # Check primary executable availability before running
+            first_cmd = (
+                spec["build"](str(min_src), str(ldir / "min_bin"), min_cwd)
+                if spec["compiled"]
+                else spec["run"](str(min_src))
+            )
+            if not bench_tools.tool_available(first_cmd[0]):
+                print(f"  -> SKIPPED (missing {first_cmd[0]})", flush=True)
+                entry["ok"] = False
+                entry["skipped"] = f"missing {first_cmd[0]}"
+                results[name] = entry
+                failed = True
+                continue
             try:
                 if spec["compiled"]:
                     min_bin = str(ldir / "min_bin")
@@ -635,27 +681,36 @@ def main():
                 entry["churn_rss_kb"] = round(c_rss / 1024, 1)
                 entry["churn_fp_kb"] = round(c_fp / 1024, 1)
                 entry["ok"] = True
-                bstr = f"build_fp={entry['build_fp_kb']:.0f}KB ({entry['build_ms']:.1f}ms)" if spec["compiled"] else "interpreted/JIT"
+                bstr = f"build_rss={entry['build_rss_kb']:.0f}KB build_fp={entry['build_fp_kb']:.0f}KB ({entry['build_ms']:.1f}ms)" if spec["compiled"] else "interpreted/JIT"
                 print(f"  -> min_fp={entry['min_fp_kb']:7.1f}KB  churn_fp={entry['churn_fp_kb']:7.1f}KB ({entry['churn_ms']:6.2f}ms)  {bstr}", flush=True)
             except Exception as e:
                 print(f"  -> ERROR: {e}", flush=True)
                 entry["ok"] = False
                 entry["error"] = str(e)
+                failed = True
             results[name] = entry
 
-    out_path = ROOT / "bench/bench20/results_memory_22langs.json"
-    out_path.write_text(json.dumps(results, indent=2) + "\n")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    report = {
+        "revision": _git_revision(),
+        "platform": platform.platform(),
+        "date": datetime.now(timezone.utc).isoformat(),
+        "results": results,
+    }
+    out_path.write_text(json.dumps(report, indent=2) + "\n")
     print(f"\nSaved -> {out_path}")
 
-    # Print ranked tables
+    # Print ranked tables (Compiler RSS covers waited-for child processes; largest single process)
     ok_list = [v for v in results.values() if v.get("ok")]
     ok_list.sort(key=lambda x: (x["churn_fp_kb"], x["min_fp_kb"], x["churn_ms"]))
     print("\n=== RANKING BY RUNTIME PEAK MEMORY FOOTPRINT (String Churn 200K + Min Runtime) ===")
-    print(f"{'Rank':>4} {'Language':<14} {'Churn FP':>10} {'Churn RSS':>10} {'Min FP':>10} {'Churn Time':>11} {'Compiler FP':>12}")
+    print(f"{'Rank':>4} {'Language':<14} {'Churn FP':>10} {'Churn RSS':>10} {'Min FP':>10} {'Churn Time':>11} {'Compiler RSS':>12}")
     for idx, v in enumerate(ok_list, 1):
-        cfp = f"{v['build_fp_kb']/1024:.2f} MB" if v.get("compiled") else "—"
-        print(f"{idx:>4} {v['name']:<14} {v['churn_fp_kb']:>8.1f}KB {v['churn_rss_kb']:>8.1f}KB {v['min_fp_kb']:>8.1f}KB {v['churn_ms']:>9.2f}ms {cfp:>12}")
+        crss = f"{v['build_rss_kb']/1024:.2f} MB" if v.get("compiled") else "—"
+        print(f"{idx:>4} {v['name']:<14} {v['churn_fp_kb']:>8.1f}KB {v['churn_rss_kb']:>8.1f}KB {v['min_fp_kb']:>8.1f}KB {v['churn_ms']:>9.2f}ms {crss:>12}")
+
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

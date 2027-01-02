@@ -82,6 +82,8 @@ r32_cur_fn_idx:   .quad 0
 r32_fn_loc:       .quad 0
 r32_trap_loc:     .quad 0
 r32_loop_depth:   .quad 0
+r32_sw_depth:     .quad 0
+r32_sw_lstack:    .space 256
 r32_brk_cnt:      .quad 0
 r32_cnt_cnt:      .quad 0
 r32_brk_offs:     .quad 0

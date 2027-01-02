@@ -2,8 +2,9 @@
 
 Run `luma examples/learn/find.lm waitReadable` from the repository root.
 Use quotes for a phrase such as `"local libraries"`. Each hit includes the
-relative file and line number. The search covers this page and the full
-[compiler references](../../ai/README.md) in this checkout. It works offline.
+relative file and line number. The search covers this page, the
+[built-in JSON, regex, string and vector guide](builtins.md) (`docs/human/learn/builtins.md`),
+and the full [compiler references](../../ai/README.md) in this checkout. It works offline.
 
 ## Choosing an API
 

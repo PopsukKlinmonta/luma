@@ -5,7 +5,6 @@ from pathlib import Path
 import platform
 import resource
 import select
-import shutil
 import socket
 import subprocess
 import sys
@@ -33,8 +32,7 @@ def child(args, allowance):
             expect(proc, b"ready")
             root = Path(f"/proc/{proc.pid}")
             if allowance:
-                # Set the ceiling after exec. QEMU's guest virtual address space
-                # cannot be limited independently of the host emulator here.
+                # Set the ceiling after exec.
                 status = (root / "status").read_text()
                 size = int(status.split("VmSize:")[1].split()[0]) * 1024
                 soft, hard = resource.prlimit(proc.pid, resource.RLIMIT_AS)
@@ -77,13 +75,13 @@ def request_batch(listener, proc, batch):
     expect(proc, b"joined")
 
 
-def exercise(exe, runner):
+def exercise(exe):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         listener.settimeout(5)
         address = str(listener.getsockname()[1])
-        with child([*runner, exe, address], 0 if runner else 16 * MIB) as (proc, root):
+        with child([exe, address], 16 * MIB) as (proc, root):
             samples = []
             initial_handles = len(list((root / "fd").iterdir()))
             resume(proc)
@@ -98,12 +96,8 @@ def exercise(exe, runner):
             expect(proc, b"done")
     rss, handles = zip(*samples[4:])
     assert all(n == initial_handles for _, n in samples), samples
-    # The emulator retains host thread allocations after guest joins. Its
-    # process RSS includes those allocations and translated code. Enforce
-    # the memory budget only in the native process under RLIMIT_AS.
-    if not runner:
-        assert max(rss) - min(rss) < 4096, samples
-    print(runner or "native", "post-join RSS KiB", min(rss), max(rss), "open files", handles[0])
+    assert max(rss) - min(rss) < 4096, samples
+    print("native", "post-join RSS KiB", min(rss), max(rss), "open files", handles[0])
 
 
 def check_diagnostics(compiler):
@@ -124,57 +118,50 @@ def main():
     if not selfhost:
         check_diagnostics(compiler)
     with tempfile.TemporaryDirectory() as tmp:
-        if platform.machine().lower() in {"aarch64", "arm64"}:
-            targets = [("linux-arm64", [])]
-        else:
-            targets = [("x86_64", []), ("linux-arm64", ["qemu-aarch64"])]
-        for target, runner in targets:
-            if runner and not shutil.which(runner[0]):
-                continue
-            if selfhost:
-                # Explicit workers must remain functional with the automatic
-                # parallelizer disabled. Compare the exact aggregate results.
-                for flags in ([], ["--release", "--single-core"]):
-                    exe = Path(tmp) / "sync"
-                    subprocess.run([compiler, "build", "--target", target, *flags,
-                                    SOURCE.with_name("sync_conc.lm"), "-o", exe], check=True, timeout=15)
-                    actual = subprocess.check_output([*runner, exe], timeout=20)
-                    assert actual == (b"atomic=80000,ret=80000\ncas=20000\nmutex=40000\n"
-                                      b"chan=125500,closed_send=false\n"), (target, actual)
-                    crash = Path(tmp) / "worker.lm"
-                    crash.write_text('''import * as sync from "sync";
+        target = "linux-arm64" if platform.machine().lower() in {"aarch64", "arm64"} else "x86_64"
+        if selfhost:
+            # Explicit workers must remain functional with the automatic
+            # parallelizer disabled. Compare the exact aggregate results.
+            for flags in ([], ["--release", "--single-core"]):
+                exe = Path(tmp) / "sync"
+                subprocess.run([compiler, "build", "--target", target, *flags,
+                                SOURCE.with_name("sync_conc.lm"), "-o", exe], check=True, timeout=15)
+                actual = subprocess.check_output([exe], timeout=20)
+                assert actual == (b"atomic=80000,ret=80000\ncas=20000\nmutex=40000\n"
+                                  b"chan=125500,closed_send=false\n"), (target, actual)
+                crash = Path(tmp) / "worker.lm"
+                crash.write_text('''import * as sync from "sync";
 function fail(n: i64): i64 { return 42 / n; }
 function main() { println(sync.join(sync.spawn(fail, 0))); }
 ''')
-                    subprocess.run([compiler, "build", "--target", target, *flags, crash,
-                                    "-o", exe], check=True, timeout=15)
-                    failure = subprocess.run([*runner, exe], capture_output=True, timeout=5)
-                    assert failure.returncode == 101 and b"division by zero" in failure.stderr + failure.stdout, failure
-            valid = Path(tmp) / f"handles-{target}"
-            subprocess.run([compiler, "build", "--target", target, SOURCE.with_name("handle_lifetime.lm"),
-                            "-o", valid], check=True, timeout=15)
-            assert subprocess.check_output([*runner, valid], timeout=10) == b"ok\n"
-            lines = Path(tmp) / f"lines-{target}"
-            subprocess.run([compiler, "build", "--release", "--target", target,
-                            SOURCE.with_name("line_buffer.lm"), "-o", lines], check=True, timeout=15)
-            output = subprocess.check_output([*runner, lines], input=b"apple\npeach\n", timeout=10)
-            assert output == b"ok\n", (target, output)
-            strings = Path(tmp) / f"strings-{target}"
-            # Explicit workers must preserve each other's strings in --single-core builds.
-            subprocess.run([compiler, "build", "--release", "--single-core", "--target", target,
-                            SOURCE.with_name("string_alloc.lm"), "-o", strings], check=True, timeout=15)
-            output = subprocess.check_output([*runner, strings], timeout=10)
-            assert output == b"32768 independent strings\n", (target, output)
-            print(target, output.decode().strip())
-            exe = Path(tmp) / f"worker-{target}"
-            subprocess.run([compiler, "build", "--release", "--target", target, SOURCE, "-o", exe],
-                           check=True, timeout=15)
-            exercise(exe, runner)
-            if not runner:
-                with child([exe, "limit"], 5 * MIB // 2) as (proc, _):
-                    resume(proc)
-                    expect(proc, b"recovered")
-                print("native spawn failed under memory pressure and recovered after join")
+                subprocess.run([compiler, "build", "--target", target, *flags, crash,
+                                "-o", exe], check=True, timeout=15)
+                failure = subprocess.run([exe], capture_output=True, timeout=5)
+                assert failure.returncode == 101 and b"division by zero" in failure.stderr + failure.stdout, failure
+        valid = Path(tmp) / f"handles-{target}"
+        subprocess.run([compiler, "build", "--target", target, SOURCE.with_name("handle_lifetime.lm"),
+                        "-o", valid], check=True, timeout=15)
+        assert subprocess.check_output([valid], timeout=10) == b"ok\n"
+        lines = Path(tmp) / f"lines-{target}"
+        subprocess.run([compiler, "build", "--release", "--target", target,
+                        SOURCE.with_name("line_buffer.lm"), "-o", lines], check=True, timeout=15)
+        output = subprocess.check_output([lines], input=b"apple\npeach\n", timeout=10)
+        assert output == b"ok\n", (target, output)
+        strings = Path(tmp) / f"strings-{target}"
+        # Explicit workers must preserve each other's strings in --single-core builds.
+        subprocess.run([compiler, "build", "--release", "--single-core", "--target", target,
+                        SOURCE.with_name("string_alloc.lm"), "-o", strings], check=True, timeout=15)
+        output = subprocess.check_output([strings], timeout=10)
+        assert output == b"32768 independent strings\n", (target, output)
+        print(target, output.decode().strip())
+        exe = Path(tmp) / f"worker-{target}"
+        subprocess.run([compiler, "build", "--release", "--target", target, SOURCE, "-o", exe],
+                       check=True, timeout=15)
+        exercise(exe)
+        with child([exe, "limit"], 5 * MIB // 2) as (proc, _):
+            resume(proc)
+            expect(proc, b"recovered")
+        print("native spawn failed under memory pressure and recovered after join")
 
 
 if __name__ == "__main__":

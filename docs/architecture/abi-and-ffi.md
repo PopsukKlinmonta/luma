@@ -1,6 +1,6 @@
 # Luma ABI, Native Libraries (.so / .dll / .a), and FFI
 
-> **Partially implemented.** `extern "C" function` (up to 16 scalar System V args, `unsafe` gated), `export "C" function` (`STB_GLOBAL`), and relocatable ELF64 `.o` output (`luma build --obj` / `-c` or `--target linux-kernel`) work today and link directly with `cc`/`ld` against C libraries. `[dependencies.native]` in `luma.toml` and `luma build --lib` (`.so`/`.dll`) are still planned.
+> **Status.** `extern "C" function` (up to 16 scalar System V args, `unsafe` gated), `export "C" function` (`STB_GLOBAL`), relocatable ELF64 `.o` output (`luma build --obj` / `-c` or `--target linux-kernel`), `[dependencies.native]` in `luma.toml`, and `luma build --lib` (`.so`) work today on Linux x86-64 and link directly with `cc`/`ld` against C libraries. `.dll` output is still planned.
 
 The goal is for Luma to both **consume** and **build** native libraries interoperable with C, Rust, Zig, and OS kernels.
 
@@ -30,7 +30,7 @@ function computeChecksum(addr: u64, size: u64): u64 {
 }
 ```
 
-## 2. Exporting Luma Libraries as `.so` / `.dll`
+## 2. Exporting Luma Libraries as `.so` (`.dll` planned)
 
 Mark public ABI functions with `export "C"`:
 
@@ -42,7 +42,7 @@ export "C" function lumaAdd(a: i64, b: i64): i64 {
 
 Build as a shared library:
 ```bash
-luma build --lib --release   # emits build/release/lib<name>.so (Linux) or <name>.dll (Windows)
+luma build --lib --release   # emits build/release/lib<name>.so on Linux x86-64 (.dll output is still planned)
 ```
 
 ## 3. Calling Convention Guarantees

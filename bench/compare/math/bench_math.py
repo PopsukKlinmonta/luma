@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import sys
 
 
 def is_prime(n: int) -> int:
@@ -83,18 +84,33 @@ def bench_mod_pow(count: int) -> int:
     return total
 
 
-def main() -> None:
-    r1 = bench_primes(200000)
-    r2 = fib(34)
-    r3 = bench_collatz(200000)
-    r4 = bench_gcd(600)
-    r5 = bench_mod_pow(300000)
+def parse_arg(idx: int, fallback: int) -> int:
+    if len(sys.argv) <= idx:
+        return fallback
+    try:
+        return int(sys.argv[idx])
+    except ValueError:
+        return fallback
 
-    print(f"primes(200000): {r1}")
-    print(f"fib(34): {r2}")
-    print(f"collatz(200000): {r3}")
-    print(f"gcd_sum(600): {r4}")
-    print(f"mod_pow(300000): {r5}")
+
+def main() -> None:
+    primes_limit = parse_arg(1, 200000)
+    fib_n = parse_arg(2, 34)
+    collatz_limit = parse_arg(3, 200000)
+    gcd_n = parse_arg(4, 600)
+    mod_pow_count = parse_arg(5, 300000)
+
+    r1 = bench_primes(primes_limit)
+    r2 = fib(fib_n)
+    r3 = bench_collatz(collatz_limit)
+    r4 = bench_gcd(gcd_n)
+    r5 = bench_mod_pow(mod_pow_count)
+
+    print(f"primes({primes_limit}): {r1}")
+    print(f"fib({fib_n}): {r2}")
+    print(f"collatz({collatz_limit}): {r3}")
+    print(f"gcd_sum({gcd_n}): {r4}")
+    print(f"mod_pow({mod_pow_count}): {r5}")
     print(f"checksum: {r1 + r2 + r3 + r4 + r5}")
 
 

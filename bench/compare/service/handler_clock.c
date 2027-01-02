@@ -19,9 +19,16 @@ static int64_t result[BATCH];
 
 extern int64_t service(const uint8_t *, size_t, const int64_t *, size_t, uint8_t *, size_t);
 
+static void require(int ok, const char *what) {
+    if (!ok) {
+        fprintf(stderr, "handler clock failed during %s\n", what);
+        exit(1);
+    }
+}
+
 static uint64_t now(void) {
     struct timespec t;
-    if (clock_gettime(CLOCK_MONOTONIC, &t)) exit(1);
+    require(!clock_gettime(CLOCK_MONOTONIC, &t), "monotonic clock");
     return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
@@ -29,10 +36,11 @@ static uint64_t now(void) {
 static void read_case(FILE *input, int i) {
     char response[512];
     uint16_t size;
-    if (fread(&cases[i].size, 2, 1, input) != 1 || cases[i].size > sizeof cases[i].request ||
-        fread(cases[i].request, cases[i].size, 1, input) != 1 ||
-        fread(&size, 2, 1, input) != 1 || size >= sizeof response ||
-        fread(response, size, 1, input) != 1) exit(1);
+    require(fread(&cases[i].size, 2, 1, input) == 1 && cases[i].size <= sizeof cases[i].request,
+            "reading request header");
+    require(fread(cases[i].request, cases[i].size, 1, input) == 1, "reading request body");
+    require(fread(&size, 2, 1, input) == 1 && size < sizeof response, "reading response header");
+    require(fread(response, size, 1, input) == 1, "reading response body");
     response[size] = 0;
     memset(cases[i].body, 0, BODY);
     if (!strncmp(response, "HTTP/1.1 404 ", 13)) {
@@ -40,10 +48,10 @@ static void read_case(FILE *input, int i) {
         return;
     }
     char *separator = strstr(response, "\r\n\r\n");
-    if (!separator || strncmp(response, "HTTP/1.1 200 ", 13)) exit(1);
+    require(separator && !strncmp(response, "HTTP/1.1 200 ", 13), "parsing response status");
     char *body = separator + 4;
     size_t length = (response + size) - body;
-    if (length > BODY) exit(1);
+    require(length <= BODY, "checking response body size");
     cases[i].expected = length;
     memcpy(cases[i].body, body, length);
 }
@@ -70,14 +78,17 @@ static uint64_t measure(FILE *input, int count) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3) return 1;
+    require(argc == 3, "checking arguments (expected warmup and timed counts)");
     FILE *data = fopen("catalog", "rb");
-    FILE *input = fopen("cases", "rb");
-    if (!data || !input || fread(catalog, sizeof catalog, 1, data) != 1) return 1;
+    require(data != NULL, "opening catalog");
+    require(fread(catalog, sizeof catalog, 1, data) == 1, "reading catalog");
     fclose(data);
+    FILE *input = fopen("cases", "rb");
+    require(input != NULL, "opening cases");
     measure(input, atoi(argv[1]));
     uint64_t elapsed = measure(input, atoi(argv[2]));
-    if (!elapsed || fgetc(input) != EOF || ferror(input)) return 1;
+    require(elapsed > 0, "measuring elapsed time");
+    require(fgetc(input) == EOF && !ferror(input), "checking end of cases");
     fclose(input);
     printf("%" PRIu64 "\n", elapsed);
     return 0;

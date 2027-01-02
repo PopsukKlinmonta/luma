@@ -3,8 +3,10 @@
 
 import multiprocessing as mp
 import os
+import sys
 
 MOD_VAL = 1000000007
+FIB_SEQ_CUTOFF = 25
 
 
 def is_prime(n: int) -> int:
@@ -82,6 +84,8 @@ def mod_pow_chunk(rng: tuple[int, int]) -> int:
 
 
 def split_ranges(lo: int, hi: int, parts: int) -> list[tuple[int, int]]:
+    if hi < lo:
+        return []
     step = max(1, (hi - lo + 1 + parts - 1) // parts)
     out = []
     cur = lo
@@ -91,29 +95,53 @@ def split_ranges(lo: int, hi: int, parts: int) -> list[tuple[int, int]]:
     return out
 
 
-def main() -> None:
-    workers = os.cpu_count() or 1
-    # Use fork on Linux for minimal startup overhead
-    ctx = mp.get_context("fork")
-    with ctx.Pool(workers) as pool:
-        r1 = sum(pool.map(primes_chunk, split_ranges(2, 200000, workers * 4)))
-        # Split fib(34) = fib(30)*5 + fib(29)*3 ... simpler: expand 4 levels -> 16 leaves
-        leaves = [34]
-        for _ in range(4):
-            nxt = []
-            for x in leaves:
-                nxt.extend([x - 1, x - 2])
-            leaves = nxt
-        r2 = sum(pool.map(fib, leaves))
-        r3 = sum(pool.map(collatz_chunk, split_ranges(1, 200000, workers * 4)))
-        r4 = sum(pool.map(gcd_chunk, [(a, b, 600) for a, b in split_ranges(1, 600, workers * 2)]))
-        r5 = sum(pool.map(mod_pow_chunk, split_ranges(1, 300000, workers * 4))) % MOD_VAL
+def split_fib(n: int) -> list[int]:
+    if n <= FIB_SEQ_CUTOFF:
+        return [n]
+    return split_fib(n - 1) + split_fib(n - 2)
 
-    print(f"primes(200000): {r1}")
-    print(f"fib(34): {r2}")
-    print(f"collatz(200000): {r3}")
-    print(f"gcd_sum(600): {r4}")
-    print(f"mod_pow(300000): {r5}")
+
+def available_cpus() -> int:
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            n = len(os.sched_getaffinity(0))
+            if n > 0:
+                return n
+        except OSError:
+            pass
+    return os.cpu_count() or 1
+
+
+def parse_arg(idx: int, fallback: int) -> int:
+    if len(sys.argv) <= idx:
+        return fallback
+    try:
+        return int(sys.argv[idx])
+    except ValueError:
+        return fallback
+
+
+def main() -> None:
+    primes_limit = parse_arg(1, 200000)
+    fib_n = parse_arg(2, 34)
+    collatz_limit = parse_arg(3, 200000)
+    gcd_n = parse_arg(4, 600)
+    mod_pow_count = parse_arg(5, 300000)
+
+    workers = available_cpus()
+    ctx = mp.get_context("fork") if "fork" in mp.get_all_start_methods() else mp.get_context()
+    with ctx.Pool(workers) as pool:
+        r1 = sum(pool.map(primes_chunk, split_ranges(2, primes_limit, workers * 4)))
+        r2 = sum(pool.map(fib, split_fib(fib_n)))
+        r3 = sum(pool.map(collatz_chunk, split_ranges(1, collatz_limit, workers * 4)))
+        r4 = sum(pool.map(gcd_chunk, [(a, b, gcd_n) for a, b in split_ranges(1, gcd_n, workers * 2)]))
+        r5 = sum(pool.map(mod_pow_chunk, split_ranges(1, mod_pow_count, workers * 4))) % MOD_VAL
+
+    print(f"primes({primes_limit}): {r1}")
+    print(f"fib({fib_n}): {r2}")
+    print(f"collatz({collatz_limit}): {r3}")
+    print(f"gcd_sum({gcd_n}): {r4}")
+    print(f"mod_pow({mod_pow_count}): {r5}")
     print(f"checksum: {r1 + r2 + r3 + r4 + r5}")
 
 

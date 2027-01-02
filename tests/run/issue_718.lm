@@ -1,0 +1,16 @@
+// Regression test for issue #718: binary math functions accept float literals next to f32.
+import * as math from "math";
+
+function main() {
+    const x: f32 = 2.5;
+    const a: f32 = math.min(1.0, x);
+    const b: f32 = math.max(x, 4.0);
+    const c: f32 = math.pow(x, 2.0);
+    const d: f32 = math.fmod(x, 2.0);
+    const e: f32 = math.atan2(0.0, x);
+    println(a);
+    println(b);
+    println(c);
+    println(d);
+    println(e);
+}

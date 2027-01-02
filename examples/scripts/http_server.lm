@@ -18,6 +18,25 @@ function reply(fd: i64, status: str, body: str, head: bool) {
     }
 }
 
+// Drain unread client bytes after an early error reply (400/405/431) so
+// closing the socket sends a clean FIN instead of a TCP RST.
+function drainInput(fd: i64) {
+    const start = os.nowMs();
+    let buf: u8[4096] = [0; 4096];
+    let drained = 0;
+    while (drained < 1048576) {
+        const elapsed = os.nowMs() - start;
+        if (elapsed < 0 || elapsed >= 1000) { break; }
+        let wait = 1000 - elapsed;
+        if (wait > 100) { wait = 100; }
+        const ready = net.waitReadable(fd, wait);
+        if (ready <= 0) { break; }
+        const n = net.recvBytes(fd, buf);
+        if (n <= 0) { break; }
+        drained += n;
+    }
+}
+
 // TCP may split the header terminator across reads.
 function readRequest(fd: i64, timeoutMs: i64): str {
     const start = os.nowMs();
@@ -43,6 +62,7 @@ function readRequest(fd: i64, timeoutMs: i64): str {
             const b = chunk[i];
             if (b == 0) {
                 reply(fd, "400 Bad Request", "{}\n", false);
+                drainInput(fd);
                 return "";
             }
             request.appendByte(b);
@@ -58,6 +78,7 @@ function handle(fd: i64, request: str) {
     if (request.len() == 0) { return; }
     if (!request.contains("\r\n\r\n")) {
         reply(fd, "431 Request Header Fields Too Large", "{}\n", false);
+        drainInput(fd);
         return;
     }
     const end = request.indexOf("\r\n") ?? 0;
@@ -65,12 +86,17 @@ function handle(fd: i64, request: str) {
     if (fields.len() != 3 || fields[0] == "" || fields[1] == ""
         || (fields[2] != "HTTP/1.1" && fields[2] != "HTTP/1.0")) {
         reply(fd, "400 Bad Request", "{}\n", false);
+        drainInput(fd);
         return;
     }
     const head = fields[0] == "HEAD";
+    let path = fields[1];
+    const query = path.indexOf("?") ?? -1;
+    if (query >= 0) { path = path.slice(0, query); }
     if (!head && fields[0] != "GET") {
         reply(fd, "405 Method Not Allowed", "{}\n", false);
-    } else if (fields[1] == "/" || fields[1] == "/health") {
+        drainInput(fd);
+    } else if (path == "/" || path == "/health") {
         reply(fd, "200 OK", "{\"ok\":true}\n", head);
     } else {
         reply(fd, "404 Not Found", "{}\n", head);

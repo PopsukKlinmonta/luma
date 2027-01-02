@@ -14,12 +14,16 @@ function insertionSort(xs: i64[]) {
     }
 }
 
-// Quicksort (Lomuto partition) on xs[lo..=hi].
+// Quicksort (Lomuto partition with middle-element pivot) on xs[lo..=hi].
+// Inputs with many equal values stay quadratic; use Vec.sort() in real programs.
 function quickSort(xs: i64[], lo: i64, hi: i64) {
     if (lo >= hi) {
         return;
     }
-    const pivot = xs[hi];
+    const mid = lo + (hi - lo) / 2;
+    const pivot = xs[mid];
+    xs[mid] = xs[hi];
+    xs[hi] = pivot;
     let store = lo;
     for (const i of lo..hi) {
         if (xs[i] < pivot) {

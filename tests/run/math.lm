@@ -1,3 +1,4 @@
+// Protects math namespace and std/math named alias imports (sqrt, abs) on f64 values.
 import * as math from "math";
 import { abs as magnitude } from "std/math";
 

@@ -1,0 +1,11 @@
+// Protects std/core/math abs and clamp imports across negative, zero, and out-of-range inputs (issue #354).
+import { abs, clamp } from "../../std/core/math";
+
+function main() {
+    println(abs(-7));
+    println(abs(7));
+    println(abs(0));
+    println(clamp(12, 0, 10));
+    println(clamp(-5, 0, 10));
+    println(clamp(5, 0, 10));
+}

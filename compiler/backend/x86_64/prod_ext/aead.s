@@ -1,9 +1,7 @@
 # compiler/backend/x86_64/prod_ext/aead.s
 # 100% Pure x86_64 Assembly:
-#   - Hardware AES-NI + PCLMULQDQ 4-block pipelined AES-128 & AES-256-GCM!
-#   - Hardware AES-NI AES-CBC
+#   - Hardware AES-NI + PCLMULQDQ 4-block pipelined AES-128 & AES-256-GCM
 #   - SSE2/SSSE3 ChaCha20 + 64-bit mul Poly1305 (RFC 8439)
-#   - RC4-128 (opt-in legacy SSL)
 
 # ============================================================================
 # 1. Hardware AES-NI Key Schedule (aeskeygenassist!)
@@ -151,10 +149,8 @@ xpe_ghash_mul:
 xpe_aes_gcm_raw:
     push rbp; mov rbp, rsp
     push rbx; push r12; push r13; push r14; push r15
-    sub rsp, 448
+    sub rsp, 456
     # Caller args at [rbp+16]=in, [rbp+24]=in_len, [rbp+32]=out, [rbp+40]=tag16, [rbp+48]=is_dec
-    # Stack (16B aligned since rbp%16==0, 5 pushes=40B -> sub 448+8 = 456! Let's use 456):
-    sub rsp, 8
     # [rsp+0..239]:   rk(240B)
     # [rsp+240..255]: J0/ctr(16B)
     # [rsp+256..271]: tag_mask(16B)
@@ -237,7 +233,7 @@ xpe_aes_gcm_raw:
     movaps xmm10, xmm0; movaps xmm11, xmm1; movaps xmm12, xmm2; movaps xmm13, xmm3
 4:  pshufb xmm10, xmm15; pxor xmm10, xmm14
     pshufb xmm11, xmm15; pshufb xmm12, xmm15; pshufb xmm13, xmm15
-    # Aggregated 4-block Karatsuba PCLMULQDQ: xmm10*H4 ^ xmm11*H3 ^ xmm12*H2 ^ xmm13*H1
+    # Aggregated 4-block schoolbook PCLMULQDQ: xmm10*H4 ^ xmm11*H3 ^ xmm12*H2 ^ xmm13*H1
     movups xmm0, xmmword ptr [rsp + 320]            # H4
     movaps xmm4, xmm10; pclmulqdq xmm4, xmm0, 0x00
     movaps xmm5, xmm10; pclmulqdq xmm5, xmm0, 0x11
@@ -400,7 +396,7 @@ xpe_poly_init:
 
 # xpe_poly_block(rdi=st64, rsi=t0, rdx=t1, rcx=hibit)
 xpe_poly_block:
-    push rbx; push r12; push r13; push r14; push r15
+    push r12; push r13; push r14; push r15
     mov r8,  qword ptr [rdi + 16]
     mov r9,  qword ptr [rdi + 24]
     mov r10, qword ptr [rdi + 32]
@@ -414,7 +410,6 @@ xpe_poly_block:
     mov rax, r8;  mul r11; mov r14, rax; mov r15, rdx
     mov rax, r9;  mul r13; add r14, rax; adc r15, rdx # [r15:r14] = d0
     # d1 = d0_hi(r15) + h0*r1 + h1*r0 + h2*s1
-    xor ebx, ebx
     mov rax, r8;  mul r12; add r15, rax; adc rdx, 0; mov rcx, rdx
     mov rax, r9;  mul r11; add r15, rax; adc rcx, rdx
     mov rax, r10; mul r13; add r15, rax; adc rcx, rdx # [rcx:r15] = d1
@@ -426,7 +421,7 @@ xpe_poly_block:
     mov qword ptr [rdi + 16], r14
     mov qword ptr [rdi + 24], r15
     mov qword ptr [rdi + 32], r10
-    pop r15; pop r14; pop r13; pop r12; pop rbx; ret
+    pop r15; pop r14; pop r13; pop r12; ret
 
 xpe_poly_update_padded:
     push rbx; push r12; push r13
@@ -489,6 +484,7 @@ xpe_chacha_poly_raw:
     mov rax, qword ptr [rbp + 24]; jmp 9f
 3:  lea rdi, [rsp + 128]; mov rsi, rax; mov edx, 16; call xpe_ct_memcmp
     test eax, eax; jz 4f
+    mov rdi, qword ptr [rbp + 32]; xor esi, esi; mov rdx, qword ptr [rbp + 24]; call xpe_memset
     mov rax, -1; jmp 9f
 4:  mov rdi, rbx; mov esi, 1; mov rdx, r12
     mov rcx, qword ptr [rbp + 16]; mov r8, qword ptr [rbp + 32]; mov r9, qword ptr [rbp + 24]
@@ -506,8 +502,18 @@ xpe_chacha_poly_raw:
 .Lxpe_op_aes256_gcm_dec: mov ebx, 1;   mov r8d, 1
 .Lxpe_gcm_go:
     mov eax, 16; mov ecx, 32; test ebx, ebx; cmovnz eax, ecx
-    cmp qword ptr [r12 + 8], rax;  jne .Lxpe_ret_neg1
-    cmp qword ptr [r12 + 24], 12;  jne .Lxpe_ret_neg1
+    cmp qword ptr [r12 + 8], rax; jne .Lxpe_ret_neg1
+    xor r11d, r11d
+    jmp .Lxpe_aead_go
+
+.Lxpe_op_chacha_enc: xor r8d, r8d; jmp .Lxpe_cc_go
+.Lxpe_op_chacha_dec: mov r8d, 1
+.Lxpe_cc_go:
+    cmp qword ptr [r12 + 8], 32; jne .Lxpe_ret_neg1
+    mov r11d, 1
+
+.Lxpe_aead_go:
+    cmp qword ptr [r12 + 24], 12; jne .Lxpe_ret_neg1
     mov r9,  qword ptr [r12 + 56]                   # in_len
     mov r10, qword ptr [r12 + 72]                   # out_cap
     mov rdi, qword ptr [r12 + 48]                   # in_ptr
@@ -524,46 +530,20 @@ xpe_chacha_poly_raw:
     mov qword ptr [rsp + 16], rsi
     mov qword ptr [rsp + 24], rcx
     mov qword ptr [rsp + 32], r8
-    mov rsi, rbx                                    # is256
+    mov rsi, rbx                                    # is256 (for AES-GCM)
     mov rbx, r8                                     # save is_dec across call
     mov rdi, qword ptr [r12 + 0]
+    test r11d, r11d; jnz 3f
     mov rdx, qword ptr [r12 + 16]
     mov rcx, qword ptr [r12 + 32]
     mov r8,  qword ptr [r12 + 40]
     call xpe_aes_gcm_raw
-    add rsp, 48
-    test rax, rax; js .Lxpe_ret
-    test rbx, rbx; jnz .Lxpe_ret
-    add rax, 16; jmp .Lxpe_ret
-
-.Lxpe_op_chacha_enc: xor r8d, r8d; jmp .Lxpe_cc_go
-.Lxpe_op_chacha_dec: mov r8d, 1
-.Lxpe_cc_go:
-    cmp qword ptr [r12 + 8],  32; jne .Lxpe_ret_neg1
-    cmp qword ptr [r12 + 24], 12; jne .Lxpe_ret_neg1
-    mov r9,  qword ptr [r12 + 56]
-    mov r10, qword ptr [r12 + 72]
-    mov rdi, qword ptr [r12 + 48]
-    mov rsi, qword ptr [r12 + 64]
-    test r8d, r8d; jnz 1f
-    lea rax, [r9 + 16]; cmp r10, rax; jb .Lxpe_ret_neg1
-    lea rcx, [rsi + r9]; mov rdx, r9; jmp 2f
-1:  cmp r9, 16; jb .Lxpe_ret_neg1
-    lea rdx, [r9 - 16]; cmp r10, rdx; jb .Lxpe_ret_neg1
-    lea rcx, [rdi + rdx]
-2:  sub rsp, 48
-    mov qword ptr [rsp + 0],  rdi
-    mov qword ptr [rsp + 8],  rdx
-    mov qword ptr [rsp + 16], rsi
-    mov qword ptr [rsp + 24], rcx
-    mov qword ptr [rsp + 32], r8
-    mov rbx, r8
-    mov rdi, qword ptr [r12 + 0]
-    mov rsi, qword ptr [r12 + 16]
+    jmp 4f
+3:  mov rsi, qword ptr [r12 + 16]
     mov rdx, qword ptr [r12 + 32]
     mov rcx, qword ptr [r12 + 40]
     call xpe_chacha_poly_raw
-    add rsp, 48
+4:  add rsp, 48
     test rax, rax; js .Lxpe_ret
     test rbx, rbx; jnz .Lxpe_ret
     add rax, 16; jmp .Lxpe_ret

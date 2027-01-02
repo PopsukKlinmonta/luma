@@ -1,10 +1,16 @@
+// Protects optimizer edge cases: Vec/Map caching, trial division, decimal folds, unaligned toLower/toUpper, and Horner slices.
 function test_vec_cache_and_map(): i64 {
+    let vcheck: i64 = 0;
     for (const r of 0..8) {
         let v = Vec<i64>.new();
         for (const i of 0..4096) {
             v.push((i * 7 + r) ^ 1234567);
         }
+        for (const i of 0..v.len()) {
+            vcheck = (vcheck * 31 + v[i]) & 16777215;
+        }
     }
+    assert(vcheck == 16465920);
     let m = Map<i64, i64>.new();
     for (const i of 0..1024) {
         m.set(i * 3 + 1, i * 11 + 5);
@@ -16,7 +22,7 @@ function test_vec_cache_and_map(): i64 {
     if (m.has(2)) {
         return -1;
     }
-    return sum;
+    return sum + vcheck;
 }
 
 function test_primes_edge(): i64 {
@@ -302,13 +308,39 @@ function test_case_buf_and_byte_hash(): i64 {
         const h1 = fnv_fold_local(sub);
         const h2 = fnv_inline(sub);
         if (h1 != h2) { return -1000 - n; }
-        // Unaligned start offset (n % 7)
+        // Non-zero slice start offset (n % 7); str.slice allocates a fresh copy.
         if (n >= 7) {
             const sub2 = base.slice(n % 7, n);
             if (fnv_fold_local(sub2) != fnv_inline(sub2)) { return -2000 - n; }
         }
         ok = ok +% ((h1 & 255) as i64);
     }
+    // Check genuinely unaligned input addresses (not a multiple of 16) for toLower/toUpper.
+    const lits = [
+        "A",
+        "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+        "xYzAbCdEfGhIjKlMnOpQrStUvWxYz0123456789!@#",
+        "pQrStUvWxYzAbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+        "mNoPqRsTuVwXyZ0123456789AbCdEfGhIjKlMnOpQrStUvWxYz"
+    ];
+    let unaligned: i64 = 0;
+    for (const idx of 0..lits.len()) {
+        const s = lits[idx];
+        unsafe {
+            if (((addrOf(s[0]) as i64) & 15) != 0) {
+                unaligned += 1;
+            }
+        }
+        if (fnv_fold_local(s) != fnv_inline(s)) { return -2500 - idx; }
+        const up = s.toUpper();
+        if (up.len() != s.len()) { return -2600 - idx; }
+        for (const j of 0..s.len()) {
+            let c = s[j] as i64;
+            if (c >= 97 && c <= 122) { c -= 32; }
+            if ((up[j] as i64) != c) { return -2700 - idx; }
+        }
+    }
+    assert(unaligned > 0);
     // Nested non-escaping toLower + toUpper simultaneously (tests BSS scratch lock fallback!)
     const a = base.toLower();
     const b = base.toUpper();
@@ -369,6 +401,53 @@ function test_vec_sum_edges(): i64 {
     return out + (big_s - 9223372036854775700) + sum_vec64_param(v64);
 }
 
+function horner_slice_16(xs: readonly i64[]): i64 {
+    let h = 7;
+    for (const i of 0..16) { h = ((h * 31 + xs[i]) & 16777215); }
+    return h;
+}
+function horner_slice_17(xs: readonly i64[]): i64 {
+    let h = 7;
+    for (const i of 0..17) { h = ((h * 31 + xs[i]) & 16777215); }
+    return h;
+}
+function horner_slice_18(xs: readonly i64[]): i64 {
+    let h = 7;
+    for (const i of 0..18) { h = ((h * 31 + xs[i]) & 16777215); }
+    return h;
+}
+function horner_slice_19(xs: readonly i64[]): i64 {
+    let h = 7;
+    for (const i of 0..19) { h = ((h * 31 + xs[i]) & 16777215); }
+    return h;
+}
+function horner_slice_while(xs: readonly i64[], n: i64): i64 {
+    let h = 7;
+    let i = 0;
+    while (i < n) {
+        h = ((h * 31 + xs[i]) & 16777215);
+        i += 1;
+    }
+    return h;
+}
+
+function test_slice_horner(): i64 {
+    let xs = [0; 19];
+    for (const i of 0..19) { xs[i] = i * 100 - 500; }
+    xs[3] = -1234567;
+    xs[10] = 6000000000;
+    xs[15] = -5000000000;
+    const h16 = horner_slice_16(xs);
+    const h17 = horner_slice_17(xs);
+    const h18 = horner_slice_18(xs);
+    const h19 = horner_slice_19(xs);
+    assert(h16 == horner_slice_while(xs, 16));
+    assert(h17 == horner_slice_while(xs, 17));
+    assert(h18 == horner_slice_while(xs, 18));
+    assert(h19 == horner_slice_while(xs, 19));
+    return h16 ^ h17 ^ h18 ^ h19;
+}
+
 function main() {
     println(test_vec_cache_and_map());
     println(test_primes_edge());
@@ -379,4 +458,5 @@ function main() {
     println(test_signed_dec_edges());
     println(test_case_buf_and_byte_hash());
     println(test_vec_sum_edges());
+    println(test_slice_horner());
 }

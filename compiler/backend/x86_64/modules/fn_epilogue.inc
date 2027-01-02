@@ -31,6 +31,145 @@ cg_prepare_vars:
     sub rsi, rdi
     jmp mem_zero
 
+# cg_var_is_owned(edi=var_id) -> eax=1 if var is an owned local Vec<T>/StringBuilder
+cg_var_is_owned:
+    mov rcx, qword ptr [rip + cg_cur_vmeta]
+    mov eax, dword ptr [rcx + rdi * 4]
+    test eax, VMETA_BYREF
+    jnz 1f
+    movzx eax, al
+    cmp eax, TY_SB
+    jb 1f
+    cmp eax, TY_SLICE_BASE
+    jae 1f
+    mov eax, 1
+    ret
+1:  xor eax, eax
+    ret
+
+# cg_var_agg_size(edi=var_id) -> eax=8B-aligned aggregate byte size, or 0 if scalar
+cg_var_agg_size:
+    mov rcx, qword ptr [rip + cg_cur_vmeta]
+    mov eax, dword ptr [rcx + rdi * 4]
+    movzx edx, al
+    cmp edx, TY_SB; jb 9f
+    cmp edx, TY_SLICE_BASE; jb 2f
+    cmp edx, TY_ARRAY_BASE; jb 9f
+    cmp edx, TY_ARRAY_BASE + 16; jae 2f
+    and edx, 15
+    lea rcx, [rip + g_ty_size]
+    movzx edx, byte ptr [rcx + rdx]
+    shr eax, 16
+    imul eax, edx
+    add eax, 7
+    and eax, -8
+    ret
+2:  mov edi, eax
+    jmp ty_agg_size
+9:  xor eax, eax
+    ret
+
+# cg_layout_agg_block(rdi=node_idx, esi=cur_off, rdx=&max_off) -> eax=updated cur_off
+# Assign stack slots for deferred non-owned local aggregates with block-level reuse.
+cg_layout_agg_block:
+    cmp rdi, -1
+    jne 1f
+    mov eax, esi
+    ret
+1:  push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdi
+    shl r12, NODE_SHIFT
+    add r12, qword ptr [rip + g_nodes]
+    mov r13d, esi
+    mov r14, rdx
+    mov eax, dword ptr [r12 + NODE_OFF_KIND]
+    cmp eax, NODE_LET;       je .Llab_let
+    cmp eax, NODE_BLOCK;     je .Llab_block
+    cmp eax, NODE_IF;        je .Llab_if
+    cmp eax, NODE_WHILE;     je .Llab_b
+    cmp eax, NODE_FOR;       je .Llab_for
+    cmp eax, NODE_FOR_RANGE; je .Llab_c
+    cmp eax, NODE_FOR_EACH;  je .Llab_c
+    cmp eax, NODE_TRY;       je .Llab_try
+    cmp eax, NODE_SWITCH;    je .Llab_sw
+    cmp eax, NODE_MATCH;     je .Llab_sw
+    jmp .Llab_ret
+.Llab_let:
+    mov ebx, dword ptr [r12 + NODE_OFF_SYM]
+    cmp ebx, CG_MAX_VARS; jae .Llab_ret
+    mov r10, qword ptr [rip + cg_var_loc]
+    cmp dword ptr [r10 + rbx * 4], 0x7FFFFFFF; jne .Llab_ret
+    mov edi, ebx
+    call cg_var_agg_size
+    add r13d, eax
+    mov eax, r13d
+    neg eax
+    mov r10, qword ptr [rip + cg_var_loc]
+    mov dword ptr [r10 + rbx * 4], eax
+    cmp r13d, dword ptr [r14]; jbe .Llab_ret
+    mov dword ptr [r14], r13d
+    jmp .Llab_ret
+.Llab_block:
+    mov r15d, r13d                          # save block-entry offset
+    mov rbx, qword ptr [r12 + NODE_OFF_A]
+2:  cmp rbx, -1; je 3f
+    mov rdi, rbx
+    mov esi, r13d
+    mov rdx, r14
+    call cg_layout_agg_block
+    mov r13d, eax
+    mov rax, rbx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
+    jmp 2b
+3:  mov r13d, r15d                          # restore block-entry offset on block exit
+    jmp .Llab_ret
+.Llab_if:
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; mov esi, r13d; mov rdx, r14; call cg_layout_agg_block
+    mov rdi, qword ptr [r12 + NODE_OFF_C]; mov esi, r13d; mov rdx, r14; call cg_layout_agg_block
+    jmp .Llab_ret
+.Llab_for:
+    mov r15d, r13d
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; mov esi, r13d; mov rdx, r14; call cg_layout_agg_block
+    mov esi, eax
+    mov rdi, qword ptr [r12 + NODE_OFF_D]; mov rdx, r14; call cg_layout_agg_block
+    mov r13d, r15d
+    jmp .Llab_ret
+.Llab_try:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]; mov esi, r13d; mov rdx, r14; call cg_layout_agg_block
+.Llab_b:
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; mov esi, r13d; mov rdx, r14; call cg_layout_agg_block
+    jmp .Llab_ret
+.Llab_c:
+    mov rdi, qword ptr [r12 + NODE_OFF_C]; mov esi, r13d; mov rdx, r14; call cg_layout_agg_block
+    jmp .Llab_ret
+.Llab_sw:
+    mov rdi, qword ptr [r12 + NODE_OFF_C]; mov esi, r13d; mov rdx, r14; call cg_layout_agg_block
+    mov rbx, qword ptr [r12 + NODE_OFF_B]
+4:  cmp rbx, -1; je .Llab_ret
+    mov rax, rbx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    push rax
+    mov rdi, qword ptr [rax + NODE_OFF_C]; mov esi, r13d; mov rdx, r14; call cg_layout_agg_block
+    pop rax
+    movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
+    jmp 4b
+.Llab_ret:
+    mov eax, r13d
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+SEC_BSS
+.p2align 3
+cg_epi_head: .quad 0                        # head rel32 offset of jmp chain to shared drop epilogue (#634)
+SEC_TEXT
+
 cg_emit_epilogue:
     push rbx
     cmp qword ptr [rip + cg_str_active], 0
@@ -42,6 +181,18 @@ cg_emit_epilogue:
     je .Lepi_no_drop
     cmp qword ptr [rip + cg_has_frame], 0
     je .Lepi_no_drop
+    # Jump to per-function shared drop epilogue; link rel32 slot into cg_epi_head (#634)
+    mov edi, 0xE9
+    call emit_u8
+    mov rbx, qword ptr [rip + g_code_len]
+    mov rdi, qword ptr [rip + cg_epi_head]
+    call emit_u32
+    mov qword ptr [rip + cg_epi_head], rbx
+    pop rbx
+    ret
+
+cg_emit_drop_epilogue:
+    push rbx
     push r12
     push r13
     mov rax, qword ptr [rip + cg_cur_fn_idx]
@@ -71,15 +222,10 @@ cg_emit_epilogue:
     mov esi, dword ptr [rcx + r13 * 4]
     test esi, esi; js .Lepi_free_slot
 .Lepi_check_owned:
-    mov rcx, qword ptr [rip + cg_cur_vmeta]
-    mov eax, dword ptr [rcx + r13 * 4]
-    test eax, VMETA_BYREF
-    jnz 3f
-    movzx eax, al
-    cmp eax, TY_SB
-    jb 3f
-    cmp eax, TY_SLICE_BASE
-    jae 3f
+    mov edi, r13d
+    call cg_var_is_owned
+    test eax, eax
+    jz 3f
     mov edi, r13d
     call cg_get_var_loc
     mov esi, eax
@@ -93,6 +239,18 @@ cg_emit_epilogue:
 4:  pop r13
     pop r12
 .Lepi_no_drop:
+    # Exported functions returning f32/f64 populate xmm0 AFTER cleanup calls (VirtualFree clobbers xmm0, #614)
+    mov rax, qword ptr [rip + cg_cur_fn_idx]
+    shl rax, FN_SHIFT
+    add rax, qword ptr [rip + g_fns]
+    test dword ptr [rax + FN_OFF_FLAGS], FLAG_EXPORT | FLAG_EXPORT_C
+    jz .Lepi_no_xmm
+    mov ecx, dword ptr [rax + FN_OFF_RET_TYPE]
+    cmp ecx, TY_F64; je 10f
+    cmp ecx, TY_F32; jne .Lepi_no_xmm
+10: # movq xmm0, rax (66 48 0F 6E C0)
+    mov edi, 0x6E0F4866; call emit_u32; mov edi, 0xC0; call emit_u8
+.Lepi_no_xmm:
     cmp qword ptr [rip + cg_has_frame], 0
     je .Lepi_chk_pad
     mov edi, 0xC9           # leave
@@ -131,6 +289,7 @@ cg_emit_fn:
     push r13
     push r14
     push r15
+    sub rsp, 8                              # [rbp - 48] = incoming ABI word count
 
     mov qword ptr [rip + cg_cur_fn_idx], rdi
     mov qword ptr [rip + cg_cur_seq_off], -1
@@ -195,17 +354,25 @@ cg_emit_fn:
     shl rax, NODE_SHIFT
     add rax, qword ptr [rip + g_nodes]
     mov qword ptr [rip + cg_cur_fn_node], rax
-    mov qword ptr [rip + cg_tail_void_stmt], -1
-    mov qword ptr [rip + cg_par_acc_id], -1
-    mov qword ptr [rip + cg_void_sw_done], 0
+    call cg_reset_fn_state
     mov qword ptr [rip + cg_sdc_stop_stmt], -1
+    mov qword ptr [rip + cg_epi_head], 0
 
     mov eax, dword ptr [r12 + FN_OFF_NPARAMS]
     mov qword ptr [rip + cg_cur_nparams], rax
+    # #205: with overflow checks enabled, additive TRE (tre_kind==2) reorders partial sums;
+    # keep it only when all added terms and base returns are proven same-sign (>= 0).
+    cmp r15d, 2
+    jne 101f
+    cmp qword ptr [rip + g_no_ovf_checks], 0
+    jne 101f
+    mov rdi, r12
+    call cg_tre2_same_sign
+    test eax, eax
+    jnz 101f
+    xor r15d, r15d
+101:
     mov qword ptr [rip + cg_cur_tre_kind], r15
-    mov qword ptr [rip + cg_tre_acc], TRE_ACC_REG
-    mov qword ptr [rip + cg_inl_ret], 0
-    mov qword ptr [rip + cg_tre_add_ret], 0
     cmp r15d, 2
     jne 1f
     mov rax, qword ptr [rip + cg_cur_fn_node]
@@ -213,14 +380,6 @@ cg_emit_fn:
     call cg_tre_shape
     mov qword ptr [rip + cg_tre_add_ret], rax
 1:
-    mov qword ptr [rip + cg_used_callee_mask], 0
-    mov qword ptr [rip + cg_has_frame], 0
-    mov qword ptr [rip + cg_spill_param_base], 0
-    mov qword ptr [rip + cg_cur_fn_has_drop], 0
-    mov qword ptr [rip + cg_pad_rsp], 0
-    mov qword ptr [rip + cg_str_mark_slots], 0
-    mov qword ptr [rip + cg_str_mark_off], 0
-    mov qword ptr [rip + cg_str_active], 0
     # Detect >6 incoming ABI words (int/ptr/slice/sret) -> force rbp frame, disable leaf/TRE/shrink-wrap
     xor eax, eax
     test dword ptr [r12 + FN_OFF_FLAGS], FLAG_FN_SRET
@@ -237,12 +396,34 @@ cg_emit_fn:
     inc eax
 911:movsxd rcx, dword ptr [rcx + NODE_OFF_NEXT]
     jmp 91b
-92: cmp eax, 6; jbe 93f
+92: mov dword ptr [rbp - 48], eax
+    cmp eax, 6; jbe 93f
     mov qword ptr [rip + cg_has_frame], 1
     xor r14d, r14d
     xor r15d, r15d
     mov qword ptr [rip + cg_cur_tre_kind], 0
 93:
+    # Function-scope string arena rewind for non-string-returning helpers (#223)
+    cmp qword ptr [rip + cg_cur_seq_off], -1
+    jne 95f
+    cmp qword ptr [rip + g_target], TARGET_X86_64; je 94f
+    cmp qword ptr [rip + g_target], TARGET_MACOS_X64; je 94f
+    cmp qword ptr [rip + g_target], TARGET_FREEBSD_X64; je 94f
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_X64; je 94f
+    cmp qword ptr [rip + g_target], TARGET_OBJ; jne 95f
+94: mov rdi, qword ptr [rip + cg_cur_fn_idx]
+    mov rsi, qword ptr [rip + cg_cur_vmeta]
+    call cg_check_str_fn
+    test eax, eax
+    jz 95f
+    mov qword ptr [rip + cg_str_mark_slots], 1
+    mov qword ptr [rip + cg_str_active], 1
+    mov qword ptr [rip + cg_has_frame], 1
+    xor r14d, r14d
+    xor r15d, r15d
+    mov qword ptr [rip + cg_cur_tre_kind], 0
+    mov qword ptr [rip + cg_tre_add_ret], 0
+95:
     mov rax, qword ptr [rip + cg_cur_fn_node]
     mov rdi, qword ptr [rax + NODE_OFF_B]
     call cg_fn_scan_str_scope
@@ -252,24 +433,19 @@ cg_emit_fn:
 10:
 
     # Detect owned local Vec<T>/StringBuilder vars: require auto-drop + non-leaf allocation
-    mov r8, qword ptr [rip + cg_cur_vmeta]
-    xor eax, eax
+    xor r8d, r8d
 .Lcf_drop_scan:
-    cmp eax, r13d
+    cmp r8d, r13d
     jae .Lcf_drop_done
-    mov ecx, dword ptr [r8 + rax * 4]
-    test ecx, VMETA_BYREF
-    jnz .Lcf_drop_next
-    movzx ecx, cl
-    cmp ecx, TY_SB
-    jb .Lcf_drop_next
-    cmp ecx, TY_SLICE_BASE
-    jae .Lcf_drop_next
+    mov edi, r8d
+    call cg_var_is_owned
+    test eax, eax
+    jz .Lcf_drop_next
     mov qword ptr [rip + cg_cur_fn_has_drop], 1
     xor r14d, r14d
     jmp .Lcf_drop_done
 .Lcf_drop_next:
-    inc eax
+    inc r8d
     jmp .Lcf_drop_scan
 .Lcf_drop_done:
 
@@ -278,25 +454,8 @@ cg_emit_fn:
     xor edx, edx                            # max caller-saved regs for non-leaf (0 unless enabled)
     test r14d, r14d
     jz .Lcf_pool_nonleaf
-    # Count incoming ABI registers (slices occupy 2 regs, sret occupies 1); if > 4, r8/r9 carry params
-    mov r8, qword ptr [rip + cg_cur_fn_node]
-    mov r8, qword ptr [r8 + NODE_OFF_A]
-    xor eax, eax
-    test dword ptr [r12 + FN_OFF_FLAGS], FLAG_FN_SRET
-    jz .Lcf_leaf_pabi
-    mov eax, 1
-.Lcf_leaf_pabi:
-    cmp r8, -1; je .Lcf_leaf_pabi_done
-    shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
-    inc eax
-    movzx ecx, byte ptr [r8 + NODE_OFF_TYPE]
-    cmp ecx, TY_SLICE_BASE; jb 1f
-    cmp ecx, TY_ARRAY_BASE; jae 1f
-    inc eax
-1:  movsxd r8, dword ptr [r8 + NODE_OFF_NEXT]
-    jmp .Lcf_leaf_pabi
-.Lcf_leaf_pabi_done:
-    cmp eax, 4
+    # Reuse incoming ABI word count from [rbp - 48]; if > 4, r8/r9 carry params
+    cmp dword ptr [rbp - 48], 4
     ja .Lcf_pool_leaf_hi
     lea rbx, [rip + .Lpool_leaf9]
     mov ecx, 9
@@ -319,30 +478,23 @@ cg_emit_fn:
     # Analyze which variables in this non-leaf function are live across calls
     push rbx
     push rcx
-    # Count incoming ABI param regs (slices take 2, sret takes 1) and mark all param slots call-live
+    # Mark all param slots call-live; reuse incoming ABI word count from [rbp - 48]
     mov rax, qword ptr [rip + cg_cur_fn_node]
     mov rax, qword ptr [rax + NODE_OFF_A]
-    xor ebx, ebx                            # abi_param_regs
     test dword ptr [r12 + FN_OFF_FLAGS], FLAG_FN_SRET
     jz .Lcf_pabi
     push rax
     xor edi, edi
     call cg_mark_var_cl
     pop rax
-    mov ebx, 1
 .Lcf_pabi:
     cmp rax, -1; je .Lcf_pabi_done
     shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     push rax
     mov edi, dword ptr [rax + NODE_OFF_SYM]
     call cg_mark_var_cl
-    inc ebx
     pop rax
-    movzx ecx, byte ptr [rax + NODE_OFF_TYPE]
-    cmp ecx, TY_SLICE_BASE; jb 1f
-    cmp ecx, TY_ARRAY_BASE; jae 1f
-    inc ebx
-1:  movsxd rax, dword ptr [rax + NODE_OFF_NEXT]
+    movsxd rax, dword ptr [rax + NODE_OFF_NEXT]
     jmp .Lcf_pabi
 .Lcf_pabi_done:
     mov rax, qword ptr [rip + cg_cur_fn_node]
@@ -350,7 +502,7 @@ cg_emit_fn:
     xor esi, esi
     call cg_walk_call_live
     mov edx, 4                              # r10, r11, r8, r9 available when abi_params <= 4
-    cmp ebx, 4
+    cmp dword ptr [rbp - 48], 4
     jbe 2f
     mov edx, 2                              # only r10, r11 when r8/r9 carry incoming params
 2:  pop rcx
@@ -453,36 +605,35 @@ cg_emit_fn:
     mov dword ptr [rdi + r8 * 4], edx
 2:
 .Lcf_av_type:
-    mov eax, dword ptr [rsi + r8 * 4]
-    movzx edx, al
-    cmp edx, TY_SB; jb .Lcf_av_sc_chk
-    cmp edx, TY_SLICE_BASE; jb .Lcf_av_agg_chk
-    cmp edx, TY_ARRAY_BASE; jb .Lcf_av_sc_chk
-    cmp edx, TY_ARRAY_BASE + 16; jae .Lcf_av_agg_chk
-    and edx, 15
-    lea rdi, [rip + g_ty_size]
-    movzx edx, byte ptr [rdi + rdx]
-    shr eax, 16
-    imul eax, edx
-    add eax, 7
-    and eax, -8
-    add r9d, eax
-    mov eax, r9d
-    neg eax
-    mov dword ptr [r10 + r8 * 4], eax
-    jmp .Lcf_av_sc_next
-.Lcf_av_agg_chk:
     push rcx
-    mov edi, eax
-    call ty_agg_size
-    pop rcx
+    mov edi, r8d
+    call cg_var_agg_size
     test eax, eax
-    jz .Lcf_av_sc_chk
+    jz .Lcf_av_sc_pop
+    # Non-owned, non-param, non-address-taken local aggregates share stack slots across disjoint blocks (#723).
+    cmp r8d, CG_MAX_VARS; jae .Lcf_av_agg_perm
+    mov rdi, qword ptr [rip + cg_var_is_param]
+    cmp byte ptr [rdi + r8], 0; jne .Lcf_av_agg_perm
+    mov rdi, qword ptr [rip + cg_var_addr]
+    cmp byte ptr [rdi + r8], 0; jne .Lcf_av_agg_perm
+    push rax
+    mov edi, r8d
+    call cg_var_is_owned
+    test eax, eax
+    pop rax
+    jnz .Lcf_av_agg_perm
+    pop rcx
+    mov dword ptr [r10 + r8 * 4], 0x7FFFFFFF
+    jmp .Lcf_av_sc_next
+.Lcf_av_agg_perm:
+    pop rcx
     add r9d, eax
     mov eax, r9d
     neg eax
     mov dword ptr [r10 + r8 * 4], eax
     jmp .Lcf_av_sc_next
+.Lcf_av_sc_pop:
+    pop rcx
 .Lcf_av_sc_chk:
     # Variables outside the optimizer's tables always get a stack slot.
     cmp r8d, CG_MAX_VARS
@@ -509,6 +660,31 @@ cg_emit_fn:
     jmp .Lcf_av_scan
 
 .Lcf_av_sort:
+    # Assign stack slots for deferred block-scoped local aggregates with high-water mark reuse (#723).
+    push rcx
+    push r11
+    push r9                                 # [rsp] = max_off
+    mov rax, qword ptr [rip + cg_cur_fn_node]
+    mov rdi, qword ptr [rax + NODE_OFF_B]
+    mov esi, r9d
+    mov rdx, rsp
+    call cg_layout_agg_block
+    pop r9                                  # r9d = max_off across all blocks
+    # Safety fallback: any deferred aggregate not declared via NODE_LET gets a permanent slot.
+    mov r10, qword ptr [rip + cg_var_loc]
+    xor r8d, r8d
+1:  cmp r8d, r13d; jae 2f
+    cmp dword ptr [r10 + r8 * 4], 0x7FFFFFFF; jne 3f
+    mov edi, r8d
+    call cg_var_agg_size
+    add r9d, eax
+    mov eax, r9d
+    neg eax
+    mov dword ptr [r10 + r8 * 4], eax
+3:  inc r8d
+    jmp 1b
+2:  pop r11
+    pop rcx
     # Stable insertion-sort cg_var_order[0..r11d-1] by cg_var_weight[v] descending (normal fns)
     test r15d, r15d; jnz .Lcf_av_assign
     test dword ptr [r12 + FN_OFF_FLAGS], FLAG_FN_PAR_SLICE_DC; jnz .Lcf_av_assign
@@ -686,7 +862,7 @@ cg_emit_fn:
     jz .Lcf_frame
     cmp qword ptr [rip + cg_str_may_change], 0
     jne .Lcf_frame
-    add r9d, 16
+    add r9d, 32
     mov eax, r9d
     neg eax
     mov dword ptr [rip + cg_str_cache_off], eax
@@ -747,10 +923,7 @@ cg_emit_fn:
     mov edi, 0x8EC8348; call emit_u32
 
 .Lcf_params:
-    mov edi, dword ptr [rip + cg_str_cache_off]
-    test edi, edi
-    je .Lcf_copy_params
-    call cg_clear_length_cache
+    call cg_clear_str_cache
 .Lcf_copy_params:
     # Copy incoming SysV ABI params (rdi, rsi, rdx, rcx, r8, r9) into their variables;
     # a slice parameter arrives as (pointer, length) in two consecutive registers
@@ -934,15 +1107,10 @@ cg_emit_fn:
     mov r15d, dword ptr [rcx + rbx * 4]
     test r15d, r15d; js .Lcf_zero_slot
 .Lcf_check_owned:
-    mov rcx, qword ptr [rip + cg_cur_vmeta]
-    mov eax, dword ptr [rcx + rbx * 4]
-    test eax, VMETA_BYREF
-    jnz 3f
-    movzx eax, al
-    cmp eax, TY_SB
-    jb 3f
-    cmp eax, TY_SLICE_BASE
-    jae 3f
+    mov edi, ebx
+    call cg_var_is_owned
+    test eax, eax
+    jz 3f
     mov edi, ebx
     call cg_get_var_loc
     mov r15d, eax
@@ -956,6 +1124,12 @@ cg_emit_fn:
 3:  inc ebx
     jmp 2b
 .Lcf_zvec_done:
+    # Function-scope string arena mark (outermost slot 0) for non-string-returning helpers (#223)
+    cmp qword ptr [rip + cg_str_active], 0
+    je 1f
+    xor edi, edi
+    call cg_emit_str_scope_op
+1:
     # If additive TRE: zero accumulator r15 (xor r15d, r15d)
     cmp qword ptr [rip + cg_cur_tre_kind], 2
     jne .Lcf_tre_label
@@ -967,13 +1141,17 @@ cg_emit_fn:
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [rip + cg_fn_tre_top], rax
 
-    # Detect void self-tail-call at end of drop-free void non-TRE functions (e.g. quickSort/partition)
+    # Detect void self-tail-calls and backend direct self-tail-calls (e.g. f64 return, #622)
+    cmp qword ptr [rip + cg_str_active], 0
+    jne 10f
     cmp qword ptr [rip + cg_cur_fn_has_drop], 0
     jne 10f
     cmp qword ptr [rip + cg_cur_tre_kind], 0
     jne 10f
     cmp qword ptr [rip + cg_sw_done], 0
     jne 10f
+    cmp dword ptr [rbp - 48], 6
+    ja 10f
     cmp qword ptr [rip + cg_void_sw_done], 0
     je 9f
     mov edi, dword ptr [rip + cg_void_sw_a]; call cg_get_var_loc
@@ -983,6 +1161,15 @@ cg_emit_fn:
 9:  mov rdi, r12
     call cg_find_void_tail_stmt
     mov qword ptr [rip + cg_tail_void_stmt], rax
+    cmp qword ptr [rip + cg_void_sw_done], 0
+    jne 10f
+    cmp qword ptr [rip + cg_cur_seq_off], -1
+    jne 10f
+    cmp dword ptr [r12 + FN_OFF_RET_TYPE], TY_VOID
+    je 10f
+    test dword ptr [r12 + FN_OFF_FLAGS], FLAG_FN_SRET
+    jnz 10f
+    mov qword ptr [rip + cg_tail_direct_ok], 1
 10:
 
     # Emit function body. A tail-recursive body that starts with `if (c) { return ...; }`
@@ -1103,8 +1290,29 @@ cg_emit_fn:
     call cg_emit_epilogue
 2:  inc ebx
     cmp ebx, 2; jb 1b
+    # Emit shared drop epilogue once and patch all return jumps to it (#634)
+    mov rbx, qword ptr [rip + cg_epi_head]
+    test rbx, rbx
+    jz .Lcf_no_shared_epi
+    mov qword ptr [rip + cg_epi_head], 0
+    lea rax, [rbx + 4]
+    cmp rax, qword ptr [rip + g_code_len]
+    jne .Lcf_epi_patch
+    mov rdx, qword ptr [rip + g_code_buf]
+    mov ebx, dword ptr [rdx + rbx]
+    sub qword ptr [rip + g_code_len], 5
+.Lcf_epi_patch:
+    test rbx, rbx
+    jz .Lcf_epi_emit
+    mov edi, ebx
+    call cg_patch_guard
+.Lcf_epi_emit:
+    call cg_emit_drop_epilogue
+.Lcf_no_shared_epi:
+    mov qword ptr [rip + cg_str_active], 0
     call cg_flush_traps
 
+    add rsp, 8
     pop r15
     pop r14
     pop r13
@@ -1954,14 +2162,25 @@ cg_emit_stmts:
     call cg_same_step_assign
     test eax, eax
     jz .Lcb_single
+    # Do not fuse when the while loop needs a string reclaim scope (#613).
+    mov rdi, r14
+    call cg_loop_str_reclaim_ok
+    test eax, eax
+    jnz .Lcb_single
     # Emit fused `do { rbx; } while (r14.cond);` — 1 copy of step, 1 branch PC, full bounds checks!
     # If r14.cond always bounds-checks a slice/array/Vec index with var `v` and has no calls,
     # peel the entry step (full overflow check) and emit the back-edge step knowing 0 <= v <= 2^60-2.
+    # #529: in debug mode with overflow checks, also peel so loop-step overflow reports the loop line!
     mov rdi, qword ptr [r14 + NODE_OFF_A]
     mov esi, dword ptr [r12 + NODE_OFF_SYM]
     call cg_cond_indexes_var
     test eax, eax
     jnz .Lcb_dw_idx
+    cmp qword ptr [rip + g_release], 0
+    jne .Lcb_dw_fused
+    cmp qword ptr [rip + g_no_ovf_checks], 0
+    je .Lcb_dw_peel_loc
+.Lcb_dw_fused:
     mov rdi, r14
     call cg_loop_enter
     push rax                                # save cg_loop_enter token
@@ -1976,6 +2195,41 @@ cg_emit_stmts:
     call cg_fact_undo
     pop rdi
     call cg_bchk_undo
+    mov rdi, qword ptr [r14 + NODE_OFF_A]
+    mov rsi, r12
+    call cg_emit_branch_back_if_true
+    pop rsi
+    mov rdi, r14
+    call cg_loop_leave
+    movsxd rbx, dword ptr [r14 + NODE_OFF_NEXT]
+    jmp .Lcb_loop
+.Lcb_dw_peel_loc:
+    # Peeled debug do-while: entry uses pre-loop stmt (rbx), back-edge uses loop-body stmt!
+    mov rdi, rbx
+    call cg_emit_stmt
+    mov rdi, r14
+    call cg_loop_enter
+    push rax
+    call emit_jmp_op             # jmp .Lchk
+    push qword ptr [rip + g_code_len]
+    call emit_zero32
+    call cg_align_loop
+    mov r12, qword ptr [rip + g_code_len]   # back-edge step with loop-body source loc
+    push qword ptr [rip + cg_bchk_n]
+    push qword ptr [rip + cg_fact_n]
+    mov rax, qword ptr [r14 + NODE_OFF_B]
+    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov rdi, qword ptr [rax + NODE_OFF_A]
+    call cg_emit_stmt
+    pop rdi
+    call cg_fact_undo
+    pop rdi
+    call cg_bchk_undo
+    pop rcx
+    mov rax, qword ptr [rip + g_code_len]
+    lea rdx, [rcx + 4]; sub rax, rdx
+    mov rdx, qword ptr [rip + g_code_buf]
+    mov dword ptr [rdx + rcx], eax
     mov rdi, qword ptr [r14 + NODE_OFF_A]
     mov rsi, r12
     call cg_emit_branch_back_if_true
@@ -2003,7 +2257,9 @@ cg_emit_stmts:
     xor esi, esi
     mov rdx, 0x0FFFFFFFFFFFFFFE
     call cg_fact_narrow
-    mov rdi, rbx
+    mov rax, qword ptr [r14 + NODE_OFF_B]
+    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov rdi, qword ptr [rax + NODE_OFF_A]
     call cg_emit_stmt
     pop rdi
     call cg_fact_undo

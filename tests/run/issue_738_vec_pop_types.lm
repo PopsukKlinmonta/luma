@@ -1,0 +1,34 @@
+// Protects Vec<T>.pop() sign/zero extension and empty null coalescing for i8, i16, i32, u16, u32, u64 (issue #738).
+function main() {
+    let a = Vec<i8>.new();
+    a.push(-128);
+    println(a.pop() ?? 1);
+    println(a.pop() ?? 77);
+    let b = Vec<i16>.new();
+    b.push(-32768);
+    println(b.pop() ?? 1);
+    let c = Vec<i32>.new();
+    c.push(-2147483648);
+    println(c.pop() ?? 1);
+    let d = Vec<u16>.new();
+    d.push(65535);
+    println(d.pop() ?? 1);
+    let e = Vec<u32>.new();
+    e.push(4294967295);
+    println(e.pop() ?? 1);
+    let f = Vec<u64>.new();
+    f.push(18446744073709551614);
+    println(f.pop() ?? 1);
+    let g = Vec<f32>.new();
+    g.push(-0.5);
+    println(g.pop() ?? 1.0);
+    let j = Vec<f64>.new();
+    j.push(-2.25);
+    println(j.pop() ?? 1.0);
+    let h = Vec<bool>.new();
+    h.push(true);
+    println(h.pop() ?? false);
+    let i = Vec<str>.new();
+    i.push("last");
+    println(i.pop() ?? "none");
+}

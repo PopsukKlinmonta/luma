@@ -98,6 +98,33 @@ def variants(compiler, work, full=False):
     check("const n: u8 = 0b1_0000_0000;", "E0402", site=(src, 1, 15))
     check("const n: u8 = 0o400;", "E0402", site=(src, 1, 15))
 
+    # Issue #568: Negative lexer tests for unclosed comments, strings, templates,
+    # interpolations, empty exponents, unknown bytes and raw newlines in strings.
+    lexer_cases = [
+        ("function main() { println(1); }\n/* never closed\nfunction other() { bad }", "E0001", 2),
+        ('function main() {\nprintln("unterminated\n}', "E0001", 2),
+        ("function main() {\nprintln(`unterminated", "E0001", 2),
+        ("function main() {\nprintln(`a ${1", "E0001", 2),
+        ("function main() {\nprintln(1e);\n}", "E0001", 2),
+        ("function main() {\nprintln(2.5e+);\n}", "E0001", 2),
+    ]
+    if full:
+        lexer_cases.extend([
+            ("function main() {\n#;\n}", "E0001", 2),
+            ("function main() {\n\x01;\n}", "E0001", 2),
+            ('function main() {\nprintln("a\nb");\n}', "E0001", 2),
+        ])
+    for bad_src, code, exp_line in lexer_cases:
+        src.write_text(bad_src + "\n")
+        for mode in ("check", "build"):
+            res = subprocess.run(
+                [compiler, mode, src, *(["--release", "-o", work / "app"] if mode == "build" else [])],
+                cwd=work, capture_output=True, text=True, timeout=10,
+            )
+            log = res.stdout + res.stderr
+            assert res.returncode == 1 and f"error[{code}]" in log, (mode, bad_src, res)
+            assert f":{exp_line}:" in log or f"line {exp_line}" in log, (mode, bad_src, exp_line, log)
+
     for op in ("<", "<=", ">", ">=", "&&", "||"):
         check(f'const s = "cat"; println("dog" {op} s);', "E0401")
     check('const s = "dog"; println("dog" == s && s != "cat");', output=b"true\n")
@@ -262,8 +289,8 @@ function main() {
     check('import { exists as await } from "std/fs"; function main() { println(await("case.lm")); }',
           output=b"true\n")
     check("function main() { println(await()); }", "E0302")
-    for args in ('"x", "y",', '"x" "y"'):
-        check(f'import {{ rename }} from "fs"; function main() {{ rename({args}); }}', "E0002")
+    # Trailing comma in calls is allowed (#705); missing comma is still E0002.
+    check('import { rename } from "fs"; function main() { rename("x" "y"); }', "E0002")
     check('import { exit as stop } from "os"; function main() { const v: usize = 1; stop(v); }', "E0401")
     for library, name, wrong in (("os", "exit", '"abc"'), ("os", "exec", "11"), ("os", "chdir", "1"),
                                 ("fs", "mkdir", "false"), ("fs", "remove", "1"), ("os", "argStr", "1 as u64")):

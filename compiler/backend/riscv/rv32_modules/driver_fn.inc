@@ -13,6 +13,7 @@ riscv32_codegen:
     mov qword ptr [rip + g_used_helpers], 0
     mov qword ptr [rip + g_used_helpers2], 0
     mov qword ptr [rip + r32_loop_depth], 0
+    mov qword ptr [rip + r32_sw_depth], 0
     call cg_detect_prog_mt
     call r32_check_builder_escapes
     mov qword ptr [rip + r32_scope_active], 0
@@ -25,7 +26,7 @@ riscv32_codegen:
     cmp rax, -1; jne .Lr32_has_main
     lea rdi, [rip + .Lr32_main]; mov esi, 4; call sema_find_fn
     cmp rax, -1; jne .Lr32_has_main
-    mov edi, STDERR_FD; lea rsi, [rip + .Lr32_no_main]; call write_cstr
+    mov edi, TEXT_ERR_NO_MAIN; call text_err
     inc qword ptr [rip + g_err_count]
     mov rax, -1; jmp .Lr32_ret
 

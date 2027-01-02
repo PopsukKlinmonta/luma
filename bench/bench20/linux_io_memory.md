@@ -28,9 +28,8 @@ The file test measures warm reads and writes without a durability barrier.
 
 - **Memory.** Fresh processes print `hello_42` or build 200,000 strings.
   The runner checks the length sum and last string. Both Luma compilers
-  build the same source on each host. They use string concatenation on
-  x86-64 and the original `StringBuilder` port on ARM64, where the self-host
-  lacks integer formatting. [The launcher](linux_rss.c) times the child
+  build the same string-concatenation churn source on both x86-64 and ARM64.
+  [The launcher](linux_rss.c) times the child
   from fork to exit and reads peak RSS in KiB from Linux `wait4`.
   This avoids attributing the Python driver's resident memory to each
   program. A small pre-exec footprint remains, so treat differences near
@@ -50,8 +49,8 @@ The file test measures warm reads and writes without a durability barrier.
   one persistent loopback connection and checks every response. The
   TCP server echoes four bytes. The HTTP server sends a fixed reply.
   These runs exclude connection setup, TLS, routing and JSON parsing.
-  The x86-64 self-host uses string sockets. The full compiler and ARM64
-  self-host use byte buffers.
+  Both Luma compilers use the same byte-buffer socket servers on x86-64
+  and ARM64.
 
 The runner discards one complete warmup and shuffles the remaining tasks
 with a recorded seed each round. The report preserves each sample and

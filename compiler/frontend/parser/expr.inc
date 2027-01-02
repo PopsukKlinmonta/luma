@@ -26,8 +26,11 @@ parse_binary:                   # edi = precedence of the enclosing operator
     jbe .Lbinary_done
     call advance
     mov rbx, rax
+    mov rax, qword ptr [rip + p_pos]
+    push rax                        # save rhs start token index (for .Lbinary_pipe)
     mov edi, r15d
     call parse_binary
+    pop rcx                         # rcx = rhs start token index
     cmp r13d, TOK_PIPE_GT
     je .Lbinary_pipe
     mov r15, rax
@@ -66,18 +69,73 @@ parse_binary:                   # edi = precedence of the enclosing operator
     mov r12, rax
     jmp .Lbinary_loop
 
-# Pipe expressions prepend the left operand to the call on the right.
+# Pipe expressions prepend the left operand to the call/method on the right.
 .Lbinary_pipe:
     cmp rax, -1; je .Lbinary_done
+    mov r15, rax                    # preserve rhs node
+    xor r8d, r8d                    # rhs_paren: 1 = `(rhs)`, 2 = `(inner)?`
+    mov rdx, qword ptr [rip + p_pos]
+    cmp rcx, rdx
+    jae 1f
+    mov rax, rcx
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    cmp dword ptr [rax + TOK_OFF_KIND], TOK_LPAREN
+    jne 1f
+    call p_find_close
+    cmp rcx, -1
+    je 1f
+    mov rdx, qword ptr [rip + p_pos]
+    dec rdx
+    cmp rcx, rdx
+    jne 2f
+    mov r8d, 1
+    jmp 1f
+2:  dec rdx
+    cmp rcx, rdx
+    jne 1f
+    lea rax, [rdx + 1]
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    cmp dword ptr [rax + TOK_OFF_KIND], TOK_QUESTION
+    jne 1f
+    mov r8d, 2
+1:  mov rdi, r12
+    mov rsi, r15
+    mov edx, ebx
+    mov ecx, r8d
+    call p_pipe_apply
+    mov r12, rax
+    jmp .Lbinary_loop
+
+# p_pipe_apply(rdi=lhs_node, rsi=rhs_node, edx=pipe_tok, ecx=rhs_paren) -> rax=piped_node
+p_pipe_apply:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov rax, rsi
+    mov ebx, edx
+    mov r13d, ecx                   # rhs_paren (0 = bare, 1 = outer `(...)`, 2 = `(...)?`)
+    cmp rax, -1; je .Lppa_ret_lhs
     mov rcx, rax
     shl rcx, NODE_SHIFT
     add rcx, qword ptr [rip + g_nodes]
     mov edx, dword ptr [rcx + NODE_OFF_KIND]
     cmp edx, NODE_IDENT
-    je .Lppipe_ident
+    je .Lppa_ident
+    cmp r13d, 1
+    je .Lppa_ind
+    cmp edx, NODE_TRY_OP
+    je .Lppa_try
+    test r13d, r13d
+    jnz .Lppa_ind
     cmp edx, NODE_CALL
-    je .Lppipe_call
-    # General callee expression (e.g. lambda or expression returning closure): NODE_CALL_IND(rhs, [lhs])
+    je .Lppa_call
+    cmp edx, NODE_METHOD
+    je .Lppa_method
+.Lppa_ind:
+    # General callee expression (e.g. lambda, `lib.dbl`, `makeFn(3)(4)`, `(scaler(10))`): NODE_CALL_IND(rhs, [lhs])
     push rax
     mov edi, NODE_CALL_IND
     mov esi, ebx
@@ -86,10 +144,9 @@ parse_binary:                   # edi = precedence of the enclosing operator
     mov qword ptr [rdx + NODE_OFF_A], rcx
     mov qword ptr [rdx + NODE_OFF_B], r12
     mov dword ptr [rdx + NODE_OFF_EXTRA], 1
-    mov r12, rax
-    jmp .Lbinary_loop
-.Lppipe_ident:
-    # Desugar `x |> name` into `NODE_CALL(name, [x])` (sema resolves both named fns AND closure vars!)
+    jmp .Lppa_ret
+.Lppa_ident:
+    # Desugar `x |> name` into `NODE_CALL(name, [x])`
     mov esi, dword ptr [rcx + NODE_OFF_TOK]
     mov edi, NODE_CALL
     call node_alloc
@@ -97,10 +154,16 @@ parse_binary:                   # edi = precedence of the enclosing operator
     mov qword ptr [rdx + NODE_OFF_B], 0
     mov qword ptr [rdx + NODE_OFF_C], 0
     mov dword ptr [rdx + NODE_OFF_EXTRA], 1
-    mov r12, rax
-    jmp .Lbinary_loop
-.Lppipe_call:
-    # Desugar `x |> f(a, b)` into `f(x, a, b)` (prepend lhs as arg 0!)
+    jmp .Lppa_ret
+.Lppa_call:
+    # Fixed-arity parser-tagged builtins cannot accept an extra piped argument (#703).
+    mov edx, dword ptr [rcx + NODE_OFF_SYM]
+    cmp edx, BUILTIN_INT_PARSE;       je .Lppa_arity_err
+    cmp edx, BUILTIN_FLOAT_FROM_BITS; je .Lppa_arity_err
+    cmp edx, BUILTIN_VEC_NEW;         je .Lppa_arity_err
+    cmp edx, BUILTIN_VEC_ZEROED;      je .Lppa_arity_err
+    cmp edx, BUILTIN_SB_NEW;          je .Lppa_arity_err
+    # Desugar `x |> f(a, b)` into `f(x, a, b)`
     mov r8, qword ptr [rcx + NODE_OFF_A]
     mov r9, r12
     shl r9, NODE_SHIFT
@@ -108,8 +171,50 @@ parse_binary:                   # edi = precedence of the enclosing operator
     mov dword ptr [r9 + NODE_OFF_NEXT], r8d
     mov qword ptr [rcx + NODE_OFF_A], r12
     inc dword ptr [rcx + NODE_OFF_EXTRA]
-    mov r12, rax
-    jmp .Lbinary_loop
+    jmp .Lppa_ret
+.Lppa_arity_err:
+    mov r13, rax
+    mov edi, dword ptr [rcx + NODE_OFF_TOK]
+    lea rsi, [rip + .Lerr_pipe_arity_code]
+    lea rdx, [rip + .Lerr_pipe_arity_title]
+    lea rcx, [rip + .Lerr_pipe_arity_cause]
+    lea r8, [rip + .Lerr_pipe_arity_help]
+    call diag_report
+    mov rax, r13
+    jmp .Lppa_ret
+.Lppa_method:
+    # Desugar `x |> obj.f(a, b)` into `obj.f(x, a, b)`
+    mov r8, qword ptr [rcx + NODE_OFF_B]
+    mov r9, r12
+    shl r9, NODE_SHIFT
+    add r9, qword ptr [rip + g_nodes]
+    mov dword ptr [r9 + NODE_OFF_NEXT], r8d
+    mov qword ptr [rcx + NODE_OFF_B], r12
+    inc dword ptr [rcx + NODE_OFF_EXTRA]
+    jmp .Lppa_ret
+.Lppa_try:
+    # Desugar `x |> f()?` into `(x |> f())?` and `x |> (f(a))?` into `(x |> (f(a)))?`
+    mov r8d, r13d
+    shr r8d, 1
+    mov r13, rax
+    mov rdi, r12
+    mov rsi, qword ptr [rcx + NODE_OFF_A]
+    mov edx, ebx
+    mov ecx, r8d
+    call p_pipe_apply
+    mov rcx, r13
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    mov qword ptr [rcx + NODE_OFF_A], rax
+    mov rax, r13
+    jmp .Lppa_ret
+.Lppa_ret_lhs:
+    mov rax, r12
+.Lppa_ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
 
 # parse_unary: (- | ! | ~) unary | primary. `-` applied to an integer literal is folded
 # into the literal so that e.g. `-128` is a valid i8 literal.
@@ -202,6 +307,9 @@ parse_unary:
     or dword ptr [rcx + NODE_OFF_FLAGS], FLAG_LIT_NEGBIG
     jmp .Lpu_ret
 .Lpu_neg_plain:
+    mov rdx, 0x8000000000000000
+    cmp qword ptr [rcx + NODE_OFF_A], rdx
+    je .Lpu_make
     neg qword ptr [rcx + NODE_OFF_A]
     # NEG leaves i64.MIN unchanged on overflow. Keep the outer minus for runtime checks.
     jo .Lpu_make
@@ -280,7 +388,7 @@ parse_primary:                 # eax = current token kind
     or ecx, FLAG_LIT_BIG        # >= 2^63: only fits u64
 .Lpp_int_flags:
     mov dword ptr [rdx + NODE_OFF_FLAGS], ecx
-    jmp .Lpp_ret
+    jmp .Lpp_postfix
 
 .Lpp_float:
     call advance
@@ -295,7 +403,7 @@ parse_primary:                 # eax = current token kind
     mov dword ptr [rdx + NODE_OFF_TYPE], TY_F64
     mov qword ptr [rdx + NODE_OFF_A], r13
     mov dword ptr [rdx + NODE_OFF_FLAGS], FLAG_LIT
-    jmp .Lpp_ret
+    jmp .Lpp_postfix
 
 .Lpp_str:
     call advance
@@ -432,9 +540,9 @@ parse_primary:                 # eax = current token kind
     test eax, eax
     jg .Lpp_match
     jz .Lpp_ident_plain
-    # `match - x` is subtraction unless it owns a block of arms. Each
-    # nested match consumes its own block before the outer one can start.
-    mov ebx, 2
+    # `match - x` and `match (x) op y` are ordinary expressions unless they own a block of arms.
+    # Each nested match consumes its own block before the outer one can start.
+    mov ebx, 1
     xor r12d, r12d                          # delimiter depth
     xor r13d, r13d                          # pending nested matches
 1:  mov edi, ebx
@@ -526,45 +634,67 @@ parse_primary:                 # eax = current token kind
     ja .Lpp_dot_prop
 .Lpp_limit:
     mov r14d, eax           # type
-    call advance            # consume '.'
-    call peek_kind
+    mov edi, 1
+    call peek_kind_n
     cmp eax, TOK_IDENT
-    jne .Lpp_limit_err
-    call advance
+    jne .Lpp_dot_prop
+    mov rax, qword ptr [rip + p_pos]
+    inc rax
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
     mov r12, rax
-    shl r12, TOK_SHIFT
-    add r12, qword ptr [rip + g_toks]
-    lea rcx, [rip + g_ty_max]
     mov rdi, qword ptr [r12 + TOK_OFF_PTR]
     mov esi, dword ptr [r12 + TOK_OFF_LEN]
     lea rdx, [rip + .Lstr_max]
     call slice_eq_cstr
     lea r13, [rip + g_ty_max]
     test eax, eax
-    jnz .Lpp_limit_make
+    jnz .Lpp_limit_consume
     mov rdi, qword ptr [r12 + TOK_OFF_PTR]
     mov esi, dword ptr [r12 + TOK_OFF_LEN]
     lea rdx, [rip + .Lstr_min]
     call slice_eq_cstr
     lea r13, [rip + g_ty_min]
     test eax, eax
-    jnz .Lpp_limit_make
+    jnz .Lpp_limit_consume
     mov rdi, qword ptr [r12 + TOK_OFF_PTR]
     mov esi, dword ptr [r12 + TOK_OFF_LEN]
     lea rdx, [rip + .Lstr_parse]
     call slice_eq_cstr
     test eax, eax
-    jnz .Lpp_int_parse
-    dec qword ptr [rip + p_pos]
-.Lpp_limit_err:
-    mov rdi, qword ptr [rip + p_pos]
-    lea rsi, [rip + .Lerr_p_code]
-    lea rdx, [rip + .Lerr_exp_limit]
-    lea rcx, [rip + .Lerr_p_cause]
-    lea r8, [rip + .Lerr_limit_help]
-    call diag_report
-    mov rax, -1
-    jmp .Lpp_ret
+    jz .Lpp_limit_chk_fb
+    cmp r14d, TY_F32
+    je .Lpp_dot_prop
+    cmp r14d, TY_F64
+    je .Lpp_dot_prop
+    mov edi, 2
+    call peek_kind_n
+    cmp eax, TOK_LPAREN
+    jne .Lpp_dot_prop
+    call advance            # consume '.'
+    call advance            # consume 'parse'
+    jmp .Lpp_int_parse
+.Lpp_limit_chk_fb:
+    cmp r14d, TY_F32
+    je 1f
+    cmp r14d, TY_F64
+    jne .Lpp_dot_prop
+1:  mov rdi, qword ptr [r12 + TOK_OFF_PTR]
+    mov esi, dword ptr [r12 + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_from_bits]
+    call slice_eq_cstr
+    test eax, eax
+    jz .Lpp_dot_prop
+    mov edi, 2
+    call peek_kind_n
+    cmp eax, TOK_LPAREN
+    jne .Lpp_dot_prop
+    call advance            # consume '.'
+    call advance            # consume 'fromBits'
+    jmp .Lpp_float_from_bits
+.Lpp_limit_consume:
+    call advance            # consume '.'
+    call advance            # consume 'MIN'/'MAX'
 .Lpp_limit_make:
     mov r13, qword ptr [r13 + r14 * 8]
     mov edi, NODE_INT
@@ -575,14 +705,10 @@ parse_primary:                 # eax = current token kind
     call node_alloc
     mov dword ptr [rdx + NODE_OFF_TYPE], r14d
     mov qword ptr [rdx + NODE_OFF_A], r13
-    jmp .Lpp_ret
+    jmp .Lpp_postfix
 
 # `i64.parse(s)` / `u16.parse(s)` -> NODE_CALL with SYM=BUILTIN_INT_PARSE, AUX=target int type
 .Lpp_int_parse:
-    cmp r14d, TY_F32
-    je .Lpp_limit_err
-    cmp r14d, TY_F64
-    je .Lpp_limit_err
     mov edi, TOK_LPAREN
     lea rsi, [rip + .Lerr_exp_lparen]
     call expect
@@ -598,6 +724,26 @@ parse_primary:                 # eax = current token kind
     mov qword ptr [rdx + NODE_OFF_B], 0
     mov dword ptr [rdx + NODE_OFF_EXTRA], 1
     mov dword ptr [rdx + NODE_OFF_SYM], BUILTIN_INT_PARSE
+    mov dword ptr [rdx + NODE_OFF_AUX], r14d
+    jmp .Lpp_postfix
+
+# `f64.fromBits(bits)` / `f32.fromBits(bits)` -> NODE_CALL with SYM=BUILTIN_FLOAT_FROM_BITS, AUX=TY_F64/TY_F32
+.Lpp_float_from_bits:
+    mov edi, TOK_LPAREN
+    lea rsi, [rip + .Lerr_exp_lparen]
+    call expect
+    call parse_expr
+    mov r12, rax
+    mov edi, TOK_RPAREN
+    lea rsi, [rip + .Lerr_exp_rparen]
+    call expect
+    mov edi, NODE_CALL
+    mov esi, ebx
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], r12
+    mov qword ptr [rdx + NODE_OFF_B], 0
+    mov dword ptr [rdx + NODE_OFF_EXTRA], 1
+    mov dword ptr [rdx + NODE_OFF_SYM], BUILTIN_FLOAT_FROM_BITS
     mov dword ptr [rdx + NODE_OFF_AUX], r14d
     jmp .Lpp_postfix
 
@@ -631,7 +777,7 @@ parse_primary:                 # eax = current token kind
     cmp eax, -1
     jne .Lpp_do_gstruct_lit
     # Explicit generic function call: `maxOf<i64>(a, b)`
-    call p_is_generic_call
+    call p_check_generic_call
     test eax, eax
     jnz .Lpp_do_gfn_call
     jmp .Lpp_plain_ident
@@ -648,6 +794,9 @@ parse_primary:                 # eax = current token kind
     cmp eax, TOK_COMMA; jne 2f
     call advance; jmp 1b
 2:  call expect_gt
+    call peek_kind
+    cmp eax, TOK_DOT
+    je .Lpp_gstruct_dot
     mov edi, r14d
     mov rsi, rsp
     mov edx, r12d
@@ -660,6 +809,51 @@ parse_primary:                 # eax = current token kind
     call expect
     cmp eax, -1; je .Lpp_ev_err
     jmp .Lpp_sl_body
+.Lpp_gstruct_dot:
+    # `Pair<i64, i64>.SIZE` (#838)
+    xor ecx, ecx
+3:  cmp ecx, r12d
+    jae 4f
+    test dword ptr [rsp + rcx * 4], TY_TPARAM_FLAG
+    jnz .Lpp_gstruct_tparam_size
+    inc ecx
+    jmp 3b
+4:  mov edi, r14d
+    mov rsi, rsp
+    mov edx, r12d
+    call gstruct_instantiate
+    add rsp, 32
+    cmp eax, -1; je .Lpp_ev_err
+    mov r14d, eax                           # concrete TY_STRUCT_BASE + sid
+    call advance                            # consume '.'
+    mov edi, TOK_IDENT
+    lea rsi, [rip + .Lerr_exp_ident]
+    call expect
+    cmp eax, -1; je .Lpp_ev_err
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_size]
+    call slice_eq_cstr
+    test eax, eax
+    jz .Lpp_prop_bad
+    jmp .Lpp_struct_size_emit
+.Lpp_gstruct_tparam_size:
+    add rsp, 32
+    call advance                            # consume '.'
+    call peek_kind
+    cmp eax, TOK_IDENT
+    jne 5f
+    call advance
+5:  mov rdi, rbx
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_gstruct_tsize]
+    lea rcx, [rip + .Lerr_gstruct_tsize_cause]
+    lea r8, [rip + .Lerr_gstruct_tsize_help]
+    call diag_report
+    mov rax, -1
+    jmp .Lpp_ret
 .Lpp_do_gfn_call:
     call advance                            # consume '<'
     mov rax, qword ptr [rip + g_call_targ_cnt]
@@ -751,33 +945,87 @@ parse_primary:                 # eax = current token kind
 
 .Lpp_vec_inferred_ctor:
     mov r14d, TY_UNKNOWN    # inferred from `let v: Vec<T> = Vec.new();`
-    call advance            # consume '.'
-    jmp .Lpp_vec_new_finish
+    jmp .Lpp_try_unparam_ctor
 
 .Lpp_sb_ctor:
     mov r14d, TY_SB
-    call advance            # consume '.'
+.Lpp_try_unparam_ctor:
+    # Only treat unparameterized `Vec/Map/Set/StringBuilder.m(...)` as a constructor when `m` is valid
+    # (`new`, or `zeroed` for `Vec`) and followed by `(`. Otherwise fall back to `.Lpp_dot_prop`
+    # so variables named `Set`/`Map`/`Vec` allow field/method access and bad names fail at `m` in sema.
+    mov edi, 1
+    call peek_kind_n
+    cmp eax, TOK_IDENT
+    jne .Lpp_dot_prop
+    mov edi, 2
+    call peek_kind_n
+    cmp eax, TOK_LPAREN
+    jne .Lpp_dot_prop
+    mov rax, qword ptr [rip + p_pos]
+    inc rax
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov r12, rax
+    mov rdi, qword ptr [r12 + TOK_OFF_PTR]
+    mov esi, dword ptr [r12 + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_new]
+    call slice_eq_cstr
+    test eax, eax
+    jnz 1f
+    mov rdi, qword ptr [r12 + TOK_OFF_PTR]
+    mov esi, dword ptr [r12 + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_zeroed]
+    call slice_eq_cstr
+    test eax, eax
+    jz .Lpp_dot_prop
+    # `zeroed` is only valid on `Vec`
+    mov rax, rbx
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_vec]
+    call slice_eq_cstr
+    test eax, eax
+    jz .Lpp_dot_prop
+1:  call advance            # consume '.'
 .Lpp_vec_new_finish:
     mov edi, TOK_IDENT
     lea rsi, [rip + .Lerr_exp_ident]
     call expect
     mov r15d, eax           # save method name tok
-    mov edi, TOK_LPAREN
-    lea rsi, [rip + .Lerr_exp_lparen]
-    call expect
-    cmp r14d, TY_SB
-    je .Lpp_vec_new_plain
     cmp r15d, -1
-    je .Lpp_vec_new_plain
+    je .Lpp_ctor_err
     mov rax, r15
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
     mov rdi, qword ptr [rax + TOK_OFF_PTR]
     mov esi, dword ptr [rax + TOK_OFF_LEN]
+    push rdi
+    push rsi
+    lea rdx, [rip + .Lstr_new]
+    call slice_eq_cstr
+    pop rsi
+    pop rdi
+    test eax, eax
+    jnz .Lpp_vec_new_is_new
     lea rdx, [rip + .Lstr_zeroed]
     call slice_eq_cstr
     test eax, eax
-    jz .Lpp_vec_new_plain
+    jz .Lpp_ctor_bad
+    # `zeroed` is only valid on `Vec` (not `Map`, `Set`, or `StringBuilder`)
+    mov rax, rbx
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_vec]
+    call slice_eq_cstr
+    test eax, eax
+    jz .Lpp_ctor_bad
+    mov edi, TOK_LPAREN
+    lea rsi, [rip + .Lerr_exp_lparen]
+    call expect
     call parse_expr
     mov r15, rax            # length expr
     mov edi, TOK_RPAREN
@@ -792,6 +1040,10 @@ parse_primary:                 # eax = current token kind
     mov dword ptr [rdx + NODE_OFF_SYM], BUILTIN_VEC_ZEROED
     mov dword ptr [rdx + NODE_OFF_AUX], r14d
     jmp .Lpp_postfix
+.Lpp_vec_new_is_new:
+    mov edi, TOK_LPAREN
+    lea rsi, [rip + .Lerr_exp_lparen]
+    call expect
 .Lpp_vec_new_plain:
     mov edi, TOK_RPAREN
     lea rsi, [rip + .Lerr_exp_rparen]
@@ -809,17 +1061,41 @@ parse_primary:                 # eax = current token kind
 1:  mov dword ptr [rdx + NODE_OFF_SYM], ecx
     mov dword ptr [rdx + NODE_OFF_AUX], r14d
     jmp .Lpp_postfix
+.Lpp_ctor_bad:
+    mov rdi, r15
+    lea rsi, [rip + .Lerr_ctor_code]
+    lea rdx, [rip + .Lerr_ctor_title]
+    lea rcx, [rip + .Lerr_ctor_cause]
+    lea r8, [rip + .Lerr_ctor_help]
+    call diag_report
+    # Skip optional `(...)` argument list to avoid cascading syntax errors
+    call peek_kind
+    cmp eax, TOK_LPAREN
+    jne .Lpp_ctor_err
+    call advance
+    mov ecx, 1
+1:  test ecx, ecx; jz .Lpp_ctor_err
+    call peek_kind
+    cmp eax, TOK_EOF; je .Lpp_ctor_err
+    cmp eax, TOK_LPAREN; jne 2f
+    inc ecx; jmp 3f
+2:  cmp eax, TOK_RPAREN; jne 3f
+    dec ecx
+3:  push rcx; call advance; pop rcx
+    jmp 1b
+.Lpp_ctor_err:
+    mov rax, -1
+    jmp .Lpp_ret
 
 # `EnumName.Variant` or `EnumName.Variant(arg0, arg1, ...)`
 .Lpp_enum_val:
     mov r14d, eax           # TY_ENUM_BASE + eid
-    call advance            # consume '.'
-    mov edi, TOK_IDENT
-    lea rsi, [rip + .Lerr_exp_ident]
-    call expect
-    cmp eax, -1
-    je .Lpp_ev_err
-    mov rbx, rax            # variant name tok
+    mov edi, 1
+    call peek_kind_n
+    cmp eax, TOK_IDENT
+    jne .Lpp_dot_prop
+    mov rax, qword ptr [rip + p_pos]
+    inc rax
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
     mov edi, r14d
@@ -828,47 +1104,21 @@ parse_primary:                 # eax = current token kind
     mov edx, dword ptr [rax + TOK_OFF_LEN]
     call enum_find_variant
     cmp eax, -1
-    je .Lpp_ev_unknown
+    je .Lpp_dot_prop
     mov r15d, eax           # ev_idx
+    call advance            # consume '.'
+    call advance            # consume variant ident
+    mov rbx, rax            # variant name tok
     mov r12, -1             # arg head
-    mov r13, -1             # arg tail
-    xor ecx, ecx            # argc
-    push rcx
+    xor r8d, r8d            # argc
     call peek_kind
     cmp eax, TOK_LPAREN
     jne .Lpp_ev_make
     call advance            # consume '('
-    call peek_kind
-    cmp eax, TOK_RPAREN
-    je .Lpp_ev_rparen
-.Lpp_ev_arg_loop:
-    call parse_expr
-    cmp rax, -1
-    je .Lpp_ev_rparen
-    inc qword ptr [rsp]
-    cmp r12, -1
-    jne .Lpp_ev_arg_tail
+    call parse_arg_list
     mov r12, rax
-    mov r13, rax
-    jmp .Lpp_ev_arg_next
-.Lpp_ev_arg_tail:
-    mov rcx, r13
-    shl rcx, NODE_SHIFT
-    add rcx, qword ptr [rip + g_nodes]
-    mov dword ptr [rcx + NODE_OFF_NEXT], eax
-    mov r13, rax
-.Lpp_ev_arg_next:
-    call peek_kind
-    cmp eax, TOK_COMMA
-    jne .Lpp_ev_rparen
-    call advance
-    jmp .Lpp_ev_arg_loop
-.Lpp_ev_rparen:
-    mov edi, TOK_RPAREN
-    lea rsi, [rip + .Lerr_exp_rparen]
-    call expect
+    mov r8d, edx
 .Lpp_ev_make:
-    pop r8                  # argc
     push r8
     mov edi, NODE_ENUM_VAL
     mov esi, ebx
@@ -884,27 +1134,19 @@ parse_primary:                 # eax = current token kind
     mov dword ptr [rdx + NODE_OFF_EXTRA], ecx
     mov dword ptr [rdx + NODE_OFF_AUX], r15d
     jmp .Lpp_ret
-.Lpp_ev_unknown:
-    mov rdi, rbx
-    lea rsi, [rip + .Lerr_p_code]
-    lea rdx, [rip + .Lerr_enum_var]
-    lea rcx, [rip + .Lerr_p_cause]
-    lea r8, [rip + .Lerr_enum_var_help]
-    call diag_report
 .Lpp_ev_err:
     mov rax, -1
     jmp .Lpp_ret
 
-# `StructName.SIZE` -> compile-time byte size (i64 literal)
+# `StructName.SIZE` -> compile-time byte size (i64 literal), or fall back to `.Lpp_dot_prop`
 .Lpp_struct_size:
     mov r14d, eax           # TY_STRUCT_BASE + sid
-    call advance            # consume '.'
-    mov edi, TOK_IDENT
-    lea rsi, [rip + .Lerr_exp_ident]
-    call expect
-    cmp eax, -1
-    je .Lpp_ev_err
-    mov r12, rax
+    mov edi, 1
+    call peek_kind_n
+    cmp eax, TOK_IDENT
+    jne .Lpp_dot_prop
+    mov rax, qword ptr [rip + p_pos]
+    inc rax
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
     mov rdi, qword ptr [rax + TOK_OFF_PTR]
@@ -912,15 +1154,11 @@ parse_primary:                 # eax = current token kind
     lea rdx, [rip + .Lstr_size]
     call slice_eq_cstr
     test eax, eax
-    jnz 10f
-    # Static associated struct method: `StructName.method(args...)`
-    call peek_kind
-    cmp eax, TOK_LPAREN
-    jne .Lpp_prop_bad
-    lea r15, [rbx + 1]      # namespace tok + 1 = StructName
-    mov rbx, r12            # method name tok
-    jmp .Lpp_call
-10: sub r14d, TY_STRUCT_BASE
+    jz .Lpp_dot_prop
+    call advance            # consume '.'
+    call advance            # consume 'SIZE'
+.Lpp_struct_size_emit:
+    sub r14d, TY_STRUCT_BASE
     shl r14, STRUCT_SHIFT
     lea rcx, [rip + g_structs]
     mov r13d, dword ptr [rcx + r14 + STRUCT_OFF_SIZE]
@@ -930,7 +1168,7 @@ parse_primary:                 # eax = current token kind
     mov dword ptr [rdx + NODE_OFF_TYPE], TY_I64
     mov dword ptr [rdx + NODE_OFF_FLAGS], FLAG_LIT
     mov qword ptr [rdx + NODE_OFF_A], r13
-    jmp .Lpp_ret
+    jmp .Lpp_postfix
 
 # `StructName { field: expr, ... }` (only when ident is a declared struct type name)
 .Lpp_try_struct_lit:
@@ -939,7 +1177,8 @@ parse_primary:                 # eax = current token kind
     add rax, qword ptr [rip + g_toks]
     mov rdi, qword ptr [rax + TOK_OFF_PTR]
     mov esi, dword ptr [rax + TOK_OFF_LEN]
-    call struct_find
+    mov edx, dword ptr [rip + p_mod]
+    call struct_find_mod
     cmp eax, -1
     je .Lpp_plain_ident
     add eax, TY_STRUCT_BASE
@@ -1006,11 +1245,14 @@ parse_primary:                 # eax = current token kind
     mov qword ptr [rdx + NODE_OFF_D], r8
     jmp .Lpp_postfix
 
-# `xs[index]`
+# `xs[index]` or `xs[start..end]`
 .Lpp_index:
     call advance            # '['
     call parse_expr
     mov r12, rax
+    call peek_kind
+    cmp eax, TOK_DOTDOT
+    je .Lpp_index_slice
     mov edi, TOK_RBRACKET
     lea rsi, [rip + .Lerr_exp_rbrack]
     call expect
@@ -1018,6 +1260,24 @@ parse_primary:                 # eax = current token kind
     mov esi, ebx
     call node_alloc
     mov qword ptr [rdx + NODE_OFF_A], r12
+    jmp .Lpp_postfix
+.Lpp_index_slice:
+    call advance            # consume '..'
+    call parse_expr
+    mov r13, rax            # end expr
+    mov edi, TOK_RBRACKET
+    lea rsi, [rip + .Lerr_exp_rbrack]
+    call expect
+    mov edi, NODE_IDENT
+    mov esi, ebx
+    call node_alloc
+    mov r14, rax            # base_node
+    mov edi, NODE_SLICE_EXPR
+    mov esi, ebx
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], r14
+    mov qword ptr [rdx + NODE_OFF_B], r12
+    mov qword ptr [rdx + NODE_OFF_C], r13
     jmp .Lpp_postfix
 
 # `xs.len()`, `ns.method(args...)`, or `ident.field[.field2...]`
@@ -1031,7 +1291,11 @@ parse_primary:                 # eax = current token kind
     call peek_kind
     cmp eax, TOK_LPAREN
     jne .Lpp_field_from_ident
-    # Has '(' -> either `xs.len()` or `ns.method(args...)`
+    # Has '(' -> `xs.len()` only when immediately followed by `)`, else `ns.method(args...)`
+    mov edi, 1
+    call peek_kind_n
+    cmp eax, TOK_RPAREN
+    jne .Lpp_qual_call
     mov rax, r14
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
@@ -1041,11 +1305,103 @@ parse_primary:                 # eax = current token kind
     call slice_eq_cstr
     test eax, eax
     jnz .Lpp_len_ok
-    # Qualified namespace call: `ns.method(args...)`
+.Lpp_qual_call:
+    # Qualified namespace/method call: `ns.method(args...)`
     lea r15, [rbx + 1]      # ns_tok + 1
     mov rbx, r14            # method tok idx
     jmp .Lpp_call
 .Lpp_field_from_ident:
+    # Qualified namespace struct literal `ns.Struct { ... }`, enum value `ns.Enum.Variant`, or `ns.Struct.SIZE` (#69)
+    cmp eax, TOK_LBRACE
+    je .Lpp_ns_try_type
+    cmp eax, TOK_DOT
+    jne .Lpp_field_plain
+.Lpp_ns_try_type:
+    mov r12d, eax                           # save next token kind (TOK_LBRACE or TOK_DOT)
+    mov rax, rbx
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    mov edx, dword ptr [rip + p_mod]
+    call imp_find_ns_target
+    test eax, eax
+    js .Lpp_field_plain
+    mov r13d, eax                           # target_mod
+    mov rax, r14
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    mov edx, r13d
+    cmp r12d, TOK_LBRACE
+    je .Lpp_ns_struct_lit
+    # TOK_DOT: check enum in target_mod, then struct.SIZE
+    push rdi
+    push rsi
+    call enum_find_in_mod
+    pop rsi
+    pop rdi
+    cmp eax, -1
+    jne .Lpp_ns_enum_hit
+    mov edx, r13d
+    call struct_find_in_mod
+    cmp eax, -1
+    je .Lpp_field_plain
+    mov r12d, eax                           # sid
+    mov edi, 1
+    call peek_kind_n
+    cmp eax, TOK_IDENT
+    jne .Lpp_field_plain
+    mov rax, qword ptr [rip + p_pos]
+    inc rax
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rdi, qword ptr [rax + TOK_OFF_PTR]
+    mov esi, dword ptr [rax + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_size]
+    call slice_eq_cstr
+    test eax, eax
+    jz .Lpp_field_plain
+    lea rcx, [rip + g_struct_exported]
+    cmp byte ptr [rcx + r12], 0
+    jne 1f
+    mov rdi, r14
+    call .Lpp_report_priv_type
+1:  mov rbx, r14
+    lea eax, [r12d + TY_STRUCT_BASE]
+    jmp .Lpp_struct_size
+.Lpp_ns_enum_hit:
+    mov r12d, eax                           # eid
+    lea rcx, [rip + g_enum_exported]
+    cmp byte ptr [rcx + r12], 0
+    jne 1f
+    mov rdi, r14
+    call .Lpp_report_priv_type
+1:  mov rbx, r14
+    lea eax, [r12d + TY_ENUM_BASE]
+    jmp .Lpp_enum_val
+.Lpp_ns_struct_lit:
+    call struct_find_in_mod
+    cmp eax, -1
+    je .Lpp_field_plain
+    mov r12d, eax                           # sid
+    lea rcx, [rip + g_struct_exported]
+    cmp byte ptr [rcx + r12], 0
+    jne 1f
+    mov rdi, r14
+    call .Lpp_report_priv_type
+1:  mov rbx, r14
+    lea r14d, [r12d + TY_STRUCT_BASE]
+    call advance                            # consume '{'
+    jmp .Lpp_sl_body
+.Lpp_report_priv_type:
+    lea rsi, [rip + .Lerr_priv_type_code]
+    lea rdx, [rip + .Lerr_priv_type_title]
+    lea rcx, [rip + .Lerr_priv_type_cause]
+    lea r8, [rip + .Lerr_priv_type_help]
+    jmp diag_report
+.Lpp_field_plain:
     # Build NODE_FIELD(NODE_IDENT(rbx), field_tok=r14), then allow chained `.field`
     mov edi, NODE_IDENT
     mov esi, ebx
@@ -1121,7 +1477,7 @@ parse_primary:                 # eax = current token kind
     call node_alloc
     mov qword ptr [rdx + NODE_OFF_A], r12
     mov dword ptr [rdx + NODE_OFF_EXTRA], r14d
-    jmp .Lpp_ret
+    jmp .Lpp_postfix
 .Lpp_arr_repeat:
     call advance            # ';'
     call peek_kind
@@ -1131,6 +1487,10 @@ parse_primary:                 # eax = current token kind
     shl rax, TOK_SHIFT
     add rax, qword ptr [rip + g_toks]
     mov r14, qword ptr [rax + TOK_OFF_IVAL]
+    cmp r14, 1
+    jb .Lpp_arr_len_err_prev
+    cmp r14, 65535
+    ja .Lpp_arr_len_err_prev
     mov edi, TOK_RBRACKET
     lea rsi, [rip + .Lerr_exp_rbrack]
     call expect
@@ -1140,7 +1500,9 @@ parse_primary:                 # eax = current token kind
     mov dword ptr [rdx + NODE_OFF_FLAGS], FLAG_ARR_REPEAT
     mov qword ptr [rdx + NODE_OFF_A], r12
     mov dword ptr [rdx + NODE_OFF_EXTRA], r14d
-    jmp .Lpp_ret
+    jmp .Lpp_postfix
+.Lpp_arr_len_err_prev:
+    dec qword ptr [rip + p_pos]
 .Lpp_arr_len_err:
     mov rdi, qword ptr [rip + p_pos]
     lea rsi, [rip + .Lerr_p_code]
@@ -1171,38 +1533,9 @@ parse_primary:                 # eax = current token kind
     push 0                  # [rsp] = explicit generic call_targs slot + 1 (0 = none)
 .Lpp_call_args:
     call advance            # consume '('
-    mov r12, -1             # arg head
-    mov r13, -1             # arg tail
-    xor r14d, r14d          # arg count
-    call peek_kind
-    cmp eax, TOK_RPAREN
-    je .Lpp_call_end
-.Lpp_arg_loop:
-    call parse_expr
-    cmp rax, -1
-    je .Lpp_call_end
-    inc r14d
-    cmp r12, -1
-    jne .Lpp_arg_tail
+    call parse_arg_list
     mov r12, rax
-    mov r13, rax
-    jmp .Lpp_arg_next
-.Lpp_arg_tail:
-    mov rcx, r13
-    shl rcx, NODE_SHIFT
-    add rcx, qword ptr [rip + g_nodes]
-    mov dword ptr [rcx + NODE_OFF_NEXT], eax
-    mov r13, rax
-.Lpp_arg_next:
-    call peek_kind
-    cmp eax, TOK_COMMA
-    jne .Lpp_call_end
-    call advance
-    jmp .Lpp_arg_loop
-.Lpp_call_end:
-    mov edi, TOK_RPAREN
-    lea rsi, [rip + .Lerr_exp_rparen]
-    call expect
+    mov r14d, edx
     mov edi, NODE_CALL
     mov esi, ebx
     call node_alloc
@@ -1214,7 +1547,7 @@ parse_primary:                 # eax = current token kind
     jmp .Lpp_postfix
 
 # p_match_head(rdi=identifier offset): 1 for a match, 0 for an ordinary
-# name, -1 for the ambiguous `match -` prefix. Leave p_pos unchanged.
+# name, -1 for the ambiguous `match -` or `match (...)` prefix. Leave p_pos unchanged.
 p_match_head:
     mov rax, qword ptr [rip + p_pos]
     add rax, rdi
@@ -1231,6 +1564,8 @@ p_match_head:
     inc rdi
     call peek_kind_n
     cmp eax, TOK_MINUS; je 7f
+    cmp eax, TOK_BANG; je 6f
+    cmp eax, TOK_TILDE; je 6f
     cmp eax, TOK_IDENT; je 6f
     cmp eax, TOK_INT; je 6f
     cmp eax, TOK_FLOAT; je 6f
@@ -1238,7 +1573,8 @@ p_match_head:
     cmp eax, TOK_TRUE; je 6f
     cmp eax, TOK_FALSE; je 6f
     cmp eax, TOK_LPAREN; jne 8f
-    # `match(...)` is a function call unless followed by `{`.
+    # `match(...)` followed immediately by `{` is definitely a match;
+    # otherwise scan for an own `{` (e.g. `match (a + 1) * 2 { ... }`).
     mov rcx, qword ptr [rip + p_pos]
     add rcx, rdi
     call p_find_close
@@ -1247,7 +1583,13 @@ p_match_head:
     sub rdi, qword ptr [rip + p_pos]
     inc rdi
     call peek_kind_n
-    cmp eax, TOK_LBRACE; jne 8f
+    cmp eax, TOK_RPAREN; je 8f
+    cmp eax, TOK_RBRACKET; je 8f
+    cmp eax, TOK_RBRACE; je 8f
+    cmp eax, TOK_COMMA; je 8f
+    cmp eax, TOK_SEMI; je 8f
+    cmp eax, TOK_EOF; je 8f
+    cmp eax, TOK_LBRACE; jne 7f
 6:  mov eax, 1
     ret
 7:  mov eax, -1
@@ -1360,11 +1702,8 @@ p_is_lambda:
     mov eax, dword ptr [rax + TOK_OFF_KIND]
     cmp eax, TOK_FAT_ARROW; je 7f
     cmp eax, TOK_COLON; jne 9f
-    # Optional explicit return type `: Type =>`: scan ahead up to 16 tokens for `=>` before `;`/`{`/`}`/`,`/EOF
-    xor r8d, r8d
+    # Optional explicit return type `: Type =>`: scan ahead for `=>` before `;`/`{`/`}`/EOF
 4:  inc rcx
-    inc r8d
-    cmp r8d, 16; ja 9f
     cmp rcx, qword ptr [rip + g_tok_count]; jae 9f
     mov rax, rcx; shl rax, TOK_SHIFT; add rax, qword ptr [rip + g_toks]
     mov eax, dword ptr [rax + TOK_OFF_KIND]
@@ -1433,7 +1772,31 @@ p_is_lambda:
 3:  call peek_kind
     cmp eax, TOK_COMMA; jne .Lpp_lam_endp
     call advance
+    call peek_kind
+    cmp eax, TOK_RPAREN; je .Lpp_lam_endp
     cmp r14d, 4; jb .Lpp_lam_ploop
+    # 5th parameter after 4: report one clear error and skip to matching ')' (#617)
+    mov rdi, qword ptr [rip + p_pos]
+    lea rsi, [rip + .Lerr_p_code]
+    lea rdx, [rip + .Lerr_lam_maxp]
+    lea rcx, [rip + .Lerr_lam_maxp_cause]
+    lea r8, [rip + .Lerr_lam_maxp_help]
+    call diag_report
+    mov ecx, 1
+.Lpp_lam_skip:
+    call peek_kind
+    cmp eax, TOK_EOF; je .Lpp_lam_endp
+    cmp eax, TOK_LPAREN; jne 31f
+    inc ecx; jmp 33f
+31: cmp eax, TOK_RPAREN; jne 32f
+    dec ecx
+    jz .Lpp_lam_endp
+    jmp 33f
+32: cmp ecx, 1; jne 33f
+    cmp eax, TOK_SEMI; je .Lpp_lam_endp
+    cmp eax, TOK_RBRACE; je .Lpp_lam_endp
+33: push rcx; call advance; pop rcx
+    jmp .Lpp_lam_skip
 .Lpp_lam_endp:
     mov edi, TOK_RPAREN
     lea rsi, [rip + .Lerr_exp_rparen]
@@ -1448,7 +1811,10 @@ p_is_lambda:
 4:  mov edi, TOK_FAT_ARROW
     lea rsi, [rip + .Lerr_exp_colon]
     call expect
-    # Body: either `{ block }` or single expression
+    # Body: either `{ block }` or single expression (a closure has its own control-flow boundary)
+    mov rax, qword ptr [rip + p_in_defer]
+    push rax
+    mov qword ptr [rip + p_in_defer], 0
     call peek_kind
     cmp eax, TOK_LBRACE
     je .Lpp_lam_block
@@ -1462,6 +1828,8 @@ p_is_lambda:
     mov r8, rax                             # block body
     xor r9d, r9d
 .Lpp_lam_make:
+    pop rax
+    mov qword ptr [rip + p_in_defer], rax
     push r8
     push r9
     mov edi, NODE_CLOSURE
@@ -1476,13 +1844,15 @@ p_is_lambda:
     mov dword ptr [rdx + NODE_OFF_EXTRA], r14d
     jmp .Lpp_postfix
 
-# Postfix `.field` and `?` chaining on calls, struct literals, field accesses, idents, parens
+# Postfix `.field`, `[index]`, `(args)`, and `?` chaining on expressions
 .Lpp_postfix:
     mov rbx, rax
 .Lpp_pf_loop:
     call peek_kind
     cmp eax, TOK_DOT
     je .Lpp_pf_dot
+    cmp eax, TOK_LBRACKET
+    je .Lpp_pf_index
     cmp eax, TOK_LPAREN
     je .Lpp_pf_call
     cmp eax, TOK_QUESTION
@@ -1495,33 +1865,47 @@ p_is_lambda:
     mov qword ptr [rdx + NODE_OFF_A], rbx
     mov rbx, rax
     jmp .Lpp_pf_loop
+.Lpp_pf_index:
+    call advance            # consume '['
+    mov r14, rax            # '[' tok
+    call parse_expr
+    mov r12, rax            # index / start expr
+    call peek_kind
+    cmp eax, TOK_DOTDOT
+    je .Lpp_pf_slice
+    mov edi, TOK_RBRACKET
+    lea rsi, [rip + .Lerr_exp_rbrack]
+    call expect
+    mov edi, NODE_INDEX
+    mov esi, r14d
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], r12
+    lea rcx, [rbx + 1]
+    mov qword ptr [rdx + NODE_OFF_B], rcx   # base_expr + 1 (0 = plain ident in TOK)
+    mov rbx, rax
+    jmp .Lpp_pf_loop
+.Lpp_pf_slice:
+    call advance            # consume '..'
+    call parse_expr
+    mov r13, rax            # end expr
+    mov edi, TOK_RBRACKET
+    lea rsi, [rip + .Lerr_exp_rbrack]
+    call expect
+    mov edi, NODE_SLICE_EXPR
+    mov esi, r14d
+    call node_alloc
+    mov qword ptr [rdx + NODE_OFF_A], rbx
+    mov qword ptr [rdx + NODE_OFF_B], r12
+    mov qword ptr [rdx + NODE_OFF_C], r13
+    mov rbx, rax
+    jmp .Lpp_pf_loop
 .Lpp_pf_call:
     # Indirect call chaining: `makeAdder(10)(5)`, `((x: i64) => x + 1)(5)`, `obj.cb(42)`
     call advance            # consume '('
     push rax                # lparen tok
-    mov r12, -1
-    mov r13, -1
-    xor r15d, r15d
-    call peek_kind
-    cmp eax, TOK_RPAREN
-    je .Lpp_pfc_close
-.Lpp_pfc_loop:
-    call parse_expr
-    cmp rax, -1; je .Lpp_pfc_close
-    inc r15d
-    cmp r12, -1; jne 1f
-    mov r12, rax; mov r13, rax; jmp 2f
-1:  mov rcx, r13; shl rcx, NODE_SHIFT; add rcx, qword ptr [rip + g_nodes]
-    mov dword ptr [rcx + NODE_OFF_NEXT], eax
-    mov r13, rax
-2:  call peek_kind
-    cmp eax, TOK_COMMA; jne .Lpp_pfc_close
-    call advance
-    jmp .Lpp_pfc_loop
-.Lpp_pfc_close:
-    mov edi, TOK_RPAREN
-    lea rsi, [rip + .Lerr_exp_rparen]
-    call expect
+    call parse_arg_list
+    mov r12, rax
+    mov r15d, edx
     pop rsi                 # lparen tok
     mov edi, NODE_CALL_IND
     call node_alloc
@@ -1549,38 +1933,9 @@ p_is_lambda:
     jmp .Lpp_pf_loop
 .Lpp_pf_method:
     call advance            # consume '('
-    mov r12, -1             # arg head
-    mov r13, -1             # arg tail
-    xor r15d, r15d          # argc
-    call peek_kind
-    cmp eax, TOK_RPAREN
-    je .Lpp_pf_mclose
-.Lpp_pf_mloop:
-    call parse_expr
-    cmp rax, -1
-    je .Lpp_pf_mclose
-    inc r15d
-    cmp r12, -1
-    jne .Lpp_pf_mtail
+    call parse_arg_list
     mov r12, rax
-    mov r13, rax
-    jmp .Lpp_pf_mnext
-.Lpp_pf_mtail:
-    mov rcx, r13
-    shl rcx, NODE_SHIFT
-    add rcx, qword ptr [rip + g_nodes]
-    mov dword ptr [rcx + NODE_OFF_NEXT], eax
-    mov r13, rax
-.Lpp_pf_mnext:
-    call peek_kind
-    cmp eax, TOK_COMMA
-    jne .Lpp_pf_mclose
-    call advance
-    jmp .Lpp_pf_mloop
-.Lpp_pf_mclose:
-    mov edi, TOK_RPAREN
-    lea rsi, [rip + .Lerr_exp_rparen]
-    call expect
+    mov r15d, edx
     mov edi, NODE_METHOD
     mov esi, r14d
     call node_alloc
@@ -1600,5 +1955,177 @@ p_is_lambda:
     pop rbx
     leave
     ret
+
+# parse_arg_list() -> rax (arg list head node idx, or -1), edx (arg count)
+# Assumes opening '(' was already consumed; consumes matching ')' and accepts a trailing comma.
+parse_arg_list:
+    push r12
+    push r13
+    push r14
+    mov r12, -1                     # head
+    mov r13, -1                     # tail
+    xor r14d, r14d                  # argc
+    call peek_kind
+    cmp eax, TOK_RPAREN
+    je .Lpal_close
+.Lpal_loop:
+    call parse_expr
+    cmp rax, -1
+    je .Lpal_close
+    inc r14d
+    cmp r12, -1
+    jne .Lpal_tail
+    mov r12, rax
+    mov r13, rax
+    jmp .Lpal_next
+.Lpal_tail:
+    mov rcx, r13
+    shl rcx, NODE_SHIFT
+    add rcx, qword ptr [rip + g_nodes]
+    mov dword ptr [rcx + NODE_OFF_NEXT], eax
+    mov r13, rax
+.Lpal_next:
+    call peek_kind
+    cmp eax, TOK_COMMA
+    jne .Lpal_close
+    call advance
+    call peek_kind
+    cmp eax, TOK_RPAREN             # trailing comma: `f(a, b,)` (#705)
+    je .Lpal_close
+    jmp .Lpal_loop
+.Lpal_close:
+    mov edi, TOK_RPAREN
+    lea rsi, [rip + .Lerr_exp_rparen]
+    call expect
+    mov rax, r12
+    mov edx, r14d
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+# p_check_generic_call() -> eax (1 if `<type, ...>(` starts at p_pos, 0 otherwise; no side effects)
+# Rejects multi-argument `<a, b>(` when no token inside `<...>` is a known type or active type param (#710).
+p_check_generic_call:
+    call p_is_generic_call
+    test eax, eax
+    jz .Lpgc_ret0
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, qword ptr [rip + p_pos]
+    xor r13d, r13d                  # angle depth
+    xor r14d, r14d                  # has_comma
+    xor r15d, r15d                  # has_known_type
+.Lpgc_loop:
+    cmp r12, qword ptr [rip + g_tok_count]
+    jae .Lpgc_done
+    mov rax, r12
+    shl rax, TOK_SHIFT
+    add rax, qword ptr [rip + g_toks]
+    mov rbx, rax
+    mov eax, dword ptr [rbx + TOK_OFF_KIND]
+    cmp eax, TOK_LT
+    jne 1f
+    inc r13d
+    jmp .Lpgc_next
+1:  cmp eax, TOK_GT
+    jne 2f
+    dec r13d
+    jle .Lpgc_done
+    jmp .Lpgc_next
+2:  cmp eax, TOK_SHR
+    jne 3f
+    sub r13d, 2
+    jle .Lpgc_done
+    jmp .Lpgc_next
+3:  cmp eax, TOK_COMMA
+    jne 4f
+    cmp r13d, 1
+    jne .Lpgc_next
+    mov r14d, 1
+    jmp .Lpgc_next
+4:  cmp eax, TOK_READONLY
+    jne 5f
+    mov r15d, 1
+    jmp .Lpgc_next
+5:  cmp eax, TOK_IDENT
+    jne .Lpgc_next
+    test r15d, r15d
+    jnz .Lpgc_next
+    mov rdi, qword ptr [rbx + TOK_OFF_PTR]
+    mov esi, dword ptr [rbx + TOK_OFF_LEN]
+    call type_from_slice
+    cmp eax, -1
+    jne .Lpgc_is_type
+    mov rdi, qword ptr [rbx + TOK_OFF_PTR]
+    mov esi, dword ptr [rbx + TOK_OFF_LEN]
+    call gstruct_find
+    cmp eax, -1
+    jne .Lpgc_is_type
+    mov rdi, qword ptr [rbx + TOK_OFF_PTR]
+    mov esi, dword ptr [rbx + TOK_OFF_LEN]
+    call p_tparam_find
+    cmp eax, -1
+    jne .Lpgc_is_type
+    mov rdi, qword ptr [rbx + TOK_OFF_PTR]
+    mov esi, dword ptr [rbx + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_vec]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lpgc_is_type
+    mov rdi, qword ptr [rbx + TOK_OFF_PTR]
+    mov esi, dword ptr [rbx + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_map]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lpgc_is_type
+    mov rdi, qword ptr [rbx + TOK_OFF_PTR]
+    mov esi, dword ptr [rbx + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_set]
+    call slice_eq_cstr
+    test eax, eax
+    jnz .Lpgc_is_type
+    mov rdi, qword ptr [rbx + TOK_OFF_PTR]
+    mov esi, dword ptr [rbx + TOK_OFF_LEN]
+    lea rdx, [rip + .Lstr_result]
+    call slice_eq_cstr
+    test eax, eax
+    jz .Lpgc_next
+.Lpgc_is_type:
+    mov r15d, 1
+.Lpgc_next:
+    inc r12
+    jmp .Lpgc_loop
+.Lpgc_done:
+    mov eax, 1
+    test r14d, r14d
+    jz .Lpgc_pop
+    mov eax, r15d
+.Lpgc_pop:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.Lpgc_ret0:
+    xor eax, eax
+    ret
+
+SEC_RODATA
+.Lerr_pipe_arity_code:     .asciz "E0303"
+.Lerr_pipe_arity_title:    .asciz "wrong number of arguments in function call"
+.Lerr_pipe_arity_cause:    .asciz "the argument count passed here does not match the function parameter list"
+.Lerr_pipe_arity_help:     .asciz "this constructor or parser takes a fixed argument list and cannot accept an extra piped value"
+.Lerr_lam_maxp:            .asciz "closure can have at most 4 parameters"
+.Lerr_lam_maxp_cause:      .asciz "closures in this compiler accept at most 4 parameters"
+.Lerr_lam_maxp_help:       .asciz "reduce the number of parameters or group related values into a struct"
+.Lerr_gstruct_tsize:       .asciz "cannot read SIZE of a generic struct with a type parameter"
+.Lerr_gstruct_tsize_cause: .asciz "the byte size of a generic struct depends on concrete type arguments"
+.Lerr_gstruct_tsize_help:  .asciz "use concrete types such as Pair<i64, i64>.SIZE"
+SEC_TEXT
 
 # parse_case_body() -> rax (NODE_BLOCK idx)

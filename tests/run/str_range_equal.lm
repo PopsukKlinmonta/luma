@@ -1,3 +1,4 @@
+// Protects byte-slice vs string range equality loops, early mismatch exits, and else-branch accounting.
 function matches(src: readonly u8[], off: i64, text: str): bool {
     for (const i of 0..text.len()) {
         if (src[off + i] != text[i]) { return false; }
@@ -26,9 +27,11 @@ function main() {
     for (const i of 0..text.len()) {
         buf[3 + i] = 0;
         assert(!matches(buf, 3, text));
+        assert(withElse(buf, 3, text) == -1);
         buf[3 + i] = text[i];
     }
     // The mismatch must return before the first out-of-bounds access.
     assert(!matches(buf, 25, "wxyZ!!!!"));
+    assert(withElse(buf, 25, "wxyZ!!!!") == -1);
     println("ok");
 }

@@ -22,13 +22,37 @@
 .p2align 2
 
 // Native Apple Silicon macOS entrypoint: dyld passes (w0=argc, x1=argv, x2=envp)
+// Maps a dedicated 4 MiB software stack (+ 16 KiB guard page) for x28 and leaves
+// hardware sp untouched so libSystem calls work under ulimit -s <= 4 MiB (#551).
 .global _main
 _main:
-    mov x28, sp
-    sub sp, sp, #0x400000             // 4 MiB software stack for compiler, aligned real sp below
-    mov x3, x2                        // rdx = envp
-    mov x2, x1                        // rsi = argv
-    mov w1, w0                        // rdi = zero-extended argc
+    mov w19, w0                       // save zero-extended argc
+    mov x20, x1                       // save argv
+    mov x21, x2                       // save envp
+    movz x22, #0x4000                 // 16 KiB guard page
+    movk x22, #0x40, lsl #16          // + 4 MiB software stack = 0x404000
+    mov x0, #0
+    mov x1, x22
+    movz x2, #PROT_RW
+    movz x3, #DARWIN_MAP_PRIV_ANON
+    mov x4, #-1
+    mov x5, #0
+    movz x16, #197                    // direct XNU mmap
+    svc #0x80
+    b.cc 1f
+    mov x0, #1
+    movz x16, #1                      // direct XNU exit
+    svc #0x80
+    brk #1
+1:  mov x23, x0                       // save mapping base
+    movz x1, #0x4000                  // bottom 16 KiB page
+    mov x2, #0                        // PROT_NONE guard page
+    movz x16, #74                     // direct XNU mprotect
+    svc #0x80
+    add x28, x23, x22                 // top of 4 MiB software stack (16B aligned)
+    mov x1, x19                       // rdi = zero-extended argc
+    mov x2, x20                       // rsi = argv
+    mov x3, x21                       // rdx = envp
     mov x29, #0
     b luma_entry
 
@@ -46,13 +70,33 @@ sys_is_runnable_target:
     cset w0, eq
     ret
 
-// multicore_detect() -> stores 1 in g_cpu_count (0 syscalls; macOS host runs single-core inline)
+// multicore_detect() -> stores logical CPU count via sysctlbyname("hw.logicalcpu") (#552)
 .global multicore_detect
 multicore_detect:
-    adrp x9, g_cpu_count@PAGE
+    str x30, [x28, #-8]!
+    sub x28, x28, #16
+    mov w9, #1
+    str w9, [x28]                     // ncpu = 1 (fallback)
+    mov x9, #4
+    str x9, [x28, #8]                 // len = 4
+    adrp x0, .Lsc_ncpu@PAGE
+    add x0, x0, .Lsc_ncpu@PAGEOFF
+    mov x1, x28                       // &ncpu
+    add x2, x28, #8                   // &len
+    mov x3, #0
+    mov x4, #0
+    bl _sysctlbyname
+    ldrsw x10, [x28]
+    cmp w0, #0
+    b.ne 1f
+    cmp x10, #1
+    b.ge 2f
+1:  mov x10, #1
+2:  adrp x9, g_cpu_count@PAGE
     add x9, x9, g_cpu_count@PAGEOFF
-    mov x10, #1
     str x10, [x9]
+    add x28, x28, #16
+    ldr x30, [x28], #8
     ret
 
 // sys_write(x1=fd, x2=buf, x3=len) -> x0 (direct XNU write_nocancel #397)
@@ -100,7 +144,7 @@ sys_open:
 1:  movz x16, #398
     svc #0x80
     b.cc 3f
-    mov x0, #-1
+    neg x0, x0
 3:  ret
 
 // sys_close(x1=fd) -> x0 (direct XNU close_nocancel #399)
@@ -110,7 +154,7 @@ sys_close:
     movz x16, #399
     svc #0x80
     b.cc 1f
-    mov x0, #-1
+    neg x0, x0
 1:  ret
 
 // sys_mmap_anon(x1=size) -> x0 (direct XNU mmap #197)
@@ -246,181 +290,50 @@ sys_stat_dev_ino:
     add x28, x28, #160
     ret
 
-// write_cstr(x1=fd, x2=cstr) -> x0
-.global write_cstr
-write_cstr:
-    mov x0, x1                        // fd
-    mov x1, x2                        // cstr
-    mov x9, x2
-1:  ldrb w10, [x9], #1
-    cbnz w10, 1b
-    sub x2, x9, x1
-    sub x2, x2, #1                    // len
-    movz x16, #397
+// write_cstr, write_u64, read_entire_file, write_entire_file, report_child_signal
+// are provided by compiler/common/str.s (shared across all 6 hosts).
+
+// C-ABI signal handler (invoked on hardware sp): forwards SIGINT/SIGTERM/SIGHUP to child (#97)
+.section __DATA,__bss
+.p2align 2
+g_dar_child_pid: .long 0
+g_dar_got_sig:   .long 0
+
+.section __TEXT,__text,regular,pure_instructions
+.p2align 2
+darwin_fwd_sig:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    adrp x9, g_dar_got_sig@PAGE
+    str w0, [x9, g_dar_got_sig@PAGEOFF]
+    adrp x9, g_dar_child_pid@PAGE
+    ldr w9, [x9, g_dar_child_pid@PAGEOFF]
+    cbz w9, 1f
+    mov w1, w0                        // sig
+    mov w0, w9                        // child pid
+    movz x16, #37                     // direct XNU kill(pid, sig) #37 (async-signal-safe)
     svc #0x80
-    b.cc 2f
-    neg x0, x0
-2:  ret
-
-// write_u64(x1=fd, x2=value) -> x0
-.global write_u64
-write_u64:
-    sub x28, x28, #32
-    add x9, x28, #31                  // end ptr
-    mov x10, x9
-    mov x11, x2                       // val
-    mov x12, #10
-    cbnz x11, 1f
-    mov w13, #'0'
-    strb w13, [x10, #-1]!
-    b 2f
-1:  udiv x13, x11, x12
-    msub x14, x13, x12, x11
-    add w14, w14, #'0'
-    strb w14, [x10, #-1]!
-    mov x11, x13
-    cbnz x11, 1b
-2:  mov x0, x1                        // fd
-    mov x1, x10                       // buf
-    sub x2, x9, x10                   // len
-    movz x16, #397                    // write_nocancel
-    svc #0x80
-    add x28, x28, #32
-    ret
-
-// read_entire_file(x1=path, x2=dst_buf, x3=max_cap) -> x0 (bytes read or -1)
-.global read_entire_file
-read_entire_file:
-    stp x19, x20, [x28, #-16]!
-    stp x21, x22, [x28, #-16]!
-    sub x28, x28, #160                // struct stat
-    mov x20, x2                       // dst_buf
-    mov x21, x3                       // max_cap
-
-    mov x0, x1
-    mov x1, #0                        // O_RDONLY
-    mov x2, #0
-    movz x16, #398                    // open_nocancel
-    svc #0x80
-    b.cs .Lref_err
-    mov w19, w0                       // fd
-
-    mov w0, w19
-    mov x1, x28
-    movz x16, #339                    // fstat64
-    svc #0x80
-    b.cs .Lref_close_err
-
-    ldr x22, [x28, #DARWIN_STAT_SIZE_OFF]
-    cmp x22, x21
-    b.hs .Lref_close_err              // must leave room for NUL terminator
-
-    mov x21, #0                       // total read
-.Lref_loop:
-    cmp x21, x22
-    b.hs .Lref_done
-    mov w0, w19
-    add x1, x20, x21
-    sub x2, x22, x21
-    movz x16, #396                    // read_nocancel
-    svc #0x80
-    b.cs .Lref_close_err
-    cmp x0, #0
-    b.le .Lref_close_err
-    add x21, x21, x0
-    b .Lref_loop
-
-.Lref_done:
-    strb wzr, [x20, x21]
-    mov w0, w19
-    movz x16, #399                    // close_nocancel
-    svc #0x80
-    mov x0, x21
-    b .Lref_ret
-
-.Lref_close_err:
-    mov w0, w19
-    movz x16, #399
-    svc #0x80
-.Lref_err:
-    mov x0, #-1
-.Lref_ret:
-    add x28, x28, #160
-    ldp x21, x22, [x28], #16
-    ldp x19, x20, [x28], #16
-    ret
-
-// write_entire_file(x1=path, x2=buf, x3=len, x4=mode) -> x0 (0 ok, -1 err)
-.global write_entire_file
-write_entire_file:
-    stp x19, x20, [x28, #-16]!
-    stp x21, x22, [x28, #-16]!
-    mov x20, x2                       // buf
-    mov x21, x3                       // len
-
-    // macOS keeps the signature of an executable that has run. New contents
-    // in the same file would be killed at launch, so start a new file.
-    mov w9, #0111
-    tst w4, w9
-    b.eq 1f
-    stp x30, x4, [x28, #-16]!
-    mov x19, x1
-    bl sys_replace_mode               // ordinary file with a single name?
-    tbnz w0, #31, 2f
-    mov x1, x19
-    bl sys_unlink
-2:  mov x1, x19
-    ldp x30, x4, [x28], #16
-1:
-    mov x0, x1
-    movz x1, #DARWIN_O_WCT
-    mov x2, x4                        // mode
-    movz x16, #398                    // open_nocancel
-    svc #0x80
-    b.cs .Lwef_err
-    mov w19, w0                       // fd
-
-    mov x22, #0
-.Lwef_loop:
-    cmp x22, x21
-    b.hs .Lwef_done
-    mov w0, w19
-    add x1, x20, x22
-    sub x2, x21, x22
-    movz x16, #397                    // write_nocancel
-    svc #0x80
-    b.cs .Lwef_close_err
-    cmp x0, #0
-    b.le .Lwef_close_err
-    add x22, x22, x0
-    b .Lwef_loop
-
-.Lwef_done:
-    mov w0, w19
-    movz x16, #399                    // close_nocancel
-    svc #0x80
-    mov x0, #0
-    b .Lwef_ret
-
-.Lwef_close_err:
-    mov w0, w19
-    movz x16, #399
-    svc #0x80
-.Lwef_err:
-    mov x0, #-1
-.Lwef_ret:
-    ldp x21, x22, [x28], #16
-    ldp x19, x20, [x28], #16
+1:  ldp x29, x30, [sp], #16
     ret
 
 // run_elf_in_memory(x1=bin_buf, x2=bin_len) -> x0 (child exit code or -1)
-// Writes ad-hoc signed Mach-O to /tmp/luma_run_<pid>, forks/execs, unlinks.
+// Writes ad-hoc signed Mach-O to /tmp/luma_run_<pid>, installs signal forwarding,
+// forks/execs, waits across EINTR, and always unlinks the temp file (#97, #297, #298).
 .global run_elf_in_memory
 run_elf_in_memory:
     stp x19, x20, [x28, #-16]!
     stp x21, x22, [x28, #-16]!
     str x30, [x28, #-8]!
-    sub x28, x28, #128                // [x28+0..63]: path, [x28+64..79]: argv[2], [x28+80]: status, [x28+96..127]: digits
+    // Frame on x28 (192 bytes):
+    //   +0..63:    path "/tmp/luma_run_<pid>"
+    //   +64..79:   argv[2]
+    //   +80..83:   status
+    //   +88..103:  new struct sigaction (16B)
+    //   +104..119: old SIGINT sigaction (16B)
+    //   +120..135: old SIGTERM sigaction (16B)
+    //   +136..151: old SIGHUP sigaction (16B)
+    //   +160..191: decimal digits scratch
+    sub x28, x28, #192
     mov x20, x1                       // bin_buf
     mov x21, x2                       // bin_len
 
@@ -437,7 +350,7 @@ run_elf_in_memory:
     str x10, [x28, #6]
 
     // Format pid decimal into [x28+14..]
-    add x9, x28, #127
+    add x9, x28, #191
     mov w10, w22
     mov w11, #10
     mov w12, #0
@@ -467,14 +380,49 @@ run_elf_in_memory:
     movz x4, #0755
     bl write_entire_file
     cmp x0, #0
-    b.lt .Lrem_err
+    b.lt .Lrem_write_err
+
+    // Reset signal-forwarding state and install handlers for SIGINT(2), SIGTERM(15), SIGHUP(1)
+    adrp x9, g_dar_child_pid@PAGE
+    str wzr, [x9, g_dar_child_pid@PAGEOFF]
+    adrp x9, g_dar_got_sig@PAGE
+    str wzr, [x9, g_dar_got_sig@PAGEOFF]
+
+    adrp x9, darwin_fwd_sig@PAGE
+    add x9, x9, darwin_fwd_sig@PAGEOFF
+    str x9, [x28, #88]
+    str xzr, [x28, #96]               // sa_mask = 0, sa_flags = 0 (no SA_RESTART)
+
+    mov w0, #2                        // SIGINT
+    add x1, x28, #88
+    add x2, x28, #104
+    bl _sigaction
+    mov w0, #15                       // SIGTERM
+    add x1, x28, #88
+    add x2, x28, #120
+    bl _sigaction
+    mov w0, #1                        // SIGHUP
+    add x1, x28, #88
+    add x2, x28, #136
+    bl _sigaction
+
+    // If signal arrived before fork, skip spawning and clean up immediately
+    adrp x9, g_dar_got_sig@PAGE
+    ldr w20, [x9, g_dar_got_sig@PAGEOFF]
+    cbnz w20, .Lrem_sig_abort
 
     bl _fork
     cmp w0, #0
-    b.lt .Lrem_unlink_err
+    b.lt .Lrem_fork_err
     b.ne .Lrem_parent
 
-    // Child process: execve(path, g_run_argv ? g_run_argv : {path, NULL}, g_envp)
+    // Child process: restore default signal handlers before execve
+    str xzr, [x28, #88]               // SIG_DFL = 0
+    str xzr, [x28, #96]
+    mov w0, #2;  add x1, x28, #88; mov x2, #0; bl _sigaction
+    mov w0, #15; add x1, x28, #88; mov x2, #0; bl _sigaction
+    mov w0, #1;  add x1, x28, #88; mov x2, #0; bl _sigaction
+
     str x28, [x28, #64]
     str xzr, [x28, #72]
     adrp x9, g_run_argv@PAGE
@@ -487,6 +435,10 @@ run_elf_in_memory:
     ldr x2, [x9]
     mov x0, x28
     bl _execve
+    mov x1, #STDERR_FD
+    adrp x2, .Lderr_exec@PAGE
+    add x2, x2, .Lderr_exec@PAGEOFF
+    bl write_cstr
     mov x0, #127
     movz x16, #1
     svc #0x80
@@ -494,90 +446,157 @@ run_elf_in_memory:
 
 .Lrem_parent:
     mov w19, w0                       // child pid
+    adrp x9, g_dar_child_pid@PAGE
+    str w19, [x9, g_dar_child_pid@PAGEOFF]
+    // Close race window: if signal arrived right after fork, forward it now
+    adrp x9, g_dar_got_sig@PAGE
+    ldr w20, [x9, g_dar_got_sig@PAGEOFF]
+    cbz w20, .Lrem_wait_loop
+    mov w0, w19
+    mov w1, w20
+    movz x16, #37                     // kill(child, sig)
+    svc #0x80
+
+.Lrem_wait_loop:
     str wzr, [x28, #80]
     mov w0, w19
     add x1, x28, #80
     mov w2, #0
-    bl _waitpid
+    mov x3, #0
+    movz x16, #7                      // direct XNU wait4(pid, &status, 0, NULL)
+    svc #0x80
+    b.cc .Lrem_wait_done
+    cmp w0, #4                        // EINTR
+    b.eq .Lrem_wait_loop
+    mov w19, #-1
+    b .Lrem_cleanup
+.Lrem_wait_done:
     mov w19, w0
-    // Unlink temp binary
+
+.Lrem_cleanup:
+    adrp x9, g_dar_child_pid@PAGE
+    str wzr, [x9, g_dar_child_pid@PAGEOFF]
+    // Restore original signal handlers
+    mov w0, #2;  add x1, x28, #104; mov x2, #0; bl _sigaction
+    mov w0, #15; add x1, x28, #120; mov x2, #0; bl _sigaction
+    mov w0, #1;  add x1, x28, #136; mov x2, #0; bl _sigaction
+    // Always unlink temp binary
     mov x0, x28
     movz x16, #10
     svc #0x80
+
+    // If parent received SIGINT/SIGTERM/SIGHUP, re-raise cleanly now that child & temp file are gone
+    adrp x9, g_dar_got_sig@PAGE
+    ldr w20, [x9, g_dar_got_sig@PAGEOFF]
+    cbz w20, .Lrem_chk_wait
+    movz x16, #20                     // getpid
+    svc #0x80
+    mov w1, w20
+    movz x16, #37                     // kill(self, sig)
+    svc #0x80
+    add w0, w20, #128
+    b .Lrem_ret
+
+.Lrem_chk_wait:
     cmp w19, #0
-    b.lt .Lrem_err
+    b.lt .Lrem_wait_err
 
     ldr w0, [x28, #80]
     and w9, w0, #0x7F
     cbz w9, .Lrem_exited
 
-    // Signal termination report
-    mov w20, w9
-    mov x1, #STDERR_FD
-    adrp x2, .Ldsig_msg@PAGE
-    add x2, x2, .Ldsig_msg@PAGEOFF
-    bl write_cstr
-    mov x1, #STDERR_FD
-    mov w2, w20
-    bl write_u64
-    adrp x2, .Ldsig_other@PAGE
-    add x2, x2, .Ldsig_other@PAGEOFF
-    cmp w20, #4
-    b.ne 1f
-    adrp x2, .Ldsig_ill@PAGE
-    add x2, x2, .Ldsig_ill@PAGEOFF
-1:  cmp w20, #6
-    b.ne 2f
-    adrp x2, .Ldsig_abrt@PAGE
-    add x2, x2, .Ldsig_abrt@PAGEOFF
-2:  cmp w20, #10
-    b.ne 3f
-    adrp x2, .Ldsig_bus@PAGE
-    add x2, x2, .Ldsig_bus@PAGEOFF
-3:  cmp w20, #8
-    b.ne 4f
-    adrp x2, .Ldsig_fpe@PAGE
-    add x2, x2, .Ldsig_fpe@PAGEOFF
-4:  cmp w20, #11
-    b.ne 5f
-    adrp x2, .Ldsig_segv@PAGE
-    add x2, x2, .Ldsig_segv@PAGEOFF
-5:  mov x1, #STDERR_FD
-    bl write_cstr
-    add w0, w20, #128
+    mov w1, w9
+    bl report_child_signal
     b .Lrem_ret
 
 .Lrem_exited:
     ubfx w0, w0, #8, #8
     b .Lrem_ret
 
-.Lrem_unlink_err:
+.Lrem_sig_abort:
+    mov w0, #2;  add x1, x28, #104; mov x2, #0; bl _sigaction
+    mov w0, #15; add x1, x28, #120; mov x2, #0; bl _sigaction
+    mov w0, #1;  add x1, x28, #136; mov x2, #0; bl _sigaction
+    mov x0, x28; movz x16, #10; svc #0x80
+    movz x16, #20; svc #0x80
+    mov w1, w20; movz x16, #37; svc #0x80
+    add w0, w20, #128
+    b .Lrem_ret
+
+.Lrem_write_err:
+    // Remove any partial file and print error naming the temp path (#297, #298)
     mov x0, x28
     movz x16, #10
     svc #0x80
+    mov x1, #STDERR_FD
+    adrp x2, .Lderr_write@PAGE
+    add x2, x2, .Lderr_write@PAGEOFF
+    bl write_cstr
+    mov x1, #STDERR_FD
+    mov x2, x28
+    bl write_cstr
+    mov x1, #STDERR_FD
+    adrp x2, .Lderr_nl@PAGE
+    add x2, x2, .Lderr_nl@PAGEOFF
+    bl write_cstr
+    b .Lrem_err
+
+.Lrem_fork_err:
+    mov w0, #2;  add x1, x28, #104; mov x2, #0; bl _sigaction
+    mov w0, #15; add x1, x28, #120; mov x2, #0; bl _sigaction
+    mov w0, #1;  add x1, x28, #136; mov x2, #0; bl _sigaction
+    mov x0, x28
+    movz x16, #10
+    svc #0x80
+    mov x1, #STDERR_FD
+    adrp x2, .Lderr_fork@PAGE
+    add x2, x2, .Lderr_fork@PAGEOFF
+    bl write_cstr
+    b .Lrem_err
+
+.Lrem_wait_err:
+    mov x1, #STDERR_FD
+    adrp x2, .Lderr_wait@PAGE
+    add x2, x2, .Lderr_wait@PAGEOFF
+    bl write_cstr
 .Lrem_err:
     mov x0, #-1
 .Lrem_ret:
-    add x28, x28, #128
+    add x28, x28, #192
     ldr x30, [x28], #8
     ldp x21, x22, [x28], #16
     ldp x19, x20, [x28], #16
     ret
 
-// sys_spawn_git(x1=argv) / sys_spawn_cc(x1=argv) -> w0 (exit code or -1)
+// sys_spawn_git(x1=argv) -> w0 (strips ambient Git hook env vars & forces files ref format, issues #160/#165)
 .global sys_spawn_git
 sys_spawn_git:
+    mov x9, #1
+    b .Lspawn_common
+// sys_spawn_cc(x1=argv) -> w0 (exit code or -1)
 .global sys_spawn_cc
 sys_spawn_cc:
+    mov x9, #0
+.Lspawn_common:
     stp x19, x20, [x28, #-16]!
-    str x30, [x28, #-8]!
+    stp x21, x30, [x28, #-16]!
     sub x28, x28, #16
     mov x20, x1
+    mov x21, x9
     bl _fork
     cmp w0, #0
     b.lt 8f
     b.ne 1f
-    ldr x0, [x20]
+    cbz x21, 0f
+    adrp x0, .Lenv_git_idx@PAGE; add x0, x0, .Lenv_git_idx@PAGEOFF; bl _unsetenv
+    adrp x0, .Lenv_git_obj@PAGE; add x0, x0, .Lenv_git_obj@PAGEOFF; bl _unsetenv
+    adrp x0, .Lenv_git_alt@PAGE; add x0, x0, .Lenv_git_alt@PAGEOFF; bl _unsetenv
+    adrp x0, .Lenv_git_com@PAGE; add x0, x0, .Lenv_git_com@PAGEOFF; bl _unsetenv
+    adrp x0, .Lenv_git_ref@PAGE; add x0, x0, .Lenv_git_ref@PAGEOFF
+    adrp x1, .Lenv_files@PAGE;   add x1, x1, .Lenv_files@PAGEOFF
+    mov w2, #1
+    bl _setenv
+0:  ldr x0, [x20]
     mov x1, x20
     bl _execvp
     mov x0, #127
@@ -596,9 +615,17 @@ sys_spawn_cc:
     b 9f
 8:  mov w0, #-1
 9:  add x28, x28, #16
-    ldr x30, [x28], #8
+    ldp x21, x30, [x28], #16
     ldp x19, x20, [x28], #16
     ret
+.section __TEXT,__const
+.Lenv_git_idx: .asciz "GIT_INDEX_FILE"
+.Lenv_git_obj: .asciz "GIT_OBJECT_DIRECTORY"
+.Lenv_git_alt: .asciz "GIT_ALTERNATE_OBJECT_DIRECTORIES"
+.Lenv_git_com: .asciz "GIT_COMMON_DIR"
+.Lenv_git_ref: .asciz "GIT_DEFAULT_REF_FORMAT"
+.Lenv_files:   .asciz "files"
+.section __TEXT,__text,regular,pure_instructions
 
 // sys_spawn_path(x1=path) -> w0 (exit code or 128+sig or -1)
 .global sys_spawn_path
@@ -616,16 +643,26 @@ sys_spawn_path:
     add x9, x9, g_run_argv@PAGEOFF
     ldr x1, [x9]
     bl _execvp
+    mov x1, #STDERR_FD
+    adrp x2, .Lderr_exec@PAGE
+    add x2, x2, .Lderr_exec@PAGEOFF
+    bl write_cstr
     mov x0, #127
     movz x16, #1
     svc #0x80
     brk #1
-1:  mov x1, x28
+1:  mov w19, w0
+10: mov w0, w19
+    mov x1, x28
     mov w2, #0
-    bl _waitpid
-    cmp w0, #0
-    b.lt 8f
-    ldr w0, [x28]
+    mov x3, #0
+    movz x16, #7                      // wait4
+    svc #0x80
+    b.cc 11f
+    cmp w0, #4                        // EINTR
+    b.eq 10b
+    b 8f
+11: ldr w0, [x28]
     and w9, w0, #0x7F
     cbz w9, 2f
     add w0, w9, #128
@@ -639,11 +676,10 @@ sys_spawn_path:
     ret
 
 .section __TEXT,__const
+.Lsc_ncpu:    .asciz "hw.logicalcpu"
 .Ldtmp_pref:  .asciz "/tmp/luma_run_"
-.Ldsig_msg:   .asciz "error: program terminated by signal "
-.Ldsig_ill:   .asciz " (SIGILL: illegal instruction)\n"
-.Ldsig_abrt:  .asciz " (SIGABRT: aborted)\n"
-.Ldsig_bus:   .asciz " (SIGBUS: bus error)\n"
-.Ldsig_fpe:   .asciz " (SIGFPE: integer division by zero or overflow)\n"
-.Ldsig_segv:  .asciz " (SIGSEGV: invalid memory access or stack overflow)\n"
-.Ldsig_other: .asciz "\n"
+.Lderr_write: .asciz "error: failed to write temporary program "
+.Lderr_fork:  .asciz "error: failed to fork process\n"
+.Lderr_wait:  .asciz "error: failed waiting for program\n"
+.Lderr_exec:  .asciz "error: could not start the program\n"
+.Lderr_nl:    .asciz "\n"

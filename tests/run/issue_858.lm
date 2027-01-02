@@ -1,0 +1,40 @@
+// Regression test for #858: known-answer tests for crypto.hkdfExtract across SHA-256 block boundaries.
+import * as crypto from "crypto";
+
+function makeText(n: i64): str {
+    let sb = StringBuilder.new();
+    for (const i of 0..n) {
+        sb.appendByte((65 + i % 26) as u8);
+    }
+    return sb.toString();
+}
+
+function main() {
+    const lens: i64[5] = [55, 56, 63, 64, 65];
+    const expSaltMsg: str[5] = [
+        "df9e24687400f0ccb1b018feafb97b0e5b81eab13274893237720f9ca9d0b20e",
+        "2f3b4a1a58cf7aba7c0c6f7431cc3df0bb2a3dd5f9fc2238c3a2ebe0dceb79ac",
+        "0c65e0402218d7df073a1f6eeea3856767f7990eb1d5aaaf9de62db2ddb0d05e",
+        "0388abb941219fe20dfbc712eb9b1d9d00fd6c7ce80eeadc201dd6c0f3055adb",
+        "83805ed1314e5bcfbabc251ff401d043b28662d3c155c90226c935ff5de467a6"
+    ];
+    const expMsgData: str[5] = [
+        "7460b3b7cf4a117d48d6a2e0735eb14b041068d0b377d1bdd5299b01bc84a639",
+        "b4c1dff028d557d8dd766afe3b537788519bf68423beb3df6e6d3061daadf704",
+        "83ad34755e8c58d8e1b3a4cbddb726af3fc71f14d500717c986a55e0f28bf586",
+        "e7dd1c3e10e623e578f37908cd6a78b3b416e5c6dc437486488c963514287134",
+        "fffaea85be0cc1c42dd85eaaa8e4f471af1e4393c4bee0081f8e63361f2df889"
+    ];
+    let bad = 0;
+    for (let i = 0; i < 5; i += 1) {
+        const text = makeText(lens[i]);
+        const a = crypto.hkdfExtract("salt", text);
+        const b = crypto.hkdfExtract(text, "data");
+        if (a != expSaltMsg[i]) { bad += 1; }
+        if (b != expMsgData[i]) { bad += 1; }
+        if (a != crypto.hmacSha256("salt", text)) { bad += 1; }
+        if (b != crypto.hmacSha256(text, "data")) { bad += 1; }
+    }
+    println(bad);
+    println(crypto.hkdfExtract("salt", "data"));
+}

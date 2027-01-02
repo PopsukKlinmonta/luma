@@ -26,6 +26,32 @@
     .long 0x910083FF         # add sp, sp, #32
     WORDS_END
     jmp .Lae_ret
+.Lac_net_local_port:
+    call a64_expr_a # x0 = fd
+    cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
+    jne 1f
+    mov edi, 0x92800000; call a64_emit32    # mov x0, #-1
+    jmp .Lae_ret
+1:
+    WORDS
+    .long 0xD10083FF         # sub sp, sp, #32
+    .long 0x52800389         # mov w9, #28 (covers sockaddr_in & sockaddr_in6)
+    .long 0xB9001FE9         # str w9, [sp, #28]
+    .long 0x910003E1         # mov x1, sp
+    .long 0x910073E2         # add x2, sp, #28
+    WORDS_END
+    mov edi, 204; mov esi, 32; call a64_emit_syscall_checked # getsockname(fd, &sa, &len)
+    WORDS
+    .long 0xF100001F         # cmp x0, #0
+    .long 0x540000AB         # b.lt +20 (err)
+    .long 0x794007E0         # ldrh w0, [sp, #2] (sin_port / sin6_port)
+    .long 0x5AC00400         # rev16 w0, w0
+    .long 0x53003C00         # uxth w0, w0
+    .long 0x14000002         # b +8 (done)
+    .long 0x92800000         # mov x0, #-1
+    .long 0x910083FF         # add sp, sp, #32
+    WORDS_END
+    jmp .Lae_ret
 .Lac_net_ep_create:
     mov edi, 0xD2800020; call a64_emit32    # mov x0, #1
     mov edi, HELPER_NET_EPOLL; mov esi, HBIT2_NET_EPOLL; call a64_emit_bl_helper2
@@ -147,7 +173,7 @@
 .Laa_loop:
     cmp rbx, r15; jb 0f
     test qword ptr [rip + g_code_len], 3; jz .Lae_ret
-    lea rsi, [rip + .La64_asm_part]; jmp .Laa_err
+    jmp .Laa_err_part
 0:  movzx eax, byte ptr [r14 + rbx]
     cmp eax, 32; je 1f; cmp eax, 9; je 1f; cmp eax, 59; je 1f; cmp eax, 10; je 1f; cmp eax, 13; jne 2f
 1:  inc rbx; jmp .Laa_loop
@@ -166,16 +192,23 @@
     push rdi; push rsi
     call asm_dotbyte
     cmp eax, -1; je 70f
-    test eax, eax; js 9f
+    test eax, eax; js .Laa_err_item
     add rsp, 16
     mov edi, eax; call emit_u8
     jmp .Laa_loop
 70: test qword ptr [rip + g_code_len], 3; jz 71f
     add rsp, 16
-    lea rsi, [rip + .La64_asm_part]; jmp .Laa_err
-71: lea r13, [rip + .Lasm_a64_tab]
+    jmp .Laa_err_part
+71: mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
+    call .La64_dotinst
+    cmp rax, -1; je 72f
+    test rax, rax; js .Laa_err_item
+    add rsp, 16
+    mov edi, eax; call a64_emit32
+    jmp .Laa_loop
+72: lea r13, [rip + .Lasm_a64_tab]
 8:  mov rdx, qword ptr [r13]
-    test rdx, rdx; jz 9f
+    test rdx, rdx; jz .Laa_err_item
     mov rdi, qword ptr [rsp + 8]; mov rsi, qword ptr [rsp]
     call slice_eq_cstr
     test eax, eax; jnz 10f
@@ -183,12 +216,42 @@
 10: add rsp, 16
     mov edi, dword ptr [r13 + 8]; call a64_emit32
     jmp .Laa_loop
-9:  add rsp, 16
-    lea rsi, [rip + .La64_asm_err]
-.Laa_err:
-    mov edi, STDERR_FD; call write_cstr
+.Laa_err_item:
+    pop r15
+    pop r14
+    sub rsp, 256
+    lea rdi, [rsp]
+    lea rsi, [rip + .Laa_cause_pfx]
+90: mov al, byte ptr [rsi]
+    test al, al; jz 91f
+    mov byte ptr [rdi], al
+    inc rsi; inc rdi; jmp 90b
+91: cmp r15, 220; jbe 92f
+    mov r15, 220
+92: xor ecx, ecx
+93: cmp rcx, r15; jae 94f
+    mov al, byte ptr [r14 + rcx]
+    mov byte ptr [rdi + rcx], al
+    inc rcx; jmp 93b
+94: mov byte ptr [rdi + rcx], 39
+    mov byte ptr [rdi + rcx + 1], 0
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Laa_code]
+    lea rdx, [rip + .Laa_title]
+    mov rcx, rsp
+    lea r8, [rip + .Laa_help]
+    call diag_report
+    add rsp, 256
     and qword ptr [rip + g_code_len], -4
-    inc qword ptr [rip + g_err_count]
+    jmp .Lae_ret
+.Laa_err_part:
+    mov edi, dword ptr [r12 + NODE_OFF_TOK]
+    lea rsi, [rip + .Laa_code]
+    lea rdx, [rip + .Laa_part_title]
+    xor ecx, ecx
+    lea r8, [rip + .Laa_part_help]
+    call diag_report
+    and qword ptr [rip + g_code_len], -4
     jmp .Lae_ret
 
 .Lae_ret:
@@ -199,4 +262,56 @@
     pop rbx
     leave
     ret
+
+# .La64_dotinst(rdi=item, rsi=length) -> rax = 32-bit word (0..0xFFFFFFFF),
+# -1 when not `.inst `, -2 when missing, malformed, or > 0xFFFFFFFF
+.La64_dotinst:
+    mov rax, -1
+    cmp rsi, 6; jb 9f
+    push rdi; push rsi
+    mov esi, 6; lea rdx, [rip + .Laa_dotinst_s]; call slice_eq_cstr
+    pop rsi; pop rdi
+    test eax, eax; mov rax, -1; jz 9f
+    add rdi, 6; sub rsi, 6
+    mov rax, -2
+1:  test rsi, rsi; jz 9f
+    movzx edx, byte ptr [rdi]
+    cmp edx, 32; je 11f
+    cmp edx, 9; jne 2f
+11: inc rdi; dec rsi; jmp 1b
+2:  xor ecx, ecx
+    mov r8d, 10
+    cmp rsi, 3; jb 3f
+    cmp byte ptr [rdi], '0'; jne 3f
+    movzx edx, byte ptr [rdi + 1]
+    or edx, 32
+    cmp edx, 'x'; jne 3f
+    add rdi, 2; sub rsi, 2
+    mov r8d, 16
+3:  movzx edx, byte ptr [rdi]
+    sub edx, '0'
+    cmp edx, 9; jbe 4f
+    add edx, '0'
+    or edx, 32
+    sub edx, 'a' - 10
+    cmp edx, 10; jb 9f
+4:  cmp edx, r8d; jae 9f
+    imul rcx, r8
+    add rcx, rdx
+    mov r9, rcx
+    shr r9, 32
+    test r9, r9; jnz 9f
+    inc rdi; dec rsi; jnz 3b
+    mov rax, rcx
+9:  ret
+
+SEC_RODATA
+.Laa_dotinst_s:  .asciz ".inst "
+.Laa_code:       .asciz "E0501"
+.Laa_title:      .asciz "unknown or unsupported inline asm instruction for ARM64"
+.Laa_cause_pfx:  .asciz "unsupported item '"
+.Laa_help:       .asciz "use supported ARM64 instructions (nop, wfi, wfe, sev, yield, isb, dsb sy, dmb sy, brk, ret, .byte 0xNN, or .inst 0xNNNNNNNN)"
+.Laa_part_title: .asciz "inline asm `.byte` values must form whole 4-byte instructions on ARM64"
+.Laa_part_help:  .asciz "emit groups of four `.byte 0xNN` items or use `.inst 0xNNNNNNNN`"
+SEC_TEXT
 

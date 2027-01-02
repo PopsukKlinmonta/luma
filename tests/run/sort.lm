@@ -1,5 +1,5 @@
-// Sorting with arrays and slices.
-// Run directly: ./build/luma examples/scripts/sort.lm
+// Protects insertionSort and quickSort on arrays and slices, verifying order and multiset preservation.
+// Run directly: ./build/luma tests/run/sort.lm
 
 // Insertion sort: simple and fast for small arrays.
 function insertionSort(xs: i64[]) {
@@ -44,6 +44,18 @@ function isSorted(xs: readonly i64[]): bool {
     return true;
 }
 
+function sumWrap(xs: readonly i64[]): i64 {
+    let s = 0;
+    for (const v of xs) { s = s +% v; }
+    return s;
+}
+
+function xorAll(xs: readonly i64[]): i64 {
+    let x = 0;
+    for (const v of xs) { x = x ^ v; }
+    return x;
+}
+
 function printAll(xs: readonly i64[]) {
     for (const v of xs) {
         print(v);
@@ -54,9 +66,11 @@ function printAll(xs: readonly i64[]) {
 
 function main() {
     let small = [5, 3, 8, 1, 9, 2, 7, 4, 6, 0];
+    const smallSum = sumWrap(small);
+    const smallXor = xorAll(small);
     insertionSort(small);
     printAll(small);
-    println(isSorted(small));
+    println(isSorted(small) && sumWrap(small) == smallSum && xorAll(small) == smallXor);
 
     // 2000 pseudo-random numbers from a linear congruential generator
     let big = [0; 2000];
@@ -65,9 +79,11 @@ function main() {
         seed = (seed * 1103515245 + 12345) % 2147483648;
         big[i] = seed % 100000;
     }
+    const bigSum = sumWrap(big);
+    const bigXor = xorAll(big);
     println(isSorted(big));
     quickSort(big, 0, big.len() - 1);
-    println(isSorted(big));
+    println(isSorted(big) && sumWrap(big) == bigSum && xorAll(big) == bigXor);
     print("min = ");
     println(big[0]);
     print("max = ");

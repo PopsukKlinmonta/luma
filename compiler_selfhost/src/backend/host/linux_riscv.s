@@ -49,12 +49,17 @@
     beq a0, t2, .Lread
     blez a0, .Leof
     lbu t2, 0(a1)
-    li t3, 13
-    beq t2, t3, .Lread
     li t3, 10
-    beq t2, t3, .Lendline
+    beq t2, t3, .Lnl
     addi a1, a1, 1
     bltu a1, t1, .Lread
+    j .Lendline
+.Lnl:
+    beq a1, t0, .Lendline
+    lbu t2, -1(a1)
+    li t3, 13
+    bne t2, t3, .Lendline
+    addi a1, a1, -1
 .Lendline:
     sb zero, 0(a1)
     mv a0, t0

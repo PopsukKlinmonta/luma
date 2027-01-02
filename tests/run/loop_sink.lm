@@ -1,17 +1,5 @@
-function mod_pow(b: i64, e: i64, m: i64): i64 {
-    let result = 1;
-    let base = b % m;
-    let exp = e;
-    while (exp > 0) {
-        if (exp % 2 == 1) {
-            result = (result * base) % m;
-        }
-        base = (base * base) % m;
-        exp = exp / 2;
-    }
-    return result;
-}
-
+// Protects loop store-sinking and dead-store elimination: variables updated in
+// a loop that are dead after the loop (digits) vs live after the loop (used_after).
 function digits(n: i64): i64 {
     let x = n;
     let last = 0;
@@ -35,10 +23,6 @@ function used_after(n: i64): i64 {
 }
 
 function main() {
-    println(mod_pow(2, 10, 1000000007));
-    println(mod_pow(3, 0, 1000000007));
-    println(mod_pow(-7, 13, 1000000007));
-    println(mod_pow(123456789, 987654321, 1000000007));
     println(digits(0));
     println(digits(-9876543210));
     println(used_after(1000));

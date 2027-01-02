@@ -1,0 +1,533 @@
+// GTK 3 room window and WebSocket client protocol handlers.
+import * as ws from "websocket";
+import * as wire from "./messages";
+import * as search from "./search";
+
+extern "C" function g_idle_add(cb: ptr, data: ptr): u32;
+extern "C" function g_signal_connect_data(obj: ptr, signal: str, cb: ptr, data: ptr, destroy: ptr, flags: i32): u64;
+extern "C" function g_signal_handlers_block_matched(obj: ptr, mask: u32, id: u32, detail: u32, closure: ptr, callback: ptr, data: ptr): u32;
+extern "C" function g_object_set_data(obj: ptr, key: str, data: ptr);
+extern "C" function g_object_get_data(obj: ptr, key: str): ptr;
+extern "C" function g_bytes_new(text: str, size: i64): ptr;
+extern "C" function g_bytes_get_data(bytes: ptr, size: ptr): str;
+extern "C" function g_bytes_unref(bytes: ptr);
+extern "C" function g_queue_new(): ptr;
+extern "C" function g_queue_push_tail(q: ptr, item: ptr);
+extern "C" function g_queue_peek_nth(q: ptr, index: u32): ptr;
+extern "C" function g_queue_get_length(q: ptr): u32;
+extern "C" function g_queue_pop_head(q: ptr): ptr;
+extern "C" function g_queue_free(q: ptr);
+extern "C" function g_source_remove(id: u32): i32;
+extern "C" function g_uuid_string_random(): str;
+extern "C" function gtk_main_quit();
+extern "C" function gtk_window_new(kind: i32): ptr;
+extern "C" function gtk_window_set_icon_name(window: ptr, name: str);
+extern "C" function gtk_window_set_title(window: ptr, title: str);
+extern "C" function gtk_window_set_default_size(window: ptr, w: i32, h: i32);
+extern "C" function gtk_widget_show_all(widget: ptr);
+extern "C" function gtk_widget_grab_focus(widget: ptr);
+extern "C" function gtk_widget_set_sensitive(widget: ptr, enabled: i32);
+extern "C" function gtk_container_add(parent: ptr, child: ptr);
+extern "C" function gtk_container_set_border_width(widget: ptr, width: u32);
+extern "C" function gtk_box_new(orientation: i32, spacing: i32): ptr;
+extern "C" function gtk_box_pack_start(box: ptr, child: ptr, expand: i32, fill: i32, padding: u32);
+extern "C" function gtk_label_new(text: str): ptr;
+extern "C" function gtk_label_new_with_mnemonic(text: str): ptr;
+extern "C" function gtk_label_set_mnemonic_widget(label: ptr, widget: ptr);
+extern "C" function gtk_label_set_text(label: ptr, text: str);
+extern "C" function gtk_button_new_with_mnemonic(text: str): ptr;
+extern "C" function gtk_button_set_label(button: ptr, text: str);
+extern "C" function gtk_scrolled_window_new(horizontal: ptr, vertical: ptr): ptr;
+extern "C" function gtk_text_view_new(): ptr;
+extern "C" function gtk_text_view_set_editable(view: ptr, editable: i32);
+extern "C" function gtk_text_view_set_wrap_mode(view: ptr, mode: i32);
+extern "C" function gtk_text_view_get_buffer(view: ptr): ptr;
+extern "C" function gtk_text_view_scroll_to_mark(view: ptr, mark: ptr, margin: f64, align: i32, x: f64, y: f64);
+extern "C" function gtk_text_buffer_set_text(buffer: ptr, text: str, n: i32);
+extern "C" function gtk_text_buffer_get_line_count(buffer: ptr): i32;
+extern "C" function gtk_text_buffer_get_start_iter(buffer: ptr, it: ptr);
+extern "C" function gtk_text_buffer_get_end_iter(buffer: ptr, it: ptr);
+extern "C" function gtk_text_buffer_get_iter_at_line(buffer: ptr, it: ptr, line: i32);
+extern "C" function gtk_text_buffer_create_mark(buffer: ptr, name: str, it: ptr, leftGravity: i32): ptr;
+extern "C" function gtk_text_buffer_get_mark(buffer: ptr, name: str): ptr;
+extern "C" function gtk_text_buffer_insert(buffer: ptr, it: ptr, text: str, n: i32);
+extern "C" function gtk_text_buffer_delete(buffer: ptr, first: ptr, last: ptr);
+extern "C" function gtk_entry_new(): ptr;
+extern "C" function gtk_entry_get_text(entry: ptr): str;
+extern "C" function gtk_entry_set_text(entry: ptr, text: str);
+extern "C" function gtk_entry_set_placeholder_text(entry: ptr, text: str);
+extern "C" function gtk_entry_set_max_length(entry: ptr, n: i32);
+
+export unsafe function widget(window: ptr, key: str): ptr {
+    return g_object_get_data(window, key);
+}
+
+export unsafe function buffer(window: ptr): ptr {
+    return gtk_text_view_get_buffer(widget(window, "view"));
+}
+
+// At most one message per window awaits a commit. GLib owns a copy of
+// the original frame so retries preserve its ID across socket changes.
+unsafe function resend(window: ptr) {
+    const frame = widget(window, "outbox");
+    const peer = widget(window, "joined");
+    if (frame != 0 && peer != 0 && widget(window, "durable") != 0) {
+        ws.sendText(peer, g_bytes_get_data(frame, 0));
+    }
+}
+
+unsafe function showLatest(window: ptr) {
+    g_object_set_data(window, "past", 0);
+    g_object_set_data(window, "unread", 0);
+    gtk_button_set_label(widget(window, "latest"), "_Latest");
+}
+
+unsafe function controls(window: ptr) {
+    let older: i32 = 0;
+    let latest: i32 = 0;
+    if (widget(window, "durable") != 0 && widget(window, "waiting") == 0) {
+        if (widget(window, "oldest") == 0) { older = 1; }
+        if (widget(window, "past") != 0) { latest = 1; }
+    }
+    gtk_widget_set_sensitive(widget(window, "older"), older);
+    gtk_widget_set_sensitive(widget(window, "latest"), latest);
+    let allowed: i32 = 0;
+    if (widget(window, "last") != 0 && widget(window, "outbox") == 0 && widget(window, "changing") == 0) {
+        allowed = 1;
+    }
+    gtk_widget_set_sensitive(widget(window, "edit"), allowed);
+    gtk_widget_set_sensitive(widget(window, "delete"), allowed);
+}
+
+unsafe function forgetLast(window: ptr) {
+    const old = widget(window, "last");
+    if (old != 0) { g_bytes_unref(old); }
+    g_object_set_data(window, "last", 0);
+    g_object_set_data(window, "changing", 0);
+    g_object_set_data(window, "confirm", 0);
+    gtk_button_set_label(widget(window, "delete"), "_Delete last");
+}
+
+export "C" function changeLast(source: ptr, window: ptr) {
+    unsafe {
+        const id = widget(window, "last");
+        if (id == 0 || widget(window, "changing") != 0 || widget(window, "outbox") != 0) { return; }
+        let text = gtk_entry_get_text(widget(window, "entry"));
+        let kind = "edit";
+        if (source == widget(window, "delete")) {
+            if (widget(window, "confirm") == 0) {
+                g_object_set_data(window, "confirm", window);
+                gtk_button_set_label(source, "Confirm _delete");
+                return;
+            }
+            kind = "delete";
+            text = "";
+        } else if (!wire.validBody(text)) {
+            gtk_label_set_text(widget(window, "delivery"), "Type a replacement first");
+            return;
+        }
+        g_object_set_data(window, "confirm", 0);
+        gtk_button_set_label(widget(window, "delete"), "_Delete last");
+        const chunk = wire.scratch();
+        const request = wire.mutation(chunk, kind, g_bytes_get_data(id, 0), text);
+        if (ws.sendText(widget(window, "durable"), request)) {
+            g_object_set_data(window, "changing", window);
+            gtk_label_set_text(widget(window, "delivery"), "Saving…");
+            controls(window);
+        }
+        wire.release(chunk);
+    }
+}
+
+// Match edits to the displayed page, including when the reader is browsing
+// older rows. Keep one copied ID per displayed line.
+unsafe function clearPage(window: ptr) {
+    const ids = widget(window, "ids");
+    while (g_queue_get_length(ids) > 0) { g_bytes_unref(g_queue_pop_head(ids)); }
+    gtk_text_buffer_set_text(buffer(window), "", -1);
+}
+
+export unsafe function releasePage(window: ptr) {
+    cancelScroll(window, 0);
+    const ids = widget(window, "ids");
+    while (g_queue_get_length(ids) > 0) { g_bytes_unref(g_queue_pop_head(ids)); }
+    g_queue_free(ids);
+    if (widget(window, "last") != 0) { g_bytes_unref(widget(window, "last")); }
+}
+
+export "C" function scrollToEnd(window: ptr): i32 {
+    unsafe {
+        g_object_set_data(window, "scroll_idle", 0);
+        if (widget(window, "past") == 0) {
+            const view = widget(window, "view");
+            const mark = gtk_text_buffer_get_mark(gtk_text_view_get_buffer(view), "end");
+            if (mark != 0) {
+                gtk_text_view_scroll_to_mark(view, mark, 0.0, 0, 0.0, 0.0);
+            }
+        }
+    }
+    return 0;
+}
+
+export "C" function cancelScroll(window: ptr, data: ptr) {
+    unsafe {
+        const id = widget(window, "scroll_idle") as u32;
+        if (id != 0) {
+            g_object_set_data(window, "scroll_idle", 0);
+            g_source_remove(id);
+        }
+    }
+}
+
+unsafe function queueScroll(window: ptr) {
+    if (widget(window, "scroll_idle") == 0) {
+        const id = g_idle_add(fnPtr(scrollToEnd), window);
+        g_object_set_data(window, "scroll_idle", id as ptr);
+    }
+}
+
+unsafe function replaceLine(window: ptr, id: str, text: str) {
+    const ids = widget(window, "ids");
+    const count = g_queue_get_length(ids) as i64;
+    for (const i of 0..count) {
+        if (g_bytes_get_data(g_queue_peek_nth(ids, i as u32), 0) == id) {
+            let a: i64[16] = [0; 16];
+            let b: i64[16] = [0; 16];
+            const log = buffer(window);
+            gtk_text_buffer_get_iter_at_line(log, addrOf(a), i as i32);
+            gtk_text_buffer_get_iter_at_line(log, addrOf(b), (i + 1) as i32);
+            gtk_text_buffer_delete(log, addrOf(a), addrOf(b));
+            gtk_text_buffer_insert(log, addrOf(a), text, -1);
+            gtk_text_buffer_insert(log, addrOf(a), "\n", -1);
+            return;
+        }
+    }
+}
+
+export "C" function requestPage(source: ptr, window: ptr) {
+    unsafe {
+        const peer = widget(window, "durable");
+        if (peer == 0 || widget(window, "waiting") != 0) { return; }
+        let request = "{\"type\":\"older\"}";
+        if (source == widget(window, "latest")) { request = "{\"type\":\"latest\"}"; }
+        if (ws.sendText(peer, request)) {
+            g_object_set_data(window, "waiting", peer);
+            controls(window);
+        }
+    }
+}
+
+unsafe function receive(chunk: ptr, window: ptr, doc: str): Result<str, i64> {
+    const kind = wire.field(chunk, doc, "type")?;
+    if (kind == "older" || kind == "latest") {
+        if (widget(window, "waiting") == 0 || widget(window, "replay") != 0) { return err(-1); }
+        clearPage(window);
+        if (kind == "older") { g_object_set_data(window, "past", window); }
+        else { showLatest(window); }
+        g_object_set_data(window, "replay", window);
+        return ok("");
+    }
+    if (kind == "done" || kind == "oldest") {
+        if (widget(window, "waiting") == 0) { return err(-1); }
+        g_object_set_data(window, "waiting", 0);
+        g_object_set_data(window, "replay", 0);
+        g_object_set_data(window, "oldest", 0);
+        if (kind == "oldest") { g_object_set_data(window, "oldest", window); }
+        controls(window);
+        return ok("");
+    }
+    if (kind == "ack") {
+        const frame = widget(window, "outbox");
+        if (frame == 0) { return ok(""); }
+        const sent = g_bytes_get_data(frame, 0);
+        const expected = wire.field(chunk, sent, "id")?;
+        const actual = wire.field(chunk, doc, "id")?;
+        if (actual == expected) {
+            const original = wire.field(chunk, sent, "text")?;
+            const entry = widget(window, "entry");
+            if (gtk_entry_get_text(entry) == original) { gtk_entry_set_text(entry, ""); }
+            g_object_set_data(window, "outbox", 0);
+            g_bytes_unref(frame);
+            forgetLast(window);
+            g_object_set_data(window, "last", g_bytes_new(actual, actual.len() + 1));
+            controls(window);
+            gtk_label_set_text(widget(window, "delivery"), "Saved");
+        }
+        return ok("");
+    }
+    if (kind == "denied") {
+        forgetLast(window);
+        controls(window);
+        gtk_label_set_text(widget(window, "delivery"), "No longer editable");
+        return ok("");
+    }
+    if (kind != "message" && kind != "edited" && kind != "deleted") { return err(-1); }
+    const id = wire.field(chunk, doc, "id")?;
+    const seat = wire.field(chunk, doc, "seat")?;
+    const text = wire.field(chunk, doc, "text")?;
+    if (!wire.validId(id) || !wire.validBody(seat) || !wire.validBody(text)) { return err(-1); }
+    if (kind != "message") {
+        replaceLine(window, id, wire.line(chunk, seat, text));
+        const previous = widget(window, "last");
+        if (widget(window, "changing") != 0 && previous != 0 && id == g_bytes_get_data(previous, 0)) {
+            const entry = widget(window, "entry");
+            if (kind == "deleted") { forgetLast(window); }
+            else if (gtk_entry_get_text(entry) == text) { gtk_entry_set_text(entry, ""); }
+            g_object_set_data(window, "changing", 0);
+            gtk_label_set_text(widget(window, "delivery"), "Saved");
+            controls(window);
+        }
+        return ok("");
+    }
+    if (widget(window, "past") != 0 && widget(window, "replay") == 0) {
+        const count = widget(window, "unread") + 1;
+        g_object_set_data(window, "unread", count);
+        gtk_button_set_label(widget(window, "latest"), wire.unreadLabel(chunk, count));
+        return ok("");
+    }
+    const ids = widget(window, "ids");
+    g_queue_push_tail(ids, g_bytes_new(id, id.len() + 1));
+    if (g_queue_get_length(ids) > 100) {
+        g_bytes_unref(g_queue_pop_head(ids));
+        if (widget(window, "oldest") != 0) {
+            g_object_set_data(window, "oldest", 0);
+            controls(window);
+        }
+    }
+    return ok(wire.line(chunk, seat, text));
+}
+
+export "C" function incoming(peer: ptr, kind: i32, bytes: ptr, window: ptr) {
+    unsafe {
+        const chunk = wire.scratch();
+        display(chunk, peer, kind, bytes, window);
+        wire.release(chunk);
+    }
+}
+
+export unsafe function blockIncoming(peer: ptr): u32 {
+    return g_signal_handlers_block_matched(peer, 8, 0, 0, 0, fnPtr(incoming), 0);
+}
+
+function display(chunk: ptr, peer: ptr, kind: i32, bytes: ptr, window: ptr) {
+    let a: i64[16] = [0; 16];
+    let b: i64[16] = [0; 16];
+    unsafe {
+        let text = ws.readText(kind, bytes);
+        if (text == "" || text.contains("\n") || text.contains("\r")) {
+            ws.closeSocket(peer);
+            return;
+        }
+        const log = buffer(window);
+        if (widget(window, "joined") == 0) {
+            // The greeting identifies this seat. Replace the transcript once,
+            // then accept history and broadcasts in the server's send order.
+            if (text.startsWith("{")) {
+                try {
+                    const tag = wire.field(chunk, text, "type")?;
+                    if (tag == "full") {
+                        g_object_set_data(window, "full", window);
+                        gtk_label_set_text(widget(window, "status"), "Room is full");
+                        ws.closeSocket(peer);
+                        return;
+                    }
+                    if (tag != "hello") { ws.closeSocket(peer); return; }
+                    text = wire.field(chunk, text, "seat")?;
+                } catch (e) { ws.closeSocket(peer); return; }
+                g_object_set_data(window, "durable", peer);
+            } else if (widget(window, "outbox") != 0) {
+                // A plain-text server cannot confirm a pending message.
+                g_bytes_unref(widget(window, "outbox"));
+                g_object_set_data(window, "outbox", 0);
+                gtk_label_set_text(widget(window, "delivery"), "Unconfirmed");
+            }
+            clearPage(window);
+            g_object_set_data(window, "full", 0);
+            gtk_label_set_text(widget(window, "status"), text);
+            g_object_set_data(window, "joined", peer);
+            g_object_set_data(window, "waiting", 0);
+            g_object_set_data(window, "replay", 0);
+            g_object_set_data(window, "oldest", 0);
+            showLatest(window);
+            controls(window);
+            resend(window);
+            return;
+        }
+        if (widget(window, "durable") != 0) {
+            switch (receive(chunk, window, text)) {
+                case ok(line): text = line;
+                case err(_): { ws.closeSocket(peer); return; }
+            }
+            if (text == "") { return; }
+        }
+        gtk_text_buffer_get_end_iter(log, addrOf(a));
+        gtk_text_buffer_insert(log, addrOf(a), text, -1);
+        gtk_text_buffer_insert(log, addrOf(a), "\n", -1);
+        const lines = gtk_text_buffer_get_line_count(log);
+        if (lines > 101) {
+            gtk_text_buffer_get_start_iter(log, addrOf(a));
+            gtk_text_buffer_get_iter_at_line(log, addrOf(b), lines - 101);
+            gtk_text_buffer_delete(log, addrOf(a), addrOf(b));
+        }
+        if (widget(window, "past") == 0) {
+            queueScroll(window);
+        }
+    }
+}
+
+export "C" function submit(source: ptr, window: ptr) {
+    unsafe {
+        const entry = widget(window, "entry");
+        const text = gtk_entry_get_text(entry);
+        if (text == "" || text.contains("\n") || text.contains("\r")) { return; }
+        if (widget(window, "outbox") != 0 || widget(window, "changing") != 0) { return; }
+        if (widget(window, "durable") != 0) {
+            if (!wire.validBody(text)) {
+                gtk_label_set_text(widget(window, "delivery"), "Invalid text");
+                return;
+            }
+            if (widget(window, "past") != 0) { requestPage(widget(window, "latest"), window); }
+            const id = g_uuid_string_random();
+            const chunk = wire.scratch();
+            const frame = wire.request(chunk, id, text);
+            wire.freeText(id);
+            g_object_set_data(window, "outbox", g_bytes_new(frame, frame.len() + 1));
+            controls(window);
+            wire.release(chunk);
+            gtk_label_set_text(widget(window, "delivery"), "Saving…");
+            resend(window);
+        } else if (ws.sendText(widget(window, "joined"), text)) {
+            gtk_entry_set_text(entry, "");
+        }
+        gtk_widget_grab_focus(entry);
+    }
+}
+
+export "C" function disconnected(peer: ptr, window: ptr) {
+    unsafe {
+        g_object_set_data(window, "peer", 0);
+        g_object_set_data(window, "joined", 0);
+        g_object_set_data(window, "durable", 0);
+        if (widget(window, "changing") != 0) { gtk_label_set_text(widget(window, "delivery"), "Unconfirmed"); }
+        forgetLast(window);
+        controls(window);
+        if (widget(window, "full") == 0) {
+            gtk_label_set_text(widget(window, "status"), "Offline · retrying");
+        }
+        ws.release(peer);
+    }
+}
+
+export "C" function connected(session: ptr, result: ptr, window: ptr) {
+    unsafe {
+        g_object_set_data(window, "pending", 0);
+        const peer = ws.finish(session, result);
+        if (peer == 0) {
+            g_object_set_data(window, "full", 0);
+            gtk_label_set_text(widget(window, "status"), "Offline · retrying");
+            return;
+        }
+        g_object_set_data(window, "full", 0);
+        g_object_set_data(window, "peer", peer);
+        ws.watch(peer, fnPtr(incoming), fnPtr(disconnected), window);
+    }
+}
+
+export "C" function retry(window: ptr): i32 {
+    unsafe {
+        if (widget(window, "peer") == 0 && widget(window, "pending") == 0) {
+            const url = g_bytes_get_data(widget(window, "url"), 0);
+            const session = widget(window, "session");
+            if (ws.connectAsync(session, url, "http://luma.invalid", fnPtr(connected), window)) {
+                g_object_set_data(window, "pending", session);
+            }
+        }
+    }
+    return 1;
+}
+
+export unsafe function retryCallback(): ptr {
+    return fnPtr(retry);
+}
+
+export "C" function quit(window: ptr, data: ptr) {
+    unsafe { gtk_main_quit(); }
+}
+
+export unsafe function quitCallback(): ptr {
+    return fnPtr(quit);
+}
+
+export unsafe function openWindow(url: str): ptr {
+    const window = gtk_window_new(0);
+    gtk_window_set_icon_name(window, "internet-chat");
+    g_object_set_data(window, "ids", g_queue_new());
+    gtk_window_set_title(window, "Luma Chat · Local room");
+    gtk_window_set_default_size(window, 540, 420);
+    const body = gtk_box_new(1, 12);
+    gtk_container_set_border_width(body, 16);
+    gtk_container_add(window, body);
+    const top = gtk_box_new(0, 12);
+    const status = gtk_label_new("Connecting…");
+    gtk_box_pack_start(top, gtk_label_new("# general     ·     Your seat"), 0, 0, 0);
+    gtk_box_pack_start(top, status, 0, 0, 0);
+    const delivery = gtk_label_new("");
+    gtk_box_pack_start(top, delivery, 0, 0, 0);
+    g_object_set_data(window, "delivery", delivery);
+    const older = gtk_button_new_with_mnemonic("_Older");
+    const latest = gtk_button_new_with_mnemonic("_Latest");
+    const actions = gtk_box_new(0, 8);
+    gtk_box_pack_start(actions, older, 0, 0, 0);
+    gtk_box_pack_start(actions, latest, 0, 0, 0);
+    g_object_set_data(window, "older", older);
+    g_object_set_data(window, "latest", latest);
+    g_signal_connect_data(older, "clicked", fnPtr(requestPage), window, 0, 0);
+    g_signal_connect_data(latest, "clicked", fnPtr(requestPage), window, 0, 0);
+    const edit = gtk_button_new_with_mnemonic("_Replace last");
+    const remove = gtk_button_new_with_mnemonic("_Delete last");
+    gtk_box_pack_start(actions, edit, 0, 0, 0);
+    gtk_box_pack_start(actions, remove, 0, 0, 0);
+    g_object_set_data(window, "edit", edit);
+    g_object_set_data(window, "delete", remove);
+    g_signal_connect_data(edit, "clicked", fnPtr(changeLast), window, 0, 0);
+    g_signal_connect_data(remove, "clicked", fnPtr(changeLast), window, 0, 0);
+    controls(window);
+    gtk_box_pack_start(body, top, 0, 0, 0);
+    gtk_box_pack_start(body, actions, 0, 0, 0);
+    const scroll = gtk_scrolled_window_new(0, 0);
+    const view = gtk_text_view_new();
+    gtk_text_view_set_editable(view, 0);
+    gtk_text_view_set_wrap_mode(view, 3);
+    gtk_container_set_border_width(view, 12);
+    let endIter: i64[16] = [0; 16];
+    const log = gtk_text_view_get_buffer(view);
+    gtk_text_buffer_get_end_iter(log, addrOf(endIter));
+    gtk_text_buffer_create_mark(log, "end", addrOf(endIter), 0);
+    gtk_container_add(scroll, view);
+    const bar = gtk_box_new(0, 8);
+    const entry = gtk_entry_new();
+    gtk_box_pack_start(body, search.bar(view, entry, "Search this page"), 0, 0, 0);
+    gtk_box_pack_start(body, scroll, 1, 1, 0);
+    const label = gtk_label_new_with_mnemonic("_Message");
+    gtk_label_set_mnemonic_widget(label, entry);
+    gtk_box_pack_start(bar, label, 0, 0, 0);
+    gtk_entry_set_max_length(entry, 512);
+    gtk_entry_set_placeholder_text(entry, "Message #general");
+    const send = gtk_button_new_with_mnemonic("_Send");
+    gtk_box_pack_start(bar, entry, 1, 1, 0);
+    gtk_box_pack_start(bar, send, 0, 0, 0);
+    gtk_box_pack_start(body, bar, 0, 0, 0);
+    g_object_set_data(window, "entry", entry);
+    g_object_set_data(window, "view", view);
+    g_object_set_data(window, "scroll", scroll);
+    g_object_set_data(window, "status", status);
+    g_object_set_data(window, "session", ws.newSession());
+    g_object_set_data(window, "url", g_bytes_new(url, url.len() + 1));
+    g_signal_connect_data(window, "destroy", fnPtr(cancelScroll), 0, 0, 0);
+    g_signal_connect_data(entry, "activate", fnPtr(submit), window, 0, 0);
+    g_signal_connect_data(send, "clicked", fnPtr(submit), window, 0, 0);
+    gtk_widget_show_all(window);
+    gtk_widget_grab_focus(entry);
+    retry(window);
+    return window;
+}

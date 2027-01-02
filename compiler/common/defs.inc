@@ -2,10 +2,17 @@
 
 # Compiler version and edition are generated from the VERSION file by the Makefile
 # (LUMA_VER_MAJOR, LUMA_VER_MINOR, LUMA_VER_PATCH, LUMA_EDITION).
+# Guarded so builds that pre-define or supply version.inc via -I $(GEN_DIR)
+# do not fall back to the default build/gen/version.inc (#597).
+.ifndef LUMA_VER_MAJOR
 .include "build/gen/version.inc"
+.endif
 .include "compiler/common/texts_defs.inc"
 
 # Portable section directives (Linux ELF64 vs macOS x86_64 Mach-O vs Windows x64 COFF)
+.ifndef HOST_DARWIN
+.equ HOST_DARWIN, 0
+.endif
 .ifndef HOST_WIN64
 .equ HOST_WIN64, 0
 .endif
@@ -82,11 +89,14 @@
 .equ SYS_EXECVE,            59
 .equ SYS_EXIT,              60
 .equ SYS_WAIT4,             61
+.equ SYS_FCNTL,             72
 .equ SYS_RENAME,            82
 .equ SYS_MKDIR,             83
 .equ SYS_RMDIR,             84
 .equ SYS_UNLINK,            87
 .equ SYS_CHMOD,             90
+.equ SYS_GETPPID,           110
+.equ SYS_PRCTL,             157
 .equ SYS_FUTEX,             202
 .equ SYS_SCHED_GETAFFINITY, 204
 .equ SYS_EXIT_GROUP,        231
@@ -110,6 +120,8 @@
 .equ MAP_PRIV_ANON,         0x22    # MAP_PRIVATE | MAP_ANONYMOUS
 
 .equ AT_EMPTY_PATH,         0x1000
+.equ MFD_CLOEXEC,           0x0001
+.equ MFD_EXEC,              0x0010
 
 .equ CLONE_THREAD_FLAGS,    0x10F00 # CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD
 .equ CLONE_PAR_FLAGS,       0x210F00 # + CLONE_CHILD_CLEARTID (kernel-synchronized join)
@@ -283,9 +295,7 @@
 .equ TOK_TPL_TAIL,          94   # }suffix`
 .equ TOK_FAT_ARROW,         95   # =>
 .equ TOK_PIPE_GT,           96   # |>
-.equ TOK_MATCH,             97   # match
-.equ TOK_ASYNC,             98   # async
-.equ TOK_AWAIT,             99   # await
+.equ TOK_ASYNC,             98   # async (still referenced by compiler/project/lsp.s)
 
 # --- Token Struct (32 bytes = 1 << 5) ---
 .equ TOK_OFF_KIND,          0
@@ -354,7 +364,7 @@
 .equ FNTYPE_SIZE,           32
 .equ FNTYPE_SHIFT,          5
 .equ CAP_MAX,               65536
-.equ CAP_ENTRY_SIZE,        160  # { count(4), env_bytes(4), pad(8), var_ids[8](32), var_tys[8](32), offs[8](32), defs[8](32) }
+.equ CAP_ENTRY_SIZE,        160  # { count(4), env_bytes(4), pad(8), var_ids[8](32), var_tys[8](32), offs[8](32), defs[8](32), spare(16) }
 .equ FLAG_CLOSURE_EXPR,     1    # NODE_CLOSURE flag: B is single expression (not block)
 .equ ENUM_OFF_NAME_PTR,     0
 .equ ENUM_OFF_NAME_LEN,     8
@@ -501,6 +511,7 @@
 .equ NODE_CAP_LOAD,         48   # EXTRA=byte offset in __env (param 0), TYPE=captured type
 .equ NODE_MATCH,            49   # A=scrutinee, B=NODE_CASE list (C=arm expr), C=default expr/-1, D=res temp slot, SYM=scrut var, AUX=scrut ty, TYPE=res ty
 .equ NODE_AWAIT,            50   # A=future expr, TYPE=unwrapped T, EXTRA=1 if fused direct call else 0
+.equ NODE_SLICE_EXPR,       51   # A=base expr, B=start expr, C=end expr, AUX=base_ty, TYPE=slice_ty
 
 # --- Node Struct (64 bytes = 1 << 6) ---
 .equ NODE_OFF_KIND,         0
@@ -590,7 +601,6 @@
 .equ WIN_IAT_GET_LAST_ERROR,12
 .equ WIN_IAT_VIRTUAL_ALLOC, 13
 .equ WIN_IAT_VIRTUAL_FREE,  14
-.equ WIN_IAT_K32_COUNT,     15   # base kernel32.dll count (used by 32-bit PE32)
 # Extended kernel32.dll imports shared with PE32
 .equ WIN_IAT_CREATE_DIR_A,  15
 .equ WIN_IAT_REMOVE_DIR_A,  16
@@ -626,25 +636,28 @@
 .equ WIN_IAT_CREATE_EVENT_A,  44
 .equ WIN_IAT_SET_EVENT,       45
 .equ WIN_IAT_RESET_EVENT,     46
-.equ WIN_IAT_K32_WIN64_CNT, 47
+.equ WIN_IAT_GET_ENV_VAR_W,   47
+.equ WIN_IAT_CREATE_PROC_W,   48
+.equ WIN_IAT_SET_CONSOLE_CP,  49
+.equ WIN_IAT_K32_WIN64_CNT, 50
 # The maximum number of tokens is reached with alternating letters and spaces.
 .equ WIN_ARGS_SLOTS,        16385
 .equ WIN_ARGS_BYTES,        32768 * 3
 .equ WIN_ARGS_TEXT,         64 + WIN_ARGS_SLOTS * 8
 # Winsock follows the kernel32 terminator when "net" is imported.
-.equ WIN_IAT_WSA_STARTUP,   48
-.equ WIN_IAT_SOCKET,        49
-.equ WIN_IAT_BIND,          50
-.equ WIN_IAT_LISTEN,        51
-.equ WIN_IAT_ACCEPT,        52
-.equ WIN_IAT_CONNECT,       53
-.equ WIN_IAT_SEND,          54
-.equ WIN_IAT_RECV,          55
-.equ WIN_IAT_CLOSESOCKET,   56
-.equ WIN_IAT_SENDTO,        57
-.equ WIN_IAT_RECVFROM,      58
-.equ WIN_IAT_SETSOCKOPT,    59
-.equ WIN_IAT_WSA_POLL,      60
+.equ WIN_IAT_WSA_STARTUP,   51
+.equ WIN_IAT_SOCKET,        52
+.equ WIN_IAT_BIND,          53
+.equ WIN_IAT_LISTEN,        54
+.equ WIN_IAT_ACCEPT,        55
+.equ WIN_IAT_CONNECT,       56
+.equ WIN_IAT_SEND,          57
+.equ WIN_IAT_RECV,          58
+.equ WIN_IAT_CLOSESOCKET,   59
+.equ WIN_IAT_SENDTO,        60
+.equ WIN_IAT_RECVFROM,      61
+.equ WIN_IAT_SETSOCKOPT,    62
+.equ WIN_IAT_WSA_POLL,      63
 .equ WIN_IAT_WS2_COUNT,     13
 
 # --- UEFI .data Section Offsets (relative to .data start) ---
@@ -652,6 +665,7 @@
 .equ UEFI_DATA_SYSTAB,      8       # EFI_SYSTEM_TABLE *SystemTable
 .equ UEFI_DATA_CONOUT,      16      # EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut
 .equ UEFI_DATA_RSP,         24      # saved rsp/sp inside efi_entry (for clean trap exit)
+.equ UEFI_DATA_GOP,         32      # cached EFI_GRAPHICS_OUTPUT_PROTOCOL* (#825)
 .equ UEFI_DATA_VENDOR,      64      # 128-byte UTF-8 FirmwareVendor cache (NUL-terminated)
 .equ UEFI_DATA_SIZE,        256     # virtual size of .data section
 
@@ -660,7 +674,6 @@
 .equ HELPER_PRINT_NL,       1
 .equ HELPER_PRINT_I64,      2
 .equ HELPER_MEM_READ,       3
-.equ HELPER_MEM_WRITE,      4
 .equ HELPER_PAR_FOR,        5
 .equ HELPER_PAR_BINREC,     6
 .equ HELPER_PRINT_BOOL,     7
@@ -781,7 +794,7 @@
 .equ HBIT2_SYNC_OP,         524288
 .equ HBIT2_NET_EPOLL,       1048576
 .equ HBIT2_NET_WAIT,        2097152
-.equ HBIT2_NET_RECV_BYTES,  4194304
+.equ HBIT2_NET_RECV_BYTES,  4194304        # bit 22: Windows IAT flag only (no HELPER_* id; shifts >=86 by +1)
 .equ HBIT2_NET_COPY_BYTES,  8388608
 .equ HBIT2_NET_FIND_HDR,    16777216
 .equ HBIT2_NET_EQ_BYTES,    33554432
@@ -798,11 +811,26 @@
 .equ PROD_EXT_BIT,          36             # bit index in g_used_helpers2 for HELPER_PROD_EXT
 .equ STR_EVAC_BIT,          37             # bit index in g_used_helpers2 for HELPER_STR_EVAC
 
+# Guard masks that 32-bit and RISC-V back ends compute as 1 << (id - 64) (#781)
+.if HBIT2_FS_PATH_OP - (1 << (HELPER_FS_PATH_OP - 64))
+    .error "HBIT2_FS_PATH_OP does not match HELPER_FS_PATH_OP"
+.endif
+.if HBIT2_FS_STAT_OP - (1 << (HELPER_FS_STAT_OP - 64))
+    .error "HBIT2_FS_STAT_OP does not match HELPER_FS_STAT_OP"
+.endif
+.if HBIT2_OS_MISC - (1 << (HELPER_OS_MISC - 64))
+    .error "HBIT2_OS_MISC does not match HELPER_OS_MISC"
+.endif
+.if HBIT2_OS_EXEC - (1 << (HELPER_OS_EXEC - 64))
+    .error "HBIT2_OS_EXEC does not match HELPER_OS_EXEC"
+.endif
+.if HBIT2_STR_SCOPE - (1 << (HELPER_STR_SCOPE - 64))
+    .error "HBIT2_STR_SCOPE does not match HELPER_STR_SCOPE"
+.endif
+
 .equ HBIT_PRINT_STR,        1
 .equ HBIT_PRINT_NL,         2
 .equ HBIT_PRINT_I64,        4
-.equ HBIT_MEM_READ,         8
-.equ HBIT_MEM_WRITE,        16
 .equ HBIT_PAR_FOR,          32
 .equ HBIT_PAR_BINREC,       64
 .equ HBIT_PRINT_BOOL,       128
@@ -824,16 +852,10 @@
 .equ HBIT_PRINT_F64,        8388608
 .equ HBIT_PANIC,            16777216
 .equ HBIT_STR_ALLOC,        33554432
-.equ HBIT_STR_LEN,          67108864
 .equ HBIT_STR_CONCAT,       134217728
 .equ HBIT_STR_SLICE,        268435456
 .equ HBIT_STR_STARTS,       536870912
 .equ HBIT_STR_ENDS,         1073741824
-.equ HBIT_STR_INDEX_OF,     2147483648
-.equ HBIT_I64_TO_STR,       4294967296
-.equ HBIT_U64_TO_STR,       8589934592
-.equ HBIT_F64_TO_STR,       17179869184
-.equ HBIT_STR_PARSE_INT,    34359738368
 
 # --- Runtime trap kinds (passed to the trap helper in esi) ---
 .equ TRAP_OVERFLOW,         1
@@ -875,6 +897,18 @@
 
 # Keep ELF load segments separate on all Linux ARM64 kernels (4, 16 or 64 KiB).
 .equ LINUX_ARM64_ELF_ALIGN, 65536
+
+# --- Binary Format Layout Constants (shared by format writers & ARM64 patcher, #821) ---
+.equ ELF_BASE_VADDR,        0x400000
+.equ ELF_HDR_TOTAL,         120             # 64 (Ehdr) + 56 (Phdr)
+.equ ELF_PHDR_SIZE,         56
+.equ ELF_HDR_TOTAL_BSS,     176             # 64 (Ehdr) + 2 * 56 (Phdr)
+.equ MACHO_CODE_OFF,        0x280           # 32B header + 600B load commands, padded to 16B
+.equ MACHO_DATA_CMD_PAD,    0x40            # extra padding when __DATA segment command is added
+.equ MACHO_CODE_OFF_DATA,   0x2C0           # MACHO_CODE_OFF + MACHO_DATA_CMD_PAD
+.equ MACHO_BASE_VA,         0x100000000
+.equ MACHO_BASE_VADDR,      0x100000000
+.equ PE_TEXT_RVA,           0x1000
 
 # --- Builtin Function IDs (stored in NODE_OFF_SYM, above every function number) ---
 .equ BUILTIN_BASE,          0x100000
@@ -1260,11 +1294,35 @@
 .equ BUILTIN_ENC_B64U_ENC,         0x10017D
 .equ BUILTIN_ENC_BASE32_ENC,       0x10017E
 .equ BUILTIN_ENC_URL_ENC,          0x10017F
-.equ BUILTIN_PROD_LAST,            0x10017F
+.equ BUILTIN_NET_UDP_SEND_BYTES6,  0x100180
+.equ BUILTIN_PROD_LAST,            0x100180
 # Optional-return encoding decoders live in the stdlib_ext blob (op 28..30)
 .equ BUILTIN_ENC_B64U_DEC,         0x100200
 .equ BUILTIN_ENC_BASE32_DEC,       0x100201
 .equ BUILTIN_ENC_URL_DEC,          0x100202
+# Extended builtins (#65, #66, #67, #658)
+.equ BUILTIN_NET_LOCAL_PORT,       0x100203
+.equ BUILTIN_NET_COPY_RANGE,       0x100204
+.equ BUILTIN_VEC_RESERVE,          0x100205
+.equ BUILTIN_VEC_RESIZE,           0x100206
+.equ BUILTIN_VEC_EXTEND,           0x100207
+.equ BUILTIN_NET_READ_U32LE,       0x100208
+.equ BUILTIN_NET_WRITE_U32LE,      0x100209
+.equ BUILTIN_NET_READ_U64LE,       0x10020A
+.equ BUILTIN_NET_WRITE_U64LE,      0x10020B
+.equ BUILTIN_NET_READ_U16LE,       0x10020C
+.equ BUILTIN_NET_WRITE_U16LE,      0x10020D
+.equ BUILTIN_NET_READ_U16BE,       0x10020E
+.equ BUILTIN_NET_WRITE_U16BE,      0x10020F
+.equ BUILTIN_FLOAT_TO_BITS,        0x100210
+.equ BUILTIN_FLOAT_FROM_BITS,      0x100211
+# Reserved/extended builtins (#202, #643, #808)
+.equ BUILTIN_UEFI_EXIT_BS_MAP,     0x100220
+.equ BUILTIN_UEFI_TIME,            0x100221
+.equ BUILTIN_INW,                  0x100222
+.equ BUILTIN_OUTW,                 0x100223
+.equ BUILTIN_INL,                  0x100224
+.equ BUILTIN_OUTL,                 0x100225
 
 # Fixed machine code of a target with 32-bit instructions. Write .long lines, or the RV_ macros of
 # riscv/encode.inc, between WORDS and WORDS_END; none may be 0. Clobbers rax, rcx, rdi.

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import tempfile
 
@@ -82,6 +83,15 @@ def main():
         compiler += ["--target", args.target]
     windows = args.target.startswith("windows") if args.target else os.name == "nt"
     with tempfile.TemporaryDirectory() as tmp:
+        if not args.target and not args.runner:
+            project_copy = Path(tmp) / "project"
+            shutil.copytree(PROJECT, project_copy, ignore=shutil.ignore_patterns("build", ".luma"))
+            unit = subprocess.run(
+                [args.luma.resolve(), "test"],
+                cwd=project_copy, capture_output=True, text=True, timeout=30,
+            )
+            assert unit.returncode == 0 and "4 passed" in unit.stdout, (unit.returncode, unit.stdout, unit.stderr)
+            print("PASS logwatch unit tests")
         for index, flags in enumerate(([], ["--single-core"], ["--release"], ["--release", "--single-core"])):
             exe = Path(tmp) / (f"logwatch{index}" + (".exe" if windows else ""))
             subprocess.run([*compiler, *flags, PROJECT / "src/main.lm", "-o", exe],

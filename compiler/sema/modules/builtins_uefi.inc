@@ -278,15 +278,37 @@
     mov eax, TY_I64
     jmp .Lse_ret
 
+.Lsbf_tyerr_r15_r14:
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov edi, dword ptr [rax + NODE_OFF_TOK]
+    call sema_err_arg_at
+    mov eax, r15d
+    jmp .Lse_ret
+
 .Lsbf_tyerr_r15:
     call sema_err_arg
     mov eax, r15d
+    jmp .Lse_ret
+
+.Lsbn_tyerr_str_r14:
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov edi, dword ptr [rax + NODE_OFF_TOK]
+    call sema_err_arg_at
+    mov eax, TY_STR
     jmp .Lse_ret
 
 .Lsbn_tyerr_str:
     call sema_err_arg
     mov eax, TY_STR
     jmp .Lse_ret
+
+.Lsbn_tyerr_r14:
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov edi, dword ptr [rax + NODE_OFF_TOK]
+    call sema_err_arg_at
+    mov eax, TY_I64
+    jmp .Lse_ret
+
 .Lsbn_tyerr:
     call sema_err_arg
     mov eax, TY_I64
@@ -416,7 +438,7 @@
     lea rsi, [rip + .Le_arity_code]
     lea rdx, [rip + .Le_arity_title]
     lea rcx, [rip + .Le_arity_cause]
-    lea r8, [rip + .Le_arity_help]
+    lea r8, [rip + .Le_arity_bi_help]
     xor r9d, r9d
     call diag_report_fn
 .Lse_ret_void:
