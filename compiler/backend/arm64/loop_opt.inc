@@ -21,16 +21,41 @@ SEC_TEXT
 # 1. Constant-Bound Range Loop Stack + Static Fixed-Array BCE Helper
 # ============================================================================
 
-# a64_fr_push(edi=var_id, rsi=lo_incl, rdx=hi_incl)
+# a64_fr_push(rdi=NODE_FOR_RANGE ptr) -> eax=1 if pushed, 0 if skipped
+# Pushes constant range [lo, hi] onto BCE stack only for immutable `for (const i of lo..[=]hi)`.
 a64_fr_push:
-    mov rax, qword ptr [rip + a64_fr_depth]
-    cmp rax, 8; jae 9f
-    lea rcx, [rip + a64_fr_iv]; mov dword ptr [rcx + rax * 4], edi
-    lea rcx, [rip + a64_fr_lo]; mov qword ptr [rcx + rax * 8], rsi
-    lea rcx, [rip + a64_fr_hi]; mov qword ptr [rcx + rax * 8], rdx
-    inc rax
-    mov qword ptr [rip + a64_fr_depth], rax
-9:  ret
+    test dword ptr [rdi + NODE_OFF_FLAGS], FLAG_MUT; jnz .Lafrp_no
+    mov r8, qword ptr [rip + a64_fr_depth]
+    cmp r8, 8; jae .Lafrp_no
+    mov rax, qword ptr [rdi + NODE_OFF_A]
+    cmp rax, -1; je .Lafrp_no
+    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_INT; jne .Lafrp_no
+    test dword ptr [rax + NODE_OFF_FLAGS], FLAG_LIT_BIG | FLAG_LIT_NEGBIG; jnz .Lafrp_no
+    mov rsi, qword ptr [rax + NODE_OFF_A]       # lo_incl
+    mov rax, qword ptr [rdi + NODE_OFF_B]
+    cmp rax, -1; je .Lafrp_no
+    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_INT; jne .Lafrp_no
+    test dword ptr [rax + NODE_OFF_FLAGS], FLAG_LIT_BIG | FLAG_LIT_NEGBIG; jnz .Lafrp_no
+    mov rdx, qword ptr [rax + NODE_OFF_A]       # end
+    test dword ptr [rdi + NODE_OFF_EXTRA], 1
+    jnz 1f
+    mov rcx, 0x8000000000000000
+    cmp rdx, rcx; je .Lafrp_no
+    dec rdx
+1:  cmp rsi, rdx; jg .Lafrp_no
+    mov eax, dword ptr [rdi + NODE_OFF_SYM]
+    lea rcx, [rip + a64_fr_iv]; mov dword ptr [rcx + r8 * 4], eax
+    lea rcx, [rip + a64_fr_lo]; mov qword ptr [rcx + r8 * 8], rsi
+    lea rcx, [rip + a64_fr_hi]; mov qword ptr [rcx + r8 * 8], rdx
+    inc r8
+    mov qword ptr [rip + a64_fr_depth], r8
+    mov eax, 1
+    ret
+.Lafrp_no:
+    xor eax, eax
+    ret
 
 a64_fr_pop:
     mov rax, qword ptr [rip + a64_fr_depth]
@@ -63,6 +88,7 @@ a64_idx_proven_in_bounds:
 
     # Case 1: constant integer 0 <= K < arr_len
     cmp ecx, NODE_INT; jne .Lib_chk_id
+    test dword ptr [rax + NODE_OFF_FLAGS], FLAG_LIT_BIG | FLAG_LIT_NEGBIG; jnz .Lib_no
     mov rdx, qword ptr [rax + NODE_OFF_A]
     test rdx, rdx; js .Lib_no
     cmp rdx, rsi; jge .Lib_no
@@ -90,6 +116,7 @@ a64_idx_proven_in_bounds:
     cmp rdx, -1; je .Lib_no
     shl rdx, NODE_SHIFT; add rdx, qword ptr [rip + g_nodes]
     cmp dword ptr [rdx + NODE_OFF_KIND], NODE_INT; jne .Lib_no
+    test dword ptr [rdx + NODE_OFF_FLAGS], FLAG_LIT_BIG | FLAG_LIT_NEGBIG; jnz .Lib_no
     mov rdx, qword ptr [rdx + NODE_OFF_A]
     test rdx, rdx; js .Lib_no
     cmp rdx, rsi; jge .Lib_no
@@ -98,10 +125,15 @@ a64_idx_proven_in_bounds:
 .Lib_chk_sub:
     cmp r8d, TOK_MINUS; jne .Lib_no
     # Case 4a: `K - i` where i in [lo, hi], 0 <= K - hi && K - lo < arr_len (e.g. `32767 - m`)
-    mov r9, qword ptr [rax + NODE_OFF_A]; shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]
-    mov r10, qword ptr [rax + NODE_OFF_B]; shl r10, NODE_SHIFT; add r10, qword ptr [rip + g_nodes]
+    mov r9, qword ptr [rax + NODE_OFF_A]
+    cmp r9, -1; je .Lib_no
+    shl r9, NODE_SHIFT; add r9, qword ptr [rip + g_nodes]
+    mov r10, qword ptr [rax + NODE_OFF_B]
+    cmp r10, -1; je .Lib_no
+    shl r10, NODE_SHIFT; add r10, qword ptr [rip + g_nodes]
     cmp dword ptr [r9 + NODE_OFF_KIND], NODE_INT; jne .Lib_sub_b
     cmp dword ptr [r10 + NODE_OFF_KIND], NODE_IDENT; jne .Lib_no
+    test dword ptr [r9 + NODE_OFF_FLAGS], FLAG_LIT_BIG | FLAG_LIT_NEGBIG; jnz .Lib_no
     push rsi
     push qword ptr [r9 + NODE_OFF_A]        # K
     mov edi, dword ptr [r10 + NODE_OFF_SYM]
@@ -110,8 +142,10 @@ a64_idx_proven_in_bounds:
     pop r8                                  # arr_len
     test eax, eax; jz .Lib_no
     mov rcx, r9; sub rcx, rdx               # min_val = K - hi
+    jo .Lib_no
     js .Lib_no
     mov rcx, r9; sub rcx, rsi               # max_val = K - lo
+    jo .Lib_no
     cmp rcx, r8; jge .Lib_no
     mov eax, 1; ret
 
@@ -119,6 +153,7 @@ a64_idx_proven_in_bounds:
     # Case 4b: `i - K` where i in [lo, hi], 0 <= lo - K && hi - K < arr_len (e.g. `k - 1` for k in 1..256)
     cmp dword ptr [r9 + NODE_OFF_KIND], NODE_IDENT; jne .Lib_no
     cmp dword ptr [r10 + NODE_OFF_KIND], NODE_INT; jne .Lib_no
+    test dword ptr [r10 + NODE_OFF_FLAGS], FLAG_LIT_BIG | FLAG_LIT_NEGBIG; jnz .Lib_no
     push rsi
     push qword ptr [r10 + NODE_OFF_A]       # K
     mov edi, dword ptr [r9 + NODE_OFF_SYM]
@@ -127,8 +162,10 @@ a64_idx_proven_in_bounds:
     pop r8                                  # arr_len
     test eax, eax; jz .Lib_no
     mov rcx, rsi; sub rcx, r9               # min_val = lo - K
+    jo .Lib_no
     js .Lib_no
     mov rcx, rdx; sub rcx, r9               # max_val = hi - K
+    jo .Lib_no
     cmp rcx, r8; jge .Lib_no
     mov eax, 1; ret
 
@@ -349,6 +386,7 @@ a64_match_affine_assign:
 # 4. Master `for..of` Range Loop Optimizer (a64_try_for_range_opt)
 # ============================================================================
 a64_try_for_range_opt:
+    test dword ptr [r12 + NODE_OFF_FLAGS], FLAG_MUT; jnz 2f
     call a64_try_zero_loop
     test eax, eax; jnz 1f
     call a64_try_affine_loop
@@ -377,6 +415,8 @@ a64_try_for_range_opt:
     test eax, eax; jnz 1f
     call a64_try_u8_count_zero_loop
 1:  ret
+2:  xor eax, eax
+    ret
 
 # --- Opt A: Fast 16-byte `stp xzr, xzr` Zero-Fill Loop ---
 # Matches `for (const i of 0..N)` or `0..=limit` with single body stmt `arr[i] = 0;`

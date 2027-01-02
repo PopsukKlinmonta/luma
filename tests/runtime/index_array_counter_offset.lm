@@ -1,0 +1,15 @@
+// expect-error: index out of bounds (index 5, length 4) at index_array_counter_offset.lm:8:
+// expect-release: index out of bounds (index 5, length 4) in function 'sum_offset'
+function sum_offset(): i64 {
+    let data: i64[4] = [7, 7, 7, 7];
+    let total = 0;
+    for (let k of 1..4) {
+        k = k + 5;
+        total += data[k - 1];
+    }
+    return total;
+}
+
+function main() {
+    println(sum_offset());
+}

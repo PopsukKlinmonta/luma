@@ -3656,6 +3656,12 @@ else
     fail "ARM64 string optimizations"
 fi
 
+if python3 -B "$ROOT/tests/cli/arm64_range_bce.py" "$LUMA"; then
+    ok "ARM64 range loop bounds-check elimination for const vs let counters"
+else
+    fail "ARM64 range loop bounds-check elimination"
+fi
+
 if python3 -B "$ROOT/tests/cli/file_results.py" "$LUMA"; then
     ok "Strings, filesystem operations and Result handling on Linux and PE32 targets"
 else

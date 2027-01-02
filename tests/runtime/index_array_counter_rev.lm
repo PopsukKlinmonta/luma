@@ -1,0 +1,15 @@
+// expect-error: index out of bounds (index -2, length 4) at index_array_counter_rev.lm:8:
+// expect-release: index out of bounds (index -2, length 4) in function 'sum_rev'
+function sum_rev(): i64 {
+    let data: i64[4] = [7, 7, 7, 7];
+    let total = 0;
+    for (let k of 0..4) {
+        k = k + 5;
+        total += data[3 - k];
+    }
+    return total;
+}
+
+function main() {
+    println(sum_rev());
+}

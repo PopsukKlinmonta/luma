@@ -1,0 +1,14 @@
+// expect-error: index out of bounds (index 9, length 4) at index_array_counter_write.lm:7:
+// expect-release: index out of bounds (index 9, length 4) in function 'fill'
+function fill() {
+    let data: i64[4] = [7, 7, 7, 7];
+    for (let k of 0..2) {
+        k = k + 9;
+        data[k] = 1;
+    }
+    println(data[0]);
+}
+
+function main() {
+    fill();
+}
