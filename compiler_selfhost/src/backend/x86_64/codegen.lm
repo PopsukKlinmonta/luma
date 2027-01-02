@@ -639,14 +639,21 @@ function x64EmitRuntime(ir: i64[], mem: u8[], tgt: i64) {
         emit8(ir, mem, 0xB8);
         if (tgt == TGT_MACOS_X64()) { emit32(ir, mem, 0x02000002); } else { emit32(ir, mem, 57); }
         emit8(ir, mem, 0x0F); emit8(ir, mem, 0x05);
+        let jForkErr: i64 = 0;
+        let jExPar: i64 = 0;
         if (tgt == TGT_MACOS_X64()) {
-            emit8(ir, mem, 0x48); emit8(ir, mem, 0x85); emit8(ir, mem, 0xD2);
-            emit8(ir, mem, 0x0F); emit8(ir, mem, 0x84);
+            emit8(ir, mem, 0x0F); emit8(ir, mem, 0x82);                                    // jc .Lerr
+            jForkErr = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);
+            emit8(ir, mem, 0x48); emit8(ir, mem, 0x85); emit8(ir, mem, 0xD2);              // test rdx, rdx
+            emit8(ir, mem, 0x0F); emit8(ir, mem, 0x84);                                    // jz .Lparent
+            jExPar = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);
         } else {
-            emit8(ir, mem, 0x48); emit8(ir, mem, 0x85); emit8(ir, mem, 0xC0);
-            emit8(ir, mem, 0x0F); emit8(ir, mem, 0x85);
+            emit8(ir, mem, 0x48); emit8(ir, mem, 0x85); emit8(ir, mem, 0xC0);              // test rax, rax
+            emit8(ir, mem, 0x0F); emit8(ir, mem, 0x88);                                    // js .Lerr
+            jForkErr = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);
+            emit8(ir, mem, 0x0F); emit8(ir, mem, 0x85);                                    // jnz .Lparent
+            jExPar = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);
         }
-        const jExPar = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);
         emit8(ir, mem, 0x48); emit8(ir, mem, 0x8D); emit8(ir, mem, 0x7C); emit8(ir, mem, 0x24); emit8(ir, mem, 8);
         emit8(ir, mem, 0x48); emit8(ir, mem, 0x8D); emit8(ir, mem, 0x4C); emit8(ir, mem, 0x24); emit8(ir, mem, 16);
         emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0x7C); emit8(ir, mem, 0x24); emit8(ir, mem, 24);
@@ -663,17 +670,56 @@ function x64EmitRuntime(ir: i64[], mem: u8[], tgt: i64) {
         if (tgt == TGT_MACOS_X64()) { emit32(ir, mem, 0x02000001); } else { emit32(ir, mem, 231); }
         emit8(ir, mem, 0x0F); emit8(ir, mem, 0x05);
         patchCode32(mem, jExPar, ir[ST_CODE_LEN()] - (jExPar + 4));
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xC3);                  // mov rbx, rax (child pid)
         emit8(ir, mem, 0x48); emit8(ir, mem, 0xC7); emit8(ir, mem, 0x04); emit8(ir, mem, 0x24); emit32(ir, mem, 0);
-        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xC7);
-        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xE6);
-        emit8(ir, mem, 0x31); emit8(ir, mem, 0xD2);
-        emit8(ir, mem, 0x45); emit8(ir, mem, 0x31); emit8(ir, mem, 0xD2);
+        const waitLoop = ir[ST_CODE_LEN()];
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xDF);                  // mov rdi, rbx
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xE6);                  // mov rsi, rsp
+        emit8(ir, mem, 0x31); emit8(ir, mem, 0xD2);                                        // xor edx, edx
+        emit8(ir, mem, 0x45); emit8(ir, mem, 0x31); emit8(ir, mem, 0xD2);                  // xor r10d, r10d
         emit8(ir, mem, 0xB8);
         if (tgt == TGT_MACOS_X64()) { emit32(ir, mem, 0x02000007); } else { emit32(ir, mem, 61); }
         emit8(ir, mem, 0x0F); emit8(ir, mem, 0x05);
-        emit8(ir, mem, 0x8B); emit8(ir, mem, 0x04); emit8(ir, mem, 0x24);
-        emit8(ir, mem, 0xC1); emit8(ir, mem, 0xE8); emit8(ir, mem, 8);
-        emit8(ir, mem, 0x25); emit32(ir, mem, 255);
+        let jWaitErr: i64 = 0;
+        if (tgt == TGT_MACOS_X64()) {
+            emit8(ir, mem, 0x0F); emit8(ir, mem, 0x83);                                    // jnc .Lwait_ok
+            const jWaitOk = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);
+            emit8(ir, mem, 0x48); emit8(ir, mem, 0x83); emit8(ir, mem, 0xF8); emit8(ir, mem, 4); // cmp rax, 4 (EINTR)
+            emit8(ir, mem, 0x0F); emit8(ir, mem, 0x84);                                    // je .Lwait
+            const retryNext = ir[ST_CODE_LEN()] + 4;
+            emit32(ir, mem, waitLoop - retryNext);
+            emit8(ir, mem, 0xE9);                                                          // jmp .Lerr
+            jWaitErr = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);
+            patchCode32(mem, jWaitOk, ir[ST_CODE_LEN()] - (jWaitOk + 4));
+        } else {
+            emit8(ir, mem, 0x48); emit8(ir, mem, 0x83); emit8(ir, mem, 0xF8); emit8(ir, mem, 0xFC); // cmp rax, -4 (-EINTR)
+            emit8(ir, mem, 0x0F); emit8(ir, mem, 0x84);                                    // je .Lwait
+            const retryNext = ir[ST_CODE_LEN()] + 4;
+            emit32(ir, mem, waitLoop - retryNext);
+            emit8(ir, mem, 0x48); emit8(ir, mem, 0x85); emit8(ir, mem, 0xC0);              // test rax, rax
+            emit8(ir, mem, 0x0F); emit8(ir, mem, 0x88);                                    // js .Lerr
+            jWaitErr = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);
+        }
+        emit8(ir, mem, 0x8B); emit8(ir, mem, 0x04); emit8(ir, mem, 0x24);                  // mov eax, [rsp]
+        emit8(ir, mem, 0x89); emit8(ir, mem, 0xC1);                                        // mov ecx, eax
+        emit8(ir, mem, 0x83); emit8(ir, mem, 0xE1); emit8(ir, mem, 127);                   // and ecx, 127
+        emit8(ir, mem, 0x0F); emit8(ir, mem, 0x85);                                        // jnz .Lsig
+        const jExSig = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);
+        emit8(ir, mem, 0xC1); emit8(ir, mem, 0xE8); emit8(ir, mem, 8);                     // shr eax, 8
+        emit8(ir, mem, 0x25); emit32(ir, mem, 255);                                        // and eax, 255
+        emit8(ir, mem, 0xE9);                                                              // jmp .Ldone
+        const jExDone1 = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);
+        patchCode32(mem, jExSig, ir[ST_CODE_LEN()] - (jExSig + 4));
+        emit8(ir, mem, 0x8D); emit8(ir, mem, 0x81); emit32(ir, mem, 128);                  // lea eax, [rcx+128]
+        emit8(ir, mem, 0xE9);                                                              // jmp .Ldone
+        const jExDone2 = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);
+        const exErr = ir[ST_CODE_LEN()];
+        patchCode32(mem, jForkErr, exErr - (jForkErr + 4));
+        patchCode32(mem, jWaitErr, exErr - (jWaitErr + 4));
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0xC7); emit8(ir, mem, 0xC0); emit32(ir, mem, -1); // mov rax, -1
+        const exDone = ir[ST_CODE_LEN()];
+        patchCode32(mem, jExDone1, exDone - (jExDone1 + 4));
+        patchCode32(mem, jExDone2, exDone - (jExDone2 + 4));
         emit8(ir, mem, 0x48); emit8(ir, mem, 0x83); emit8(ir, mem, 0xC4); emit8(ir, mem, 72);
         emit8(ir, mem, 0x5B); emit8(ir, mem, 0xC9); emit8(ir, mem, 0xC3);
     }

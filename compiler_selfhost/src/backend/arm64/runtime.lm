@@ -820,8 +820,11 @@ function emitOsExec(ir: i64[], mem: u8[], tgt: i64) {
         emit32(ir, mem, 0xF90013E9);                                          // str x9, [sp, #32]
         oMovImm(ir, mem, 9, 0x0000632D);                                      // "-c\0"
         emit32(ir, mem, 0xF90017E9);                                          // str x9, [sp, #40]
+        let exForkErr: i64 = 0;
+        let exWaitErr: i64 = 0;
         if (tgt == TGT_MACOS_A64()) {
-            oMacSvc(ir, mem, 2);                                              // fork() -> parent: x1=0, x0=pid; child: x1=1
+            oMacSvc(ir, mem, 2);                                              // fork() -> CF=1 on err; else x1=0 parent (x0=pid), x1=1 child
+            exForkErr = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x54000002);       // b.cs err
             const exPar = ir[ST_CODE_LEN()]; emit32(ir, mem, 0xB4000001);     // cbz x1, parent
             emit32(ir, mem, 0x910083E0);                                      // add x0, sp, #32 ("/bin/sh")
             emit32(ir, mem, 0x9100A3E9);                                      // add x9, sp, #40 ("-c")
@@ -835,18 +838,27 @@ function emitOsExec(ir: i64[], mem: u8[], tgt: i64) {
             emit32(ir, mem, 0xD2800FE0);                                      // mov x0, #127
             oMacSvc(ir, mem, 1);                                              // _exit(127)
             oPatchB19(mem, exPar, ir[ST_CODE_LEN()]);
+            emit32(ir, mem, 0xAA0003F3);                                      // mov x19, x0 (save child pid)
             emit32(ir, mem, 0xF9000FFF);                                      // str xzr, [sp, #24]
+            const waitLoop = ir[ST_CODE_LEN()];
+            emit32(ir, mem, 0xAA1303E0);                                      // mov x0, x19 (pid)
             emit32(ir, mem, 0x910063E1);                                      // add x1, sp, #24
             emit32(ir, mem, 0xD2800002);                                      // x2 = 0
             emit32(ir, mem, 0xD2800003);                                      // x3 = 0
             oMacSvc(ir, mem, 7);                                              // wait4
-            emit32(ir, mem, 0xB9401BE0);                                      // ldr w0, [sp, #24]
-            emit32(ir, mem, 0x53083C00);                                      // ubfx w0, w0, #8, #8
+            const exWaitOk = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x54000003);  // b.cc wait_ok
+            emit32(ir, mem, 0xF100101F);                                      // cmp x0, #4 (EINTR)
+            const exRetry = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x54000000);   // b.eq waitLoop
+            oPatchB19(mem, exRetry, waitLoop);
+            exWaitErr = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x14000000);       // b err
+            oPatchB19(mem, exWaitOk, ir[ST_CODE_LEN()]);
         } else {
             emit32(ir, mem, 0xD2800220);                                      // x0 = SIGCHLD (17)
             emit32(ir, mem, 0xD2800001); emit32(ir, mem, 0xD2800002);
             emit32(ir, mem, 0xD2800003); emit32(ir, mem, 0xD2800004);
             oMovImm(ir, mem, 8, 220); emit32(ir, mem, 0xD4000001);            // clone
+            emit32(ir, mem, 0xF100001F);                                      // cmp x0, #0
+            exForkErr = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x5400000B);       // b.lt err
             const exParL = ir[ST_CODE_LEN()]; emit32(ir, mem, 0xB5000000);    // cbnz x0, parent
             emit32(ir, mem, 0x910083E0);
             emit32(ir, mem, 0x9100A3E9);
@@ -860,14 +872,36 @@ function emitOsExec(ir: i64[], mem: u8[], tgt: i64) {
             emit32(ir, mem, 0xD2800FE0);
             oMovImm(ir, mem, 8, 94); emit32(ir, mem, 0xD4000001);             // exit_group(127)
             oPatchB19(mem, exParL, ir[ST_CODE_LEN()]);
-            emit32(ir, mem, 0xF9000FFF);
-            emit32(ir, mem, 0x910063E1);
-            emit32(ir, mem, 0xD2800002);
-            emit32(ir, mem, 0xD2800003);
+            emit32(ir, mem, 0xAA0003F3);                                      // mov x19, x0 (save child pid)
+            emit32(ir, mem, 0xF9000FFF);                                      // str xzr, [sp, #24]
+            const waitLoop = ir[ST_CODE_LEN()];
+            emit32(ir, mem, 0xAA1303E0);                                      // mov x0, x19 (pid)
+            emit32(ir, mem, 0x910063E1);                                      // add x1, sp, #24
+            emit32(ir, mem, 0xD2800002);                                      // x2 = 0
+            emit32(ir, mem, 0xD2800003);                                      // x3 = 0
             oMovImm(ir, mem, 8, 260); emit32(ir, mem, 0xD4000001);            // wait4
-            emit32(ir, mem, 0xB9401BE0);
-            emit32(ir, mem, 0x53083C00);                                      // ubfx w0, w0, #8, #8
+            emit32(ir, mem, 0xB100101F);                                      // cmn x0, #4 (-EINTR)
+            const exRetry = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x54000000);   // b.eq waitLoop
+            oPatchB19(mem, exRetry, waitLoop);
+            emit32(ir, mem, 0xF100001F);                                      // cmp x0, #0
+            exWaitErr = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x5400000B);       // b.lt err
         }
+        emit32(ir, mem, 0xB9401BE0);                                          // ldr w0, [sp, #24]
+        emit32(ir, mem, 0x12001809);                                          // and w9, w0, #0x7F
+        const exSig = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x35000009);         // cbnz w9, sig
+        emit32(ir, mem, 0x53083C00);                                          // ubfx w0, w0, #8, #8
+        const exDone1 = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x14000000);       // b done
+        oPatchB19(mem, exSig, ir[ST_CODE_LEN()]);
+        emit32(ir, mem, 0x11020120);                                          // add w0, w9, #128
+        const exDone2 = ir[ST_CODE_LEN()]; emit32(ir, mem, 0x14000000);       // b done
+        const exErr = ir[ST_CODE_LEN()];
+        oPatchB19(mem, exForkErr, exErr);
+        if (tgt == TGT_MACOS_A64()) { oPatchB26(mem, exWaitErr, exErr); }
+        else { oPatchB19(mem, exWaitErr, exErr); }
+        emit32(ir, mem, 0x92800000);                                          // mov x0, #-1
+        const exDone = ir[ST_CODE_LEN()];
+        oPatchB26(mem, exDone1, exDone);
+        oPatchB26(mem, exDone2, exDone);
         emit32(ir, mem, 0xF9400BF3);                                          // ldr x19, [sp, #16]
         emit32(ir, mem, 0xA8C57BFD);                                          // ldp x29, x30, [sp], #80
         emit32(ir, mem, 0xD65F03C0);
