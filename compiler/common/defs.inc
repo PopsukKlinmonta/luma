@@ -570,6 +570,7 @@
 .equ PATCH_DATA,            6    # UEFI .data section RIP-relative reference
 .equ PATCH_BSS,             7    # Writable RW .bss base address (e.g. 64 KiB net recv ring)
 .equ PATCH_IAT,             8    # Windows PE32+ .idata IAT slot (target = WIN_IAT_*)
+.equ PATCH_ASYNC_THUNK,     9    # ARM64: address of per-async-fn argument-unpacking thunk
 
 # Let a publisher rename or replace a file while a reader holds the old snapshot.
 .equ .Lwin_read_share, 5    # FILE_SHARE_READ | FILE_SHARE_DELETE

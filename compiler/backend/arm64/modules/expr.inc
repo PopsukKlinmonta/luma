@@ -2135,38 +2135,146 @@ a64_try_klen_off:
     jz .Lac_sync_user_call
     test dword ptr [r12 + NODE_OFF_FLAGS], FLAG_FN_ASYNC
     jnz .Lac_sync_user_call
-    mov r14d, dword ptr [r12 + NODE_OFF_EXTRA] # argc
-    cmp r14d, 0; je .Lac_as_0
-    cmp r14d, 1; je .Lac_as_1
-    # Multi-arg (2..6 args): pack into 48B stack buffer, pass x3 = sp
-    mov edi, 0xD100C3FF; call a64_emit32    # sub sp, sp, #48
-    mov r13, qword ptr [r12 + NODE_OFF_A]
+    mov rdi, r12
+    mov esi, ebx
+    call a64_emit_async_call
+    jmp .Lae_ret
+
+# a64_emit_async_call(rdi=NODE_CALL ptr, esi=fn_idx) -> x0 = Future<T> handle
+# Packs all arguments (int/scalar, f64, slices, unlimited count) into a 16B-aligned
+# stack buffer and spawns `fn_idx`'s async thunk via HELPER_SYNC_OP(0, thunk, nwords, sp).
+a64_emit_async_call:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 40                             # [rsp+0]=total_words, [rsp+8]=frame_bytes, [rsp+16]=fn_idx, [rsp+24]=sym, [rsp+32]=var_ty
+    mov r12, rdi
+    mov ebx, esi
+    mov qword ptr [rsp + 16], rbx
+
+    mov rax, rbx; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
+    mov eax, dword ptr [rax + FN_OFF_NODE]
+    shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov r14, qword ptr [rax + NODE_OFF_A]   # param cursor
+    mov r13, qword ptr [r12 + NODE_OFF_A]   # arg cursor
+
+    # Count total 64-bit argument words (slices take 2)
     xor r15d, r15d
-.Lac_as_mloop:
-    cmp r13, -1; je .Lac_as_mgo
-    cmp r15d, 6; jae .Lac_as_mgo
+    mov r8, r13
+    mov r9, r14
+.Laac_cnt:
+    cmp r8, -1; je .Laac_cnt_done
+    xor ecx, ecx
+    cmp r9, -1; je 1f
+    mov rax, r9; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov ecx, dword ptr [rax + NODE_OFF_TYPE]
+    movsxd r9, dword ptr [rax + NODE_OFF_NEXT]
+1:  inc r15d
+    movzx edx, cl
+    cmp edx, TY_SLICE_BASE; jb 2f
+    cmp edx, TY_ARRAY_BASE; jae 2f
+    inc r15d
+2:  mov rax, r8; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd r8, dword ptr [rax + NODE_OFF_NEXT]
+    jmp .Laac_cnt
+.Laac_cnt_done:
+    mov qword ptr [rsp + 0], r15
+    test r15d, r15d
+    jz .Laac_no_args
+
+    mov rax, r15
+    shl rax, 3
+    add rax, 15
+    and rax, -16
+    mov qword ptr [rsp + 8], rax            # frame_bytes
+    cmp rax, 4095; ja 3f
+    mov edi, eax; shl edi, 10; or edi, 0xD10003FF; call a64_emit32 # sub sp, sp, #frame_bytes
+    jmp 4f
+3:  mov edi, 9; mov rsi, rax; call a64_mov_imm64
+    mov edi, 0xCB2963FF; call a64_emit32    # sub sp, sp, x9
+4:  xor r15d, r15d                          # slot = 0
+
+.Laac_pack:
+    cmp r13, -1; je .Laac_spawn_args
+    xor ecx, ecx
+    cmp r14, -1; je 10f
+    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov ecx, dword ptr [rax + NODE_OFF_TYPE]
+    movsxd r14, dword ptr [rax + NODE_OFF_NEXT]
+10: movzx edx, cl
+    cmp edx, TY_SLICE_BASE; jb .Laac_scalar
+    cmp edx, TY_ARRAY_BASE; jae .Laac_scalar
+    # Slice arg: emit ptr into slot, len into slot+1
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov edi, dword ptr [rax + NODE_OFF_SYM]
+    mov dword ptr [rsp + 24], edi
+    call a64_var_type
+    mov qword ptr [rsp + 32], rax
+    mov edi, dword ptr [rsp + 24]
+    movzx edx, al
+    cmp edx, TY_SLICE_BASE; jb .Laac_slice_vec
+    cmp edx, TY_ARRAY_BASE; jb .Laac_slice_fwd
+    xor esi, esi; call a64_lea_var
+    mov edi, r15d; call a64_sp_store_x0; inc r15d
+    xor edi, edi; mov esi, dword ptr [rsp + 32]; shr esi, 16; call a64_mov_imm64
+    mov edi, r15d; call a64_sp_store_x0; inc r15d
+    jmp .Laac_next
+.Laac_slice_vec:
+    mov esi, 9; call a64_emit_vec_ptr
+    mov edi, 0xF9400120; call a64_emit32    # ldr x0, [x9] (ptr)
+    mov edi, r15d; call a64_sp_store_x0; inc r15d
+    mov edi, dword ptr [rsp + 24]; mov esi, 9; call a64_emit_vec_ptr
+    mov edi, 0xF9400520; call a64_emit32    # ldr x0, [x9, #8] (len)
+    mov edi, r15d; call a64_sp_store_x0; inc r15d
+    jmp .Laac_next
+.Laac_slice_fwd:
+    xor esi, esi; call a64_load_var
+    mov edi, r15d; call a64_sp_store_x0; inc r15d
+    mov edi, dword ptr [rsp + 24]; inc edi; xor esi, esi; call a64_load_var
+    mov edi, r15d; call a64_sp_store_x0; inc r15d
+    jmp .Laac_next
+.Laac_scalar:
+    cmp ecx, TY_F64; je .Laac_f64
     mov rdi, r13; call a64_emit_expr
-    mov edi, r15d; shl edi, 10; or edi, 0xF90003E0; call a64_emit32 # str x0, [sp, #k*8]
+    mov edi, r15d; call a64_sp_store_x0; inc r15d
+    jmp .Laac_next
+.Laac_f64:
+    mov rdi, r13; xor esi, esi; xor edx, edx; call a64_emit_fexpr_into
+    mov edi, r15d; call a64_sp_store_d0; inc r15d
+.Laac_next:
     mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
-    inc r15d
-    jmp .Lac_as_mloop
-.Lac_as_mgo:
-    WORD_PAIR 0xF94003E2, 0x910003E3  # ldr x2, [sp, #0] ; mov x3, sp
-    jmp .Lac_as_do
-.Lac_as_0:
-    WORD_PAIR 0xD2800002, 0xD2800003  # mov x2, #0 ; mov x3, #0
-    jmp .Lac_as_do
-.Lac_as_1:
-    call a64_expr_a
-    WORD_PAIR 0xAA0003E2, 0xD2800003  # mov x2, x0 ; mov x3, #0
-.Lac_as_do:
-    mov edi, 1; mov esi, ebx; call a64_emit_fn_addr # x1 = async_fn
-    call a64_zero_x0    # mov x0, #0 (op=0: spawn)
+    jmp .Laac_pack
+
+.Laac_spawn_args:
+    mov edi, 2; mov rsi, qword ptr [rsp + 0]; call a64_mov_imm64 # x2 = total_words
+    mov edi, 0x910003E3; call a64_emit32    # mov x3, sp
+    mov edi, 1; mov esi, dword ptr [rsp + 16]; call a64_emit_async_thunk_addr # x1 = async_thunk
+    call a64_zero_x0                        # x0 = 0 (op=0: spawn)
     mov edi, HELPER_SYNC_OP; mov esi, HBIT2_SYNC_OP; call a64_emit_bl_helper2
-    cmp r14d, 2; jb .Lae_ret
-    mov edi, 0x9100C3FF; call a64_emit32    # add sp, sp, #48
-    jmp .Lae_ret
+    mov rax, qword ptr [rsp + 8]
+    cmp rax, 4095; ja 5f
+    mov edi, eax; shl edi, 10; or edi, 0x910003FF; call a64_emit32 # add sp, sp, #frame_bytes
+    jmp .Laac_done
+5:  mov edi, 9; mov rsi, rax; call a64_mov_imm64
+    mov edi, 0x8B2963FF; call a64_emit32    # add sp, sp, x9
+    jmp .Laac_done
+
+.Laac_no_args:
+    WORD_PAIR 0xD2800002, 0xD2800003        # mov x2, #0 ; mov x3, #0
+    mov edi, 1; mov esi, dword ptr [rsp + 16]; call a64_emit_async_thunk_addr # x1 = async_thunk
+    call a64_zero_x0                        # x0 = 0 (op=0: spawn)
+    mov edi, HELPER_SYNC_OP; mov esi, HBIT2_SYNC_OP; call a64_emit_bl_helper2
+
+.Laac_done:
+    add rsp, 40
+    pop r15; pop r14; pop r13; pop r12; pop rbx
+    leave
+    ret
 
 .Lac_sync_user_call:
     push rax

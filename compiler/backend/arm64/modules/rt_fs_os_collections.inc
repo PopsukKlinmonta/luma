@@ -2256,6 +2256,9 @@
     cmp qword ptr [rip + g_target], TARGET_WINDOWS_ARM64
     jne .Lafo_ext_posix
     call a64_win_emit_ext_fs_os
+    test qword ptr [rip + g_used_helpers2], HBIT2_SYNC_OP
+    jz 5f
+    call a64_win_emit_sync_op
     jmp 5f
 .Lafo_ext_posix:
     test qword ptr [rip + g_used_helpers2], HBIT2_FS_PATH_OP

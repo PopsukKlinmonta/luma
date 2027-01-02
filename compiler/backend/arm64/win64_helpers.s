@@ -927,13 +927,15 @@ a64_win_emit_sync_op:
 .Lwso_disp_def:
     WORD_PAIR 0xD2800000, 0xD65F03C0
 
-    # op 0: spawn(x1=fn, x2=arg) -> x0=tcb ([0]=fn, [8]=arg, [16]=ret, [24]=hThread)
+    # op 0: spawn(x1=fn, x2=arg_or_nwords, x3=args_buf_or_0) -> x0=tcb ([0]=fn, [8]=arg, [16]=ret, [24]=hThread)
     mov edi, dword ptr [rbp - 4]; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
     WORDS
-    .long 0xA9BE53F3         # stp x19, x20, [sp, #-32]!
-    .long 0xA9017BF5         # stp x21, x30, [sp, #16]
+    .long 0xA9BD53F3         # stp x19, x20, [sp, #-48]!
+    .long 0xA9015BF5         # stp x21, x22, [sp, #16]
+    .long 0xF90013FE         # str x30, [sp, #32]
     .long 0xAA0103F4         # mov x20, x1 (fn)
-    .long 0xAA0203F5         # mov x21, x2 (arg)
+    .long 0xAA0203F5         # mov x21, x2 (arg or nwords)
+    .long 0xAA0303F6         # mov x22, x3 (args_buf_ptr or 0)
     .long 0xD2800000         # VirtualAlloc(0, 4096, 0x3000, 4)
     WORDS_END
     mov edi, 1; mov esi, 4096; call a64_mov_imm64
@@ -947,6 +949,24 @@ a64_win_emit_sync_op:
     .long 0xF9000675         # str x21, [x19, #8]
     .long 0xF9000A7F         # str xzr, [x19, #16]
     .long 0xF9000E7F         # str xzr, [x19, #24]
+    WORDS_END
+    # If x22 != 0, copy x21 words (<= 468) from [x22] into [x19 + 352] and set tcb.arg = x19 + 352
+    mov edi, 22; call a64_emit_cbz_ph; mov r15, rax # cbz x22, .copy_done
+    mov edi, 0xF10752BF; call a64_emit32    # cmp x21, #468
+    mov edi, 8; call a64_emit_bcond_ph; mov dword ptr [rbp - 88], eax # b.hi sp_free
+    WORDS
+    .long 0x91058269         # add x9, x19, #352
+    .long 0xF9000669         # str x9, [x19, #8] (tcb.arg = &tcb.args[0])
+    .long 0xAA1603EA         # mov x10, x22 (src)
+    .long 0xAA1503EB         # mov x11, x21 (cnt)
+    .long 0xB40000AB         # cbz x11, +20 (.copy_done)
+    .long 0xF840854C         # ldr x12, [x10], #8
+    .long 0xF800852C         # str x12, [x9], #8
+    .long 0xD100056B         # sub x11, x11, #1
+    .long 0x17FFFFFC         # b -16
+    WORDS_END
+    mov edi, r15d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    WORDS
     .long 0xD2800000         # lpThreadAttributes = 0
     .long 0xD2800001         # dwStackSize = 0
     WORDS_END
@@ -958,9 +978,10 @@ a64_win_emit_sync_op:
     WORDS
     .long 0xF9000E60         # str x0, [x19, #24] (hThread)
     .long 0xAA1303E0         # mov x0, x19
-    .long 0xA9417BF5
-    .long 0xA8C253F3
-    .long 0xD65F03C0
+    .long 0xF94013FE         # ldr x30, [sp, #32]
+    .long 0xA9415BF5         # ldp x21, x22, [sp, #16]
+    .long 0xA8C353F3         # ldp x19, x20, [sp], #48
+    .long 0xD65F03C0         # ret
     WORDS_END
     # .tramp(x0=tcb)
     mov rdx, qword ptr [rip + g_code_len]
@@ -984,13 +1005,19 @@ a64_win_emit_sync_op:
     WORDS_END
     # sp_free:
     mov edi, r14d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
+    mov edi, dword ptr [rbp - 88]; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
     WORD_PAIR 0xAA1303E0, 0xD2800001
     mov edi, 2; mov esi, 0x8000; call a64_mov_imm64
     mov edi, WIN_IAT_VIRTUAL_FREE; call a64_emit_win_call
     # sp_fail:
     mov edi, r12d; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
-    WORD_PAIR 0xD2800000, 0xA9417BF5
-    WORD_PAIR 0xA8C253F3, 0xD65F03C0
+    WORDS
+    .long 0xD2800000         # mov x0, #0
+    .long 0xF94013FE         # ldr x30, [sp, #32]
+    .long 0xA9415BF5         # ldp x21, x22, [sp, #16]
+    .long 0xA8C353F3         # ldp x19, x20, [sp], #48
+    .long 0xD65F03C0         # ret
+    WORDS_END
 
     # op 1: join(x1=tcb) -> x0=ret
     mov edi, dword ptr [rbp - 8]; mov rsi, qword ptr [rip + g_code_len]; call a64_patch_b19
