@@ -1323,16 +1323,28 @@ rv_emit_runtime_helpers:
     # parent:
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call rv_patch_j # [2]
     WORDS
+    RV_I 0x13, 0, RV_T0, RV_A0, 0 # t0 = pid
+    RV_I 0x13, 0, RV_T1, 0, -4    # t1 = -EINTR
+    RV_I 0x13, 0, RV_A0, RV_T0, 0
     RV_I 0x13, 0, RV_A1, RV_SP, 0
     RV_I 0x13, 0, RV_A2, 0, 0
     RV_I 0x13, 0, RV_A3, 0, 0
     RV_I 0x13, 0, RV_A7, 0, 260 # wait4
     .long 0x00000073
-    RV_I 0x03, 2, RV_A0, RV_SP, 0 # lw a0, 0(sp)
-    RV_I 0x13, 5, RV_A0, RV_A0, 8 # srli a0, a0, 8
+    RV_B 0, RV_A0, RV_T1, -24   # beq a0, t1, retry
+    WORDS_END
+    mov edi, 4; mov esi, RV_A0; call rv_branch_zero; push rax # [3] wait err
+    WORDS
+    RV_I 0x03, 2, RV_T0, RV_SP, 0 # lw t0, 0(sp) (status)
+    RV_I 0x13, 7, RV_A0, RV_T0, 0x7F # andi a0, t0, 0x7F
+    RV_B 1, RV_A0, RV_ZERO, 16 # bne a0, zero, signal
+    RV_I 0x13, 5, RV_A0, RV_T0, 8 # srli a0, t0, 8
     RV_I 0x13, 7, RV_A0, RV_A0, 0xFF
+    RV_B 0, RV_ZERO, RV_ZERO, 8 # beq zero, zero, done
+    RV_I 0x13, 0, RV_A0, RV_A0, 128 # addi a0, a0, 128
     WORDS_END
     call rv_emit_j_ph; mov r15, rax
+    pop rdi; mov rsi, qword ptr [rip + g_code_len]; call rv_patch_j # [3]
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call rv_patch_j # [1]
     RV_I 0x13, 0, RV_A0, 0, -1
     mov edi, r15d; mov rsi, qword ptr [rip + g_code_len]; call rv_patch_j

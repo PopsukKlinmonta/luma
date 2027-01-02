@@ -724,16 +724,27 @@ r32_emit_runtime_helpers:
     # parent: waitid(P_PID=1, pid=a0, &siginfo=sp, WEXITED=4, NULL) (syscall 95 on RV32)
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call r32_patch_j # [2]
     WORDS
-    RV_I 0x13, 0, R32_A1, R32_A0, 0 # a1 = pid
+    RV_I 0x13, 0, R32_T0, R32_A0, 0 # t0 = pid
+    RV_I 0x13, 0, R32_T1, 0, -4     # t1 = -EINTR
     RV_I 0x13, 0, R32_A0, 0, 1 # a0 = P_PID
+    RV_I 0x13, 0, R32_A1, R32_T0, 0 # a1 = pid
     RV_I 0x13, 0, R32_A2, R32_SP, 0 # a2 = &siginfo
     RV_I 0x13, 0, R32_A3, 0, 4 # a3 = WEXITED
     RV_I 0x13, 0, R32_A4, 0, 0 # a4 = NULL
     RV_I 0x13, 0, R32_A7, 0, 95 # SYS_waitid
     .long 0x00000073
+    RV_B 0, R32_A0, R32_T1, -28 # beq a0, t1, retry
+    WORDS_END
+    mov edi, 4; mov esi, R32_A0; call r32_branch_zero; push rax # [3] wait err
+    WORDS
+    RV_I 0x03, 2, R32_T0, R32_SP, 8 # lw t0, 8(sp) (si_code)
     RV_I 0x03, 2, R32_A0, R32_SP, 20 # lw a0, 20(sp) (si_status)
+    RV_I 0x13, 0, R32_T1, 0, 1 # CLD_EXITED
+    RV_B 0, R32_T0, R32_T1, 8 # beq t0, t1, done
+    RV_I 0x13, 0, R32_A0, R32_A0, 128 # addi a0, a0, 128
     WORDS_END
     call r32_emit_j_ph; mov r15, rax
+    pop rdi; mov rsi, qword ptr [rip + g_code_len]; call r32_patch_j # [3]
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call r32_patch_j # [1]
     RV_I 0x13, 0, R32_A0, 0, -1
     mov edi, r15d; mov rsi, qword ptr [rip + g_code_len]; call r32_patch_j

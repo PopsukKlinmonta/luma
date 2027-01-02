@@ -139,6 +139,8 @@ UNIX_CASES = '''
     show("huge");
     try { println(fs.writeFile("/dev/full", "payload")?); }
     catch (e) { println(-e); }
+    println(os.exec("exit 7"));
+    println(os.exec("kill -9 $$"));
 '''
 
 
@@ -157,7 +159,7 @@ def prepare(root, target):
                 f.truncate(length)
         expected += "10\n11\n12\n5\n19\n2147483647\n19\n"
         expected += "2147483648\n19\n4294967301\n19\n"
-        expected += "-28\n"
+        expected += "-28\n7\n137\n"
     # The error jump after 530 successful calls must still reach this catch.
     many = '        fs.fileSize("a b")?;\n' * 530
     return SOURCE.replace("// PLATFORM", platform).replace("// MANY", many), expected

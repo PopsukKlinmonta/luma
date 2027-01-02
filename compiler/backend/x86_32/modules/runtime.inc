@@ -420,9 +420,19 @@ x32_emit_runtime_helpers:
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call x32_patch_rel32 # [2]
     mov edi, 0xC389006A; call x32_u32; mov edi, 0xD231E189; call x32_u32  # status slot on stack ; ebx = pid ; ecx = &status ; edx = 0
     mov edi, 0xF631; call x32_u16  # esi = 0
+    mov r13, qword ptr [rip + g_code_len]
     xor edi, edi; mov esi, 114; call x32_emit_mov_imm      # SYS_wait4 = 114
-    mov edi, 0xC15880CD; call x32_u32; mov edi, 0xFF2508E8; call x32_u32; xor edi, edi; call x32_u24  # pop eax (status) ; shr eax, 8
+    mov edi, 0xF88380CD; call x32_u32; mov edi, 0xFC; call x32_u8  # int 0x80 ; cmp eax, -4 (-EINTR)
+    call x32_je; mov edi, eax; mov esi, r13d; call x32_patch_rel32
+    mov edi, 0xC08559; call x32_u24                        # pop ecx (status) ; test eax, eax
+    mov edi, 0x88; call x32_emit_jcc_ph; push rax          # [3] js err
+    # movzx eax, ch ; and ecx, 0x7F ; jz +6 ; lea eax, [ecx + 128]
+    mov edi, 0x83C5B60F; call x32_u32
+    mov edi, 0x06747FE1; call x32_u32
+    mov edi, 0x0080818D; call x32_u32
+    xor edi, edi; call x32_u16
     call x32_emit_jmp_ph; mov r15, rax
+    pop rdi; mov rsi, qword ptr [rip + g_code_len]; call x32_patch_rel32 # [3]
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call x32_patch_rel32 # [1]
     xor edi, edi; mov esi, -1; call x32_emit_mov_imm
     mov edi, r15d; mov rsi, qword ptr [rip + g_code_len]; call x32_patch_rel32
