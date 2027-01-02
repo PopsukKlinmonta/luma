@@ -1,0 +1,209 @@
+// Value-copy semantics for fixed arrays of small and medium sizes,
+// built from list literals and [value; count] initializers, with few locals.
+function copyList2() {
+    let a = [10, 20];
+    let b = a;
+    a[0] = 99;
+    a[1] = 88;
+    for (let i = 0; i < 2; i += 1) { println(b[i]); }
+}
+
+function copyList3() {
+    let first = [11, 22, 33];
+    let second = first;
+    for (let i = 0; i < 3; i += 1) { println(second[i]); }
+}
+
+function copyList9() {
+    let a = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let b = a;
+    a[0] = 100;
+    a[4] = 500;
+    a[8] = 900;
+    let sum = 0;
+    for (let i = 0; i < 9; i += 1) { sum += b[i]; }
+    println(sum);
+    println(b[0]);
+    println(b[4]);
+    println(b[8]);
+}
+
+function copyZero2() {
+    let a = [0; 2];
+    let b = a;
+    a[0] = 1;
+    a[1] = 2;
+    for (let i = 0; i < 2; i += 1) { println(b[i]); }
+}
+
+function copyZero3() {
+    let zero = [0; 3];
+    let twin = zero;
+    for (let i = 0; i < 3; i += 1) { println(twin[i]); }
+}
+
+function copyZero9() {
+    let a = [0; 9];
+    let b = a;
+    a[8] = 77;
+    let sum = 0;
+    for (let i = 0; i < 9; i += 1) { sum += b[i]; }
+    println(sum);
+    println(b[8]);
+}
+
+function copyFill2() {
+    let a = [7; 2];
+    let b = a;
+    a[1] = 1;
+    for (let i = 0; i < 2; i += 1) { println(b[i]); }
+}
+
+function copyFill3() {
+    let a = [5; 3];
+    let b = a;
+    a[2] = 9;
+    for (let i = 0; i < 3; i += 1) { println(b[i]); }
+}
+
+function copyFill9() {
+    let a = [4; 9];
+    let b = a;
+    a[0] = 0;
+    a[8] = 0;
+    let sum = 0;
+    for (let i = 0; i < 9; i += 1) { sum += b[i]; }
+    println(sum);
+}
+
+function copyMutate4(): i64 {
+    let a = [10, 20, 30, 0];
+    let b = a;
+    a[0] = 1;
+    a[1] = 2;
+    a[2] = 3;
+    a[3] = 4;
+    return b[0] + b[1] + b[2] + b[3];
+}
+
+function copyBytes() {
+    let a: u8[3] = [1, 2, 3];
+    let b = a;
+    a[1] = 99;
+    for (let i = 0; i < 3; i += 1) { println(b[i]); }
+
+    let c: u8[9] = [10, 20, 30, 40, 50, 60, 70, 80, 90];
+    let d = c;
+    c[8] = 1;
+    println(d[0]);
+    println(d[7]);
+    println(d[8]);
+
+    let z: u8[9] = [0; 9];
+    let w = z;
+    z[8] = 5;
+    println(w[0]);
+    println(w[8]);
+}
+
+function copyI32() {
+    let a: i32[3] = [-10, 20, 30];
+    let b = a;
+    a[0] = 1;
+    a[1] = 2;
+    a[2] = 3;
+    for (let i = 0; i < 3; i += 1) { println(b[i]); }
+}
+
+function copyChain() {
+    let a = [101, 202, 303];
+    let b = a;
+    let c = b;
+    a[1] = 0;
+    a[2] = 0;
+    for (let i = 0; i < 3; i += 1) { println(c[i]); }
+}
+
+function copyReassign() {
+    let a = [11, 22, 33];
+    let b = [1, 2, 3];
+    b = a;
+    a[0] = 99;
+    a[1] = 88;
+    a[2] = 77;
+    for (let i = 0; i < 3; i += 1) { println(b[i]); }
+
+    let z = [0; 3];
+    b = z;
+    z[1] = 55;
+    for (let i = 0; i < 3; i += 1) { println(b[i]); }
+
+    // Self-assignment and annotated copy
+    let s: i64[3] = a;
+    s = s;
+    println(s[0] + s[1] + s[2]);
+
+    // Packed u8 reassignment with adjacent guard scalars
+    let before: i64 = 123456789;
+    let u3: u8[3] = [4, 5, 6];
+    let u3b: u8[3] = [9, 9, 9];
+    u3b = u3;
+    let u9: u8[9] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let u9b: u8[9] = [0; 9];
+    u9b = u9;
+    let after: i64 = 987654321;
+    u3[0] = 0;
+    u9[8] = 0;
+    println(before);
+    println(after);
+    println((u3b[0] as i64) + (u3b[1] as i64) + (u3b[2] as i64));
+    println((u9b[0] as i64) + (u9b[7] as i64) + (u9b[8] as i64));
+}
+
+function copyInLoop() {
+    let a = [1, 2, 3];
+    let snap = [0; 3];
+    let acc = 0;
+    for (let iter = 0; iter < 4; iter += 1) {
+        let local = a;
+        snap = a;
+        a[0] += 10;
+        a[1] += 20;
+        a[2] += 30;
+        acc += local[0] + local[1] + local[2] + snap[0] + snap[1] + snap[2];
+    }
+    println(acc);
+    println(snap[0]);
+    println(snap[1]);
+    println(snap[2]);
+}
+
+function copyLarge() {
+    let a: i64[200] = [0; 200];
+    for (let i = 0; i < 200; i += 1) { a[i] = i + 1; }
+    let b = a;
+    a[0] = -1;
+    a[199] = -1;
+    let sum = 0;
+    for (let i = 0; i < 200; i += 1) { sum += b[i]; }
+    println(sum);
+}
+
+function main() {
+    copyList2();
+    copyList3();
+    copyList9();
+    copyZero2();
+    copyZero3();
+    copyZero9();
+    copyFill2();
+    copyFill3();
+    copyFill9();
+    println(copyMutate4());
+    copyBytes();
+    copyI32();
+    copyChain();
+    copyReassign();
+    copyInLoop();
+    copyLarge();
+}
