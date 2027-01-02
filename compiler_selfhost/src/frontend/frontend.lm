@@ -2457,13 +2457,21 @@ function systemModule(ir: i64[], mem: u8[], path: i64): i64 {
     return -1;
 }
 
-// Keep named imports in 128 buckets after the function index. Namespace
-// aliases occupy a separate list: both io() and io.exists() can be valid.
+// Namespace aliases have their own list so io() and io.exists() can coexist.
+// Leave compact arenas unchanged. Larger projects import many names repeatedly.
+function importBuckets(ir: i64[]): i64 {
+    if (ir[ST_LARGE()] < 2) { return 128; }
+    return 1024;
+}
+
 function importBase(ir: i64[]): i64 { return PAT_BASE(ir) + 1024 + FN_MAX(ir); }
 
 function importBucket(ir: i64[], mem: u8[], token: i64, namespace: bool): i64 {
-    if (namespace) { return importBase(ir) + 128; }
-    return importBase(ir) + (nameBucket(mem, ir[token + 1], ir[token + 2]) & 127);
+    const count = importBuckets(ir);
+    if (namespace) { return importBase(ir) + count; }
+    const module = moduleOf(ir, mem, ir[token + 1]);
+    const hash = nameBucket(mem, ir[token + 1], ir[token + 2]) + module * 37;
+    return importBase(ir) + (hash & (count - 1));
 }
 
 function lookupImport(ir: i64[], mem: u8[], token: i64, namespace: bool): i64 {
@@ -2483,15 +2491,33 @@ function importedName(ir: i64[], row: i64): i64 {
     return name;
 }
 
+// Replace a file import's module index with its function id plus one.
+// Zero is an unresolved name. Builtins and compact hosts retain -1.
+function bindImports(ir: i64[], mem: u8[]) {
+    const base = importBase(ir);
+    const buckets = importBuckets(ir);
+    if (ir[base + buckets + 1] == 0) { return; }
+    for (let i = 0; i < buckets; i += 1) {
+        let row = ir[base + i];
+        while (row != 0) {
+            const target = ir[row + 3];
+            if (target >= 0) {
+                ir[row + 3] = 1 + lookupFn(ir, mem, importedName(ir, row), target);
+            }
+            row = ir[row + 2];
+        }
+    }
+}
+
 function findFn(ir: i64[], mem: u8[], token: i64): i64 {
     let row = 0;
-    if (ir[importBase(ir) + 129] != 0) { row = lookupImport(ir, mem, token, false); }
+    if (ir[importBase(ir) + importBuckets(ir) + 1] != 0) { row = lookupImport(ir, mem, token, false); }
     if (row == 0) { return lookupFn(ir, mem, token, moduleOf(ir, mem, ir[token + 1])); }
+    if (ir[row + 3] >= 0) { return ir[row + 3] - 1; }
     const name = importedName(ir, row);
     const path = ir[row + 1];
     const p = ir[name + 1];
     const l = ir[name + 2];
-    if (ir[row + 3] >= 0) { return lookupFn(ir, mem, name, ir[row + 3]); }
     if (systemModule(ir, mem, path) >= 0) { return -200 - row; }
     if (srcEqStr(mem, ir[path + 1], ir[path + 2], "std/math") || srcEqStr(mem, ir[path + 1], ir[path + 2], "math")) {
         const id = mathId(mem, p, l);
@@ -7355,7 +7381,7 @@ function scanImport(ir: i64[], mem: u8[], start: i64, limit: i64): i64 {
         ir[row + 2] = ir[head];
         ir[row + 3] = target;
         ir[head] = row;
-        if (!namespace) { ir[importBase(ir) + 129] = 1; }
+        if (!namespace) { ir[importBase(ir) + importBuckets(ir) + 1] = 1; }
         row += 4;
         if (ir[name + 4] != TK_COMMA()) { break; }
         name += 8;
@@ -7374,9 +7400,10 @@ function prescanDecls(ir: i64[], mem: u8[]) {
     // Keep the parsed signatures after the function-name index. The
     // backend reuses this region for patches once parsing is complete.
     const aliases = importBase(ir);
-    // 128 named buckets, one namespace list and a flag for named imports.
-    for (let z = 0; z < 130; z += 1) { ir[aliases + z] = 0; }
-    let sig = aliases + 130;
+    // Named buckets, one namespace list and a flag for named imports.
+    const heads = importBuckets(ir) + 2;
+    for (let z = 0; z < heads; z += 1) { ir[aliases + z] = 0; }
+    let sig = aliases + heads;
     const g = genericState(ir);
     for (let z = 0; z < 100; z += 1) { ir[g + z] = 0; }
     for (let z = 16; z < 64; z += 1) { ir[g + z] = -1; }
@@ -7612,6 +7639,7 @@ export function compileFrontend(ir: i64[], mem: u8[]): i64 {
     prescanDecls(ir, mem);
     if (ir[ST_ERR_CNT()] != 0) { return ir[ST_ERR_CNT()]; }
     indexFunctions(ir, mem);
+    bindImports(ir, mem);
 
     seekToken(ir, 0);
     ir[ST_IR_CNT()] = 0;
