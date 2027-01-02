@@ -156,6 +156,17 @@ sema_expr:
     mov eax, dword ptr [r12 + NODE_OFF_TYPE]
     jmp .Lse_ret
 
+# eax = full type, ecx = low-byte kind for indexing, slicing and iteration.
+# A future is not a collection. Fixed arrays use bit 29 for their length.
+sema_index_kind:
+    movzx ecx, al
+    cmp ecx, TY_ARRAY_BASE
+    jae 1f
+    test eax, TY_FUTURE_FLAG
+    jz 1f
+    mov ecx, TY_VOID
+1:  ret
+
 # `xs[i]` or `expr[i]` (array, slice, Vec, or str byte index -> u8)
 .Lse_index:
     cmp qword ptr [r12 + NODE_OFF_B], 0
@@ -171,7 +182,7 @@ sema_expr:
     mov dword ptr [r12 + NODE_OFF_SYM], ecx
     cmp eax, TY_STR
     je .Lse_index_str
-    movzx ecx, al
+    call sema_index_kind
     cmp ecx, TY_VEC_BASE + 1
     jb .Lse_noindex
     cmp ecx, TY_MAP
@@ -202,7 +213,7 @@ sema_expr:
     mov r13d, eax                           # base_ty
     cmp r13d, TY_STR
     je .Lse_ieb_str
-    movzx ecx, r13b
+    call sema_index_kind
     cmp ecx, TY_VEC_BASE + 1
     jb .Lse_ieb_chk_slice
     cmp ecx, TY_MAP
@@ -295,7 +306,7 @@ sema_expr:
     call sema_expr_a
     mov r13d, eax                           # base_ty
     mov dword ptr [r12 + NODE_OFF_AUX], r13d
-    movzx ecx, r13b
+    call sema_index_kind
     cmp ecx, TY_VEC_BASE + 1
     jb .Lse_noindex
     cmp ecx, TY_MAP

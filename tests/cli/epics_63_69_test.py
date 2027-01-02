@@ -307,6 +307,52 @@ async function main() {
 """,
         ("E0204", "E0205", "E0206"),
     )
+    # A break and a normal exit must contribute to the same ownership join.
+    for i, arms in enumerate((
+        "case 1: { const b = a; break; } default: println(0);",
+        "case 1: { const b = a; } default: break;",
+        "case 1: { const b = a; break; }",
+    )):
+        expect_check_fail(tmp, f"e63_switch_move_{i}", f"""function main() {{
+    let a = Vec<i64>.new();
+    switch (1) {{ {arms} }}
+    println(a.len());
+}}
+""", "E0206")
+
+    job_src = """struct Job { id: i64, size: i64 }
+async function runJob(job: Job): i64 { return job.id; }
+async function main() {
+    let job = Job { id: 1, size: 10 };
+    let other = Job { id: 2, size: 10 };
+    let task = runJob(job);
+    REPLACE
+    println(await task);
+    job.id = 3;
+}
+"""
+    for i, stmt in enumerate(("task = runJob(other);", "const next = runJob(other); task = next;")):
+        expect_check_fail(tmp, f"e63_task_replace_{i}", job_src.replace("REPLACE", stmt), "E0205")
+
+    vec_src = """async function make(): Vec<i64> {
+    let values = Vec<i64>.new();
+    values.push(7);
+    return values;
+}
+function main() { let v = make(); BODY }
+"""
+    for i, stmt in enumerate(("println(v[0]);", "println(make()[0]);", "v[0] = 4;",
+                              "v[0] += 4;", "println(v[0..1].len());",
+                              "for (const n of v) { println(n); }")):
+        expect_check_fail(tmp, f"e63_future_vec_{i}", vec_src.replace("BODY", stmt), "E0401")
+    for name, src in (
+        ("reuse", job_src.replace("REPLACE", "println(await task); task = runJob(other);")),
+        ("index", vec_src.replace("BODY", "let xs = await v; println(xs[0]);")),
+    ):
+        path = Path(tmp) / f"e63_await_{name}.lm"
+        path.write_text(src, encoding="utf-8")
+        result = run_luma(["check", str(path)])
+        assert result.returncode == 0, (name, result.stderr)
     print("PASS epic #63: ownership & borrow checker")
 
 
