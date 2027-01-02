@@ -39,7 +39,7 @@ async def exercise(uri):
             await third.send("line\nbreak")
             await asyncio.wait_for(third.wait_closed(), timeout=3)
         await first.send("still here")
-        assert await second.recv() == "Fern    still here"
+        assert await second.recv() == await first.recv() == "Fern    still here"
         # Boundary body sizes, empty/binary frames, and ninth-peer rejection.
         max_body = "x" * 2048
         await first.send(max_body)
