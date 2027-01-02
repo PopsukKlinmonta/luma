@@ -39,9 +39,12 @@ def test(compiler, runner, work):
     host = version.split("(", 1)[1].split(",", 1)[0]
     binary = work / ("calls.exe" if host.startswith("windows-") else "calls")
 
-    def compile_case(target, mode, error=None):
+    def compile_case(target, mode, error=None, line=None, release=False):
         binary.unlink(missing_ok=True)
-        cmd = [compiler, mode, "--target", target, source]
+        cmd = [compiler, mode, "--target", target]
+        if release:
+            cmd.append("--release")
+        cmd.append(source)
         if mode == "build":
             cmd.extend(["-o", binary])
         result = subprocess.run(cmd, cwd=work, capture_output=True, text=True, timeout=10)
@@ -49,10 +52,11 @@ def test(compiler, runner, work):
         if error:
             code, message = error
             if (result.returncode != 1 or binary.exists() or log.count("error[") != 1
-                    or f"error[{code}]" not in log or message not in log):
-                raise AssertionError((target, mode, error, result))
+                    or f"error[{code}]" not in log or message not in log
+                    or (line is not None and f"--> line {line}" not in log)):
+                raise AssertionError((target, mode, error, line, release, result))
         elif result.returncode or (mode == "build" and not binary.is_file()):
-            raise AssertionError((target, mode, result))
+            raise AssertionError((target, mode, release, result))
 
     # An unused helper consumes space in the same arena as the program.
     # Only file I/O should pull in openat, and only tcpListen needs socket.
@@ -97,6 +101,68 @@ def test(compiler, runner, work):
         for target in ("windows-arm64", "windows-x86_64", "windows-x86", "windows-arm32", "linux-arm64"):
             compile_case(target, "check")
             compile_case(target, "build")
+
+    # Extended runtime builtins (crypto, gzip, tls, net.resolve) only exist on
+    # Linux/macOS 64-bit targets; legacy sync only exists on 64-bit x86/ARM64.
+    prod_unsupported = (
+        "linux-x86", "linux-arm32", "windows-x86", "windows-x86_64", "windows-arm64",
+        "windows-arm32", "riscv64", "riscv32", "mbr",
+    )
+    prod_supported = ("x86_64", "linux-arm64", "macos-x86_64", "macos-arm64")
+    for src, call_line, fragment in (
+        ('''import * as crypto from "crypto";
+function main() {
+    let key = Vec<u8>.zeroed(32);
+    let msg = Vec<u8>.zeroed(4);
+    let sig = Vec<u8>.zeroed(64);
+    key[0] = 2;
+    sig[0] = 9;
+    if (crypto.ed25519Verify(key, msg, sig)) { println("accepted"); } else { println("rejected"); }
+}
+''', 8, "crypto"),
+        ('''import * as crypto from "crypto";
+function main() {
+    println(crypto.sha512("abc"));
+}
+''', 3, "crypto"),
+        ('''import * as gzip from "gzip";
+function main() {
+    let data: u8[3] = [97, 98, 99];
+    println(gzip.crc32(data));
+}
+''', 4, "gzip"),
+        ('''import * as tls from "tls";
+function main() {
+    println(tls.connect("example.com", 443));
+}
+''', 3, "tls"),
+        ('''import * as net from "net";
+function main() {
+    println(net.resolve("localhost"));
+}
+''', 3, "net.resolve"),
+    ):
+        source.write_text(src)
+        for target in prod_unsupported:
+            for mode in ("check", "build"):
+                compile_case(target, mode, ("E0501", fragment), line=call_line)
+            if target in ("linux-x86", "windows-x86_64", "windows-arm64"):
+                compile_case(target, "build", ("E0501", fragment), line=call_line, release=True)
+        for target in prod_supported:
+            compile_case(target, "build")
+
+    source.write_text('''import * as sync from "sync";
+function main() {
+    println(sync.mutexCreate());
+}
+''')
+    for target in ("linux-x86", "linux-arm32", "windows-x86", "windows-arm32", "riscv64", "riscv32", "mbr"):
+        for mode in ("check", "build"):
+            compile_case(target, mode, ("E0501", "sync"), line=3)
+        if target in ("linux-x86", "linux-arm32", "windows-x86"):
+            compile_case(target, "build", ("E0501", "sync"), line=3, release=True)
+    for target in (*prod_supported, "windows-x86_64", "windows-arm64"):
+        compile_case(target, "build")
 
     for body, code, message in (
         ('fs.readBytes("input", missing);', "E0301", "undeclared"),
@@ -198,6 +264,34 @@ function main() {
         compile_case(target, "build")
         result = subprocess.check_output([*prefix, binary, "two words"], cwd=work, timeout=10)
         assert result.splitlines() == [b"2", b"two words", b"0"], (target, result)
+
+    # Confirm supported 64-bit POSIX targets keep their expected crypto/gzip output.
+    source.write_text('''import * as crypto from "crypto";
+import * as gzip from "gzip";
+function main() {
+    let key = Vec<u8>.zeroed(32);
+    let msg = Vec<u8>.zeroed(4);
+    let sig = Vec<u8>.zeroed(64);
+    key[0] = 2;
+    sig[0] = 9;
+    if (crypto.ed25519Verify(key, msg, sig)) { println("accepted"); } else { println("rejected"); }
+    println(crypto.sha512("abc"));
+    let data: u8[3] = [97, 98, 99];
+    println(gzip.crc32(data));
+}
+''')
+    sha512_abc = (
+        b"ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
+        b"2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+    )
+    for target, prefix in systems:
+        if target not in ("linux-x86_64", "linux-arm64", "macos-x86_64", "macos-arm64"):
+            continue
+        if prefix and not shutil.which(prefix[0]):
+            continue
+        compile_case(target, "build")
+        result = subprocess.check_output([*prefix, binary], cwd=work, timeout=10)
+        assert result.splitlines() == [b"rejected", sha512_abc, b"891568578"], (target, result)
 
     # 64-bit backends must not sign-extend or truncate the low 32 bits.
     values = [127, 128, -128, -129, 2**31 - 1, 2**31, 2**32 - 1, 2**32, 2**32 + 2048,

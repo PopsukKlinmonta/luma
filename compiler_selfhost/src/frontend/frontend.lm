@@ -3,7 +3,7 @@ import { locate, printSite } from "../common/locations.lm";
 import { compilerVersion } from "../build_info.lm";
 import { hostDefaultTarget } from "../host_target.lm";
 import {
-    isTarget64, TGT_LINUX_X64, TGT_MACOS_X64, TGT_LINUX_A64, TGT_MACOS_A64, TGT_WIN_X64, TGT_MBR,
+    isTarget64, TGT_LINUX_X64, TGT_MACOS_X64, TGT_LINUX_A64, TGT_MACOS_A64, TGT_WIN_X64, TGT_WIN_A64, TGT_MBR,
     MEM_SRC, MEM_RO, RO_MAX, SRC_MAX, ST_LARGE,
     ST_SRC_LEN, ST_TOK_CNT, ST_TOK_POS, ST_TOK_KIND, ST_FN_CNT, ST_SYM_CNT, ST_ERR_CNT,
     ST_RO_LEN, ST_TARGET, ST_IR_CNT, ST_LBL_CNT, ST_IN_UNSAFE, ST_CUR_FN, ST_LOOP_DEP,
@@ -2715,11 +2715,27 @@ function pushSlicePair(ir: i64[], sb: i64) {
     }
 }
 
-// Parse module-qualified builtin calls: os.exit / os.argc / os.argStr / fs.readBytes / fs.writeBytes / fs.writeExec
-function parseProdCall(ir: i64[], mem: u8[], opRet: i64, mask: i64): i64 {
+function supportsProdExt(tgt: i64): bool {
+    return tgt == TGT_LINUX_X64() || tgt == TGT_LINUX_A64() ||
+           tgt == TGT_MACOS_X64() || tgt == TGT_MACOS_A64();
+}
+
+function supportsLegacySync(tgt: i64): bool {
+    return tgt == TGT_MACOS_X64() || tgt == TGT_MACOS_A64() ||
+           tgt == TGT_WIN_X64() || tgt == TGT_WIN_A64();
+}
+
+function prodCallError(op: i64): str {
+    if (op < 20) { return "crypto calls are unavailable on this target"; }
+    if (op < 25) { return "gzip calls are unavailable on this target"; }
+    if (op < 32) { return "net.resolve and IPv6 calls are unavailable on this target"; }
+    return "tls calls are unavailable on this target";
+}
+
+// Parse extended module-qualified builtin calls: crypto.*, gzip.*, tls.*, net.resolve / IPv6
+function parseProdCall(ir: i64[], mem: u8[], opRet: i64, mask: i64, line: i64): i64 {
     const op = opRet & 65535;
     const retTy = opRet >> 16;
-    ir[ST_NEED_EXTRA()] = ir[ST_NEED_EXTRA()] | 8;
     let argc: i64 = 0;
     let m = mask;
     while ((m & 3) != 0) {
@@ -2738,6 +2754,12 @@ function parseProdCall(ir: i64[], mem: u8[], opRet: i64, mask: i64): i64 {
         m = m >> 2;
     }
     if (peekK(ir) == TK_RPAREN()) { adv(ir); }
+    if (!supportsProdExt(ir[ST_TARGET()])) {
+        reportErr(ir, "E0501", prodCallError(op),
+            "target x86_64, linux-arm64, macos-x86_64 or macos-arm64 with the self-hosted compiler", line);
+        return retTy;
+    }
+    ir[ST_NEED_EXTRA()] = ir[ST_NEED_EXTRA()] | 8;
     emitIR(ir, OP_PROD_EXT(), op, argc);
     return retTy;
 }
@@ -3245,75 +3267,74 @@ function parseModCall(ir: i64[], mem: u8[], mp: i64, ml: i64): i64 {
             emitPosixA64Call(ir, OP_NET_CLOSE(), "net.close is unavailable on this target", ln);
             return TY_INT();
         }
-        if (srcEqStr(mem, fnPos, fnLen, "resolve"))      { return parseProdCall(ir, mem, 25 | (TY_STR() << 16), 1); }
-        if (srcEqStr(mem, fnPos, fnLen, "resolve6"))     { return parseProdCall(ir, mem, 26 | (TY_STR() << 16), 1); }
-        if (srcEqStr(mem, fnPos, fnLen, "tcpListen6"))   { return parseProdCall(ir, mem, 27 | (TY_INT() << 16), 5); }
-        if (srcEqStr(mem, fnPos, fnLen, "tcpConnect6"))  { return parseProdCall(ir, mem, 28 | (TY_INT() << 16), 5); }
-        if (srcEqStr(mem, fnPos, fnLen, "udpBind6"))     { return parseProdCall(ir, mem, 29 | (TY_INT() << 16), 5); }
-        if (srcEqStr(mem, fnPos, fnLen, "udpSendTo6"))   { return parseProdCall(ir, mem, 30 | (TY_INT() << 16), 1 | (2 << 2) | (1 << 4) | (1 << 6) | (1 << 8)); }
-        if (srcEqStr(mem, fnPos, fnLen, "udpRecvFrom6")) { return parseProdCall(ir, mem, 31 | (TY_INT() << 16), 1 | (2 << 2)); }
+        if (srcEqStr(mem, fnPos, fnLen, "resolve"))      { return parseProdCall(ir, mem, 25 | (TY_STR() << 16), 1, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "resolve6"))     { return parseProdCall(ir, mem, 26 | (TY_STR() << 16), 1, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "tcpListen6"))   { return parseProdCall(ir, mem, 27 | (TY_INT() << 16), 5, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "tcpConnect6"))  { return parseProdCall(ir, mem, 28 | (TY_INT() << 16), 5, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "udpBind6"))     { return parseProdCall(ir, mem, 29 | (TY_INT() << 16), 5, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "udpSendTo6"))   { return parseProdCall(ir, mem, 30 | (TY_INT() << 16), 1 | (2 << 2) | (1 << 4) | (1 << 6) | (1 << 8), ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "udpRecvFrom6")) { return parseProdCall(ir, mem, 31 | (TY_INT() << 16), 1 | (2 << 2), ln); }
     }
 
     if (srcEqStr(mem, mp, ml, "crypto")) {
         const m5b: i64 = 2 | (2 << 2) | (2 << 4) | (2 << 6) | (2 << 8);
         const m2b: i64 = 2 | (2 << 2);
         const m3b: i64 = 2 | (2 << 2) | (2 << 4);
-        if (srcEqStr(mem, fnPos, fnLen, "sha1"))                    { return parseProdCall(ir, mem, 0  | (TY_STR() << 16), 1); }
-        if (srcEqStr(mem, fnPos, fnLen, "sha384"))                  { return parseProdCall(ir, mem, 1  | (TY_STR() << 16), 1); }
-        if (srcEqStr(mem, fnPos, fnLen, "sha512"))                  { return parseProdCall(ir, mem, 2  | (TY_STR() << 16), 1); }
-        if (srcEqStr(mem, fnPos, fnLen, "hmacSha384"))              { return parseProdCall(ir, mem, 3  | (TY_STR() << 16), 5); }
-        if (srcEqStr(mem, fnPos, fnLen, "hmacSha512"))              { return parseProdCall(ir, mem, 4  | (TY_STR() << 16), 5); }
-        if (srcEqStr(mem, fnPos, fnLen, "hkdfExtract"))             { return parseProdCall(ir, mem, 5  | (TY_STR() << 16), 5); }
-        if (srcEqStr(mem, fnPos, fnLen, "hkdfExpand"))              { return parseProdCall(ir, mem, 6  | (TY_STR() << 16), 21); }
-        if (srcEqStr(mem, fnPos, fnLen, "aes128GcmEncrypt"))        { return parseProdCall(ir, mem, 7  | (TY_INT() << 16), m5b); }
-        if (srcEqStr(mem, fnPos, fnLen, "aes128GcmDecrypt"))        { return parseProdCall(ir, mem, 8  | (TY_INT() << 16), m5b); }
-        if (srcEqStr(mem, fnPos, fnLen, "aes256GcmEncrypt"))        { return parseProdCall(ir, mem, 9  | (TY_INT() << 16), m5b); }
-        if (srcEqStr(mem, fnPos, fnLen, "aes256GcmDecrypt"))        { return parseProdCall(ir, mem, 10 | (TY_INT() << 16), m5b); }
-        if (srcEqStr(mem, fnPos, fnLen, "chacha20Poly1305Encrypt")) { return parseProdCall(ir, mem, 11 | (TY_INT() << 16), m5b); }
-        if (srcEqStr(mem, fnPos, fnLen, "chacha20Poly1305Decrypt")) { return parseProdCall(ir, mem, 12 | (TY_INT() << 16), m5b); }
-        if (srcEqStr(mem, fnPos, fnLen, "x25519Public"))            { return parseProdCall(ir, mem, 13 | (TY_INT() << 16), m2b); }
-        if (srcEqStr(mem, fnPos, fnLen, "x25519Shared"))            { return parseProdCall(ir, mem, 14 | (TY_INT() << 16), m3b); }
-        if (srcEqStr(mem, fnPos, fnLen, "ed25519Public"))           { return parseProdCall(ir, mem, 15 | (TY_INT() << 16), m2b); }
-        if (srcEqStr(mem, fnPos, fnLen, "ed25519Sign"))             { return parseProdCall(ir, mem, 16 | (TY_INT() << 16), m3b); }
-        if (srcEqStr(mem, fnPos, fnLen, "ed25519Verify"))           { return parseProdCall(ir, mem, 17 | (TY_BOOL() << 16), m3b); }
-        if (srcEqStr(mem, fnPos, fnLen, "p256Public"))              { return parseProdCall(ir, mem, 18 | (TY_INT() << 16), m2b); }
-        if (srcEqStr(mem, fnPos, fnLen, "p256Shared"))              { return parseProdCall(ir, mem, 19 | (TY_INT() << 16), m3b); }
+        if (srcEqStr(mem, fnPos, fnLen, "sha1"))                    { return parseProdCall(ir, mem, 0  | (TY_STR() << 16), 1, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "sha384"))                  { return parseProdCall(ir, mem, 1  | (TY_STR() << 16), 1, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "sha512"))                  { return parseProdCall(ir, mem, 2  | (TY_STR() << 16), 1, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "hmacSha384"))              { return parseProdCall(ir, mem, 3  | (TY_STR() << 16), 5, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "hmacSha512"))              { return parseProdCall(ir, mem, 4  | (TY_STR() << 16), 5, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "hkdfExtract"))             { return parseProdCall(ir, mem, 5  | (TY_STR() << 16), 5, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "hkdfExpand"))              { return parseProdCall(ir, mem, 6  | (TY_STR() << 16), 21, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "aes128GcmEncrypt"))        { return parseProdCall(ir, mem, 7  | (TY_INT() << 16), m5b, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "aes128GcmDecrypt"))        { return parseProdCall(ir, mem, 8  | (TY_INT() << 16), m5b, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "aes256GcmEncrypt"))        { return parseProdCall(ir, mem, 9  | (TY_INT() << 16), m5b, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "aes256GcmDecrypt"))        { return parseProdCall(ir, mem, 10 | (TY_INT() << 16), m5b, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "chacha20Poly1305Encrypt")) { return parseProdCall(ir, mem, 11 | (TY_INT() << 16), m5b, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "chacha20Poly1305Decrypt")) { return parseProdCall(ir, mem, 12 | (TY_INT() << 16), m5b, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "x25519Public"))            { return parseProdCall(ir, mem, 13 | (TY_INT() << 16), m2b, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "x25519Shared"))            { return parseProdCall(ir, mem, 14 | (TY_INT() << 16), m3b, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "ed25519Public"))           { return parseProdCall(ir, mem, 15 | (TY_INT() << 16), m2b, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "ed25519Sign"))             { return parseProdCall(ir, mem, 16 | (TY_INT() << 16), m3b, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "ed25519Verify"))           { return parseProdCall(ir, mem, 17 | (TY_BOOL() << 16), m3b, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "p256Public"))              { return parseProdCall(ir, mem, 18 | (TY_INT() << 16), m2b, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "p256Shared"))              { return parseProdCall(ir, mem, 19 | (TY_INT() << 16), m3b, ln); }
     }
 
     if (srcEqStr(mem, mp, ml, "gzip")) {
         const m2b: i64 = 2 | (2 << 2);
-        if (srcEqStr(mem, fnPos, fnLen, "compress"))   { return parseProdCall(ir, mem, 20 | (TY_INT() << 16), m2b); }
-        if (srcEqStr(mem, fnPos, fnLen, "decompress")) { return parseProdCall(ir, mem, 21 | (TY_INT() << 16), m2b); }
-        if (srcEqStr(mem, fnPos, fnLen, "deflate"))    { return parseProdCall(ir, mem, 22 | (TY_INT() << 16), m2b); }
-        if (srcEqStr(mem, fnPos, fnLen, "inflate"))    { return parseProdCall(ir, mem, 23 | (TY_INT() << 16), m2b); }
-        if (srcEqStr(mem, fnPos, fnLen, "crc32"))      { return parseProdCall(ir, mem, 24 | (TY_INT() << 16), 2); }
+        if (srcEqStr(mem, fnPos, fnLen, "compress"))   { return parseProdCall(ir, mem, 20 | (TY_INT() << 16), m2b, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "decompress")) { return parseProdCall(ir, mem, 21 | (TY_INT() << 16), m2b, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "deflate"))    { return parseProdCall(ir, mem, 22 | (TY_INT() << 16), m2b, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "inflate"))    { return parseProdCall(ir, mem, 23 | (TY_INT() << 16), m2b, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "crc32"))      { return parseProdCall(ir, mem, 24 | (TY_INT() << 16), 2, ln); }
     }
 
     if (srcEqStr(mem, mp, ml, "tls")) {
         const m4s: i64 = 1 | (1 << 2) | (1 << 4) | (1 << 6);
         const m6s: i64 = m4s | (1 << 8) | (1 << 10);
-        if (srcEqStr(mem, fnPos, fnLen, "connect"))         { return parseProdCall(ir, mem, 32 | (TY_INT() << 16), 5); }
-        if (srcEqStr(mem, fnPos, fnLen, "connectVersion"))  { return parseProdCall(ir, mem, 33 | (TY_INT() << 16), m4s); }
-        if (srcEqStr(mem, fnPos, fnLen, "listen"))          { return parseProdCall(ir, mem, 34 | (TY_INT() << 16), m4s); }
-        if (srcEqStr(mem, fnPos, fnLen, "listenVersion"))   { return parseProdCall(ir, mem, 35 | (TY_INT() << 16), m6s); }
-        if (srcEqStr(mem, fnPos, fnLen, "accept"))          { return parseProdCall(ir, mem, 36 | (TY_INT() << 16), 1); }
-        if (srcEqStr(mem, fnPos, fnLen, "send"))            { return parseProdCall(ir, mem, 37 | (TY_INT() << 16), 5); }
-        if (srcEqStr(mem, fnPos, fnLen, "sendBytes"))       { return parseProdCall(ir, mem, 38 | (TY_INT() << 16), 1 | (2 << 2) | (1 << 4)); }
-        if (srcEqStr(mem, fnPos, fnLen, "recv"))            { return parseProdCall(ir, mem, 39 | (TY_STR() << 16), 5); }
-        if (srcEqStr(mem, fnPos, fnLen, "recvBytes"))       { return parseProdCall(ir, mem, 40 | (TY_INT() << 16), 1 | (2 << 2)); }
-        if (srcEqStr(mem, fnPos, fnLen, "protocolVersion")) { return parseProdCall(ir, mem, 41 | (TY_INT() << 16), 1); }
-        if (srcEqStr(mem, fnPos, fnLen, "close"))           { return parseProdCall(ir, mem, 42 | (TY_INT() << 16), 1); }
-        if (srcEqStr(mem, fnPos, fnLen, "dtlsConnect"))     { return parseProdCall(ir, mem, 43 | (TY_INT() << 16), m4s); }
-        if (srcEqStr(mem, fnPos, fnLen, "dtlsListen"))      { return parseProdCall(ir, mem, 44 | (TY_INT() << 16), m6s); }
-        if (srcEqStr(mem, fnPos, fnLen, "dtlsAccept"))      { return parseProdCall(ir, mem, 45 | (TY_INT() << 16), 1); }
-        if (srcEqStr(mem, fnPos, fnLen, "wrapFd"))          { return parseProdCall(ir, mem, 46 | (TY_INT() << 16), m6s); }
+        if (srcEqStr(mem, fnPos, fnLen, "connect"))         { return parseProdCall(ir, mem, 32 | (TY_INT() << 16), 5, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "connectVersion"))  { return parseProdCall(ir, mem, 33 | (TY_INT() << 16), m4s, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "listen"))          { return parseProdCall(ir, mem, 34 | (TY_INT() << 16), m4s, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "listenVersion"))   { return parseProdCall(ir, mem, 35 | (TY_INT() << 16), m6s, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "accept"))          { return parseProdCall(ir, mem, 36 | (TY_INT() << 16), 1, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "send"))            { return parseProdCall(ir, mem, 37 | (TY_INT() << 16), 5, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "sendBytes"))       { return parseProdCall(ir, mem, 38 | (TY_INT() << 16), 1 | (2 << 2) | (1 << 4), ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "recv"))            { return parseProdCall(ir, mem, 39 | (TY_STR() << 16), 5, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "recvBytes"))       { return parseProdCall(ir, mem, 40 | (TY_INT() << 16), 1 | (2 << 2), ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "protocolVersion")) { return parseProdCall(ir, mem, 41 | (TY_INT() << 16), 1, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "close"))           { return parseProdCall(ir, mem, 42 | (TY_INT() << 16), 1, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "dtlsConnect"))     { return parseProdCall(ir, mem, 43 | (TY_INT() << 16), m4s, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "dtlsListen"))      { return parseProdCall(ir, mem, 44 | (TY_INT() << 16), m6s, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "dtlsAccept"))      { return parseProdCall(ir, mem, 45 | (TY_INT() << 16), 1, ln); }
+        if (srcEqStr(mem, fnPos, fnLen, "wrapFd"))          { return parseProdCall(ir, mem, 46 | (TY_INT() << 16), m6s, ln); }
     }
 
     if (srcEqStr(mem, mp, ml, "sync")) {
         if (ir[ST_TARGET()] == TGT_LINUX_X64() || ir[ST_TARGET()] == TGT_LINUX_A64()) {
             return parseSync(ir, mem, moduleToken, ln);
         }
-        ir[ST_NEED_EXTRA()] = ir[ST_NEED_EXTRA()] | 16;
         let sub: i64 = -1;
         let na: i64 = 0;
         let rty: i64 = TY_INT();
@@ -3357,8 +3378,17 @@ function parseModCall(ir: i64[], mem: u8[], mp: i64, ml: i64): i64 {
                 }
             }
             if (peekK(ir) == TK_RPAREN()) { adv(ir); }
-            ir[ST_NEED_EXTRA()] = ir[ST_NEED_EXTRA()] | TEXT_MAY_ESCAPE();
-            if (sub >= 0) { emitIR(ir, OP_SYNC_OP(), sub, na); }
+            if (sub >= 0) {
+                if (!supportsLegacySync(ir[ST_TARGET()])) {
+                    reportErr(ir, "E0501", "sync calls are unavailable on this target",
+                        "target x86_64, linux-arm64, macos-x86_64, macos-arm64, windows-x86_64 or windows-arm64 with the self-hosted compiler", ln);
+                    return rty;
+                }
+                ir[ST_NEED_EXTRA()] = ir[ST_NEED_EXTRA()] | 16 | TEXT_MAY_ESCAPE();
+                emitIR(ir, OP_SYNC_OP(), sub, na);
+            } else {
+                ir[ST_NEED_EXTRA()] = ir[ST_NEED_EXTRA()] | TEXT_MAY_ESCAPE();
+            }
             return rty;
         }
     }
