@@ -564,11 +564,13 @@
     xor eax, eax
     ret
 
-# spawn(rsi=fn_ptr, rdx=arg) -> rax=tcb ([0]=fn, [8]=arg, [16]=ret, [24]=hThread)
+# spawn(rsi=fn_ptr, rdx=arg, rcx=extra_args_ptr_or_0) -> rax=tcb ([0]=fn, [8]=arg, [16]=ret, [24]=hThread)
 .Lws_spawn:
-    push rbx; push r12; push r13
+    push rbp; mov rbp, rsp
+    push rbx; push r12; push r13; push r14
+    and rsp, -16
     sub rsp, 48                             # 32B shadow + 16B stack args (rsp % 16 == 0)
-    mov r12, rsi; mov r13, rdx
+    mov r12, rsi; mov r13, rdx; mov r14, rcx
     xor ecx, ecx; mov edx, 4096; mov r8d, 0x3000; mov r9d, 4
     .byte 0xFF, 0x15; .long 0               # VirtualAlloc
 .Lws_p_va1:
@@ -578,7 +580,15 @@
     mov qword ptr [rbx + 8], r13
     mov qword ptr [rbx + 16], 0
     mov qword ptr [rbx + 24], 0
-    xor ecx, ecx                            # lpThreadAttributes
+    test r14, r14; jz 1f
+    mov qword ptr [rbx + 344], 1
+    mov rax, qword ptr [r14 + 0];  mov qword ptr [rbx + 352], rax
+    mov rax, qword ptr [r14 + 8];  mov qword ptr [rbx + 360], rax
+    mov rax, qword ptr [r14 + 16]; mov qword ptr [rbx + 368], rax
+    mov rax, qword ptr [r14 + 24]; mov qword ptr [rbx + 376], rax
+    mov rax, qword ptr [r14 + 32]; mov qword ptr [rbx + 384], rax
+    mov rax, qword ptr [r14 + 40]; mov qword ptr [rbx + 392], rax
+1:  xor ecx, ecx                            # lpThreadAttributes
     xor edx, edx                            # dwStackSize (default)
     lea r8, [rip + .Lws_tramp]              # lpStartAddress
     mov r9, rbx                             # lpParameter
@@ -589,27 +599,38 @@
     test rax, rax; jz .Lws_sp_free
     mov qword ptr [rbx + 24], rax
     mov rax, rbx
-    add rsp, 48; pop r13; pop r12; pop rbx; ret
+    lea rsp, [rbp - 32]; pop r14; pop r13; pop r12; pop rbx; pop rbp; ret
 .Lws_tramp:
-    push rbx
+    push rbp; mov rbp, rsp
+    push rbx; push rdi; push rsi
+    and rsp, -16
     mov rbx, rcx                            # MS x64 arg1 = tcb
     mov rdi, qword ptr [rbx + 8]            # Luma internal ABI arg1 = arg
-    call qword ptr [rbx + 0]
+    cmp qword ptr [rbx + 344], 0; je 2f
+    mov rdi, qword ptr [rbx + 352]
+    mov rsi, qword ptr [rbx + 360]
+    mov rdx, qword ptr [rbx + 368]
+    mov rcx, qword ptr [rbx + 376]
+    mov r8,  qword ptr [rbx + 384]
+    mov r9,  qword ptr [rbx + 392]
+2:  call qword ptr [rbx + 0]
     mov qword ptr [rbx + 16], rax
-    pop rbx
-    ret
+    xor eax, eax
+    lea rsp, [rbp - 24]; pop rsi; pop rdi; pop rbx; pop rbp; ret
 .Lws_sp_free:
     mov rcx, rbx; xor edx, edx; mov r8d, 0x8000
     .byte 0xFF, 0x15; .long 0               # VirtualFree
 .Lws_p_vf1:
 .Lws_sp_fail:
     xor eax, eax
-    add rsp, 48; pop r13; pop r12; pop rbx; ret
+    lea rsp, [rbp - 32]; pop r14; pop r13; pop r12; pop rbx; pop rbp; ret
 
 # join(rsi=tcb) -> rax=ret_val
 .Lws_join:
     test rsi, rsi; jz .Lws_ret0
-    push rbx; sub rsp, 32
+    push rbp; mov rbp, rsp
+    push rbx; push r12
+    and rsp, -16; sub rsp, 32
     mov rbx, rsi
     mov rcx, qword ptr [rbx + 24]; mov edx, 0xFFFFFFFF
     .byte 0xFF, 0x15; .long 0               # WaitForSingleObject
@@ -617,25 +638,24 @@
     mov rcx, qword ptr [rbx + 24]
     .byte 0xFF, 0x15; .long 0               # CloseHandle
 .Lws_p_ch1:
-    push qword ptr [rbx + 16]
-    sub rsp, 40                             # keep 16B aligned + 32B shadow
+    mov r12, qword ptr [rbx + 16]
     mov rcx, rbx; xor edx, edx; mov r8d, 0x8000
     .byte 0xFF, 0x15; .long 0               # VirtualFree
 .Lws_p_vf2:
-    add rsp, 40
-    pop rax
-    add rsp, 32; pop rbx; ret
+    mov rax, r12
+    lea rsp, [rbp - 16]; pop r12; pop rbx; pop rbp; ret
 
 # Atomics
 .Lws_anew:
-    push rbx; sub rsp, 32
+    push rbp; mov rbp, rsp
+    push rbx; and rsp, -16; sub rsp, 32
     mov rbx, rsi
     xor ecx, ecx; mov edx, 4096; mov r8d, 0x3000; mov r9d, 4
     .byte 0xFF, 0x15; .long 0               # VirtualAlloc
 .Lws_p_va2:
     test rax, rax; jz 1f
     mov qword ptr [rax], rbx
-1:  add rsp, 32; pop rbx; ret
+1:  lea rsp, [rbp - 8]; pop rbx; pop rbp; ret
 .Lws_aload:
     mfence
     mov rax, qword ptr [rsi]
@@ -656,15 +676,17 @@
     ret
 .Lws_afree:
     test rsi, rsi; jz .Lws_ret0
-    sub rsp, 40
+    push rbp; mov rbp, rsp
+    and rsp, -16; sub rsp, 32
     mov rcx, rsi; xor edx, edx; mov r8d, 0x8000
     .byte 0xFF, 0x15; .long 0               # VirtualFree
 .Lws_p_vf3:
-    add rsp, 40; xor eax, eax; ret
+    mov rsp, rbp; pop rbp; xor eax, eax; ret
 
 # Mutex: [0]=u32 state (0/1/2), [8]=hEvent (auto-reset)
 .Lws_mnew:
-    push rbx; sub rsp, 32
+    push rbp; mov rbp, rsp
+    push rbx; and rsp, -16; sub rsp, 32
     xor ecx, ecx; mov edx, 4096; mov r8d, 0x3000; mov r9d, 4
     .byte 0xFF, 0x15; .long 0               # VirtualAlloc
 .Lws_p_va3:
@@ -675,13 +697,14 @@
 .Lws_p_ce1:
     mov qword ptr [rbx + 8], rax
     mov rax, rbx
-1:  add rsp, 32; pop rbx; ret
+1:  lea rsp, [rbp - 8]; pop rbx; pop rbp; ret
 .Lws_mlock:
     xor eax, eax
     mov ecx, 1
     lock cmpxchg dword ptr [rsi], ecx
     je .Lws_ret0
-    push rbx; sub rsp, 32
+    push rbp; mov rbp, rsp
+    push rbx; and rsp, -16; sub rsp, 32
     mov rbx, rsi
 1:  mov eax, 2
     xchg dword ptr [rbx], eax
@@ -690,20 +713,22 @@
     .byte 0xFF, 0x15; .long 0               # WaitForSingleObject
 .Lws_p_wf2:
     jmp 1b
-2:  add rsp, 32; pop rbx; ret
+2:  lea rsp, [rbp - 8]; pop rbx; pop rbp; ret
 .Lws_munlock:
     mov eax, -1
     lock xadd dword ptr [rsi], eax
     cmp eax, 1; je .Lws_ret0
     mov dword ptr [rsi], 0
-    sub rsp, 40
+    push rbp; mov rbp, rsp
+    and rsp, -16; sub rsp, 32
     mov rcx, qword ptr [rsi + 8]
     .byte 0xFF, 0x15; .long 0               # SetEvent
 .Lws_p_se1:
-    add rsp, 40; xor eax, eax; ret
+    mov rsp, rbp; pop rbp; xor eax, eax; ret
 .Lws_mfree:
     test rsi, rsi; jz .Lws_ret0
-    push rbx; sub rsp, 32
+    push rbp; mov rbp, rsp
+    push rbx; and rsp, -16; sub rsp, 32
     mov rbx, rsi
     mov rcx, qword ptr [rbx + 8]
     test rcx, rcx; jz 1f
@@ -712,13 +737,14 @@
 1:  mov rcx, rbx; xor edx, edx; mov r8d, 0x8000
     .byte 0xFF, 0x15; .long 0               # VirtualFree
 .Lws_p_vf4:
-    add rsp, 32; pop rbx; xor eax, eax; ret
+    lea rsp, [rbp - 8]; pop rbx; pop rbp; xor eax, eax; ret
 
 # Bounded MPMC Channel:
 # [0]=u32 lock, [4]=u32 closed, [8]=hMutexEvt(auto), [16]=cap, [24]=len, [32]=head, [40]=tail,
 # [48]=hNotEmpty(manual,0), [56]=hNotFull(manual,1), [64..]=i64 ring[cap]
 .Lws_cnew:
-    push rbx; push r12; sub rsp, 40
+    push rbp; mov rbp, rsp
+    push rbx; push r12; and rsp, -16; sub rsp, 32
     cmp rsi, 1; jge 1f
     mov esi, 1
 1:  mov r12, rsi                            # cap
@@ -743,10 +769,11 @@
 .Lws_p_ce4:
     mov qword ptr [rbx + 56], rax
     mov rax, rbx
-2:  add rsp, 40; pop r12; pop rbx; ret
+2:  lea rsp, [rbp - 16]; pop r12; pop rbx; pop rbp; ret
 
 .Lws_csend:
-    push rbx; push r12; sub rsp, 40
+    push rbp; mov rbp, rsp
+    push rbx; push r12; and rsp, -16; sub rsp, 32
     mov rbx, rsi; mov r12, rdx
 1:  mov rsi, rbx; call .Lws_mlock
     cmp dword ptr [rbx + 4], 0; jne 4f
@@ -764,7 +791,7 @@
 .Lws_p_se2:
     mov rsi, rbx; call .Lws_munlock
     mov eax, 1
-    add rsp, 40; pop r12; pop rbx; ret
+    lea rsp, [rbp - 16]; pop r12; pop rbx; pop rbp; ret
 3:  mov rcx, qword ptr [rbx + 56]
     .byte 0xFF, 0x15; .long 0               # ResetEvent(notFull) under lock
 .Lws_p_re1:
@@ -775,10 +802,11 @@
     jmp 1b
 4:  mov rsi, rbx; call .Lws_munlock
     xor eax, eax
-    add rsp, 40; pop r12; pop rbx; ret
+    lea rsp, [rbp - 16]; pop r12; pop rbx; pop rbp; ret
 
 .Lws_crecv:
-    push rbx; push r12; push r13; sub rsp, 32
+    push rbp; mov rbp, rsp
+    push rbx; push r12; push r13; and rsp, -16; sub rsp, 32
     mov rbx, rsi; mov r12, rdx
 1:  mov rsi, rbx; call .Lws_mlock
     cmp qword ptr [rbx + 24], 0; jz 3f
@@ -796,7 +824,7 @@
     mov qword ptr [r12 + 0], 1
     mov qword ptr [r12 + 8], r13
     mov rax, r12
-    add rsp, 32; pop r13; pop r12; pop rbx; ret
+    lea rsp, [rbp - 24]; pop r13; pop r12; pop rbx; pop rbp; ret
 3:  cmp dword ptr [rbx + 4], 0; jne 4f
     mov rcx, qword ptr [rbx + 48]
     .byte 0xFF, 0x15; .long 0               # ResetEvent(notEmpty) under lock
@@ -810,10 +838,11 @@
     mov qword ptr [r12 + 0], 0
     mov qword ptr [r12 + 8], 0
     mov rax, r12
-    add rsp, 32; pop r13; pop r12; pop rbx; ret
+    lea rsp, [rbp - 24]; pop r13; pop r12; pop rbx; pop rbp; ret
 
 .Lws_cclose:
-    push rbx; sub rsp, 32
+    push rbp; mov rbp, rsp
+    push rbx; and rsp, -16; sub rsp, 32
     mov rbx, rsi
     mov rsi, rbx; call .Lws_mlock
     mov dword ptr [rbx + 4], 1
@@ -824,11 +853,12 @@
     .byte 0xFF, 0x15; .long 0               # SetEvent(notFull)
 .Lws_p_se5:
     mov rsi, rbx; call .Lws_munlock
-    add rsp, 32; pop rbx; ret
+    lea rsp, [rbp - 8]; pop rbx; pop rbp; ret
 
 .Lws_cfree:
     test rsi, rsi; jz .Lws_ret0
-    push rbx; sub rsp, 32
+    push rbp; mov rbp, rsp
+    push rbx; and rsp, -16; sub rsp, 32
     mov rbx, rsi
     mov rcx, qword ptr [rbx + 8]
     test rcx, rcx; jz 1f
@@ -845,7 +875,7 @@
 3:  mov rcx, rbx; xor edx, edx; mov r8d, 0x8000
     .byte 0xFF, 0x15; .long 0               # VirtualFree
 .Lws_p_vf5:
-    add rsp, 32; pop rbx; xor eax, eax; ret
+    lea rsp, [rbp - 8]; pop rbx; pop rbp; xor eax, eax; ret
 .Lws_ret0:
     xor eax, eax
     ret

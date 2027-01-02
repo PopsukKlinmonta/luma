@@ -1035,12 +1035,13 @@
     xor eax, eax
     ret
 
-# Thread spawn(rsi=fn_ptr, rdx=arg) -> rax=handle (1 MiB mmap: [0..4095]=TCB, [4096..1M)=stack)
+# Thread spawn(rsi=fn_ptr, rdx=arg, rcx=extra_args_ptr_or_0) -> rax=handle (1 MiB mmap: [0..4095]=TCB, [4096..1M)=stack)
 .Lfso_spawn:
-    push rbx; push r12; push r13
-    sub rsp, 112                            # sizeof(struct thr_param)=104 + align
+    push rbx; push r12; push r13; push r14
+    sub rsp, 104                            # sizeof(struct thr_param)=104 (rsp % 16 == 0)
     mov r12, rsi                            # fn_ptr
     mov r13, rdx                            # arg
+    mov r14, rcx                            # extra_args_ptr or 0
     xor edi, edi
     mov esi, 0x100000                       # 1 MiB
     mov edx, 3                              # PROT_RW
@@ -1054,7 +1055,15 @@
     mov qword ptr [rbx + 8], r12            # fn_ptr
     mov qword ptr [rbx + 16], r13           # arg
     mov qword ptr [rbx + 24], 0             # ret_val
-    # Zero struct thr_param (104B)
+    test r14, r14; jz 1f
+    mov qword ptr [rbx + 344], 1
+    mov rax, qword ptr [r14 + 0];  mov qword ptr [rbx + 352], rax
+    mov rax, qword ptr [r14 + 8];  mov qword ptr [rbx + 360], rax
+    mov rax, qword ptr [r14 + 16]; mov qword ptr [rbx + 368], rax
+    mov rax, qword ptr [r14 + 24]; mov qword ptr [rbx + 376], rax
+    mov rax, qword ptr [r14 + 32]; mov qword ptr [rbx + 384], rax
+    mov rax, qword ptr [r14 + 40]; mov qword ptr [rbx + 392], rax
+1:  # Zero struct thr_param (104B)
     xor eax, eax
     mov ecx, 13
     mov rdi, rsp
@@ -1074,8 +1083,8 @@
     mov eax, 455; syscall                   # FreeBSD SYS_thr_new
     jc .Lfso_sp_unmap
     mov rax, rbx
-    add rsp, 112
-    pop r13; pop r12; pop rbx
+    add rsp, 104
+    pop r14; pop r13; pop r12; pop rbx
     ret
 .Lfso_tramp:
     push rbp; mov rbp, rsp
@@ -1083,7 +1092,14 @@
     mov rbx, rdi                            # tcb
     and rsp, -16
     mov rdi, qword ptr [rbx + 16]           # arg
-    call qword ptr [rbx + 8]                # fn_ptr(arg)
+    cmp qword ptr [rbx + 344], 0; je 2f
+    mov rdi, qword ptr [rbx + 352]
+    mov rsi, qword ptr [rbx + 360]
+    mov rdx, qword ptr [rbx + 368]
+    mov rcx, qword ptr [rbx + 376]
+    mov r8,  qword ptr [rbx + 384]
+    mov r9,  qword ptr [rbx + 392]
+2:  call qword ptr [rbx + 8]                # fn_ptr(arg...)
     mov qword ptr [rbx + 24], rax           # ret_val
     mfence
     mov rdi, rbx                            # state = &tcb.done_state
@@ -1093,8 +1109,8 @@
     mov rdi, rbx; mov esi, 0x100000; mov eax, 73; syscall
 .Lfso_sp_fail:
     xor eax, eax
-    add rsp, 112
-    pop r13; pop r12; pop rbx
+    add rsp, 104
+    pop r14; pop r13; pop r12; pop rbx
     ret
 
 # Thread join(rsi=handle) -> rax=ret_val
