@@ -2508,10 +2508,10 @@ if command -v qemu-aarch64 >/dev/null 2>&1; then
         fail "--no-overflow-checks arm64 mismatch: out=[$NO_OVF_A64_OUT] dw_rc=$DW_A64_RC"
     fi
 
-    for fixture in floats float_across_calls; do
+    for fixture in run/floats regressions/float_across_calls; do
         for profile in "" "--release"; do
-            if "$LUMA" build $profile --target linux-arm64 "$ROOT/tests/run/$fixture.lm" -o "$TMP/floats_a64" >/dev/null &&
-                run_eq "$(cat "$ROOT/tests/run/$fixture.out")" qemu-aarch64 "$TMP/floats_a64"; then
+            if "$LUMA" build $profile --target linux-arm64 "$ROOT/tests/$fixture.lm" -o "$TMP/floats_a64" >/dev/null &&
+                run_eq "$(cat "$ROOT/tests/$fixture.out")" qemu-aarch64 "$TMP/floats_a64"; then
                 ok "$fixture (${profile:-debug}) matches expected output on qemu-aarch64"
             else
                 fail "$fixture (${profile:-debug}) mismatch on qemu-aarch64"
