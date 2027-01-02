@@ -1,0 +1,208 @@
+import * as net from "net";
+import * as os from "os";
+import * as sync from "sync";
+
+function udpPayload(id: i64): str {
+    switch (id) {
+        case 0: { return "for the first client only [udp-0]"; }
+        case 1: { return "TWO"; }
+        case 2: { return "third-udp-worker-distinct-payload-222222222222"; }
+        case 3: { return "FOUR-3"; }
+        case 4: { return "fifth-udp-client-longer-distinct-message-444444444444444"; }
+        case 5: { return "SIX"; }
+        case 6: { return "seventh-udp-worker-unique-body-666666666666666666"; }
+        default: { return "EIGHT-7"; }
+    }
+}
+
+function tcpPayload(id: i64): str {
+    switch (id) {
+        case 0: { return "tcp-first-client-secret-payload-000000000000"; }
+        case 1: { return "T1"; }
+        case 2: { return "tcp-third-connection-unique-data-22222222222222222"; }
+        case 3: { return "TCP-3"; }
+        case 4: { return "tcp-fifth-connection-separate-buffer-44444444444444"; }
+        case 5: { return "T5"; }
+        case 6: { return "tcp-seventh-worker-distinct-stream-6666666666666666"; }
+        default: { return "TCP-7"; }
+    }
+}
+
+function udpReader(job: i64): i64 {
+    const idOpt = sync.chanRecv(job);
+    const fdOpt = sync.chanRecv(job);
+    const startedOpt = sync.chanRecv(job);
+    const doneOpt = sync.chanRecv(job);
+    if (idOpt == null || fdOpt == null || startedOpt == null || doneOpt == null) {
+        return 0;
+    }
+    const id: i64 = idOpt;
+    const fd: i64 = fdOpt;
+    const started: i64 = startedOpt;
+    const done: i64 = doneOpt;
+    const _s = sync.atomicAdd(started, 1);
+    const text = net.udpRecv(fd, 256);
+    const _d = sync.atomicAdd(done, 1);
+    while (sync.atomicLoad(done) < 8) {
+        os.sleepMs(1);
+    }
+    if (strEq(text, udpPayload(id))) { return 1; }
+    return 0;
+}
+
+function tcpReader(job: i64): i64 {
+    const idOpt = sync.chanRecv(job);
+    const fdOpt = sync.chanRecv(job);
+    const startedOpt = sync.chanRecv(job);
+    const doneOpt = sync.chanRecv(job);
+    if (idOpt == null || fdOpt == null || startedOpt == null || doneOpt == null) {
+        return 0;
+    }
+    const id: i64 = idOpt;
+    const fd: i64 = fdOpt;
+    const started: i64 = startedOpt;
+    const done: i64 = doneOpt;
+    const _s = sync.atomicAdd(started, 1);
+    const text = net.recv(fd, 4096);
+    const _d = sync.atomicAdd(done, 1);
+    while (sync.atomicLoad(done) < 8) {
+        os.sleepMs(1);
+    }
+    if (strEq(text, tcpPayload(id))) { return 1; }
+    return 0;
+}
+
+function bindFreeUdp(startPort: i64, outPort: i64[]): i64 {
+    let p = startPort;
+    while (p < startPort + 500) {
+        const fd = net.udpBind("127.0.0.1", p);
+        if (fd >= 0) {
+            outPort[0] = p;
+            return fd;
+        }
+        p += 1;
+    }
+    return -1;
+}
+
+function testUdp(): i64 {
+    let fds = [0; 8];
+    let ports = [0; 8];
+    let jobs = [0; 8];
+    let threads = [0; 8];
+    let nextPort = 47720;
+    let chosen = [0; 1];
+    for (const i of 0..8) {
+        const fd = bindFreeUdp(nextPort, chosen);
+        assert(fd >= 0);
+        fds[i] = fd;
+        ports[i] = chosen[0];
+        nextPort = chosen[0] + 1;
+    }
+    const sender = bindFreeUdp(nextPort, chosen);
+    assert(sender >= 0);
+
+    const started = sync.atomicNew(0);
+    const done = sync.atomicNew(0);
+    assert(started != 0 && done != 0);
+
+    for (const i of 0..8) {
+        const job = sync.chanNew(4);
+        assert(job != 0);
+        assert(sync.chanSend(job, i));
+        assert(sync.chanSend(job, fds[i]));
+        assert(sync.chanSend(job, started));
+        assert(sync.chanSend(job, done));
+        jobs[i] = job;
+        threads[i] = sync.spawn(udpReader, job);
+        assert(threads[i] != 0);
+    }
+
+    while (sync.atomicLoad(started) < 8) {
+        os.sleepMs(1);
+    }
+    os.sleepMs(40);
+
+    for (const i of 0..8) {
+        const msg = udpPayload(i);
+        assert(net.udpSendTo(sender, "127.0.0.1", ports[i], msg) == msg.len());
+        os.sleepMs(5);
+    }
+
+    let okCount = 0;
+    for (const i of 0..8) {
+        okCount += sync.join(threads[i]);
+        sync.chanFree(jobs[i]);
+        assert(net.close(fds[i]) == 0);
+    }
+    assert(net.close(sender) == 0);
+    sync.atomicFree(started);
+    sync.atomicFree(done);
+    return okCount;
+}
+
+function testTcp(): i64 {
+    let port = 48720;
+    let srv = -1;
+    while (port < 49220) {
+        srv = net.tcpListen("127.0.0.1", port);
+        if (srv >= 0) { break; }
+        port += 1;
+    }
+    assert(srv >= 0);
+
+    let clients = [0; 8];
+    let peers = [0; 8];
+    let jobs = [0; 8];
+    let threads = [0; 8];
+    for (const i of 0..8) {
+        clients[i] = net.tcpConnect("127.0.0.1", port);
+        assert(clients[i] >= 0);
+        peers[i] = net.tcpAccept(srv);
+        assert(peers[i] >= 0);
+    }
+
+    const started = sync.atomicNew(0);
+    const done = sync.atomicNew(0);
+    assert(started != 0 && done != 0);
+
+    for (const i of 0..8) {
+        const job = sync.chanNew(4);
+        assert(job != 0);
+        assert(sync.chanSend(job, i));
+        assert(sync.chanSend(job, peers[i]));
+        assert(sync.chanSend(job, started));
+        assert(sync.chanSend(job, done));
+        jobs[i] = job;
+        threads[i] = sync.spawn(tcpReader, job);
+        assert(threads[i] != 0);
+    }
+
+    while (sync.atomicLoad(started) < 8) {
+        os.sleepMs(1);
+    }
+    os.sleepMs(40);
+
+    for (const i of 0..8) {
+        const msg = tcpPayload(i);
+        assert(net.send(clients[i], msg) == msg.len());
+        os.sleepMs(5);
+    }
+
+    let okCount = 0;
+    for (const i of 0..8) {
+        okCount += sync.join(threads[i]);
+        sync.chanFree(jobs[i]);
+        assert(net.close(peers[i]) == 0);
+        assert(net.close(clients[i]) == 0);
+    }
+    assert(net.close(srv) == 0);
+    sync.atomicFree(started);
+    sync.atomicFree(done);
+    return okCount;
+}
+
+function main() {
+    println("udp=" + testUdp().toString() + "/8");
+    println("tcp=" + testTcp().toString() + "/8");
+}
