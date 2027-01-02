@@ -2059,6 +2059,11 @@ then
 else
     fail "FreeBSD ELF64 target validation failed"
 fi
+if python3 -B "$ROOT/tests/cli/freebsd_regressions.py" "$LUMA" >/dev/null; then
+    ok "FreeBSD runtime, host retry, buffered readLine, Vec cache and unified x86_64 fs/os regressions"
+else
+    fail "FreeBSD regression checks failed"
+fi
 
 # 16. TypeScript syntax features: `function` + `fn` alias, `const`/`let`, `let mut` migration diagnostic, mutable `for (let i of ...)`
 cat > "$TMP/ts_syntax.lm" <<'EOF'
@@ -2928,8 +2933,9 @@ else
 fi
 
 if python3 - "$TMP/readline_mac_a64" <<'PYEOF'
-# Both Darwin read error (carry set) and EOF (zero bytes) must
-# reach the same pending-line check, even when cross-compiling.
+# Darwin ARM64 fs.readLine() reads 4 KiB chunks, converts carry-set errors
+# to -errno, retries EINTR, and routes both non-EINTR errors and EOF to the
+# same pending-line check, even when cross-compiling.
 from pathlib import Path
 import struct, sys
 
@@ -2941,18 +2947,23 @@ assert len(matches) == 1, f"expected one Darwin ARM64 stdin read, found {matches
 read = matches[0]
 def target(offset, condition):
     word, = struct.unpack_from("<I", data, offset)
-    assert word & 0xff00001f == 0x54000000 | condition
+    assert word & 0xff00001f == 0x54000000 | condition, hex(word)
     imm = (word >> 5) & 0x7ffff
     return offset + 4 * ((imm ^ 0x40000) - 0x40000)
 
-error = target(read + 8, 2)   # b.hs
-assert struct.unpack_from("<I", data, read + 12)[0] == 0xf100041f  # cmp x0, #1
-eof = target(read + 16, 1)    # b.ne
-assert error == eof and read + 16 < eof < len(data), (read, error, eof)
+assert struct.unpack_from("<I", data, read - 4)[0] == 0xd2820002   # mov x2, #4096
+assert struct.unpack_from("<I", data, read + 8)[0] == 0x54000043   # b.cc +8
+assert struct.unpack_from("<I", data, read + 12)[0] == 0xcb0003e0  # neg x0, x0
+assert struct.unpack_from("<I", data, read + 16)[0] == 0xb100101f  # cmn x0, #4
+retry = target(read + 20, 0)                                       # b.eq retry
+assert retry < read, (retry, read)
+assert struct.unpack_from("<I", data, read + 24)[0] == 0xf100001f  # cmp x0, #0
+eof = target(read + 28, 13)                                        # b.le eof
+assert read + 28 < eof < len(data), (read, eof)
 assert struct.unpack_from("<I", data, eof)[0] & 0xff00001f == 0xb5000014  # cbnz x20, finish
 PYEOF
 then
-    ok "macOS ARM64 fs.readLine() branches to the pending-line check on error and EOF"
+    ok "macOS ARM64 fs.readLine() buffers 4 KiB, retries EINTR, and branches to pending-line check on error/EOF"
 else
     fail "macOS ARM64 fs.readLine() error/EOF code generation"
 fi
