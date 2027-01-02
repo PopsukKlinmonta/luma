@@ -553,11 +553,17 @@ def main():
         p = subprocess.run([cc, "check", source, "--tcp-spin"], capture_output=True, timeout=10)
         assert p.returncode == 2 and b"needs a value" in p.stderr, p
         for flags in (["--target", "windows-x86_64"], ["--target", "linux-arm64"],
-                      ["--target", "macos-x86_64"], ["--lib"], ["-lm"], ["--obj"]):
+                      ["--target", "macos-x86_64"]):
             for command in ("check", "build"):
                 p = subprocess.run([cc, command, source, "--tcp-spin", "1", *flags],
                                    cwd=root, capture_output=True, timeout=10)
                 assert p.returncode == 1 and b"--tcp-spin" in p.stderr, (flags, p)
+        # `luma check` rejects build/linker flags (--lib, -l*, --obj) with exit 2 (#573);
+        # on `luma build`, combining them with --tcp-spin must still diagnose --tcp-spin (exit 1).
+        for flags in (["--lib"], ["-lm"], ["--obj"]):
+            p = subprocess.run([cc, "build", source, "--tcp-spin", "1", *flags],
+                               cwd=root, capture_output=True, timeout=10)
+            assert p.returncode == 1 and b"--tcp-spin" in p.stderr, (flags, p)
         for attempts in (0, 1, 64, 128, "auto"):
             check_receives(cc, root, attempts)
         check_equal_ranges(cc, root)

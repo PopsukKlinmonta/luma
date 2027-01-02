@@ -175,6 +175,27 @@
     .endif
     cmp r13, 0xFF00
     jbe 4f
+    # Directories on Linux tmpfs/ext4 return LONG_MAX from lseek(SEEK_END);
+    # probe with a 1-byte read/pread so directories report EISDIR instead of EFBIG.
+    sub rsp, 16
+    mov rdi, rbx
+    mov rsi, rsp
+    mov edx, 1
+    .if \is_mac
+    35: mov eax, 0x02000003                 # read
+        syscall
+        jnc 36f
+        neg rax
+    36:
+    .else
+    35: xor r10d, r10d                      # offset 0
+        mov eax, r15d                       # pread64
+        syscall
+    .endif
+    cmp rax, -4; je 35b
+    add rsp, 16
+    test rax, rax
+    js 7f                                   # preserve read error (e.g. -EISDIR)
     mov rax, -27                            # EFBIG
     jmp 7f
 4:  X64_FILE_BUFFER \pfx\()_fs_rf_pa, \pfx\()_fs_rf_grow
