@@ -519,11 +519,11 @@ cg_emit_switch:
     push r13
     push r14
     push r15
-    sub rsp, 552
-    # [rsp+0..511]=u32 end_jmp_offs[128], [rsp+512]=end_cnt, [rsp+520]=is_tagged_enum,
-    # [rsp+528]=saved cg_fact_n, [rsp+536]=skip_off
+    sub rsp, 40
+    # [rsp+0]=pending end rel32 head (zero ends the chain),
+    # [rsp+8]=is_tagged_enum, [rsp+16]=saved cg_fact_n, [rsp+24]=skip_off
     mov r12, rdi
-    mov qword ptr [rsp + 512], 0
+    mov qword ptr [rsp + 0], 0
 
     call cg_expr_a
     mov edi, dword ptr [r12 + NODE_OFF_SYM]
@@ -534,10 +534,10 @@ cg_emit_switch:
     xor ecx, ecx
     test eax, eax
     setnz cl
-    mov qword ptr [rsp + 520], rcx
+    mov qword ptr [rsp + 8], rcx
 
     mov rax, qword ptr [rip + cg_fact_n]
-    mov qword ptr [rsp + 528], rax
+    mov qword ptr [rsp + 16], rax
 
     mov r14, qword ptr [r12 + NODE_OFF_B]
 .Lcsw_loop:
@@ -549,7 +549,7 @@ cg_emit_switch:
 
     mov edi, dword ptr [r12 + NODE_OFF_SYM]
     call cg_load_var_rax
-    cmp qword ptr [rsp + 520], 0
+    cmp qword ptr [rsp + 8], 0
     je .Lcsw_have_val
     # mov rax, qword ptr [rax] (48 8B 00)
     mov edi, 0x8B48; call emit_u24
@@ -582,11 +582,11 @@ cg_emit_switch:
     # jne next_case (0F 85 <rel32>)
     mov edi, 0x850F; call emit_u16
     mov rax, qword ptr [rip + g_code_len]
-    mov qword ptr [rsp + 536], rax
+    mov qword ptr [rsp + 24], rax
     call emit_zero32
 
     # Payload destructuring for tagged enums
-    cmp qword ptr [rsp + 520], 0
+    cmp qword ptr [rsp + 8], 0
     je .Lcsw_body
     mov rbx, qword ptr [r15 + NODE_OFF_B]
     mov r13d, 8
@@ -638,25 +638,22 @@ cg_emit_switch:
 
 .Lcsw_body:
     call cg_bchk_clear
-    mov rdi, qword ptr [rsp + 528]
+    mov rdi, qword ptr [rsp + 16]
     call cg_fact_undo
     mov rdi, qword ptr [r15 + NODE_OFF_C]
     call .Lcsw_emit_arm
     call cg_bchk_clear
 
-    # jmp switch_end (E9 <rel32>)
+    # Chain unresolved end jumps through their rel32 fields until switch_end.
     call emit_jmp_op
     mov rax, qword ptr [rip + g_code_len]
-    mov rcx, qword ptr [rsp + 512]
-    cmp rcx, 128
-    jae 1f
-    mov dword ptr [rsp + rcx * 4], eax
-    inc qword ptr [rsp + 512]
-1:  call emit_zero32
+    mov edi, dword ptr [rsp + 0]
+    mov dword ptr [rsp + 0], eax
+    call emit_u32
 
     # Patch jne skip_off -> here
     mov rax, qword ptr [rip + g_code_len]
-    mov rdx, qword ptr [rsp + 536]
+    mov rdx, qword ptr [rsp + 24]
     sub rax, rdx
     sub rax, 4
     mov rcx, qword ptr [rip + g_code_buf]
@@ -670,29 +667,20 @@ cg_emit_switch:
     cmp rdi, -1
     je .Lcsw_patch_ends
     call cg_bchk_clear
-    mov rdi, qword ptr [rsp + 528]
+    mov rdi, qword ptr [rsp + 16]
     call cg_fact_undo
     mov rdi, qword ptr [r12 + NODE_OFF_C]
     call .Lcsw_emit_arm
     call cg_bchk_clear
 
 .Lcsw_patch_ends:
-    mov r13, qword ptr [rip + g_code_len]
-    mov r14, qword ptr [rip + g_code_buf]
-    xor rbx, rbx
-.Lcsw_pe_loop:
-    cmp rbx, qword ptr [rsp + 512]
-    jae .Lcsw_done
-    mov edx, dword ptr [rsp + rbx * 4]
-    mov rax, r13
-    sub rax, rdx
-    sub rax, 4
-    mov dword ptr [r14 + rdx], eax
-    inc rbx
-    jmp .Lcsw_pe_loop
+    mov edi, dword ptr [rsp + 0]
+    test edi, edi
+    jz .Lcsw_done
+    call cg_patch_guard
 
 .Lcsw_done:
-    mov rdi, qword ptr [rsp + 528]
+    mov rdi, qword ptr [rsp + 16]
     call cg_fact_undo
     mov rax, qword ptr [rip + cg_js_top]
     push rax
@@ -725,7 +713,7 @@ cg_emit_switch:
     mov esi, eax
     xor edi, edi
     call cg_emit_lea_rbp                    # rax = &result_slot
-4:  add rsp, 552
+4:  add rsp, 40
     pop r15
     pop r14
     pop r13
