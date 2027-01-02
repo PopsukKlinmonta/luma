@@ -9,20 +9,26 @@
 //   x5 = alloc_fn (Luma arena allocator: x0=size -> x0=ptr)
 //   x6 = bss_ptr  (4096-byte zero-initialized state block)
 //   x7 = os_flag  (0 = Linux ARM64, 1 = macOS ARM64)
-// Preserves callee-saved registers x19..x29, x30. Never touches x18.
+// Preserves callee-saved registers x19..x29, x30, d8..d19. Never touches x18.
 
 .text
 .p2align 4
 .globl _luma_a64_prod_ext_start
 _luma_a64_prod_ext_start:
-    // Save frame and callee-saved registers (x19..x28 + x29/x30 = 12 regs = 96 bytes)
-    stp x29, x30, [sp, #-96]!
+    // Save frame and callee-saved registers (x19..x28 + x29/x30 = 96B, d8..d19 = 96B -> 192B)
+    stp x29, x30, [sp, #-192]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
+    stp d8,  d9,  [sp, #96]
+    stp d10, d11, [sp, #112]
+    stp d12, d13, [sp, #128]
+    stp d14, d15, [sp, #144]
+    stp d16, d17, [sp, #160]
+    stp d18, d19, [sp, #176]
 
     // Global context registers across all handlers:
     //   x19 = args_ptr
@@ -143,12 +149,18 @@ _luma_a64_prod_ext_start:
 .Lpe_ret_neg1:
     mov x0, #-1
 .Lpe_ret:
+    ldp d18, d19, [sp, #176]
+    ldp d16, d17, [sp, #160]
+    ldp d14, d15, [sp, #144]
+    ldp d12, d13, [sp, #128]
+    ldp d10, d11, [sp, #112]
+    ldp d8,  d9,  [sp, #96]
     ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #192
     ret
 
 // ============================================================================

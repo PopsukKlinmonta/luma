@@ -1356,19 +1356,19 @@ pe_chacha20_block:
     rev32 v3.8h, v3.8h
     add v2.4s, v2.4s, v3.4s
     eor v1.16b, v1.16b, v2.16b
-    shl v8.4s, v1.4s, #12
-    usra v8.4s, v1.4s, #20
-    mov v1.16b, v8.16b
+    shl v24.4s, v1.4s, #12
+    usra v24.4s, v1.4s, #20
+    mov v1.16b, v24.16b
     add v0.4s, v0.4s, v1.4s
     eor v3.16b, v3.16b, v0.16b
-    shl v8.4s, v3.4s, #8
-    usra v8.4s, v3.4s, #24
-    mov v3.16b, v8.16b
+    shl v24.4s, v3.4s, #8
+    usra v24.4s, v3.4s, #24
+    mov v3.16b, v24.16b
     add v2.4s, v2.4s, v3.4s
     eor v1.16b, v1.16b, v2.16b
-    shl v8.4s, v1.4s, #7
-    usra v8.4s, v1.4s, #25
-    mov v1.16b, v8.16b
+    shl v24.4s, v1.4s, #7
+    usra v24.4s, v1.4s, #25
+    mov v1.16b, v24.16b
     // Diagonalize rows: v1<<<1, v2<<<2, v3<<<3 (byte ext by 4, 8, 12)
     ext v1.16b, v1.16b, v1.16b, #4
     ext v2.16b, v2.16b, v2.16b, #8
@@ -1379,19 +1379,19 @@ pe_chacha20_block:
     rev32 v3.8h, v3.8h
     add v2.4s, v2.4s, v3.4s
     eor v1.16b, v1.16b, v2.16b
-    shl v8.4s, v1.4s, #12
-    usra v8.4s, v1.4s, #20
-    mov v1.16b, v8.16b
+    shl v24.4s, v1.4s, #12
+    usra v24.4s, v1.4s, #20
+    mov v1.16b, v24.16b
     add v0.4s, v0.4s, v1.4s
     eor v3.16b, v3.16b, v0.16b
-    shl v8.4s, v3.4s, #8
-    usra v8.4s, v3.4s, #24
-    mov v3.16b, v8.16b
+    shl v24.4s, v3.4s, #8
+    usra v24.4s, v3.4s, #24
+    mov v3.16b, v24.16b
     add v2.4s, v2.4s, v3.4s
     eor v1.16b, v1.16b, v2.16b
-    shl v8.4s, v1.4s, #7
-    usra v8.4s, v1.4s, #25
-    mov v1.16b, v8.16b
+    shl v24.4s, v1.4s, #7
+    usra v24.4s, v1.4s, #25
+    mov v1.16b, v24.16b
     // Un-diagonalize rows: v1<<<3 (12), v2<<<2 (8), v3<<<1 (4)
     ext v1.16b, v1.16b, v1.16b, #12
     ext v2.16b, v2.16b, v2.16b, #8
