@@ -4361,6 +4361,12 @@ else
     fail "prod_tls_test"
 fi
 
+if timeout 60s python3 -B "$ROOT/tests/net/tls_cert_validation.py" "$LUMA"; then
+    ok "TLS/DTLS server certificate and key validation"
+else
+    fail "tls_cert_validation"
+fi
+
 # Functional programming compile-time memory safety & formatter checks
 FP_OK=1
 cat << 'EOF' > "$TMP/fp_mut_cap.lm"
