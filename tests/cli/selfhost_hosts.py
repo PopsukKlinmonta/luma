@@ -147,7 +147,21 @@ function main() {
         assert result == [b"4", b"true", b"4", b"two words", b"", b'escaped"quote', b"0",
                           b"0", b"true", b"0", b"4", b"4", b"0", b"false", b"42"], (name, result)
         assert not (work / "scratch/tmp").exists()
-        print(f"[PASS] {name} checks, batch, multi-file build, argv, files and child status")
+        proj_root = work / "new_checks"
+        (proj_root / "a").mkdir(parents=True)
+        bad_new = ["", 'my"app', "-bad", "a\nb", "x" * 241]
+        if not windows:
+            bad_new.append("my\\app")
+        else:
+            bad_new.extend(["\\", "C:", "C:app"])
+        for bad in bad_new:
+            run(proj_root, prefix, compiler, "new", bad, status=2)
+        assert sorted(p.name for p in proj_root.iterdir()) == ["a"], name
+        nested_arg = "a\\b" if windows else "a/b"
+        run(proj_root, prefix, compiler, "new", nested_arg)
+        assert 'name = "b"' in (proj_root / "a/b/luma.toml").read_text().splitlines(), name
+        run(proj_root / "a/b", prefix, compiler, "check", "src/main.lm")
+        print(f"[PASS] {name} checks, batch, multi-file build, argv, files, new and child status")
         if windows and name.endswith("64"):
             bootstrap_windows(work, compiler, prefix, name.split("-")[1])
 
