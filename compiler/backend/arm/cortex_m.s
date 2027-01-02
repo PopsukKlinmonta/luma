@@ -8,7 +8,7 @@
 .intel_syntax noprefix
 .include "compiler/common/defs.inc"
 
-.equ CM_MAX_VARS,   256
+.equ CM_MAX_VARS,   FN_VAR_MAX
 .equ CM_MAX_JUMPS,  JUMPS_MAX
 .equ CM_MAX_TRAPS,  65536
 
@@ -235,8 +235,91 @@ cm_push_r0:
     mov edi, 0xB401; jmp cm_emit16              # push {r0}
 cm_pop_reg:
     # edi = reg (0..7)
+    cmp edi, 7; ja .Lcm_bad_reg
     mov ecx, edi; mov eax, 1; shl eax, cl; or eax, 0xBC00
     mov edi, eax; jmp cm_emit16                 # pop {r<reg>}
+.Lcm_bad_reg:
+    lea rsi, [rip + .Lcm_err_reg]
+    call fatal_error
+
+# cm_sub_sp(edi=bytes) / cm_add_sp(edi=bytes): adjust sp by a multiple of 4
+cm_sub_sp:
+    mov esi, 0xB080
+    jmp cm_adj_sp
+cm_add_sp:
+    mov esi, 0xB000
+cm_adj_sp:
+    push rbx; push r12
+    mov ebx, edi; mov r12d, esi
+1:  test ebx, ebx; jz 3f
+    cmp ebx, 508; jbe 2f
+    mov edi, r12d; or edi, 0x7F; call cm_emit16
+    sub ebx, 508; jmp 1b
+2:  mov edi, ebx; shr edi, 2; or edi, r12d; call cm_emit16
+3:  pop r12; pop rbx; ret
+
+# Shared AAPCS helpers (words 0..3 in r0..r3, words 4+ on stack at [sp + (idx-4)*4])
+cm_is_slice_type:
+    xor eax, eax
+    cmp edi, TY_SLICE_BASE; jb 1f
+    cmp edi, TY_ARRAY_BASE; jae 1f
+    mov eax, 1
+1:  ret
+
+# cm_count_arg_words(rdi=param_node, rsi=arg_node) -> eax=total_words
+cm_count_arg_words:
+    push rbx; push r12; push r13
+    mov r12, rdi; mov r13, rsi; xor ebx, ebx
+1:  cmp r13, -1; je 3f
+    xor ecx, ecx
+    cmp r12, -1; je 2f
+    mov rax, r12; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movzx ecx, byte ptr [rax + NODE_OFF_TYPE]
+    movsxd r12, dword ptr [rax + NODE_OFF_NEXT]
+2:  mov edi, ecx; call cm_is_slice_type
+    add ebx, 1; add ebx, eax
+    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
+    jmp 1b
+3:  mov eax, ebx
+    pop r13; pop r12; pop rbx; ret
+
+# cm_store_sp_word(edi=word_idx): [sp + word_idx*4] = r0
+cm_store_sp_word:
+    push rbx
+    mov ebx, edi
+    cmp ebx, 255; ja 1f
+    mov edi, 0x9000; or edi, ebx; call cm_emit16 # str r0, [sp, #word_idx*4]
+    pop rbx; ret
+1:  shl ebx, 2
+    cmp ebx, 4095; ja 2f
+    mov edi, 0xF8CD; mov esi, ebx; call cm_emit_t2 # str.w r0, [sp, #off]
+    pop rbx; ret
+2:  mov edi, 1; mov esi, ebx; call cm_mov_imm
+    mov edi, 0x4469; call cm_emit16             # add r1, sp, r1
+    mov edi, 0x6008; call cm_emit16             # str r0, [r1, #0]
+    pop rbx; ret
+
+# cm_store_param_word(edi=var_id, esi=word_idx):
+# Stores incoming AAPCS word 0..3 from r0..r3 or word 4+ from [r7 + 8 + (word_idx-4)*4].
+cm_store_param_word:
+    cmp esi, 4; jae 0f
+    jmp cm_store_var
+0:  push rbx; push r12
+    mov ebx, edi
+    sub esi, 2; shl esi, 2; mov r12d, esi
+    cmp r12d, 124; ja 1f
+    mov edi, r12d; shr edi, 2; shl edi, 6; or edi, 0x6838
+    call cm_emit16                              # ldr r0, [r7, #off]
+    jmp 3f
+1:  cmp r12d, 4095; ja 2f
+    mov edi, 0xF8D7; mov esi, r12d; call cm_emit_t2 # ldr.w r0, [r7, #off]
+    jmp 3f
+2:  xor edi, edi; mov esi, r12d; call cm_mov_imm
+    mov edi, 0x1838; call cm_emit16             # adds r0, r7, r0
+    mov edi, 0x6800; call cm_emit16             # ldr r0, [r0, #0]
+3:  mov edi, ebx; xor esi, esi; call cm_store_var
+    pop r12; pop rbx; ret
 
 cm_var_type:
     mov rcx, qword ptr [rip + cm_cur_vmeta]
@@ -588,40 +671,30 @@ cm_emit_fn:
     # Prologue: push {r7, lr}; mov r7, sp; sub sp, frame
     mov edi, 0xB580; call cm_emit16             # push {r7, lr}
     mov edi, 0x466F; call cm_emit16             # mov r7, sp
-    test r9d, r9d; jz .Lcmf_params
-    cmp r9d, 508; ja 1f
-    mov edi, r9d; shr edi, 2; or edi, 0xB080; call cm_emit16 # sub sp, #imm7*4
-    jmp .Lcmf_params
-1:  mov r14d, r9d
-2:  cmp r14d, 508; jbe 3f
-    mov edi, 0xB0FF; call cm_emit16             # sub sp, #508
-    sub r14d, 508; jmp 2b
-3:  test r14d, r14d; jz .Lcmf_params
-    mov edi, r14d; shr edi, 2; or edi, 0xB080; call cm_emit16
+    mov edi, r9d; call cm_sub_sp
 
 .Lcmf_params:
     mov eax, dword ptr [r12 + FN_OFF_NODE]
     shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     mov r13, rax
     mov r14, qword ptr [r13 + NODE_OFF_A]
-    xor ebx, ebx                                # arg index (0..3 in r0..r3)
+    xor ebx, ebx                                # AAPCS word index (0..3 in r0..r3, 4+ on stack)
 .Lcmf_ploop:
     cmp r14, -1; je .Lcmf_body
-    cmp ebx, 4; jae .Lcmf_body
     mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     push rax
     mov edi, dword ptr [rax + NODE_OFF_SYM]
     mov esi, ebx
-    call cm_store_var
+    call cm_store_param_word
     inc ebx
     mov rax, qword ptr [rsp]
-    movzx ecx, byte ptr [rax + NODE_OFF_TYPE]
-    cmp ecx, TY_SLICE_BASE; jb 1f
-    cmp ecx, TY_ARRAY_BASE; jae 1f
-    cmp ebx, 4; jae 1f
+    movzx edi, byte ptr [rax + NODE_OFF_TYPE]
+    call cm_is_slice_type
+    test eax, eax; jz 1f
+    mov rax, qword ptr [rsp]
     mov edi, dword ptr [rax + NODE_OFF_SYM]; inc edi
     mov esi, ebx
-    call cm_store_var
+    call cm_store_param_word
     inc ebx
 1:  pop rax
     movsxd r14, dword ptr [rax + NODE_OFF_NEXT]
@@ -692,16 +765,16 @@ cm_emit_stmt:
     call cm_expr_a
     mov edi, dword ptr [r12 + NODE_OFF_SYM]; mov esi, dword ptr [r12 + NODE_OFF_AUX]; mov edx, 1
     call cm_emit_elem_addr                      # r2 = elem addr
-    mov edi, 0xB404; call cm_emit16             # push {r2}
+    mov edi, 0xB40C; call cm_emit16             # push {r2, r3} (keep SP 8-byte aligned)
     mov rdi, qword ptr [r12 + NODE_OFF_B]; call cm_emit_expr
-    mov edi, 2; call cm_pop_reg                 # r2 = elem addr
+    mov edi, 0xBC0C; call cm_emit16             # pop {r2, r3} -> r2 = elem addr
     cmp dword ptr [r12 + NODE_OFF_EXTRA], TOK_ASSIGN; je 1f
     mov edi, 0x4601; call cm_emit16             # mov r1, r0 (rhs)
     mov edi, dword ptr [r12 + NODE_OFF_TYPE]; call cm_load_r2 # r0 = old
-    mov edi, 0xB404; call cm_emit16             # push {r2}
+    mov edi, 0xB40C; call cm_emit16             # push {r2, r3}
     mov edi, dword ptr [r12 + NODE_OFF_EXTRA]; mov esi, dword ptr [r12 + NODE_OFF_TYPE]
     call cm_emit_binop
-    mov edi, 2; call cm_pop_reg
+    mov edi, 0xBC0C; call cm_emit16             # pop {r2, r3}
 1:  mov edi, dword ptr [r12 + NODE_OFF_TYPE]; call cm_store_r2
     jmp .Lcms_ret
 
@@ -894,10 +967,10 @@ cm_emit_arr_init:
     jmp 1b
 .Lcmai_rep:
     call cm_expr_a
-    call cm_push_r0
+    mov edi, 0xB409; call cm_emit16             # push {r0, r3} (keep SP 8-byte aligned)
     mov edi, r13d; mov esi, 2; call cm_lea_var
     mov edi, 1; mov esi, dword ptr [r12 + NODE_OFF_EXTRA]; call cm_mov_imm
-    xor edi, edi; call cm_pop_reg
+    mov edi, 0xBC09; call cm_emit16             # pop {r0, r3}
     mov rbx, qword ptr [rip + g_code_len]
     mov edi, r15d; call cm_store_r2
     lea rdx, [rip + .Lcm_ty_size]; movzx edx, byte ptr [rdx + r15]
@@ -1069,10 +1142,10 @@ cm_emit_expr:
     cmp ebx, TOK_NEQ; je 1f
     mov rdi, r12; call backend_unsupported_expr; jmp .Lcme_ret   # no new strings without a heap
 1:  call cm_expr_a
-    call cm_push_r0
+    mov edi, 0xB409; call cm_emit16             # push {r0, r3} (keep SP 8-byte aligned)
     mov rdi, qword ptr [r12 + NODE_OFF_B]; call cm_emit_expr
     mov edi, 0x4601; call cm_emit16             # mov r1, r0
-    xor edi, edi; call cm_pop_reg               # r0 = lhs
+    mov edi, 0xBC09; call cm_emit16             # pop {r0, r3} -> r0 = lhs
     mov edi, ebx; mov esi, dword ptr [r12 + NODE_OFF_AUX]; call cm_emit_binop
     jmp .Lcme_ret
 
@@ -1145,11 +1218,15 @@ cm_emit_expr:
     SWITCH_END
     cmp ebx, BUILTIN_BASE;           jae .Lcmc_unsup
 
-    # User function call (args 0..3 -> r0..r3)
+    # User function call (AAPCS: words 0..3 -> r0..r3, words 4+ -> [sp + (idx-4)*4], 8-byte aligned SP)
     mov rax, rbx; shl rax, FN_SHIFT; add rax, qword ptr [rip + g_fns]
     mov eax, dword ptr [rax + FN_OFF_NODE]; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     mov r14, qword ptr [rax + NODE_OFF_A]
     mov r13, qword ptr [r12 + NODE_OFF_A]
+    mov rdi, r14; mov rsi, r13; call cm_count_arg_words
+    shl eax, 2; add eax, 7; and eax, -8         # total_area = align8(W * 4)
+    push rax
+    mov edi, eax; call cm_sub_sp
     xor r15d, r15d
 .Lcmc_arg_loop:
     cmp r13, -1; je .Lcmc_pop_args
@@ -1158,32 +1235,47 @@ cm_emit_expr:
     mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     movzx ecx, byte ptr [rax + NODE_OFF_TYPE]
     movsxd r14, dword ptr [rax + NODE_OFF_NEXT]
-2:  cmp ecx, TY_SLICE_BASE; jb .Lcmc_arg_sc
-    cmp ecx, TY_ARRAY_BASE; jae .Lcmc_arg_sc
+2:  mov edi, ecx; call cm_is_slice_type
+    test eax, eax; jz .Lcmc_arg_sc
     mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     mov edi, dword ptr [rax + NODE_OFF_SYM]
     push rdi; call cm_var_type; pop rdi; push rax
     movzx edx, al; cmp edx, TY_ARRAY_BASE; jb 3f
-    xor esi, esi; call cm_lea_var; call cm_push_r0
-    pop rax; xor edi, edi; mov esi, eax; shr esi, 16; call cm_mov_imm; call cm_push_r0
+    xor esi, esi; call cm_lea_var
+    mov edi, r15d; call cm_store_sp_word
+    pop rax; xor edi, edi; mov esi, eax; shr esi, 16; call cm_mov_imm
+    mov edi, r15d; inc edi; call cm_store_sp_word
     add r15d, 2; jmp .Lcmc_arg_next
-3:  push rdi; xor esi, esi; call cm_load_var; call cm_push_r0
-    pop rdi; pop rax; inc edi; xor esi, esi; call cm_load_var; call cm_push_r0
+3:  push rdi; xor esi, esi; call cm_load_var
+    mov edi, r15d; call cm_store_sp_word
+    pop rdi; pop rax; inc edi; xor esi, esi; call cm_load_var
+    mov edi, r15d; inc edi; call cm_store_sp_word
     add r15d, 2; jmp .Lcmc_arg_next
 .Lcmc_arg_sc:
-    mov rdi, r13; call cm_emit_expr; call cm_push_r0
+    mov rdi, r13; call cm_emit_expr
+    mov edi, r15d; call cm_store_sp_word
     inc r15d
 .Lcmc_arg_next:
     mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
     jmp .Lcmc_arg_loop
 .Lcmc_pop_args:
+    # Pop at most 4 argument words into r0..r3 (never r4..r7 or pc)
     mov r13d, r15d
+    cmp r13d, 4; jbe 4f
+    mov r13d, 4
 4:  test r13d, r13d; jz 5f
-    dec r13d; mov edi, r13d; call cm_pop_reg; jmp 4b
+    mov ecx, r13d; mov eax, 1; shl eax, cl; dec eax
+    or eax, 0xBC00; mov edi, eax; call cm_emit16 # pop {r0..r<R-1>}
+    test r13d, 1; jz 5f
+    mov edi, 0xB001; call cm_emit16             # add sp, #4 (drop alignment pad)
 5:  mov r14, qword ptr [rip + g_code_len]
     mov edi, 0xF000; mov esi, 0xD000; call cm_emit_t2 # bl fn
     mov edi, r14d; mov esi, PATCH_CALL_FN; mov edx, ebx; call patch_add_plain
+    pop rdi                                     # total_area
+    cmp rdi, 16; jbe .Lcme_ret
+    sub rdi, 16                                 # stk_area = total_area - 16
+    call cm_add_sp
     jmp .Lcme_ret
 
 .Lcmc_print:
@@ -1235,10 +1327,11 @@ cm_emit_expr:
 .Lcmc_mwrite32:
     mov r14d, 0x6010                            # str r0, [r2, #0]
 1:  mov r13, qword ptr [r12 + NODE_OFF_A]
-    mov rdi, r13; call cm_emit_expr; call cm_push_r0
+    mov rdi, r13; call cm_emit_expr
+    mov edi, 0xB409; call cm_emit16             # push {r0, r3} (keep SP 8-byte aligned)
     mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]; call cm_emit_expr
-    mov edi, 2; call cm_pop_reg
+    mov edi, 0xBC0C; call cm_emit16             # pop {r2, r3} -> r2 = addr
     mov edi, r14d; call cm_emit16; jmp .Lcme_ret
 
 .Lcmc_addr_of:
@@ -1485,6 +1578,7 @@ SEC_RODATA
 .Lcm_s_assert: .ascii "assertion failed"
 .Lcm_t_msg:    .ascii "error: runtime trap\n"
 .Lcm_unsup:    .asciz "error[E0501]: builtin or feature not yet supported on --target arm-cortex-m\n"
+.Lcm_err_reg:  .asciz "error[E0501]: internal error: invalid register in arm-cortex-m pop\n"
 
 .Lasm_cm_nop:   .asciz "nop"
 .Lasm_cm_yield: .asciz "yield"
