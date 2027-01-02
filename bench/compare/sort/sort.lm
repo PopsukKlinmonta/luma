@@ -1,5 +1,7 @@
 // Sorting Correctness & Speed Benchmark in Luma (v0.2.3)
 
+import * as os from "os";
+
 function insertionSort(xs: i64[]) {
     for (const i of 1..xs.len()) {
         const key = xs[i];
@@ -144,4 +146,5 @@ function main() {
     println(allSorted);
     print("checksum: ");
     println(checksum);
+    if (!edgeOk || !allSorted) { os.exit(1); }
 }

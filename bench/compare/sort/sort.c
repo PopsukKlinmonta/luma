@@ -112,5 +112,5 @@ int main(void) {
     printf("edge_cases_ok: %s\n", edge_ok ? "true" : "false");
     printf("all_sorted_ok: %s\n", all_sorted ? "true" : "false");
     printf("checksum: %" PRId64 "\n", (int64_t)checksum);
-    return 0;
+    return edge_ok && all_sorted ? 0 : 1;
 }
