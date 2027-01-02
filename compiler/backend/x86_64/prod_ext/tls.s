@@ -1024,8 +1024,9 @@ xtls_app_recv:
     pop rdx; pop rax; jmp .Lxpe_ret
 
 .Lxpe_op_tls_accept:
-    mov rdi, qword ptr [r12+0]; call xtls_get_obj
+    mov rdi, qword ptr [r12+0]; mov esi, 0x544D; call xtls_get_obj
     test rax, rax; jz .Lxpe_ret_neg1
+    cmp qword ptr [rax+24], 0; jne .Lxpe_ret_neg1
     mov rbx, rax                                    # srv
     mov rdi, qword ptr [rbx+8]; xor esi, esi; xor edx, edx
     mov eax, 43; mov ecx, 30; call xpe_syscall6
@@ -1046,8 +1047,9 @@ xtls_app_recv:
     pop rdx; pop rax; jmp .Lxpe_ret
 
 .Lxpe_op_dtls_accept:
-    mov rdi, qword ptr [r12+0]; call xtls_get_obj
+    mov rdi, qword ptr [r12+0]; mov esi, 0x544D; call xtls_get_obj
     test rax, rax; jz .Lxpe_ret_neg1
+    cmp qword ptr [rax+24], 0; je .Lxpe_ret_neg1
     mov rbx, rax
     mov edi, 0x544C; call xtls_alloc_obj
     test rax, rax; js .Lxpe_ret_neg1
@@ -1079,18 +1081,18 @@ xtls_app_recv:
     pop rdx; pop rax; jmp .Lxpe_ret
 
 .Lxpe_op_tls_send:
-    mov rdi, qword ptr [r12+0]; call xtls_get_obj; test rax, rax; jz .Lxpe_ret_neg1
+    mov rdi, qword ptr [r12+0]; mov esi, 0x544C; call xtls_get_obj; test rax, rax; jz .Lxpe_ret_neg1
     mov rbx, rax
     mov rdi, qword ptr [r12+16]; call xpe_strlen
     mov rdi, rbx; mov rsi, qword ptr [r12+16]; mov rdx, rax; call xtls_app_send; jmp .Lxpe_ret
 
 .Lxpe_op_tls_send_bytes:
-    mov rdi, qword ptr [r12+0]; call xtls_get_obj; test rax, rax; jz .Lxpe_ret_neg1
+    mov rdi, qword ptr [r12+0]; mov esi, 0x544C; call xtls_get_obj; test rax, rax; jz .Lxpe_ret_neg1
     mov rdx, qword ptr [r12+32]; mov rcx, qword ptr [r12+24]; cmp rdx, rcx; cmova rdx, rcx
     mov rdi, rax; mov rsi, qword ptr [r12+16]; call xtls_app_send; jmp .Lxpe_ret
 
 .Lxpe_op_tls_recv:
-    mov rdi, qword ptr [r12+0]; call xtls_get_obj; test rax, rax; jz .Lxpe_tls_empty
+    mov rdi, qword ptr [r12+0]; mov esi, 0x544C; call xtls_get_obj; test rax, rax; jz .Lxpe_tls_empty
     mov rbx, rax
     mov r8, qword ptr [r12+16]; cmp r8, 1; jge 1f; mov r8d, 1
 1:  push r8; lea rdi, [r8+1]; call r13; pop r8
@@ -1104,16 +1106,16 @@ xtls_app_recv:
     mov edi, 1; call r13; mov byte ptr [rax], 0; jmp .Lxpe_ret
 
 .Lxpe_op_tls_recv_bytes:
-    mov rdi, qword ptr [r12+0]; call xtls_get_obj; test rax, rax; jz .Lxpe_ret_neg1
+    mov rdi, qword ptr [r12+0]; mov esi, 0x544C; call xtls_get_obj; test rax, rax; jz .Lxpe_ret_neg1
     mov rdi, rax; mov rsi, qword ptr [r12+16]; mov rdx, qword ptr [r12+24]
     call xtls_app_recv; jmp .Lxpe_ret
 
 .Lxpe_op_tls_version:
-    mov rdi, qword ptr [r12+0]; call xtls_get_obj; test rax, rax; jz .Lxpe_ret_neg1
+    mov rdi, qword ptr [r12+0]; mov esi, 0x544C; call xtls_get_obj; test rax, rax; jz .Lxpe_ret_neg1
     mov rax, qword ptr [rax+48]; jmp .Lxpe_ret
 
 .Lxpe_op_tls_close:
-    mov rdi, qword ptr [r12+0]; call xtls_get_obj; test rax, rax; jz .Lxpe_ret_neg1
+    mov rdi, qword ptr [r12+0]; xor esi, esi; call xtls_get_obj; test rax, rax; jz .Lxpe_ret_neg1
     mov rbx, rax
     cmp qword ptr [rbx+0], 0x544C; jne 1f
     cmp qword ptr [rbx+48], 0x0002; je 1f

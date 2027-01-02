@@ -37,14 +37,19 @@ tls_alloc_obj:
     ldp x29, x30, [sp], #48
     ret
 
-// tls_get_obj(x0=handle) -> x0=ptr or 0
+// tls_get_obj(x0=handle, x1=expected_magic_or_0) -> x0=ptr or 0
 tls_get_obj:
     cmp x0, #1
     b.lt 1f
     cmp x0, #255
     b.hi 1f
     ldr x0, [x21, x0, lsl #3]
-    ret
+    cbz x0, 1f
+    cbz x1, 2f
+    ldr x9, [x0, #0]
+    cmp x9, x1
+    b.ne 1f
+2:  ret
 1:  mov x0, #0
     ret
 
@@ -54,6 +59,9 @@ tls_free_obj:
     b.lt 1f
     cmp x0, #255
     b.hi 1f
+    ldr x9, [x21, x0, lsl #3]
+    cbz x9, 1f
+    str xzr, [x9, #0]
     str xzr, [x21, x0, lsl #3]
 1:  ret
 

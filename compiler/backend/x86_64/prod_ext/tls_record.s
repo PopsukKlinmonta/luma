@@ -25,17 +25,24 @@ xtls_alloc_obj:
 8:  mov rax, -1; xor edx, edx
 9:  pop r12; pop rbx; pop rbp; ret
 
-# xtls_get_obj(rdi=handle) -> rax=ptr or 0
+# xtls_get_obj(rdi=handle, rsi=expected_magic_or_0) -> rax=ptr or 0
 xtls_get_obj:
     cmp rdi, 1; jl 1f
     cmp rdi, 255; ja 1f
-    mov rax, qword ptr [r14 + rdi*8]; ret
+    mov rax, qword ptr [r14 + rdi*8]
+    test rax, rax; jz 1f
+    test rsi, rsi; jz 2f
+    cmp qword ptr [rax + 0], rsi; jne 1f
+2:  ret
 1:  xor eax, eax; ret
 
 # xtls_free_obj(rdi=handle)
 xtls_free_obj:
     cmp rdi, 1; jl 1f
     cmp rdi, 255; ja 1f
+    mov rax, qword ptr [r14 + rdi*8]
+    test rax, rax; jz 1f
+    mov qword ptr [rax + 0], 0
     mov qword ptr [r14 + rdi*8], 0
 1:  ret
 
