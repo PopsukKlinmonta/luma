@@ -10,7 +10,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-LINUX_ARCHES = ("x86", "arm32", "riscv32", "riscv64", "arm64", "x86_64")
+LINUX_COMPACT = ("x86", "arm32", "riscv32", "riscv64")
+LINUX_ARCHES = (*LINUX_COMPACT, "arm64", "x86_64")
 WINDOWS = {"x86_64": 0x8664, "x86": 0x14C, "arm64": 0xAA64, "arm32": 0x1C4}
 VERSION = (ROOT / "VERSION").read_text().strip()
 
@@ -185,7 +186,7 @@ def main():
             machine = "x86"
         elif machine in ("arm", "armv7l"):
             machine = "arm32"
-        if machine in LINUX_ARCHES:
+        if machine in LINUX_COMPACT:
             exercise(dist, "linux-" + machine, [])
     if sys.platform == "win32":
         machine = args.windows_arch or platform.machine().lower()
