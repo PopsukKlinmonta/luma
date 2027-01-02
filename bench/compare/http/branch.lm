@@ -10,6 +10,12 @@ function main() {
     }
     const srv = net.tcpListen("127.0.0.1", port);
     if (srv < 0) { return; }
+    serve(srv);
+}
+
+// The parsing catch handler needs a stack frame. Keep it out of the
+// accept loop so the compiler can start workers in multi-core builds.
+function serve(srv: i64) {
     const ok = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nHello Luma\n";
     const bad = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     while (true) {

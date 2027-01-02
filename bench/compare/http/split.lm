@@ -12,6 +12,12 @@ function main() {
         println("error: bind failed");
         return;
     }
+    serve(srv);
+}
+
+// The parsing catch handler needs a stack frame. Keep it out of the
+// accept loop so the compiler can start workers in multi-core builds.
+function serve(srv: i64) {
     const resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\n";
     const body = "Hello Luma\n";
     while (true) {
