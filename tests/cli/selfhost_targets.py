@@ -5,11 +5,15 @@ diagnostic or both must build and run with the normal expected output.
 """
 
 MACOS_REJECTIONS = (
-    ("E0002", "unexpected token in expression",
-     "float_expressions functional map_set_str nested_result ts_builtins"),
+    ("E0501", "function types unavailable on this target",
+     "float_expressions functional"),
+    ("E0501", "aggregate type unavailable on this target",
+     "borrowed_containers map_set_str nested_result str_reclaim strings_mut_struct ts_builtins"),
+    ("E0501", "generic declarations unavailable on this target",
+     "generics"),
     ("E0301", "use of undeclared variable",
-     "float_struct generics json_full mut_struct_fields nested_structs opt_edge_cases"
-     " regex_full strings_mut_struct vec_slice_args"),
+     "float_struct json_full mut_struct_fields nested_structs opt_edge_cases"
+     " regex_full vec_slice_args"),
     ("E0302", "call to undeclared function",
      "socket_wait"),
     ("E0302", "unknown module function call",
@@ -21,7 +25,7 @@ MACOS_REJECTIONS = (
     ("E0501", "enum declarations",
      "ascii_case enums_switch optionals_result structs tail_aggregates vec_opt_agg"),
     ("E0501", "mutable vector parameter on this target",
-     "borrowed_containers string_scan vec_append vec_sb"),
+     "string_scan vec_append vec_sb"),
     ("E0501", "numeric runtime on this target",
      "math math_full rand_reduction"),
     ("E0501", "printing floats on this target",
@@ -29,7 +33,7 @@ MACOS_REJECTIONS = (
     ("E0501", "saturating arithmetic on this target",
      "int_types operator_precedence unsigned_math"),
     ("E0501", "text formatting on this target",
-     "recursive_order str_reclaim template_strings"),
+     "recursive_order template_strings"),
     ("E0501", "unsigned 64-bit literals on this target",
      "integer_bases loop_variants mul_call u64_u8_ops unsigned_guard"),
     ("E0501", "unsupported memory intrinsic on this target",

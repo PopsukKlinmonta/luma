@@ -2009,6 +2009,18 @@ function scalarOrRecord(ir: i64[], mem: u8[]): i64 {
         if (stid >= 112 && recordTarget(ir)) { compilerLimit(ir, "struct type index"); return TY_INT(); }
         if (stid >= 0) { return TY_STRUCT_BASE() + stid; }
     }
+    if (ir[ST_ERR_CNT()] != 0) { return TY_INT(); }
+    if (!recordTarget(ir)) {
+        if (peekK(ir) == TK_LPAREN()) {
+            reportAt(ir, mem, p, "error[E0501]: function types unavailable on this target");
+            return TY_INT();
+        }
+        if (peekK(ir) == TK_LT() && (srcEqStr(mem, p, l, "Result") || srcEqStr(mem, p, l, "Vec") ||
+            srcEqStr(mem, p, l, "Map") || srcEqStr(mem, p, l, "Set"))) {
+            reportAt(ir, mem, p, "error[E0501]: aggregate type unavailable on this target");
+            return TY_INT();
+        }
+    }
     reportAt(ir, mem, p, "error[E0002]: expected a valid type name");
     return TY_INT();
 }
@@ -7409,7 +7421,11 @@ function prescanDecls(ir: i64[], mem: u8[]) {
                 return;
             }
         }
-        if (depth == 0 && recordTarget(ir) && genericDecl(ir, i)) {
+        if (depth == 0 && genericDecl(ir, i)) {
+            if (!recordTarget(ir)) {
+                reportAt(ir, mem, ir[TOK_BASE() + i * 4 + 1], "error[E0501]: generic declarations unavailable on this target");
+                return;
+            }
             i = registerTemplate(ir, i);
             if (ir[ST_ERR_CNT()] != 0) { return; }
             continue;

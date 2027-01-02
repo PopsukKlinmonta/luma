@@ -100,9 +100,14 @@ export function importedModule(ir: i64[], mem: u8[], pos: i64, len: i64): i64 {
     const n = normalizedImport(path, mem, size, (pos << 20) | len);
     let module = 0;
     for (let p = base + 4; p < end; p += 8 + readCode32(mem, p + 4)) {
-        if (readCode32(mem, p + 4) == n) {
+        // The first file keeps the spelling from the command line for
+        // diagnostics, even when its queue key omits a leading "./".
+        const endName = p + 8 + readCode32(mem, p + 4);
+        let name = p + 8;
+        while (name + 1 < endName && mem[name] == 46 && mem[name + 1] == 47) { name += 2; }
+        if (endName - name == n) {
             let i = 0;
-            while (i < n && mem[p + 8 + i] == path[i]) { i += 1; }
+            while (i < n && mem[name + i] == path[i]) { i += 1; }
             if (i == n) { return module; }
         }
         module += 1;
