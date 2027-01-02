@@ -750,22 +750,18 @@ function x64EmitRuntime(ir: i64[], mem: u8[], tgt: i64) {
     }
 
     // HLP_PROD_EXT: trampoline setting r9=&HLP_ALLOC, r10=&bss[0x1000], r11=os_flag -> pure x86_64 prod_ext blob!
-    if ((ir[ST_NEED_EXTRA()] & 8) != 0) {
+    if ((ir[ST_NEED_EXTRA()] & 8) != 0 && tgt != TGT_WIN_X64()) {
         ir[ST_H_PROD_EXT()] = ir[ST_CODE_LEN()];
-        if (tgt == TGT_WIN_X64()) {
-            emit8(ir, mem, 0x48); emit8(ir, mem, 0xC7); emit8(ir, mem, 0xC0); emit32(ir, mem, -1); emit8(ir, mem, 0xC3);
-        } else {
-            // lea r9, [rip + HLP_ALLOC]
-            emit8(ir, mem, 0x4C); emit8(ir, mem, 0x8D); emit8(ir, mem, 0x0D);
-            const curA = ir[ST_CODE_LEN()]; emit32(ir, mem, ir[ST_H_ALLOC()] - (curA + 4));
-            // lea r10, [rip + bss + 0x1000]
-            emit8(ir, mem, 0x4C); emit8(ir, mem, 0x8D); emit8(ir, mem, 0x15);
-            const pbX = ir[ST_CODE_LEN()]; emit32(ir, mem, 0); addPatch(ir, pbX, PAT_BSS(), 0x1000, 0);
-            // mov r11d, os_flag
-            emit8(ir, mem, 0x41); emit8(ir, mem, 0xBB);
-            if (tgt == TGT_MACOS_X64()) { emit32(ir, mem, 1); } else { emit32(ir, mem, 0); }
-            emitProdExtX64(ir, mem);
-        }
+        // lea r9, [rip + HLP_ALLOC]
+        emit8(ir, mem, 0x4C); emit8(ir, mem, 0x8D); emit8(ir, mem, 0x0D);
+        const curA = ir[ST_CODE_LEN()]; emit32(ir, mem, ir[ST_H_ALLOC()] - (curA + 4));
+        // lea r10, [rip + bss + 0x1000]
+        emit8(ir, mem, 0x4C); emit8(ir, mem, 0x8D); emit8(ir, mem, 0x15);
+        const pbX = ir[ST_CODE_LEN()]; emit32(ir, mem, 0); addPatch(ir, pbX, PAT_BSS(), 0x1000, 0);
+        // mov r11d, os_flag
+        emit8(ir, mem, 0x41); emit8(ir, mem, 0xBB);
+        if (tgt == TGT_MACOS_X64()) { emit32(ir, mem, 1); } else { emit32(ir, mem, 0); }
+        emitProdExtX64(ir, mem);
     }
 }
 
@@ -2033,7 +2029,7 @@ export function codegenX64(ir: i64[], mem: u8[], release: bool) {
             loadLocal(ir, mem, a + 1, 1);
             emit8(ir, mem, 0xF3); emit8(ir, mem, 0xA4);
             emit8(ir, mem, 0xC6); emit8(ir, mem, 7); emit8(ir, mem, 0);
-        } else if (op == OP_PROD_EXT()) {
+        } else if (op == OP_PROD_EXT() && tgt != TGT_WIN_X64()) {
             // Stack has argc pairs pushed in order: arg0.val, arg0.len, ..., arg(b-1).val, arg(b-1).len (top=arg(b-1).len)
             // Build 96B ProdArgs at [rsp] (after sub rsp, 96)
             emit8(ir, mem, 0x48); emit8(ir, mem, 0x83); emit8(ir, mem, 0xEC); emit8(ir, mem, 96);
@@ -2620,97 +2616,6 @@ export function codegenX32(ir: i64[], mem: u8[]) {
             if (a != 0) { emit32(ir, mem, 493); } else { emit32(ir, mem, 420); }
             x32CallHelper(ir, mem, HLP_FS_WRITE());
             emit8(ir, mem, 0x50);
-        } else if (op == OP_PROD_EXT()) {
-            // Stack has argc pairs pushed in order: arg0.val, arg0.len, ..., arg(b-1).val, arg(b-1).len (top=arg(b-1).len)
-            // Build 96B ProdArgs at [rsp] (after sub rsp, 96)
-            emit8(ir, mem, 0x48); emit8(ir, mem, 0x83); emit8(ir, mem, 0xEC); emit8(ir, mem, 96);
-            for (let pi: i64 = 0; pi < b; pi = pi + 1) {
-                const stkBase = 96 + (b - 1 - pi) * 16;
-                // val at [rsp + stkBase + 8], len at [rsp + stkBase]
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0x8B); emit8(ir, mem, 0x84); emit8(ir, mem, 0x24); emit32(ir, mem, stkBase + 8);
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0x84); emit8(ir, mem, 0x24); emit32(ir, mem, pi * 16);
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0x8B); emit8(ir, mem, 0x84); emit8(ir, mem, 0x24); emit32(ir, mem, stkBase);
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0x84); emit8(ir, mem, 0x24); emit32(ir, mem, pi * 16 + 8);
-            }
-            emit8(ir, mem, 0xBF); emit32(ir, mem, a);                                                    // mov edi, op
-            emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xE6);                            // mov rsi, rsp
-            x64CallHelper(ir, mem, HLP_PROD_EXT());
-            emit8(ir, mem, 0x48); emit8(ir, mem, 0x81); emit8(ir, mem, 0xC4); emit32(ir, mem, 96 + b * 16);
-            emit8(ir, mem, 0x50);                                                                        // push rax
-        } else if (op == OP_SYNC_OP()) {
-            // Pop args in reverse order: b=3 -> rdx, rsi, rdi; b=2 -> rsi, rdi; b=1 -> rdi
-            if (b >= 3) { emit8(ir, mem, 0x5A); }
-            if (b >= 2) { emit8(ir, mem, 0x5E); }
-            if (b >= 1) { emit8(ir, mem, 0x5F); }
-            if (a == 0) {
-                emit8(ir, mem, 0xBF); emit32(ir, mem, 16);
-                x64CallHelper(ir, mem, HLP_ALLOC());
-                emit8(ir, mem, 0x50);
-            } else if (a == 1) {
-                // mutexLock(rdi): mov ecx, 1; spin: xor eax,eax; lock cmpxchg [rdi], rcx; jnz spin
-                emit8(ir, mem, 0xB9); emit32(ir, mem, 1);
-                emit8(ir, mem, 0x31); emit8(ir, mem, 0xC0);
-                emit8(ir, mem, 0xF0); emit8(ir, mem, 0x48); emit8(ir, mem, 0x0F); emit8(ir, mem, 0xB1); emit8(ir, mem, 0x0F);
-                emit8(ir, mem, 0x75); emit8(ir, mem, 0xF7);
-            } else if (a == 2) {
-                // mutexUnlock(rdi): mov qword [rdi], 0
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0xC7); emit8(ir, mem, 0x07); emit32(ir, mem, 0);
-            } else if (a == 3) {
-                // atomicLoad(rdi)
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0x8B); emit8(ir, mem, 0x07);
-                emit8(ir, mem, 0x50);
-            } else if (a == 4) {
-                // atomicStore(rdi, rsi): xchg [rdi], rsi
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0x87); emit8(ir, mem, 0x37);
-            } else if (a == 5) {
-                // atomicAdd(rdi, rsi): lock xadd [rdi], rsi; push rsi
-                emit8(ir, mem, 0xF0); emit8(ir, mem, 0x48); emit8(ir, mem, 0x0F); emit8(ir, mem, 0xC1); emit8(ir, mem, 0x37);
-                emit8(ir, mem, 0x56);
-            } else if (a == 6) {
-                // atomicCas(rdi=p, rsi=exp, rdx=des): mov rax, rsi; lock cmpxchg [rdi], rdx; sete al; movzx eax, al; push rax
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xF0);
-                emit8(ir, mem, 0xF0); emit8(ir, mem, 0x48); emit8(ir, mem, 0x0F); emit8(ir, mem, 0xB1); emit8(ir, mem, 0x17);
-                emit8(ir, mem, 0x0F); emit8(ir, mem, 0x94); emit8(ir, mem, 0xC0);
-                emit8(ir, mem, 0x0F); emit8(ir, mem, 0xB6); emit8(ir, mem, 0xC0);
-                emit8(ir, mem, 0x50);
-            } else if (a == 7) {
-                // chanCreate(rdi=cap)
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0x85); emit8(ir, mem, 0xFF);
-                emit8(ir, mem, 0x75); emit8(ir, mem, 5);
-                emit8(ir, mem, 0xBF); emit32(ir, mem, 1);
-                emit8(ir, mem, 0x57);
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0xC1); emit8(ir, mem, 0xE7); emit8(ir, mem, 3);
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0x83); emit8(ir, mem, 0xC7); emit8(ir, mem, 48);
-                x64CallHelper(ir, mem, HLP_ALLOC());
-                emit8(ir, mem, 0x59);                                                                    // pop rcx (cap)
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0x48); emit8(ir, mem, 24);    // mov [rax+24], rcx
-                emit8(ir, mem, 0x50);
-            } else if (a == 8) {
-                // chanSend(rdi=ch, rsi=val) -> 1 or 0
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0x83); emit8(ir, mem, 0x7F); emit8(ir, mem, 32); emit8(ir, mem, 0);
-                emit8(ir, mem, 0x74); emit8(ir, mem, 4);
-                emit8(ir, mem, 0x31); emit8(ir, mem, 0xC0); emit8(ir, mem, 0xEB); emit8(ir, mem, 24);
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0x8B); emit8(ir, mem, 0x47); emit8(ir, mem, 16);    // mov rax, [rdi+16] (tail)
-                emit8(ir, mem, 0x31); emit8(ir, mem, 0xD2);                                              // xor edx, edx
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0xF7); emit8(ir, mem, 0x77); emit8(ir, mem, 24);    // div qword [rdi+24]
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0x74); emit8(ir, mem, 0xD7); emit8(ir, mem, 40); // mov [rdi+rdx*8+40], rsi
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0xFF); emit8(ir, mem, 0x47); emit8(ir, mem, 16);    // inc qword [rdi+16]
-                emit8(ir, mem, 0xB8); emit32(ir, mem, 1);                                                // mov eax, 1
-                emit8(ir, mem, 0x50);
-            } else if (a == 9) {
-                // chanRecv(rdi=ch) -> val (0 if empty)
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0x8B); emit8(ir, mem, 0x47); emit8(ir, mem, 8);     // mov rax, [rdi+8] (head)
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0x3B); emit8(ir, mem, 0x47); emit8(ir, mem, 16);    // cmp rax, [rdi+16]
-                emit8(ir, mem, 0x72); emit8(ir, mem, 4);
-                emit8(ir, mem, 0x31); emit8(ir, mem, 0xC0); emit8(ir, mem, 0xEB); emit8(ir, mem, 15);
-                emit8(ir, mem, 0x31); emit8(ir, mem, 0xD2);
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0xF7); emit8(ir, mem, 0x77); emit8(ir, mem, 24);
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0xFF); emit8(ir, mem, 0x47); emit8(ir, mem, 8);
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0x8B); emit8(ir, mem, 0x44); emit8(ir, mem, 0xD7); emit8(ir, mem, 40);
-                emit8(ir, mem, 0x50);
-            } else if (a == 10) {
-                emit8(ir, mem, 0x48); emit8(ir, mem, 0xC7); emit8(ir, mem, 0x47); emit8(ir, mem, 32); emit32(ir, mem, 1);
-            }
         } else if (op == OP_TRAP()) {
             x32JmpHelper(ir, mem, HLP_TRAP());
         } else if (op == OP_ENDFUNC()) {
