@@ -126,6 +126,8 @@ jobs:
         run: |
           mkdir -p build/comparisons
           python3 bench/compare/run_all.py --only matched -n 2 --http-reqs 500 --clang clang --results build/comparisons
+          python3 -B bench/compare/test_batch.py
+          python3 -B bench/compare/test_service.py
           python3 bench/compare/service/run.py --smoke
           python3 bench/compare/service/run.py --handler-only --smoke
           python3 -B bench/compare/logs/report.py --luma ./build/luma --clang clang --rows 50000 --check

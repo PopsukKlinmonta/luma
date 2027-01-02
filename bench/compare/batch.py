@@ -39,37 +39,32 @@ def pin_cpu(parser, cpu):
 
 def timed_run(directory, cmd, expected, timeout=TIMEOUT_S):
     with subprocess.Popen(cmd, cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
-        timed_out = threading.Event()
+        expired = threading.Event()
 
-        def on_timeout():
-            timed_out.set()
-            child.kill()
+        def stop():
+            if child.poll() is None:
+                expired.set()
+                child.kill()
 
-        timer = threading.Timer(timeout, on_timeout)
+        timer = threading.Timer(timeout, stop)
         timer.start()
         try:
-            ready = child.stdout.readline().strip()
-            if timed_out.is_set():
-                raise TimeoutError(f"{cmd}: timeout after {timeout}s")
-            if ready != b"ready":
-                raise RuntimeError(f"{cmd}: setup failed")
+            ready = child.stdout.readline()
+            if ready.strip() != b"ready":
+                status = f" (exit {child.wait()})" if not ready else ""
+                raise RuntimeError(f"{cmd}: setup failed{status}")
             start = time.perf_counter_ns()
-            try:
-                child.stdin.write(b"go\n")
-                child.stdin.flush()
-            except BrokenPipeError:
-                if timed_out.is_set():
-                    raise TimeoutError(f"{cmd}: timeout after {timeout}s") from None
-                raise
+            child.stdin.write(b"go\n")
+            child.stdin.flush()
             result = child.stdout.readline().strip()
             elapsed = time.perf_counter_ns() - start
-            rc = child.wait()
-            if timed_out.is_set():
-                raise TimeoutError(f"{cmd}: timeout after {timeout}s")
-            if rc or result != str(expected).encode():
+            if child.wait() or result != str(expected).encode():
                 raise RuntimeError(f"{cmd}: expected {expected}, got {result!r} (exit {child.returncode})")
             return elapsed
         finally:
             timer.cancel()
+            timer.join()
             if child.poll() is None:
                 child.kill()
+            if expired.is_set():
+                raise TimeoutError(f"{cmd}: benchmark timeout after {timeout} seconds") from None
