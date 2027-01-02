@@ -489,6 +489,55 @@
 .Lrp_pfx: .asciz "error: panic: "
 .Lrt_panic_end:
 
+.macro UEFI_X64_RESTORE_REGS
+    movups xmm6,  xmmword ptr [rsp + 0]
+    movups xmm7,  xmmword ptr [rsp + 16]
+    movups xmm8,  xmmword ptr [rsp + 32]
+    movups xmm9,  xmmword ptr [rsp + 48]
+    movups xmm10, xmmword ptr [rsp + 64]
+    movups xmm11, xmmword ptr [rsp + 80]
+    movups xmm12, xmmword ptr [rsp + 96]
+    movups xmm13, xmmword ptr [rsp + 112]
+    movups xmm14, xmmword ptr [rsp + 128]
+    movups xmm15, xmmword ptr [rsp + 144]
+    add rsp, 168
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rsi
+    pop rdi
+    pop rbp
+    pop rbx
+    ret
+.endm
+
+.macro UEFI_X64_ABORT_EXIT data_lbl
+    lea r9, [rip + \data_lbl]
+\data_lbl:
+    cmp qword ptr [r9 + UEFI_DATA_EXITED], 0
+    jne 90f
+    mov rsp, qword ptr [r9 + UEFI_DATA_RSP]
+    mov rax, 0x8000000000000015             # EFI_ABORTED
+    UEFI_X64_RESTORE_REGS
+90: and rsp, -16
+    sub rsp, 32
+    mov rax, qword ptr [r9 + UEFI_DATA_SYSTAB]
+    test rax, rax
+    jz 91f
+    mov rax, qword ptr [rax + 0x58]         # RuntimeServices
+    test rax, rax
+    jz 91f
+    mov ecx, 2                              # EfiResetShutdown
+    mov rdx, 0x8000000000000015             # EFI_ABORTED
+    xor r8d, r8d
+    xor r9d, r9d
+    call qword ptr [rax + 0x68]             # ResetSystem
+91: cli
+    hlt
+    jmp 91b
+.endm
+
 .Lrt_uefi_panic_start:
     sub rsp, 520
     mov r10, rdi
@@ -515,19 +564,7 @@
     sub rdx, rsi
     .byte 0xE8; .long 0
 .Lupn_p_write:
-    mov rsp, qword ptr [rip + .Lupn_p_rsp]
-.Lupn_p_rsp:
-    mov rax, 0x8000000000000015
-    add rsp, 8
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rsi
-    pop rdi
-    pop rbp
-    pop rbx
-    ret
+    UEFI_X64_ABORT_EXIT .Lupn_p_data
 .Lupn_pfx: .asciz "error: panic: "
 .Lrt_uefi_panic_end:
 
@@ -541,7 +578,17 @@
     push r13
     push r14
     push r15
-    sub rsp, 8                      # 8 pushes + 8 bytes -> rsp % 16 == 0 before `call main`
+    sub rsp, 168                    # 8 pushes + 168B (10*16B xmm6..15 + 8B pad) -> rsp % 16 == 0
+    movups xmmword ptr [rsp + 0],   xmm6
+    movups xmmword ptr [rsp + 16],  xmm7
+    movups xmmword ptr [rsp + 32],  xmm8
+    movups xmmword ptr [rsp + 48],  xmm9
+    movups xmmword ptr [rsp + 64],  xmm10
+    movups xmmword ptr [rsp + 80],  xmm11
+    movups xmmword ptr [rsp + 96],  xmm12
+    movups xmmword ptr [rsp + 112], xmm13
+    movups xmmword ptr [rsp + 128], xmm14
+    movups xmmword ptr [rsp + 144], xmm15
     mov qword ptr [rip + .Lue_p_imgh], rcx
 .Lue_p_imgh:
     mov qword ptr [rip + .Lue_p_systab], rdx
@@ -554,17 +601,157 @@
 .Lrt_uefi_entry_end:
 
 .Lrt_uefi_exit_start:
-    add rsp, 8
-    pop r15
+    push rax                                # preserve EFI_STATUS return value
+    lea r12, [rip + .Luex_p_data]
+.Luex_p_data:
+    cmp qword ptr [r12 + UEFI_DATA_EXITED], 0
+    jne .Luex_post_exit
+    mov r13, qword ptr [r12 + UEFI_DATA_ARENA_HEAD]
+    test r13, r13
+    jz .Luex_no_free
+    mov rax, qword ptr [r12 + UEFI_DATA_SYSTAB]
+    test rax, rax
+    jz .Luex_no_free
+    mov rbx, qword ptr [rax + 0x60]         # SystemTable->BootServices
+    test rbx, rbx
+    jz .Luex_no_free
+    mov r14, qword ptr [r13 + 32]           # overflow slab linked list head
+    mov qword ptr [r13 + 32], 0
+    mov qword ptr [r13 + 24], 0
+    mov r15, rsp
+    and rsp, -16
+    sub rsp, 32
+.Luex_free_lp:
+    test r14, r14
+    jz .Luex_free_done
+    mov r12, qword ptr [r14]                # next slab
+    lea rcx, [r14 - 16]                     # raw AllocatePool pointer
+    call qword ptr [rbx + 0x48]             # BootServices->FreePool
+    mov r14, r12
+    jmp .Luex_free_lp
+.Luex_free_done:
+    mov rsp, r15
+.Luex_no_free:
+    pop rax
+    UEFI_X64_RESTORE_REGS
+.Luex_post_exit:
+    pop rdx                                 # ResetStatus (0 for void main or return value)
+    and rsp, -16
+    sub rsp, 32
+    mov rax, qword ptr [r12 + UEFI_DATA_SYSTAB]
+    test rax, rax
+    jz .Luex_halt
+    mov rax, qword ptr [rax + 0x58]         # RuntimeServices
+    test rax, rax
+    jz .Luex_halt
+    mov rax, qword ptr [rax + 0x68]         # RuntimeServices->ResetSystem
+    test rax, rax
+    jz .Luex_halt
+    mov ecx, 2                              # EfiResetShutdown
+    xor r8d, r8d                            # DataSize = 0
+    xor r9d, r9d                            # ResetData = NULL
+    call rax
+.Luex_halt:
+    cli
+    hlt
+    jmp .Luex_halt
+.Lrt_uefi_exit_end:
+
+# UEFI x86_64 slab refill trampoline for HELPER_STR_ALLOC: records &arena_hdr in UEFI_DATA_ARENA_HEAD
+.Luefi_slab:
+    mov qword ptr [rip + .Lus_p_ahead], r8
+.Lus_p_ahead:
+    .byte 0xE9; .long 0                     # jmp HELPER_VEC_GROW
+.Luefi_slab_end:
+
+# __rt_uefi_try_alloc(rdi=size) -> rax=ptr | 0 (fallible UEFI string-arena allocator, never traps)
+.Lrt_uefi_try_alloc_start:
+    add rdi, 15
+    jo .Luta_zero
+    and rdi, -16
+    jle .Luta_zero
+    lea r8, [rip + .Luta_p_bss]             # &arena_hdr
+.Luta_p_bss:
+    mov rax, qword ptr [r8 + 8]
+    test rax, rax
+    jnz .Luta_space
+    lea rax, [r8 + 64]
+    mov qword ptr [r8 + 8], rax
+    mov qword ptr [r8 + 16], 0x100000 - 64
+.Luta_space:
+    cmp rdi, qword ptr [r8 + 16]
+    ja .Luta_refill
+    sub qword ptr [r8 + 16], rdi
+    lea rcx, [rax + rdi]
+    mov qword ptr [r8 + 8], rcx
+    ret
+.Luta_refill:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    and rsp, -16
+    sub rsp, 48                             # [0..31] shadow, [32] new_raw
+    mov r12, rdi                            # rounded size
+    mov r13, r8                             # arena_hdr
+    lea r9, [rip + .Luta_p_data]
+.Luta_p_data:
+    cmp qword ptr [r9 + UEFI_DATA_EXITED], 0
+    jne .Luta_fail
+    mov rax, qword ptr [r9 + UEFI_DATA_SYSTAB]
+    test rax, rax
+    jz .Luta_fail
+    mov rbx, qword ptr [rax + 0x60]         # BootServices
+    test rbx, rbx
+    jz .Luta_fail
+    mov qword ptr [r9 + UEFI_DATA_ARENA_HEAD], r13
+    mov rax, r12
+    add rax, 32                             # 16B Vec header + 16B slab link + data
+    jc .Luta_fail
+    mov r14d, 65536
+    cmp rax, r14
+    cmova r14, rax
+    mov qword ptr [rsp + 32], 0
+    mov ecx, 2                              # EfiLoaderData
+    mov rdx, r14
+    lea r8, [rsp + 32]
+    call qword ptr [rbx + 0x40]             # BootServices->AllocatePool
+    test rax, rax
+    jnz .Luta_fail
+    mov rax, qword ptr [rsp + 32]           # new_raw
+    test rax, rax
+    jz .Luta_fail
+    mov qword ptr [rax], r14                # Vec header: mapped_bytes
+    mov qword ptr [rax + 8], 0
+    lea rcx, [rax + 16]                     # slab ptr (matches HELPER_VEC_FREE)
+    mov rdx, qword ptr [r13 + 32]           # prev slab_head
+    mov qword ptr [rcx], rdx
+    mov qword ptr [r13 + 32], rcx
+    inc qword ptr [r13 + 24]
+    lea rax, [rcx + 16]                     # returned str ptr
+    lea rdx, [rax + r12]
+    mov qword ptr [r13 + 8], rdx            # new cursor
+    mov rdx, r14
+    sub rdx, 32
+    sub rdx, r12
+    mov qword ptr [r13 + 16], rdx           # new remaining
+    jmp .Luta_done
+.Luta_fail:
+    xor eax, eax
+.Luta_done:
+    lea rsp, [rbp - 32]
     pop r14
     pop r13
     pop r12
-    pop rsi
-    pop rdi
-    pop rbp
     pop rbx
+    pop rbp
     ret
-.Lrt_uefi_exit_end:
+.Luta_zero:
+    xor eax, eax
+    ret
+.Lrt_uefi_try_alloc_end:
 
 # __rt_uefi_write(rsi = UTF-8 ptr, rdx = byte len) -> writes to ConOut->OutputString as UTF-16LE
 # Expands bare `\n` to `\r\n`, handles 1/2/3-byte UTF-8, preserves all SysV callee-saved regs.
@@ -735,7 +922,8 @@
     ret
 .Lrt_uefi_vendor_end:
 
-# __rt_uefi_mem_bytes() -> rax = total usable physical RAM in bytes via BootServices->GetMemoryMap
+# __rt_uefi_mem_bytes() -> rax = total RAM in bytes known to the firmware via BootServices->GetMemoryMap
+# (includes runtime services code/data and ACPI NVS memory)
 .Lrt_uefi_mem_start:
     push rbp
     mov rbp, rsp
@@ -879,7 +1067,7 @@
     ret
 .Lrt_uefi_conctl_end:
 
-# __rt_uefi_key(edi=blocking 0/1) -> rax = UnicodeChar or (ScanCode << 16) or -1
+# __rt_uefi_key(edi=blocking 0/1) -> rax = UnicodeChar or (0x10000 | ScanCode) or -1
 .Lrt_uefi_key_start:
     push rbp
     mov rbp, rsp
@@ -906,21 +1094,28 @@
     jz .Luk_got
     test r13d, r13d
     jz .Luk_none
+    mov rcx, 0x8000000000000006             # EFI_NOT_READY
+    cmp rax, rcx
+    jne .Luk_none                           # hardware/device error -> return -1
     test r12, r12
     jz .Luk_none
     mov rax, qword ptr [rbx + 16]           # ConIn->WaitForKey
+    test rax, rax
+    jz .Luk_none
     mov qword ptr [rsp + 40], rax
     mov ecx, 1
     lea rdx, [rsp + 40]
     lea r8,  [rsp + 48]
     call qword ptr [r12 + 0x60]             # BootServices->WaitForEvent
+    test rax, rax
+    jnz .Luk_none                           # WaitForEvent failed -> return -1
     jmp .Luk_retry
 .Luk_got:
     movzx eax, word ptr [rsp + 34]          # UnicodeChar
     test eax, eax
     jnz .Luk_done
     movzx eax, word ptr [rsp + 32]          # ScanCode
-    shl eax, 16
+    or eax, 0x10000
     jmp .Luk_done
 .Luk_none:
     mov rax, -1
@@ -981,6 +1176,176 @@
     ret
 .Lrt_uefi_reset_end:
 
+# Shared UTF-8 -> UTF-16LE converter (single definition per #802, full UTF-8 + surrogate pairs per #173).
+# Inputs: rsi=UTF-8 src (NUL-terminated), rdi=CHAR16 dst, rdx=limit (dst_end - 2, leaves room for NUL).
+# On exit: NUL written at [rdi], rdi advanced 2 bytes past NUL. Clobbers rax, rcx, r8, r9, rsi, rdi.
+.macro UEFI_X64_UTF8_TO_UTF16 slash_map
+.Lu816_lp_\@:
+    movzx eax, byte ptr [rsi]
+    test al, al
+    jz .Lu816_done_\@
+    cmp rdi, rdx
+    jae .Lu816_done_\@
+    inc rsi
+    test al, 0x80
+    jnz .Lu816_mb_\@
+.if \slash_map
+    cmp al, 47                              # '/' -> '\'
+    jne .Lu816_st_\@
+    mov al, 92
+.endif
+    jmp .Lu816_st_\@
+.Lu816_mb_\@:
+    mov ecx, eax
+    and ecx, 0xE0
+    cmp ecx, 0xC0
+    jne .Lu816_chk3_\@
+    # 2-byte UTF-8: 110xxxxx 10xxxxxx
+    movzx ecx, byte ptr [rsi]
+    xor ecx, 0x80
+    test cl, 0xC0
+    jnz .Lu816_rep_\@
+    inc rsi
+    and eax, 0x1F
+    shl eax, 6
+    or eax, ecx
+    jmp .Lu816_st_\@
+.Lu816_chk3_\@:
+    mov ecx, eax
+    and ecx, 0xF0
+    cmp ecx, 0xE0
+    jne .Lu816_chk4_\@
+    # 3-byte UTF-8: 1110xxxx 10xxxxxx 10xxxxxx
+    movzx ecx, byte ptr [rsi]
+    xor ecx, 0x80
+    test cl, 0xC0
+    jnz .Lu816_rep_\@
+    movzx r8d, byte ptr [rsi + 1]
+    xor r8d, 0x80
+    test r8b, 0xC0
+    jnz .Lu816_rep_\@
+    add rsi, 2
+    and eax, 0x0F
+    shl eax, 12
+    shl ecx, 6
+    or eax, ecx
+    or eax, r8d
+    jmp .Lu816_st_\@
+.Lu816_chk4_\@:
+    mov ecx, eax
+    and ecx, 0xF8
+    cmp ecx, 0xF0
+    jne .Lu816_rep_\@
+    # 4-byte UTF-8: 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx -> UTF-16 surrogate pair
+    movzx ecx, byte ptr [rsi]
+    xor ecx, 0x80
+    test cl, 0xC0
+    jnz .Lu816_rep_\@
+    movzx r8d, byte ptr [rsi + 1]
+    xor r8d, 0x80
+    test r8b, 0xC0
+    jnz .Lu816_rep_\@
+    movzx r9d, byte ptr [rsi + 2]
+    xor r9d, 0x80
+    test r9b, 0xC0
+    jnz .Lu816_rep_\@
+    add rsi, 3
+    and eax, 0x07
+    shl eax, 18
+    shl ecx, 12
+    shl r8d, 6
+    or eax, ecx
+    or eax, r8d
+    or eax, r9d
+    cmp eax, 0x10000
+    jb .Lu816_rep_\@
+    cmp eax, 0x10FFFF
+    ja .Lu816_rep_\@
+    lea rcx, [rdi + 2]
+    cmp rcx, rdx
+    jae .Lu816_done_\@
+    sub eax, 0x10000
+    mov ecx, eax
+    shr ecx, 10
+    or ecx, 0xD800
+    mov word ptr [rdi], cx
+    and eax, 0x3FF
+    or eax, 0xDC00
+    mov word ptr [rdi + 2], ax
+    add rdi, 4
+    jmp .Lu816_lp_\@
+.Lu816_rep_\@:
+    mov eax, 0xFFFD
+.Lu816_st_\@:
+    mov word ptr [rdi], ax
+    add rdi, 2
+    jmp .Lu816_lp_\@
+.Lu816_done_\@:
+    mov word ptr [rdi], 0
+    add rdi, 2
+.endm
+
+# Shared UTF-16LE -> UTF-8 converter (joins surrogate pairs into 4-byte UTF-8 per #173/#642).
+# Inputs: rsi=CHAR16 src, rcx=max units, rdi=UTF-8 dst, rdx=limit (dst_end - 1, leaves room for NUL).
+# On exit: NUL written at [rdi] (rdi points to NUL). Clobbers rax, rcx, r8, r9, rsi, rdi.
+.macro UEFI_X64_UTF16_TO_UTF8
+.Lu168_lp_\@:
+    test rcx, rcx
+    jz .Lu168_done_\@
+    movzx eax, word ptr [rsi]
+    test eax, eax
+    jz .Lu168_done_\@
+    add rsi, 2
+    dec rcx
+    cmp eax, 0x80
+    jae .Lu168_mb_\@
+    cmp rdi, rdx
+    jae .Lu168_done_\@
+    mov byte ptr [rdi], al
+    inc rdi
+    jmp .Lu168_lp_\@
+.Lu168_mb_\@:
+    cmp eax, 0x800
+    jae .Lu168_chk34_\@
+    lea r8, [rdi + 2]
+    cmp r8, rdx
+    ja .Lu168_done_\@
+    mov r8d, eax; shr r8d, 6; or r8d, 0xC0; mov byte ptr [rdi], r8b
+    and eax, 0x3F; or eax, 0x80; mov byte ptr [rdi + 1], al
+    add rdi, 2
+    jmp .Lu168_lp_\@
+.Lu168_chk34_\@:
+    mov r8d, eax; and r8d, 0xFC00; cmp r8d, 0xD800; jne .Lu168_u3_\@
+    test rcx, rcx; jz .Lu168_u3_\@
+    movzx r9d, word ptr [rsi]
+    mov r8d, r9d; and r8d, 0xFC00; cmp r8d, 0xDC00; jne .Lu168_u3_\@
+    add rsi, 2
+    dec rcx
+    and eax, 0x3FF; shl eax, 10
+    and r9d, 0x3FF; or eax, r9d
+    add eax, 0x10000
+    lea r8, [rdi + 4]
+    cmp r8, rdx
+    ja .Lu168_done_\@
+    mov r8d, eax; shr r8d, 18; or r8d, 0xF0; mov byte ptr [rdi], r8b
+    mov r8d, eax; shr r8d, 12; and r8d, 0x3F; or r8d, 0x80; mov byte ptr [rdi + 1], r8b
+    mov r8d, eax; shr r8d, 6;  and r8d, 0x3F; or r8d, 0x80; mov byte ptr [rdi + 2], r8b
+    and eax, 0x3F; or eax, 0x80; mov byte ptr [rdi + 3], al
+    add rdi, 4
+    jmp .Lu168_lp_\@
+.Lu168_u3_\@:
+    lea r8, [rdi + 3]
+    cmp r8, rdx
+    ja .Lu168_done_\@
+    mov r8d, eax; shr r8d, 12; or r8d, 0xE0; mov byte ptr [rdi], r8b
+    mov r8d, eax; shr r8d, 6;  and r8d, 0x3F; or r8d, 0x80; mov byte ptr [rdi + 1], r8b
+    and eax, 0x3F; or eax, 0x80; mov byte ptr [rdi + 2], al
+    add rdi, 3
+    jmp .Lu168_lp_\@
+.Lu168_done_\@:
+    mov byte ptr [rdi], 0
+.endm
+
 # __rt_uefi_fs(rdi=path, rsi=out_opt, edx=op):
 #   op 0: fileExists(path) -> 0/1
 #   op 1: fileSize(path)   -> fsize or -1
@@ -995,7 +1360,7 @@
     push r14
     push r15
     and rsp, -16
-    sub rsp, 1216
+    sub rsp, 2176                           # [128..1151]=path16(1024B), [1152..2175]=infoBuf(1024B)
     mov qword ptr [rsp + 48], rdx           # op
     mov qword ptr [rsp + 56], rsi           # out_opt
     mov qword ptr [rsp + 112], rdi          # path
@@ -1022,7 +1387,7 @@
     test r13, r13
     jz .Lufs_fail
 
-    # op == 3: cmdline() from LoadedImage->LoadOptions
+    # op == 3: cmdline() from LoadedImage->LoadOptions (UTF-16LE -> UTF-8 in string arena)
     cmp qword ptr [rsp + 48], 3
     jne .Lufs_open_vol
     mov eax, dword ptr [r13 + 0x30]         # LoadOptionsSize (bytes)
@@ -1033,30 +1398,19 @@
     jz .Lufs_fail
     test r15, r15
     jz .Lufs_fail
-    mov qword ptr [rsp + 104], 0
-    mov ecx, 2                              # EfiLoaderData
-    lea rdx, [r14 + 1]
-    lea r8,  [rsp + 104]
-    call qword ptr [rbx + 0x40]             # AllocatePool
-    test rax, rax
-    jnz .Lufs_fail
-    mov rax, qword ptr [rsp + 104]
+    lea rdi, [r14 + r14 * 2 + 1]            # 3 bytes per CHAR16 + NUL
+    .byte 0xE8; .long 0                     # call HELPER_UEFI_TRY_ALLOC
+.Lufs_p_talloc1:
     test rax, rax
     jz .Lufs_fail
-    mov rdi, rax
-    xor ecx, ecx
-.Lufs_cmd_lp:
-    cmp rcx, r14
-    jae .Lufs_cmd_end
-    movzx edx, word ptr [r15 + rcx * 2]
-    test edx, edx
-    jz .Lufs_cmd_end
-    mov byte ptr [rdi], dl
-    inc rdi
-    inc rcx
-    jmp .Lufs_cmd_lp
-.Lufs_cmd_end:
-    mov byte ptr [rdi], 0
+    mov r12, rax                            # dst start
+    mov rsi, r15
+    mov rcx, r14
+    mov rdi, r12
+    lea rdx, [r14 + r14 * 2]
+    add rdx, r12                            # limit = dst + nchars * 3
+    UEFI_X64_UTF16_TO_UTF8
+    mov rax, r12
     jmp .Lufs_ret
 
 .Lufs_open_vol:
@@ -1081,25 +1435,11 @@
     test r13, r13
     jz .Lufs_fail
 
-    # Convert path to UTF-16LE at [rsp + 128], replacing '/' with '\'
+    # Convert path to UTF-16LE at [rsp + 128..1151], replacing '/' with '\'
     mov rsi, qword ptr [rsp + 112]
     lea rdi, [rsp + 128]
-    lea rdx, [rsp + 638]                    # room for NUL
-.Lufs_p16:
-    movzx eax, byte ptr [rsi]
-    test al, al
-    jz .Lufs_p16_done
-    cmp rdi, rdx
-    jae .Lufs_p16_done
-    inc rsi
-    cmp al, 47                              # '/'
-    jne 1f
-    mov al, 92                              # '\'
-1:  mov word ptr [rdi], ax
-    add rdi, 2
-    jmp .Lufs_p16
-.Lufs_p16_done:
-    mov word ptr [rdi], 0
+    lea rdx, [rsp + 1150]                   # room for NUL
+    UEFI_X64_UTF8_TO_UTF16 1
 
     # root->Open(root, &file, path16, READ=1, 0)
     mov qword ptr [rsp + 88], 0
@@ -1124,15 +1464,15 @@
     jmp .Lufs_ret
 
 .Lufs_get_info:
-    mov qword ptr [rsp + 96], 512
+    mov qword ptr [rsp + 96], 1024
     mov rcx, r14
     lea rdx, [rip + .Lufs_g_finfo]
     lea r8,  [rsp + 96]
-    lea r9,  [rsp + 640]                    # info_buf
+    lea r9,  [rsp + 1152]                   # info_buf (1024B)
     call qword ptr [r14 + 0x40]             # file->GetInfo
     test rax, rax
     jnz .Lufs_close_both_fail
-    mov r15, qword ptr [rsp + 648]          # EFI_FILE_INFO.FileSize (+8)
+    mov r15, qword ptr [rsp + 1160]         # EFI_FILE_INFO.FileSize (+8)
 
     # op == 1: fileSize -> close file & root, return fsize
     cmp qword ptr [rsp + 48], 1
@@ -1143,17 +1483,15 @@
     jmp .Lufs_ret
 
 .Lufs_read_body:
-    # op == 2: AllocatePool(2, fsize + 1, &str_buf) & file->Read
-    mov qword ptr [rsp + 104], 0
-    mov ecx, 2
-    lea rdx, [r15 + 1]
-    lea r8,  [rsp + 104]
-    call qword ptr [rbx + 0x40]             # AllocatePool
+    # op == 2: allocate fsize + 1 in string arena (fallible, returns null on OOM) & file->Read
+    test r15, r15
+    js .Lufs_close_both_fail
+    lea rdi, [r15 + 1]
+    .byte 0xE8; .long 0                     # call HELPER_UEFI_TRY_ALLOC
+.Lufs_p_talloc2:
     test rax, rax
-    jnz .Lufs_close_both_fail
-    mov r12, qword ptr [rsp + 104]          # str_buf
-    test r12, r12
     jz .Lufs_close_both_fail
+    mov r12, rax                            # str_buf
     mov qword ptr [rsp + 96], r15
     test r15, r15
     jz .Lufs_read_ok
@@ -1162,9 +1500,7 @@
     mov r8, r12
     call qword ptr [r14 + 0x20]             # file->Read
     test rax, rax
-    jz .Lufs_read_ok
-    mov rcx, r12; call qword ptr [rbx + 0x48] # FreePool
-    jmp .Lufs_close_both_fail
+    jnz .Lufs_close_both_fail
 .Lufs_read_ok:
     mov rax, qword ptr [rsp + 96]
     mov byte ptr [r12 + rax], 0
@@ -1227,7 +1563,7 @@
     push r14
     push r15
     and rsp, -16
-    sub rsp, 672
+    sub rsp, 1184                           # [112..1135]=path16(1024B)
     mov qword ptr [rsp + 96], rsi           # cmdline
     mov r14, rdi                            # path
     mov r12, qword ptr [rip + .Lub_p_imgh]
@@ -1280,26 +1616,11 @@
     jmp .Lub_dp_walk
 .Lub_dp_found:
 
-    # 4. Convert path to UTF-16LE at [rsp + 112], '/' -> '\', compute pathBytes (with NUL)
+    # 4. Convert path to UTF-16LE at [rsp + 112..1135], '/' -> '\', compute pathBytes (with NUL)
     mov rsi, r14
     lea rdi, [rsp + 112]
-    lea rdx, [rsp + 622]
-.Lub_p16:
-    movzx eax, byte ptr [rsi]
-    test al, al
-    jz .Lub_p16_done
-    cmp rdi, rdx
-    jae .Lub_p16_done
-    inc rsi
-    cmp al, 47
-    jne 2f
-    mov al, 92
-2:  mov word ptr [rdi], ax
-    add rdi, 2
-    jmp .Lub_p16
-.Lub_p16_done:
-    mov word ptr [rdi], 0
-    add rdi, 2
+    lea rdx, [rsp + 1134]
+    UEFI_X64_UTF8_TO_UTF16 1
     lea rax, [rsp + 112]
     sub rdi, rax                            # pathBytes (incl. NUL)
     mov qword ptr [rsp + 104], rdi
@@ -1349,7 +1670,11 @@
     call qword ptr [rbx + 0x48]             # FreePool(dpBuf)
     test r15, r15
     jz .Lub_loaded
-    mov rax, r15
+    mov rcx, qword ptr [rsp + 72]           # childHandle (may be valid on EFI_SECURITY_VIOLATION)
+    test rcx, rcx
+    jz 1f
+    call qword ptr [rbx + 0xE0]             # BootServices->UnloadImage(childHandle)
+1:  mov rax, r15
     jmp .Lub_done
 
 .Lub_loaded:
@@ -1374,28 +1699,26 @@
     lea r8,  [rsp + 80]
     call qword ptr [rbx + 0x40]             # AllocatePool
     test rax, rax
-    jnz .Lub_start
+    jnz .Lub_unload_status
     mov r14, qword ptr [rsp + 80]           # optBuf
     test r14, r14
-    jz .Lub_start
+    jz .Lub_unload_m1
     mov rsi, qword ptr [rsp + 96]
     mov rdi, r14
-5:  movzx eax, byte ptr [rsi]
-    mov word ptr [rdi], ax
-    add rdi, 2
-    inc rsi
-    test al, al
-    jnz 5b
+    lea rdx, [r14 + r15 - 2]
+    UEFI_X64_UTF8_TO_UTF16 0
+    sub rdi, r14
+    mov r15, rdi                            # actual UTF-16LE LoadOptionsSize (incl. NUL)
     mov qword ptr [rsp + 88], 0
     mov rcx, r13
     lea rdx, [rip + .Lub_g_li]
     lea r8,  [rsp + 88]
     call qword ptr [rbx + 0x98]             # HandleProtocol(childHandle, LOADED_IMAGE_GUID, &childLI)
     test rax, rax
-    jnz .Lub_start
+    jnz .Lub_unload_status
     mov rax, qword ptr [rsp + 88]
     test rax, rax
-    jz .Lub_start
+    jz .Lub_unload_m1
     mov dword ptr [rax + 0x30], r15d        # LoadOptionsSize
     mov qword ptr [rax + 0x38], r14         # LoadOptions
 
@@ -1410,6 +1733,19 @@
     mov rcx, r14
     call qword ptr [rbx + 0x48]             # FreePool(optBuf)
 6:  mov rax, r15
+    jmp .Lub_done
+
+.Lub_unload_m1:
+    mov rax, -1
+.Lub_unload_status:
+    mov r15, rax                            # save error status
+    test r14, r14
+    jz 7f
+    mov rcx, r14
+    call qword ptr [rbx + 0x48]             # FreePool(optBuf)
+7:  mov rcx, r13
+    call qword ptr [rbx + 0xE0]             # BootServices->UnloadImage(childHandle)
+    mov rax, r15
     jmp .Lub_done
 
 .Lub_err:
@@ -1441,24 +1777,32 @@
     sub rsp, 64                             # [rsp+0..31] shadow, [32]=gop, [40]=infoSize, [48]=qInfo
     mov r12d, edi                           # op
     mov r13, rsi                            # mode_arg
-    .byte 0x48, 0x8B, 0x05
-    .long 0                                 # mov rax, [rip + UEFI_DATA_SYSTAB]
-.Lug_p_systab:
+    lea rbx, [rip + .Lug_p_data]            # &uefi_data
+.Lug_p_data:
+    cmp qword ptr [rbx + UEFI_DATA_EXITED], 0
+    jne .Lug_fail
+    mov rax, qword ptr [rbx + UEFI_DATA_GOP]
+    test rax, rax
+    jnz .Lug_have_gop
+    mov rax, qword ptr [rbx + UEFI_DATA_SYSTAB]
     test rax, rax
     jz .Lug_fail
-    mov rbx, qword ptr [rax + 0x60]         # BootServices
-    test rbx, rbx
+    mov rdx, qword ptr [rax + 0x60]         # BootServices
+    test rdx, rdx
     jz .Lug_fail
     mov qword ptr [rsp + 32], 0             # gop = NULL
     lea rcx, [rip + .Lug_guid]
+    mov r10, rdx                            # BootServices in r10
     xor edx, edx
     lea r8, [rsp + 32]
-    call qword ptr [rbx + 0x140]            # BootServices->LocateProtocol
+    call qword ptr [r10 + 0x140]            # BootServices->LocateProtocol
     test rax, rax
     jnz .Lug_fail
     mov rax, qword ptr [rsp + 32]           # gop
     test rax, rax
     jz .Lug_fail
+    mov qword ptr [rbx + UEFI_DATA_GOP], rax
+.Lug_have_gop:
     mov rcx, qword ptr [rax + 0x18]         # mode = gop->Mode
     test rcx, rcx
     jz .Lug_fail
@@ -1514,7 +1858,9 @@
     jne 9f
     mov r13d, dword ptr [rdx + 0x08]        # VerticalResolution
 9:  mov rcx, rdx
-    call qword ptr [rbx + 0x48]             # BootServices->FreePool(qInfo)
+    mov rax, qword ptr [rbx + UEFI_DATA_SYSTAB]
+    mov rax, qword ptr [rax + 0x60]         # BootServices
+    call qword ptr [rax + 0x48]             # BootServices->FreePool(qInfo)
     mov eax, r13d
     jmp .Lug_done
 10: # SetMode(gop, mode_arg) -> bool
@@ -1548,7 +1894,7 @@
     .long 0x9042A9DE; .word 0x23DC, 0x4A38; .byte 0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A
 .Lrt_uefi_gop_end:
 
-# __rt_uefi_blt(rdi=x, rsi=y, rdx=w, rcx=h, r8=rgb): safe GOP VideoFill rectangle
+# __rt_uefi_blt(rdi=x, rsi=y, rdx=w, rcx=h, r8=rgb): safe clipped GOP VideoFill rectangle
 .Lrt_uefi_blt_start:
     push rbp
     mov rbp, rsp
@@ -1557,9 +1903,8 @@
     push r13
     push r14
     push r15
-    sub rsp, 120                            # 5*8 + 120 = 160B (rsp%16==0)
-    test rdi, rdi; js .Lublt_done
-    test rsi, rsi; js .Lublt_done
+    and rsp, -16
+    sub rsp, 128                            # [0..31] shadow, [32..79] stack args, [80]=pixel, [88]=gop
     test rdx, rdx; jle .Lublt_done
     test rcx, rcx; jle .Lublt_done
     mov r12, rdi                            # x
@@ -1567,26 +1912,64 @@
     mov r14, rdx                            # w
     mov r15, rcx                            # h
     and r8d, 0x00FFFFFF                     # {Blue, Green, Red, 0}
-    mov dword ptr [rbp - 48], r8d           # pixel
-    .byte 0x48, 0x8B, 0x05
-    .long 0                                 # mov rax, [rip + UEFI_DATA_SYSTAB]
-.Lublt_p_systab:
+    mov dword ptr [rsp + 0x50], r8d         # pixel
+    lea rbx, [rip + .Lublt_p_data]          # &uefi_data
+.Lublt_p_data:
+    cmp qword ptr [rbx + UEFI_DATA_EXITED], 0
+    jne .Lublt_done
+    mov rcx, qword ptr [rbx + UEFI_DATA_GOP]
+    test rcx, rcx
+    jnz .Lublt_have_gop
+    mov rax, qword ptr [rbx + UEFI_DATA_SYSTAB]
     test rax, rax
     jz .Lublt_done
-    mov rbx, qword ptr [rax + 0x60]         # BootServices
-    test rbx, rbx
+    mov r10, qword ptr [rax + 0x60]         # BootServices
+    test r10, r10
     jz .Lublt_done
-    mov qword ptr [rbp - 56], 0             # gop = NULL
+    mov qword ptr [rsp + 0x58], 0           # gop = NULL
     lea rcx, [rip + .Lublt_guid]
     xor edx, edx
-    lea r8, [rbp - 56]
-    call qword ptr [rbx + 0x140]            # LocateProtocol
+    lea r8, [rsp + 0x58]
+    call qword ptr [r10 + 0x140]            # LocateProtocol
     test rax, rax
     jnz .Lublt_done
-    mov rcx, qword ptr [rbp - 56]           # gop
+    mov rcx, qword ptr [rsp + 0x58]         # gop
     test rcx, rcx
     jz .Lublt_done
-    lea rdx, [rbp - 48]                     # &pixel
+    mov qword ptr [rbx + UEFI_DATA_GOP], rcx
+.Lublt_have_gop:
+    # Clip rectangle [x, y, w, h] against current GOP screen dimensions (overflow-safe)
+    mov rax, qword ptr [rcx + 0x18]         # gop->Mode
+    test rax, rax
+    jz .Lublt_done
+    mov rax, qword ptr [rax + 0x08]         # mode->Info
+    test rax, rax
+    jz .Lublt_done
+    mov r8d, dword ptr [rax + 0x04]         # sw (zero-extended)
+    mov r9d, dword ptr [rax + 0x08]         # sh (zero-extended)
+    test r8, r8; jz .Lublt_done
+    test r9, r9; jz .Lublt_done
+    # Clip X: if x >= sw -> done; if x < 0 -> w += x, if w <= 0 -> done, x = 0; if w > sw - x -> w = sw - x
+    cmp r12, r8; jge .Lublt_done
+    test r12, r12; jns 1f
+    add r14, r12
+    jle .Lublt_done
+    xor r12d, r12d
+1:  mov rax, r8
+    sub rax, r12                            # maxW = sw - x (> 0)
+    cmp r14, rax
+    cmovg r14, rax
+    # Clip Y: if y >= sh -> done; if y < 0 -> h += y, if h <= 0 -> done, y = 0; if h > sh - y -> h = sh - y
+    cmp r13, r9; jge .Lublt_done
+    test r13, r13; jns 2f
+    add r15, r13
+    jle .Lublt_done
+    xor r13d, r13d
+2:  mov rax, r9
+    sub rax, r13                            # maxH = sh - y (> 0)
+    cmp r15, rax
+    cmovg r15, rax
+    lea rdx, [rsp + 0x50]                   # &pixel
     xor r8d, r8d                            # EfiBltVideoFill = 0
     xor r9d, r9d                            # SourceX = 0
     mov qword ptr [rsp + 0x20], 0           # SourceY = 0
@@ -1616,6 +1999,7 @@
 #   3: locateProtocol(guidLo, guidHi) -> ptr|0
 #   4: configTable(guidLo, guidHi) -> ptr|0
 #   5: setWatchdog(seconds) -> bool
+#   6: exitBootServicesMap(out_ptr, out_len) -> EFI_STATUS (fills out[0..3]=[ptr,size,descSize,descVer])
 .Lrt_uefi_sys_start:
     push rbp
     mov rbp, rsp
@@ -1624,41 +2008,49 @@
     push r13
     push r14
     push r15
-    sub rsp, 120                            # 5*8 + 120 = 160B (rsp%16==0)
+    and rsp, -16
+    sub rsp, 128                            # [0..31] shadow, [32] arg5, [48..119] locals
     mov r12, rdi                            # arg0
     mov r13, rsi                            # arg1
     mov r14d, edx                           # op
-    .byte 0x48, 0x8B, 0x3D
-    .long 0                                 # mov rdi, [rip + UEFI_DATA_IMGH]
-.Lusy_p_imgh:
-    mov r15, rdi                            # ImageHandle
-    .byte 0x48, 0x8B, 0x05
-    .long 0                                 # mov rax, [rip + UEFI_DATA_SYSTAB]
-.Lusy_p_systab:
+    lea r8, [rip + .Lusy_p_data]            # &uefi_data
+.Lusy_p_data:
+    mov r15, qword ptr [r8 + UEFI_DATA_IMGH]    # ImageHandle
+    mov rax, qword ptr [r8 + UEFI_DATA_SYSTAB]  # SystemTable
+    mov qword ptr [rsp + 0x68], r8          # save &uefi_data across firmware calls
     test rax, rax
     jz .Lusy_zero
     cmp r14d, 4
     je .Lusy_cfgtab
-    mov rbx, qword ptr [rax + 0x60]         # BootServices
+    cmp qword ptr [r8 + UEFI_DATA_EXITED], 0
+    jz 1f
+    cmp r14d, 2; je .Lusy_m1
+    cmp r14d, 6; je .Lusy_m1
+    jmp .Lusy_zero
+1:  mov rbx, qword ptr [rax + 0x60]         # BootServices
     test rbx, rbx
-    jz .Lusy_zero
+    jnz 2f
+    cmp r14d, 2; je .Lusy_m1
+    cmp r14d, 6; je .Lusy_m1
+    jmp .Lusy_zero
 
-    cmp r14d, 0; je .Lusy_alloc
+2:  cmp r14d, 0; je .Lusy_alloc
     cmp r14d, 1; je .Lusy_free
     cmp r14d, 2; je .Lusy_ebs
     cmp r14d, 5; je .Lusy_wdog
+    cmp r14d, 6; je .Lusy_ebs_map
 
     # op == 3: locateProtocol(guidLo=r12, guidHi=r13)
-    mov qword ptr [rbp - 72], r12
-    mov qword ptr [rbp - 64], r13
-    mov qword ptr [rbp - 48], 0             # iface = NULL
-    lea rcx, [rbp - 72]                     # &guid
+    mov qword ptr [rsp + 0x48], r12
+    mov qword ptr [rsp + 0x50], r13
+    mov qword ptr [rsp + 0x30], 0           # iface = NULL
+    lea rcx, [rsp + 0x48]                   # &guid
     xor edx, edx
-    lea r8, [rbp - 48]                      # &iface
+    lea r8, [rsp + 0x30]                    # &iface
     call qword ptr [rbx + 0x140]            # LocateProtocol
     test rax, rax
     jnz .Lusy_zero
-    mov rax, qword ptr [rbp - 48]
+    mov rax, qword ptr [rsp + 0x30]
     jmp .Lusy_done
 
 .Lusy_cfgtab:
@@ -1699,15 +2091,15 @@
 .Lusy_alloc:
     test r12, r12
     jle .Lusy_zero
-    mov qword ptr [rbp - 48], 0             # physAddr = 0
+    mov qword ptr [rsp + 0x30], 0           # physAddr = 0
     xor ecx, ecx                            # AllocateAnyPages = 0
     mov edx, 2                              # EfiLoaderData = 2
     mov r8, r12                             # pages
-    lea r9, [rbp - 48]                      # &physAddr
+    lea r9, [rsp + 0x30]                    # &physAddr
     call qword ptr [rbx + 0x28]             # AllocatePages
     test rax, rax
     jnz .Lusy_zero
-    mov rax, qword ptr [rbp - 48]
+    mov rax, qword ptr [rsp + 0x30]
     jmp .Lusy_done
 
 .Lusy_free:
@@ -1720,46 +2112,82 @@
     call qword ptr [rbx + 0x30]             # FreePages
     jmp .Lusy_zero
 
+.Lusy_ebs_map:
+    test r12, r12
+    jz .Lusy_m1
+    cmp r13, 4
+    jl .Lusy_m1
+    mov qword ptr [rsp + 0x58], r12         # out_ptr
+    jmp .Lusy_ebs_go
 .Lusy_ebs:
+    mov qword ptr [rsp + 0x58], 0           # no output buffer
+.Lusy_ebs_go:
     # Step 1: probe GetMemoryMap size
-    mov qword ptr [rbp - 48], 0             # mapSize = 0
-    lea rcx, [rbp - 48]
+    mov qword ptr [rsp + 0x30], 0           # mapSize = 0
+    mov qword ptr [rsp + 0x48], 0           # zero upper 32 bits of descVer
+    lea rcx, [rsp + 0x30]
     xor edx, edx
-    lea r8, [rbp - 56]                      # &mapKey
-    lea r9, [rbp - 64]                      # &descSize
-    lea rax, [rbp - 72]
+    lea r8, [rsp + 0x38]                    # &mapKey
+    lea r9, [rsp + 0x40]                    # &descSize
+    lea rax, [rsp + 0x48]
     mov qword ptr [rsp + 0x20], rax         # &descVer
     call qword ptr [rbx + 0x38]             # GetMemoryMap
-    mov r12, qword ptr [rbp - 48]
+    mov r12, qword ptr [rsp + 0x30]
     add r12, 4096                           # headroom for allocation + growth
     mov ecx, 2                              # EfiLoaderData
     mov rdx, r12
-    lea r8, [rbp - 80]                      # &mapBuf
+    lea r8, [rsp + 0x50]                    # &mapBuf
     call qword ptr [rbx + 0x40]             # AllocatePool
     test rax, rax
     jnz .Lusy_done
-    mov r13, qword ptr [rbp - 80]           # mapBuf
+    mov r13, qword ptr [rsp + 0x50]         # mapBuf
     mov r14d, 2                             # up to 2 ExitBootServices attempts
 .Lusy_ebs_try:
-    mov qword ptr [rbp - 48], r12           # mapSize = allocSize
-    lea rcx, [rbp - 48]
+    mov qword ptr [rsp + 0x30], r12         # mapSize = allocSize
+    mov qword ptr [rsp + 0x48], 0
+    lea rcx, [rsp + 0x30]
     mov rdx, r13
-    lea r8, [rbp - 56]                      # &mapKey
-    lea r9, [rbp - 64]                      # &descSize
-    lea rax, [rbp - 72]
+    lea r8, [rsp + 0x38]                    # &mapKey
+    lea r9, [rsp + 0x40]                    # &descSize
+    lea rax, [rsp + 0x48]
     mov qword ptr [rsp + 0x20], rax         # &descVer
     call qword ptr [rbx + 0x38]             # GetMemoryMap
     test rax, rax
-    jnz .Lusy_done
+    jnz .Lusy_ebs_fail_free
     mov rcx, r15                            # ImageHandle
-    mov rdx, qword ptr [rbp - 56]           # mapKey
+    mov rdx, qword ptr [rsp + 0x38]         # mapKey
     call qword ptr [rbx + 0xE8]             # ExitBootServices
     test rax, rax
-    jz .Lusy_done
+    jz .Lusy_ebs_ok
     dec r14d
     jnz .Lusy_ebs_try
+.Lusy_ebs_fail_free:
+    mov r12, rax                            # save EFI error status
+    mov rcx, r13
+    call qword ptr [rbx + 0x48]             # FreePool(mapBuf)
+    mov rax, r12
+    jmp .Lusy_done
+.Lusy_ebs_ok:
+    mov r8, qword ptr [rsp + 0x68]          # &uefi_data
+    mov qword ptr [r8 + UEFI_DATA_CONOUT], 0
+    mov qword ptr [r8 + UEFI_DATA_EXITED], 1
+    mov qword ptr [r8 + UEFI_DATA_GOP], 0
+    mov rcx, qword ptr [rsp + 0x58]         # out_ptr (NULL for exitBootServices)
+    test rcx, rcx
+    jz 3f
+    mov qword ptr [rcx + 0], r13            # out[0] = mapBuf (never freed)
+    mov rax, qword ptr [rsp + 0x30]
+    mov qword ptr [rcx + 8], rax            # out[1] = mapSize
+    mov rax, qword ptr [rsp + 0x40]
+    mov qword ptr [rcx + 16], rax           # out[2] = descSize
+    mov eax, dword ptr [rsp + 0x48]
+    mov qword ptr [rcx + 24], rax           # out[3] = descVer
+3:  xor eax, eax
     jmp .Lusy_done
 
+.Lusy_m1:
+    mov rax, -1
+    jmp .Lusy_done
 .Lusy_zero:
     xor eax, eax
 .Lusy_done:
@@ -1773,15 +2201,26 @@
     ret
 .Lrt_uefi_sys_end:
 
-# __rt_uefi_time(edi=field: 0=Y, 1=Mo, 2=D, 3=H, 4=Mi, 5=S) -> rax
+# __rt_uefi_time(edi=field: 0=Y, 1=Mo, 2=D, 3=H, 4=Mi, 5=S, 6=atomic all into rsi[0..5], rdx=len) -> rax
 .Lrt_uefi_time_start:
     push rbp
     mov rbp, rsp
     push rbx
     push r12
-    sub rsp, 48                             # 16B EFI_TIME ([rbp-32..rbp-17]) + 32B shadow; rsp%16==0
+    push r13
+    push r14
+    and rsp, -16
+    sub rsp, 64                             # [0..31] shadow, [32..47] EFI_TIME (16B)
     mov r12d, edi
-    .byte 0x48, 0x8B, 0x05
+    mov r13, rsi                            # out_ptr (when op == 6)
+    mov r14, rdx                            # out_len (when op == 6)
+    cmp r12d, 6
+    jne 7f
+    test r13, r13
+    jz .Lut_zero
+    cmp r14, 6
+    jl .Lut_zero
+7:  .byte 0x48, 0x8B, 0x05
     .long 0                                 # mov rax, [rip + UEFI_DATA_SYSTAB]
 .Lut_p_systab:
     test rax, rax
@@ -1789,47 +2228,59 @@
     mov rbx, qword ptr [rax + 0x58]         # RuntimeServices
     test rbx, rbx
     jz .Lut_zero
-    mov qword ptr [rbp - 32], 0
-    mov qword ptr [rbp - 24], 0
-    lea rcx, [rbp - 32]                     # &time
+    mov qword ptr [rsp + 0x20], 0
+    mov qword ptr [rsp + 0x28], 0
+    lea rcx, [rsp + 0x20]                   # &time
     xor edx, edx                            # Capabilities = NULL
     call qword ptr [rbx + 0x18]             # RuntimeServices->GetTime
     test rax, rax
     jnz .Lut_zero
+    cmp r12d, 6; je 6f
     cmp r12d, 0; je 0f
     cmp r12d, 1; je 1f
     cmp r12d, 2; je 2f
     cmp r12d, 3; je 3f
     cmp r12d, 4; je 4f
-    movzx eax, byte ptr [rbp - 26]          # Second (+6)
+    movzx eax, byte ptr [rsp + 0x26]        # Second (+6)
     jmp .Lut_done
-0:  movzx eax, word ptr [rbp - 32]          # Year (+0)
+0:  movzx eax, word ptr [rsp + 0x20]        # Year (+0)
     jmp .Lut_done
-1:  movzx eax, byte ptr [rbp - 30]          # Month (+2)
+1:  movzx eax, byte ptr [rsp + 0x22]        # Month (+2)
     jmp .Lut_done
-2:  movzx eax, byte ptr [rbp - 29]          # Day (+3)
+2:  movzx eax, byte ptr [rsp + 0x23]        # Day (+3)
     jmp .Lut_done
-3:  movzx eax, byte ptr [rbp - 28]          # Hour (+4)
+3:  movzx eax, byte ptr [rsp + 0x24]        # Hour (+4)
     jmp .Lut_done
-4:  movzx eax, byte ptr [rbp - 27]          # Minute (+5)
+4:  movzx eax, byte ptr [rsp + 0x25]        # Minute (+5)
+    jmp .Lut_done
+6:  movzx eax, word ptr [rsp + 0x20]; mov qword ptr [r13 + 0],  rax
+    movzx eax, byte ptr [rsp + 0x22]; mov qword ptr [r13 + 8],  rax
+    movzx eax, byte ptr [rsp + 0x23]; mov qword ptr [r13 + 16], rax
+    movzx eax, byte ptr [rsp + 0x24]; mov qword ptr [r13 + 24], rax
+    movzx eax, byte ptr [rsp + 0x25]; mov qword ptr [r13 + 32], rax
+    movzx eax, byte ptr [rsp + 0x26]; mov qword ptr [r13 + 40], rax
+    mov eax, 1
     jmp .Lut_done
 .Lut_zero:
     xor eax, eax
 .Lut_done:
-    lea rsp, [rbp - 16]
+    lea rsp, [rbp - 32]
+    pop r14
+    pop r13
     pop r12
     pop rbx
     pop rbp
     ret
 .Lrt_uefi_time_end:
 
-# __rt_uefi_fs_rw(rdi=path, rsi=arg1, rdx=arg2, ecx=op):
+# __rt_uefi_fs_rw(rdi=path, rsi=arg1, rdx=arg2, ecx=op, r8=offset):
 #   0: writeFile(path, data_cstr) -> bool
 #   1: removeFile(path) -> bool
 #   2: mkdir(path) -> bool
 #   3: listDir(path, &out_vec) -> &out_vec
 #   4: readFileBytes(path, buf_ptr, cap) -> bytes_read | -1
 #   5: writeFileBytes(path, buf_ptr, len) -> bytes_written | -1
+#   6: readFileBytesAt(path, buf_ptr, cap, offset=r8) -> bytes_read | -1
 .Lrt_uefi_fs_rw_start:
     push rbp
     mov rbp, rsp
@@ -1839,11 +2290,12 @@
     push r14
     push r15
     and rsp, -16
-    sub rsp, 2176                           # [0..31] shadow, [32] arg5, [48..119] locals, [128..639] path16, [640..1663] infoBuf, [1664..2175] utf8Buf
+    sub rsp, 2944                           # [0..31] shadow, [32] arg5, [48..127] locals, [128..1151] path16(1024B), [1152..2175] infoBuf(1024B), [2176..2943] utf8Buf(768B)
     mov qword ptr [rsp + 48], rcx           # op
     mov qword ptr [rsp + 56], rdi           # path
     mov qword ptr [rsp + 64], rsi           # arg1
     mov qword ptr [rsp + 72], rdx           # arg2
+    mov qword ptr [rsp + 120], r8           # offset (op == 6)
 
     # For op == 3 (listDir), clear/free out_vec upfront so error paths still return valid empty Vec
     cmp rcx, 3
@@ -1898,25 +2350,11 @@
     test r13, r13
     jz .Lufsrw_fail
 
-    # Convert path to UTF-16LE at [rsp + 128], replacing '/' with '\'
+    # Convert path to UTF-16LE at [rsp + 128..1151], replacing '/' with '\'
     mov rsi, qword ptr [rsp + 56]
     lea rdi, [rsp + 128]
-    lea rdx, [rsp + 638]
-.Lufsrw_p16:
-    movzx eax, byte ptr [rsi]
-    test al, al
-    jz .Lufsrw_p16_done
-    cmp rdi, rdx
-    jae .Lufsrw_p16_done
-    inc rsi
-    cmp al, 47                              # '/'
-    jne 1f
-    mov al, 92                              # '\'
-1:  mov word ptr [rdi], ax
-    add rdi, 2
-    jmp .Lufsrw_p16
-.Lufsrw_p16_done:
-    mov word ptr [rdi], 0
+    lea rdx, [rsp + 1150]
+    UEFI_X64_UTF8_TO_UTF16 1
 
     mov rax, qword ptr [rsp + 48]           # op
     cmp rax, 0; je .Lufsrw_write
@@ -1924,6 +2362,7 @@
     cmp rax, 2; je .Lufsrw_mkdir
     cmp rax, 3; je .Lufsrw_listdir
     cmp rax, 4; je .Lufsrw_readb
+    cmp rax, 6; je .Lufsrw_readb_at
 
 .Lufsrw_write:
     # op 0 (writeFile): measure cstr_len(arg1) -> [rsp+72]; op 5 (writeFileBytes): [rsp+72] already set
@@ -1977,6 +2416,8 @@
     jnz .Lufsrw_close_both_fail
 .Lufsrw_wr_flush:
     mov rcx, r14; call qword ptr [r14 + 0x50] # file->Flush
+    test rax, rax
+    jnz .Lufsrw_close_both_fail
     mov rcx, r14; call qword ptr [r14 + 0x10] # file->Close
     mov rcx, r13; call qword ptr [r13 + 0x10] # root->Close
     cmp qword ptr [rsp + 48], 0
@@ -2027,6 +2468,9 @@
     mov eax, 1
     jmp .Lufsrw_ret
 
+.Lufsrw_readb_at:
+    cmp qword ptr [rsp + 120], 0
+    jl .Lufsrw_close_root_fail
 .Lufsrw_readb:
     mov qword ptr [rsp + 104], 0
     mov rcx, r13
@@ -2040,9 +2484,17 @@
     mov r14, qword ptr [rsp + 104]
     test r14, r14
     jz .Lufsrw_close_root_fail
-    mov rax, qword ptr [rsp + 72]           # cap
-    mov qword ptr [rsp + 112], rax
+    cmp qword ptr [rsp + 48], 6
+    jne 50f
+    mov rcx, r14
+    mov rdx, qword ptr [rsp + 120]          # offset
+    call qword ptr [r14 + 0x38]             # file->SetPosition(file, offset)
     test rax, rax
+    jnz .Lufsrw_close_both_fail
+50: mov rax, qword ptr [rsp + 72]           # cap
+    test rax, rax
+    js .Lufsrw_close_both_fail
+    mov qword ptr [rsp + 112], rax
     jz 5f
     mov rcx, r14
     lea rdx, [rsp + 112]
@@ -2086,14 +2538,14 @@
     mov qword ptr [rsp + 112], 1024
     mov rcx, r14
     lea rdx, [rsp + 112]
-    lea r8, [rsp + 640]                     # infoBuf
+    lea r8, [rsp + 1152]                    # infoBuf (1024B)
     call qword ptr [r14 + 0x20]             # dir->Read
     test rax, rax
     jnz .Lufsrw_ld_done
     cmp qword ptr [rsp + 112], 0
     je .Lufsrw_ld_done
-    # EFI_FILE_INFO.FileName starts at +0x50 (rsp + 640 + 80 = rsp + 720)
-    lea rsi, [rsp + 720]
+    # EFI_FILE_INFO.FileName starts at +0x50 (rsp + 1152 + 80 = rsp + 1232)
+    lea rsi, [rsp + 1232]
     movzx eax, word ptr [rsi]
     test eax, eax
     jz .Lufsrw_ld_loop
@@ -2107,37 +2559,12 @@
     cmp word ptr [rsi + 4], 0
     je .Lufsrw_ld_loop                      # skip ".."
 .Lufsrw_ld_dec:
-    # UTF-16LE -> UTF-8 into [rsp + 1664..2171]
-    lea rdi, [rsp + 1664]
-    lea rdx, [rsp + 2170]
-.Lufsrw_u8_lp:
-    movzx ecx, word ptr [rsi]
-    test ecx, ecx
-    jz .Lufsrw_u8_end
-    cmp rdi, rdx
-    jae .Lufsrw_u8_end
-    add rsi, 2
-    cmp ecx, 0x80
-    jae .Lufsrw_u8_2
-    mov byte ptr [rdi], cl
-    inc rdi
-    jmp .Lufsrw_u8_lp
-.Lufsrw_u8_2:
-    cmp ecx, 0x800
-    jae .Lufsrw_u8_3
-    mov r8d, ecx; shr r8d, 6; or r8d, 0xC0; mov byte ptr [rdi], r8b
-    and ecx, 0x3F; or ecx, 0x80; mov byte ptr [rdi + 1], cl
-    add rdi, 2
-    jmp .Lufsrw_u8_lp
-.Lufsrw_u8_3:
-    mov r8d, ecx; shr r8d, 12; or r8d, 0xE0; mov byte ptr [rdi], r8b
-    mov r8d, ecx; shr r8d, 6; and r8d, 0x3F; or r8d, 0x80; mov byte ptr [rdi + 1], r8b
-    and ecx, 0x3F; or ecx, 0x80; mov byte ptr [rdi + 2], cl
-    add rdi, 3
-    jmp .Lufsrw_u8_lp
-.Lufsrw_u8_end:
-    mov byte ptr [rdi], 0
-    lea rax, [rsp + 1664]
+    # UTF-16LE -> UTF-8 into [rsp + 2176..2943] (768B, joins surrogate pairs)
+    mov ecx, 512
+    lea rdi, [rsp + 2176]
+    lea rdx, [rsp + 2943]
+    UEFI_X64_UTF16_TO_UTF8
+    lea rax, [rsp + 2176]
     sub rdi, rax                            # utf8_len
     lea r15, [rdi + 1]                      # alloc_len (with NUL)
     mov rdi, r15
@@ -2146,7 +2573,7 @@
     mov r12, rax                            # new str ptr
     cld
     mov rdi, r12
-    lea rsi, [rsp + 1664]
+    lea rsi, [rsp + 2176]
     mov rcx, r15
     rep movsb
     mov rdi, qword ptr [rsp + 64]           # &out_vec
@@ -2206,7 +2633,7 @@
     push r13
     push r14
     and rsp, -16
-    sub rsp, 640                            # [0..31] shadow, [32] arg5, [48]=op, [56]=arg1, [64]=sz, [72]=buf/byte, [128..639]=name16
+    sub rsp, 1152                           # [0..31] shadow, [32] arg5, [48]=op, [56]=arg1, [64]=sz, [72]=buf/byte, [128..1151]=name16(1024B)
     mov qword ptr [rsp + 48], rdx           # op
     mov qword ptr [rsp + 56], rsi           # arg1
     .byte 0x48, 0x8B, 0x05
@@ -2241,17 +2668,8 @@
 .Luvr_conv_name:
     mov rsi, rdi
     lea rdi, [rsp + 128]
-    lea rdx, [rsp + 638]
-1:  movzx eax, byte ptr [rsi]
-    test al, al
-    jz 2f
-    cmp rdi, rdx
-    jae 2f
-    inc rsi
-    mov word ptr [rdi], ax
-    add rdi, 2
-    jmp 1b
-2:  mov word ptr [rdi], 0
+    lea rdx, [rsp + 1150]
+    UEFI_X64_UTF8_TO_UTF16 0
 
     mov rax, qword ptr [rsp + 48]
     cmp rax, 0; je .Luvr_get
@@ -2294,9 +2712,7 @@
     jmp .Luvr_ret
 
 .Luvr_get:
-    # op 0: getVar(name, &out_opt)
-    test rbx, rbx
-    jz .Luvr_fail
+    # op 0: getVar(name, &out_opt) -> string arena (fallible, works even post-EBS if fits in BSS slab)
     mov qword ptr [rsp + 64], 0
     lea rcx, [rsp + 128]
     lea rdx, [rip + .Luvr_g_luma]
@@ -2310,16 +2726,14 @@
     cmp rax, rcx
     jne .Luvr_fail
 6:  mov r13, qword ptr [rsp + 64]           # dataSize
-    mov qword ptr [rsp + 72], 0
-    mov ecx, 2                              # EfiLoaderData
-    lea rdx, [r13 + 1]
-    lea r8, [rsp + 72]
-    call qword ptr [rbx + 0x40]             # AllocatePool
+    test r13, r13
+    js .Luvr_fail
+    lea rdi, [r13 + 1]
+    .byte 0xE8; .long 0                     # call HELPER_UEFI_TRY_ALLOC
+.Luvr_p_talloc:
     test rax, rax
-    jnz .Luvr_fail
-    mov r14, qword ptr [rsp + 72]
-    test r14, r14
     jz .Luvr_fail
+    mov r14, rax
     test r13, r13
     jz 7f
     lea rcx, [rsp + 128]
@@ -2329,9 +2743,7 @@
     mov qword ptr [rsp + 32], r14
     call qword ptr [r12 + 0x48]             # GetVariable read data
     test rax, rax
-    jz 7f
-    mov rcx, r14; call qword ptr [rbx + 0x48] # FreePool
-    jmp .Luvr_fail
+    jnz .Luvr_fail
 7:  mov rax, qword ptr [rsp + 64]
     mov byte ptr [r14 + rax], 0
     mov rax, qword ptr [rsp + 56]           # out_opt
@@ -2530,19 +2942,7 @@
     .byte 0xE8
     .long 0                         # patched to HELPER_UEFI_WRITE
 .Lutr_p_write:
-    mov rsp, qword ptr [rip + .Lutr_p_rsp]
-.Lutr_p_rsp:
-    mov rax, 0x8000000000000015     # EFI_ABORTED
-    add rsp, 8
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rsi
-    pop rdi
-    pop rbp
-    pop rbx
-    ret
+    UEFI_X64_ABORT_EXIT .Lutr_p_data
 .Lutr_cat:
     lodsb
     test al, al
@@ -2627,16 +3027,6 @@
     pop rbp
     ret
 .Lrt_win_write_end:
-
-.Lrt_win_print_f64_start:
-    .byte 0xE8
-    .long 0
-.Lwpf_p_f2s:
-    mov rdi, rax
-    .byte 0xE9
-    .long 0
-.Lwpf_p_pstr:
-.Lrt_win_print_f64_end:
 
 # __rt_win_panic(rdi=msg_cstr): prints "error: panic: <msg>\n" to stderr (-12) and ExitProcess(101)
 .Lrt_win_panic_start:

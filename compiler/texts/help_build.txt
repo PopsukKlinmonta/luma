@@ -3,7 +3,7 @@ Usage: luma build [options] [FILE]
 Compile FILE, or src/main.lm when run inside a project.
 
 Options:
-    -o <path>          output file (default: a.exe for Windows, a.out for Unix, a.o with --obj, libluma.so with --lib)
+    -o <path>          output file (default: a.exe for Windows, a.efi for UEFI, a.bin for MBR, a.uf2 for Cortex-M, a.c for C targets, a.o with --obj, libluma.so with --lib, a.out for Unix)
     --obj, -c          emit relocatable ELF64 .o for linking with C/system libraries
     --lib              build a native shared library (.so) exporting 'export "C"' symbols
     --release            smaller binary; runtime errors name the function, not the line

@@ -2742,6 +2742,7 @@ X64_VEC_PUSH 1, byte, sil
     CASE ebx, BUILTIN_UEFI_ALLOC_PG, .Lcc_uefi_alloc_pg
     CASE ebx, BUILTIN_UEFI_FREE_PG, .Lcc_uefi_free_pg
     CASE ebx, BUILTIN_UEFI_EXIT_BS, .Lcc_uefi_exit_bs
+    CASE ebx, BUILTIN_UEFI_EXIT_BS_MAP, .Lcc_uefi_exit_bs_map
     CASE ebx, BUILTIN_UEFI_LOC_PROTO, .Lcc_uefi_loc_proto
     CASE ebx, BUILTIN_UEFI_TIME_Y, .Lcc_uefi_time_q
     CASE ebx, BUILTIN_UEFI_TIME_MO, .Lcc_uefi_time_q
@@ -2754,6 +2755,7 @@ X64_VEC_PUSH 1, byte, sil
     CASE ebx, BUILTIN_UEFI_MKDIR, .Lcc_uefi_mkdir
     CASE ebx, BUILTIN_UEFI_LISTDIR, .Lcc_uefi_listdir
     CASE ebx, BUILTIN_UEFI_READ_BYTES, .Lcc_uefi_read_bytes
+    CASE ebx, BUILTIN_UEFI_READ_BYTES_AT, .Lcc_uefi_read_bytes_at
     CASE ebx, BUILTIN_UEFI_WRITE_BYTES, .Lcc_uefi_write_bytes
     CASE ebx, BUILTIN_UEFI_CON_COLS, .Lcc_uefi_con_cols
     CASE ebx, BUILTIN_UEFI_CON_ROWS, .Lcc_uefi_con_rows
@@ -2768,6 +2770,7 @@ X64_VEC_PUSH 1, byte, sil
     CASE ebx, BUILTIN_UEFI_SECBOOT, .Lcc_uefi_secboot
     CASE ebx, BUILTIN_UEFI_CFGTAB, .Lcc_uefi_cfgtab
     CASE ebx, BUILTIN_UEFI_WATCHDOG, .Lcc_uefi_watchdog
+    CASE ebx, BUILTIN_UEFI_TIME, .Lcc_uefi_time_all
     CASE ebx, BUILTIN_FS_MKDIR, .Lcc_fs_mkdir
     CASE ebx, BUILTIN_FS_RMDIR, .Lcc_fs_rmdir
     CASE ebx, BUILTIN_FS_IS_DIR, .Lcc_fs_is_dir

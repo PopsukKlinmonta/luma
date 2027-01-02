@@ -710,6 +710,20 @@ luma_entry:
     call sys_close
     lea rax, [rip + .Ldef_test_lm]
     mov qword ptr [rip + m_in_file], rax
+    # If no --target was given and the project target is not runnable on this host,
+    # run tests/basic.lm using the host target instead of failing with E0501.
+    cmp qword ptr [rip + m_cli_target], -1
+    jne .Lct_run_file
+    mov rdi, qword ptr [rip + g_target]
+    call sys_is_runnable_target
+    test eax, eax
+    jnz .Lct_run_file
+    call sys_default_target
+    mov qword ptr [rip + g_target], rax
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_host1]; call write_cstr
+    call project_host_target_str
+    mov rsi, rax; mov edi, STDOUT_FD; call write_cstr
+    mov edi, STDOUT_FD; lea rsi, [rip + .Ltst_host2]; call write_cstr
     jmp .Lct_run_file
 1:  lea rax, [rip + .Ldef_main_lm]
     mov qword ptr [rip + m_in_file], rax
@@ -1480,6 +1494,14 @@ resolve_output:
     lea rax, [rip + .Ldef_out_so]
     cmp qword ptr [rip + m_build_lib], 0
     jne .Lro_set
+    lea rax, [rip + .Ldef_out_efi]
+    cmp qword ptr [rip + g_target], TARGET_UEFI
+    je .Lro_set
+    cmp qword ptr [rip + g_target], TARGET_UEFI_ARM64
+    je .Lro_set
+    lea rax, [rip + .Ldef_out_bin]
+    cmp qword ptr [rip + g_target], TARGET_MBR
+    je .Lro_set
     lea rax, [rip + .Ldef_out_uf2]
     cmp qword ptr [rip + g_target], TARGET_ARM_CM
     je .Lro_set
@@ -1934,8 +1956,12 @@ SEC_RODATA
 .Ldef_main_lm:  .asciz "src/main.lm"
 .Ldef_out:      .asciz "a.out"
 .Ldef_out_exe:  .asciz "a.exe"
+.Ldef_out_efi:  .asciz "a.efi"
+.Ldef_out_bin:  .asciz "a.bin"
 .Ldef_out_c:    .asciz "a.c"
 .Ldef_out_o:    .asciz "a.o"
+.Ltst_host1:    .asciz "note: running tests on host target ("
+.Ltst_host2:    .asciz ")\n"
 
 .Lf_vv1:        .asciz "-vV"
 .Lf_vv2:        .asciz "-Vv"

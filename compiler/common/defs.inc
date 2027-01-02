@@ -652,6 +652,10 @@
 .equ UEFI_DATA_SYSTAB,      8       # EFI_SYSTEM_TABLE *SystemTable
 .equ UEFI_DATA_CONOUT,      16      # EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut
 .equ UEFI_DATA_RSP,         24      # saved rsp/sp inside efi_entry (for clean trap exit)
+.equ UEFI_DATA_EXITED,      32      # non-zero once ExitBootServices succeeded
+.equ UEFI_DATA_GOP,         40      # cached EFI_GRAPHICS_OUTPUT_PROTOCOL *
+.equ UEFI_DATA_ARENA_HEAD,  48      # pointer to string arena header (freed on normal UEFI exit)
+.equ UEFI_DATA_TRY_ALLOC,   56      # non-zero during fallible UEFI string alloc (return 0 on OOM)
 .equ UEFI_DATA_VENDOR,      64      # 128-byte UTF-8 FirmwareVendor cache (NUL-terminated)
 .equ UEFI_DATA_SIZE,        256     # virtual size of .data section
 
@@ -759,6 +763,7 @@
 .equ HELPER_PROD_EXT,       99
 .equ HELPER_STR_EVAC,       100
 .equ HELPER_LIBC_EXT,       101            # startup for C library builtins
+.equ HELPER_UEFI_TRY_ALLOC, 102            # fallible UEFI string-arena alloc (returns 0 on OOM)
 .equ HBIT2_UEFI_VENDOR,     1
 .equ HBIT2_UEFI_MEM,        2
 .equ HBIT2_UEFI_CONCTL,     4
@@ -1265,6 +1270,10 @@
 .equ BUILTIN_ENC_B64U_DEC,         0x100200
 .equ BUILTIN_ENC_BASE32_DEC,       0x100201
 .equ BUILTIN_ENC_URL_DEC,          0x100202
+# 0x100203..0x100211 and 0x100222..0x100225 are reserved by #886.
+.equ BUILTIN_UEFI_EXIT_BS_MAP,     0x100220
+.equ BUILTIN_UEFI_TIME,            0x100221
+.equ BUILTIN_UEFI_READ_BYTES_AT,   0x100226
 
 # Fixed machine code of a target with 32-bit instructions. Write .long lines, or the RV_ macros of
 # riscv/encode.inc, between WORDS and WORDS_END; none may be 0. Clobbers rax, rcx, rdi.

@@ -1038,9 +1038,16 @@
     sub rsp, 48                             # [rsp+0..31] MS x64 shadow, [rsp+32] new_raw out
     mov r12, rdi
     mov r13, rdx
-    mov rax, qword ptr [rip + .Luvg_p_systab]
-.Luvg_p_systab:
+    lea r9, [rip + .Luvg_p_data]
+.Luvg_p_data:
+    cmp qword ptr [r9 + UEFI_DATA_EXITED], 0
+    jne 7f
+    mov rax, qword ptr [r9 + UEFI_DATA_SYSTAB]
+    test rax, rax
+    jz 7f
     mov rbx, qword ptr [rax + 0x60]         # SystemTable->BootServices
+    test rbx, rbx
+    jz 7f
     mov rax, qword ptr [r12 + 16]
     shl rax, 1
     jc 8f
@@ -1102,6 +1109,21 @@
     pop rbx
     pop rbp
 9:  ret
+7:  # Boot services already exited: stop cleanly via RuntimeServices->ResetSystem or halt
+    mov rax, qword ptr [r9 + UEFI_DATA_SYSTAB]
+    test rax, rax
+    jz 71f
+    mov rax, qword ptr [rax + 0x58]         # RuntimeServices
+    test rax, rax
+    jz 71f
+    mov ecx, 2                              # EfiResetShutdown
+    mov rdx, 0x8000000000000015             # EFI_ABORTED
+    xor r8d, r8d
+    xor r9d, r9d
+    call qword ptr [rax + 0x68]             # ResetSystem
+71: cli
+    hlt
+    jmp 71b
 8:  ud2                                     # invalid capacity or allocation failure
 .Luefi_vec_grow_end:
 
@@ -1118,12 +1140,19 @@
     push rax
     and rsp, -16
     sub rsp, 32
-    mov rax, qword ptr [rip + .Luvf_p_systab]
-.Luvf_p_systab:
+    lea rax, [rip + .Luvf_p_data]
+.Luvf_p_data:
+    cmp qword ptr [rax + UEFI_DATA_EXITED], 0
+    jne 2f
+    mov rax, qword ptr [rax + UEFI_DATA_SYSTAB]
+    test rax, rax
+    jz 2f
     mov rax, qword ptr [rax + 0x60]         # SystemTable->BootServices
+    test rax, rax
+    jz 2f
     lea rcx, [rsi - 16]
     call qword ptr [rax + 0x48]             # BootServices->FreePool
-    lea rsp, [rbp - 8]
+2:  lea rsp, [rbp - 8]
     pop rax
     pop rbp
 1:  ret

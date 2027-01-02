@@ -88,7 +88,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             binutils make gcc python3 \
-            qemu-user qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64
+            qemu-user qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 dosfstools mtools
 
       - name: Build the Linux compiler and check static linking
         run: |

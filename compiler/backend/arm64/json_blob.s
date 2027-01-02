@@ -2582,6 +2582,11 @@ _luma_a64_json_start:
 .Lj_op_minify:
     add x0, x25, #1
     blr x24
+    // Reload caller-saved NEON constants after allocator call (may enter UEFI/Windows firmware).
+    mov w8, #34
+    dup v28.16b, w8
+    mov w8, #92
+    dup v29.16b, w8
     mov x28, x0                     // out_base
     mov x1, x0                      // dst
     mov x0, x20                     // src

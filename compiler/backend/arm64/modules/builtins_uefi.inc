@@ -55,19 +55,51 @@
     mov edi, HELPER_UEFI_CONCTL; mov esi, HBIT2_UEFI_CONCTL; call a64_emit_bl_helper2
     jmp .Lae_ret
 
+# Shared argument helpers for UEFI builtins (#843)
+.Lac_uefi_next_arg:
+    shl rdi, NODE_SHIFT
+    add rdi, qword ptr [rip + g_nodes]
+    movsxd rax, dword ptr [rdi + NODE_OFF_NEXT]
+    ret
+
+# Evaluate edi=n args starting at [r12 + NODE_OFF_A] into AAPCS64 regs x[esi .. esi+n-1].
+.Lac_uefi_eval_args:
+    push rbx; push r13; push r14; push r15
+    mov r14d, edi
+    mov r15d, esi
+    mov r13, qword ptr [r12 + NODE_OFF_A]
+    mov ebx, r14d
+1:  mov rdi, r13
+    call a64_emit_expr
+    dec ebx
+    jz 2f
+    call a64_push_x0
+    mov rdi, r13; call .Lac_uefi_next_arg; mov r13, rax
+    jmp 1b
+2:  lea edi, [r15d + r14d - 1]
+    test edi, edi
+    jz 3f
+    or edi, 0xAA0003E0                      # mov x<dst>, x0
+    call a64_emit32
+3:  mov ebx, r14d
+    dec ebx
+4:  test ebx, ebx
+    jz 5f
+    lea edi, [r15d + ebx - 1]
+    call a64_pop                            # pop x<start + ebx - 1>
+    dec ebx
+    jmp 4b
+5:  pop r15; pop r14; pop r13; pop rbx
+    ret
+
 .Lac_uefi_setcolor:
     mov r14d, 0xD2800020                    # mov x0, #1
     jmp .Lac_uefi_conctl_2arg
 .Lac_uefi_setcursor:
     mov r14d, 0xD2800040                    # mov x0, #2
 .Lac_uefi_conctl_2arg:
-    call a64_sym_r13_push
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call a64_emit_expr
-    call a64_mov_x2_x0    # mov x2, x0
-    call a64_pop_x1                # pop x1
-    mov edi, r14d; call a64_emit32          # mov x0, #op
+    mov edi, 2; mov esi, 1; call .Lac_uefi_eval_args    # x1 = arg0, x2 = arg1
+    mov edi, r14d; call a64_emit32                      # mov x0, #op
     mov edi, HELPER_UEFI_CONCTL; mov esi, HBIT2_UEFI_CONCTL; call a64_emit_bl_helper2
     jmp .Lae_ret
 
@@ -126,10 +158,7 @@
     jmp .Lae_ret
 
 .Lac_uefi_bootimg:
-    call a64_sym_r13_push  # push path
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call a64_binary_args  # mov x1, x0 (cmdline) ; pop x0 (path)
+    mov edi, 2; xor esi, esi; call .Lac_uefi_eval_args  # x0 = path, x1 = cmdline
     mov edi, HELPER_UEFI_BOOT; mov esi, HBIT2_UEFI_BOOT; call a64_emit_bl_helper2
     jmp .Lae_ret
 
@@ -141,24 +170,7 @@
     jmp .Lae_ret
 
 .Lac_uefi_gop_rect:
-    call a64_sym_r13_push  # push x
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
-    call a64_expr_r13_push                    # push y
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
-    call a64_expr_r13_push                    # push w
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd r13, dword ptr [rax + NODE_OFF_NEXT]
-    call a64_expr_r13_push                    # push h
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call a64_emit_expr
-    mov edi, 0xAA0003E4; call a64_emit32    # mov x4, x0 (rgb)
-    mov edi, 3; call a64_pop                # x3 = h
-    call a64_pop_x2                # x2 = w
-    call a64_pop_x1                # x1 = y
-    xor edi, edi; call a64_pop              # x0 = x
+    mov edi, 5; xor esi, esi; call .Lac_uefi_eval_args  # x0=x, x1=y, x2=w, x3=h, x4=rgb
     mov edi, HELPER_UEFI_BLT; mov esi, HBIT2_UEFI_BLT; call a64_emit_bl_helper2
     jmp .Lae_ret
 
@@ -174,10 +186,7 @@
 .Lac_uefi_loc_proto:
     mov r14d, 3
 .Lac_uefi_sys_2arg:
-    call a64_sym_r13_push
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call a64_binary_args  # mov x1, x0 ; x0 = arg0
+    mov edi, 2; xor esi, esi; call .Lac_uefi_eval_args  # x0 = arg0, x1 = arg1
     mov edi, 2; mov esi, r14d; call a64_mov_imm64
     mov edi, HELPER_UEFI_SYS; mov esi, HBIT2_UEFI_SYS; call a64_emit_bl_helper2
     jmp .Lae_ret
@@ -187,10 +196,28 @@
     mov edi, HELPER_UEFI_SYS; mov esi, HBIT2_UEFI_SYS; call a64_emit_bl_helper2
     jmp .Lae_ret
 
+.Lac_uefi_exit_bs_map:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call .Lac_load_u8buf_x0_x1              # x0 = ptr, x1 = len
+    mov edi, 0xD28000C2; call a64_emit32    # mov x2, #6
+    mov edi, HELPER_UEFI_SYS; mov esi, HBIT2_UEFI_SYS; call a64_emit_bl_helper2
+    jmp .Lae_ret
+
 .Lac_uefi_time_q:
     mov esi, ebx
     sub esi, BUILTIN_UEFI_TIME_Y            # field = 0..5
     xor edi, edi; call a64_mov_imm64        # mov x0, #field
+    mov edi, HELPER_UEFI_TIME; mov esi, HBIT2_UEFI_TIME; call a64_emit_bl_helper2
+    jmp .Lae_ret
+
+.Lac_uefi_time_all:
+    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    call .Lac_load_u8buf_x0_x1              # x0 = ptr, x1 = len
+    WORDS
+    .long 0xAA0103E2         # mov x2, x1 (len)
+    .long 0xAA0003E1         # mov x1, x0 (ptr)
+    .long 0xD28000C0         # mov x0, #6 (atomic time read)
+    WORDS_END
     mov edi, HELPER_UEFI_TIME; mov esi, HBIT2_UEFI_TIME; call a64_emit_bl_helper2
     jmp .Lae_ret
 
@@ -248,11 +275,8 @@
     jmp .Lae_ret
 
 .Lac_uefi_writefile:
-    call a64_sym_r13_push  # push path
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call a64_binary_args  # mov x1, x0 (data) ; pop x0 (path)
-    mov edi, 0xD2800003; call a64_emit32    # mov x3, #0
+    mov edi, 2; xor esi, esi; call .Lac_uefi_eval_args  # x0 = path, x1 = data
+    mov edi, 0xD2800003; call a64_emit32                # mov x3, #0
     call .Lac_bl_uefi_fs_rw
     jmp .Lae_ret
 
@@ -277,21 +301,31 @@
     mov r13, qword ptr [r12 + NODE_OFF_A]
     mov rdi, r13; call a64_emit_expr        # x0 = path
     mov edi, 0xAA0003E3; call a64_emit32    # mov x3, x0 (preserved by .Lac_load_u8buf_x0_x1)
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call .Lac_load_u8buf_x0_x1              # x0 = ptr, x1 = cap
+    mov rdi, r13; call .Lac_uefi_next_arg
+    mov rdi, rax; call .Lac_load_u8buf_x0_x1 # x0 = ptr, x1 = cap
     WORD_PAIR 0xAA0103E2, 0xAA0003E1  # mov x2, x1 (cap) ; mov x1, x0 (ptr)
     WORD_PAIR 0xAA0303E0, 0xD2800083  # mov x0, x3 (path) ; mov x3, #4
     call .Lac_bl_uefi_fs_rw
     jmp .Lae_ret
 
+.Lac_uefi_read_bytes_at:
+    call a64_sym_r13_push                   # push path (arg0)
+    mov rdi, r13; call .Lac_uefi_next_arg; mov r14, rax
+    mov rdi, r14; call a64_emit_expr        # x0 = offset (arg1)
+    mov edi, 0xAA0003E4; call a64_emit32    # mov x4, x0 (preserved by .Lac_load_u8buf_x0_x1)
+    mov rdi, r14; call .Lac_uefi_next_arg
+    mov rdi, rax; call .Lac_load_u8buf_x0_x1 # x0 = ptr, x1 = cap
+    WORD_PAIR 0xAA0103E2, 0xAA0003E1        # mov x2, x1 (cap) ; mov x1, x0 (ptr)
+    xor edi, edi; call a64_pop              # pop x0 (path)
+    mov edi, 0xD28000C3; call a64_emit32    # mov x3, #6 (op)
+    call .Lac_bl_uefi_fs_rw
+    jmp .Lae_ret
+
 .Lac_uefi_write_bytes:
     call a64_sym_r13_push  # push path
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd r14, dword ptr [rax + NODE_OFF_NEXT]
-    mov rax, r14; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call a64_emit_expr                      # x0 = req_len
+    mov rdi, r13; call .Lac_uefi_next_arg; mov r14, rax
+    mov rdi, r14; call .Lac_uefi_next_arg
+    mov rdi, rax; call a64_emit_expr        # x0 = req_len
     WORD_PAIR 0xF100001F, 0x9A9FA000  # cmp x0, #0 ; csel x0, x0, xzr, ge
     call a64_mov_x2_x0  # mov x2, x0 (preserved by .Lac_load_u8buf_x0_x1)
     mov rdi, r14; call .Lac_load_u8buf_x0_x1 # x0 = ptr, x1 = cap
@@ -310,11 +344,8 @@
     jmp .Lae_ret
 
 .Lac_uefi_setvar:
-    call a64_sym_r13_push  # push name
-    mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
-    movsxd rdi, dword ptr [rax + NODE_OFF_NEXT]
-    call a64_binary_args  # mov x1, x0 (val) ; pop x0 (name)
-    mov edi, 0xD2800022; call a64_emit32    # mov x2, #1
+    mov edi, 2; xor esi, esi; call .Lac_uefi_eval_args  # x0 = name, x1 = val
+    mov edi, 0xD2800022; call a64_emit32                # mov x2, #1
     call .Lac_bl_uefi_var
     jmp .Lae_ret
 

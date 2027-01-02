@@ -175,14 +175,18 @@ arm64_codegen:
 
 .La64_uefi_entry:
     # UEFI AArch64 entry: EFI_STATUS efi_main(x0=ImageHandle, x1=SystemTable)
-    # Save AAPCS64 callee-saved registers (x19..x30 = 96B, 16-byte aligned)
+    # Save AAPCS64 callee-saved registers (x19..x30 + d8..d15 = 160B, 16-byte aligned)
     WORDS
-    .long 0xA9BA7BFD         # stp x29, x30, [sp, #-96]!
+    .long 0xA9B67BFD         # stp x29, x30, [sp, #-160]!
     .long 0xA90153F3         # stp x19, x20, [sp, #16]
     .long 0xA9025BF5         # stp x21, x22, [sp, #32]
     .long 0xA90363F7         # stp x23, x24, [sp, #48]
     .long 0xA9046BF9         # stp x25, x26, [sp, #64]
     .long 0xA90573FB         # stp x27, x28, [sp, #80]
+    .long 0x6D0627E8         # stp d8,  d9,  [sp, #96]
+    .long 0x6D072FEA         # stp d10, d11, [sp, #112]
+    .long 0x6D0837EC         # stp d12, d13, [sp, #128]
+    .long 0x6D093FEE         # stp d14, d15, [sp, #144]
     .long 0x910003FD         # mov x29, sp
     WORDS_END
 
