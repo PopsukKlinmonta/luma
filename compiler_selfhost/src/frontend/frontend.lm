@@ -116,6 +116,7 @@ function TK_MORE(): i64     { return 82; }
 function TK_ENDTEXT(): i64  { return 83; }
 function TK_SHREQ(): i64    { return 89; }
 function TK_ANDEQ(): i64    { return 90; }
+function TK_TEST(): i64     { return 91; }
 function TK_LUMA(): i64     { return 87; }
 function TK_XOREQ(): i64    { return 88; }
 function TK_PIPELINE(): i64 { return 86; }
@@ -814,6 +815,12 @@ export function lexSource(ir: i64[], mem: u8[]) {
         // Directives @...
         if (c == 64) {
             i = i + 1;
+            if (i + 4 <= n && srcEqStr(mem, i, 4, "test") &&
+                (i + 4 == n || (!isAlpha(mem[i + 4] as i64) && !isDigit(mem[i + 4] as i64)))) {
+                addTok(ir, TK_TEST(), i, 4, line);
+                i += 4;
+                continue;
+            }
             if (i + 4 <= n && srcEqStr(mem, i, 4, "luma") &&
                 (i + 4 == n || (!isAlpha(mem[i + 4] as i64) && !isDigit(mem[i + 4] as i64)))) {
                 addTok(ir, TK_LUMA(), i, 4, line);
@@ -10252,6 +10259,25 @@ function prescanDecls(ir: i64[], mem: u8[]) {
             i = ir[ST_TOK_POS()];
             continue;
         }
+        // Reject unsupported exports and invalid tests before registering templates.
+        if (depth == 0 && k == TK_EXPORT() && i + 1 < n && ir[TOK_BASE() + (i + 1) * 4] == TK_STR()) {
+            reportAt(ir, mem, ir[TOK_BASE() + (i + 1) * 4 + 1] - 1,
+                     "error[E0501]: exporting a foreign ABI requires the full compiler");
+            return;
+        }
+        if (depth == 0 && k == TK_TEST()) {
+            const tag = TOK_BASE() + i * 4;
+            if (i + 4 >= n || ir[tag + 4] != TK_FN() || ir[tag + 8] != TK_IDENT()) {
+                reportAt(ir, mem, ir[tag + 1], "error[E0002]: expected a function after @test");
+                return;
+            }
+            if (ir[tag + 12] != TK_LPAREN() || ir[tag + 16] != TK_RPAREN()) {
+                reportAtHelp(ir, mem, ir[tag + 9],
+                    "error[E0104]: @test functions cannot take parameters or type parameters",
+                    "move parameters to a helper and call it from a parameterless test");
+                return;
+            }
+        }
         if (depth == 0 && recordTarget(ir) && genericDecl(ir, i)) {
             i = registerTemplate(ir, mem, i);
             if (ir[ST_ERR_CNT()] != 0) { return; }
@@ -10493,7 +10519,7 @@ function prescanDecls(ir: i64[], mem: u8[]) {
 function isTopDecl(ir: i64[], mem: u8[]): bool {
     const k = peekK(ir);
     if (k == TK_FN() || k == TK_EXPORT() || k == TK_STRUCT() || k == TK_ENUM() ||
-        k == TK_IMPORT() || k == TK_LUMA() || k == TK_PACKED()) { return true; }
+        k == TK_IMPORT() || k == TK_LUMA() || k == TK_PACKED() || k == TK_TEST()) { return true; }
     if (k == TK_UNSAFE() && (peekNextK(ir) == TK_FN() || startsAsyncFn(ir, mem, 1))) { return true; }
     if (startsAsyncFn(ir, mem, 0)) { return true; }
     if (k == TK_IDENT() && peekNextK(ir) == TK_IDENT() &&
@@ -10531,7 +10557,7 @@ function skipTopDecl(ir: i64[], mem: u8[]) {
         adv(ir);
         if (peekK(ir) == TK_STR()) { adv(ir); }
     }
-    if (peekK(ir) == TK_PACKED()) { adv(ir); }
+    if (peekK(ir) == TK_PACKED() || peekK(ir) == TK_TEST()) { adv(ir); }
     if (peekK(ir) == TK_UNSAFE() && (peekNextK(ir) == TK_FN() || startsAsyncFn(ir, mem, 1))) { adv(ir); }
     if (startsAsyncFn(ir, mem, 0)) { adv(ir); }
     if (ir[g] != 0 && genericDecl(ir, ir[ST_TOK_POS()])) {
@@ -10800,7 +10826,7 @@ export function compileFrontend(ir: i64[], mem: u8[]): i64 {
             expectTok(ir, mem, TK_SEMI(), "error[E0002]: expected ';' after import");
             continue;
         }
-        if (peekK(ir) == TK_PACKED()) { adv(ir); continue; }
+        if (peekK(ir) == TK_PACKED() || peekK(ir) == TK_TEST()) { adv(ir); continue; }
         if (peekK(ir) == TK_ENUM()) {
             while (peekK(ir) != TK_RBRACE() && peekK(ir) != TK_EOF()) { adv(ir); }
             if (peekK(ir) == TK_RBRACE()) { adv(ir); }
