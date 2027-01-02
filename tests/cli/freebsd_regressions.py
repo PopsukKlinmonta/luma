@@ -488,7 +488,7 @@ def run_runtime_suite(cc, tmp, target, runner=None, prebuilt_dir=None):
         + b"tail_no_nl"
     )
     r = subprocess.run([*prefix, str(rl_bin)], input=edge_payload, capture_output=True, timeout=30)
-    assert r.returncode == 0, (target, r.stdout, r.stderr)
+    assert r.returncode == 0, (target, r.returncode, r.stdout, r.stderr)
     out = r.stdout.decode("utf-8").replace("\r\n", "\n")
     expected_edge = (
         "L1:0\nL2:255\nL3:256\nL4:4095\nL5:4096\nL6:4097\nL7:8192\nL8:10\n"
@@ -497,12 +497,12 @@ def run_runtime_suite(cc, tmp, target, runner=None, prebuilt_dir=None):
     assert out == expected_edge, (target, out, expected_edge)
 
     r_empty = subprocess.run([*prefix, str(rl_bin)], input=b"", capture_output=True, timeout=30)
-    assert r_empty.returncode == 0, (target, r_empty.stderr)
+    assert r_empty.returncode == 0, (target, r_empty.returncode, r_empty.stdout, r_empty.stderr)
     assert r_empty.stdout.decode("utf-8").replace("\r\n", "\n") == "total=0 chars=0\n"
 
     big_payload = (b"01234567890123456789012345678\n") * 80000
     r_big = subprocess.run([*prefix, str(rl_bin)], input=big_payload, capture_output=True, timeout=60)
-    assert r_big.returncode == 0, (target, r_big.stderr)
+    assert r_big.returncode == 0, (target, r_big.returncode, r_big.stdout, r_big.stderr)
     assert "total=80000 chars=2320000\n" in r_big.stdout.decode("utf-8").replace("\r\n", "\n")
 
     if not prefix:
@@ -516,7 +516,8 @@ def run_runtime_suite(cc, tmp, target, runner=None, prebuilt_dir=None):
         res = build(cc, ROOT / "tests/sync/line_buffer.lm", lb_exe, target=target)
         assert res.returncode == 0, res.stderr
         r_lb = subprocess.run([*prefix, str(lb_exe)], input=b"apple\npeach\n", capture_output=True, timeout=30)
-        assert r_lb.returncode == 0 and r_lb.stdout.decode().strip() == "ok", (target, r_lb.stdout, r_lb.stderr)
+        assert r_lb.returncode == 0 and r_lb.stdout.decode().strip() == "ok", \
+            (target, r_lb.returncode, r_lb.stdout, r_lb.stderr)
 
     # 2. #175 Vec reuse cache / slabs + Vec.zeroed across small & page-sized blocks
     vec_bin = bin_dir / f"t_vec{suf}"
@@ -524,7 +525,7 @@ def run_runtime_suite(cc, tmp, target, runner=None, prebuilt_dir=None):
         t0 = time.monotonic()
         rv = subprocess.run([*prefix, str(vec_bin), rounds], capture_output=True, text=True, timeout=60)
         dt = time.monotonic() - t0
-        assert rv.returncode == 0, (target, rounds, rv.stdout, rv.stderr)
+        assert rv.returncode == 0, (target, rounds, rv.returncode, rv.stdout, rv.stderr)
         line = rv.stdout.replace("\r\n", "\n").strip()
         assert line == f"rounds={rounds} total={want_total} zeroed_bad=0", (target, line)
         if not prefix and rounds == "100000":
@@ -541,7 +542,8 @@ def run_runtime_suite(cc, tmp, target, runner=None, prebuilt_dir=None):
         udp_bin = bin_dir / f"t_udp_batch{suf}"
         port = str(pick_free_udp_port())
         ru = subprocess.run([*prefix, str(udp_bin), port], capture_output=True, text=True, timeout=30)
-        assert ru.returncode == 0 and ru.stdout.strip() == "udp_batch_ok", (target, ru.stdout, ru.stderr)
+        assert ru.returncode == 0 and ru.stdout.strip() == "udp_batch_ok", \
+            (target, ru.returncode, ru.stdout, ru.stderr)
 
     if target in EPOLL_TARGETS:
         ep_bin = bin_dir / f"t_epoll_kqueue{suf}"
@@ -550,7 +552,8 @@ def run_runtime_suite(cc, tmp, target, runner=None, prebuilt_dir=None):
         while p2 == p1:
             p2 = str(pick_free_udp_port())
         re_p = subprocess.run([*prefix, str(ep_bin), p1, p2], capture_output=True, text=True, timeout=30)
-        assert re_p.returncode == 0 and re_p.stdout.strip() == "epoll_kqueue_ok", (target, re_p.stdout, re_p.stderr)
+        assert re_p.returncode == 0 and re_p.stdout.strip() == "epoll_kqueue_ok", \
+            (target, re_p.returncode, re_p.stdout, re_p.stderr)
 
     # 4. #381 controlled directory fixture (stat, listDir) + os.exec / os.execOutput
     fix = tmp / f"fixture_{target}"
@@ -567,11 +570,12 @@ def run_runtime_suite(cc, tmp, target, runner=None, prebuilt_dir=None):
         [*prefix, str(fe_bin), str(fix), str(file_a), str(file_b)],
         capture_output=True, text=True, timeout=30,
     )
-    assert rf.returncode == 0, (target, rf.stdout, rf.stderr)
+    assert rf.returncode == 0, (target, rf.returncode, rf.stdout, rf.stderr)
     lines = [ln.strip() for ln in rf.stdout.replace("\r\n", "\n").splitlines() if ln.strip()]
     entries = sorted(ln[4:] for ln in lines if ln.startswith("ENT:"))
     assert entries == ["a.txt", "b.txt", "sub"], (target, entries, lines)
     assert "OUT:ok381" in lines, (target, lines)
+    print(f"PASS {target} fs fixture: entries={entries} OUT:ok381")
 
 
 def check_381_eintr_runtime(cc, tmp):
@@ -940,6 +944,18 @@ def check_163_175_static(cc, tmp):
                 words_v = [struct.unpack_from("<I", raw_v, i)[0] for i in range(0, len(raw_v) - 3, 4)]
                 assert 0xD2880001 in words_v and 0xF140043F in words_v, \
                     "windows-arm64 Vec missing 16 KiB slab page / 4096B threshold"
+                # Verify Windows ARM64 listDir passes x2 = #8 (sizeof(str)) before HELPER_VEC_PUSH
+                ld_src = tmp / "ld_wa64.lm"
+                ld_src.write_text(FS_STAT_WIN_SRC, encoding="utf-8")
+                ld_out = tmp / "ld_wa64.exe"
+                r3 = build(cc, ld_src, ld_out, target="windows-arm64")
+                assert r3.returncode == 0, r3.stderr
+                raw_l = ld_out.read_bytes()
+                words_l = [struct.unpack_from("<I", raw_l, i)[0] for i in range(0, len(raw_l) - 3, 4)]
+                assert any(
+                    words_l[i] == 0xF940B7E1 and words_l[i + 1] == 0xD2800102
+                    for i in range(len(words_l) - 1)
+                ), "windows-arm64 HELPER_FS_LIST_DIR missing mov x2, #8 before HELPER_VEC_PUSH"
 
 
 def check_381_static(cc, tmp):

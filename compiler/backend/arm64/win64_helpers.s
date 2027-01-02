@@ -7,7 +7,6 @@ SEC_TEXT
 
 # a64_emit_win_call(edi=WIN_IAT_*) - emits: adrp x16, idata_page; ldr x16, [x16, #slot*8]; blr x16
 .global a64_emit_win_call
-.global a64_emit_win_call
 a64_emit_win_call:
     push rbx
     push r12
@@ -550,9 +549,11 @@ a64_win_emit_ext_fs_os:
     mov edi, WIN_IAT_CREATE_FILE_A; call a64_emit_win_call
     mov edi, 0xB100041F; call a64_emit32
     mov edi, 0; call a64_emit_bcond_ph; mov r14, rax # err
-    WORD_PAIR 0xAA0003F6, 0x910003E1  # x22 = hFile ; x1 = sp (&high)
+    WORD_PAIR 0xAA0003F6, 0xB90003FF  # x22 = hFile ; str wzr, [sp] (high = 0)
+    mov edi, 0x910003E1; call a64_emit32  # x1 = sp (&high)
     mov edi, WIN_IAT_GET_FILE_SIZE; call a64_emit_win_call
-    WORD_PAIR 0xB94003E9, 0xAA098000  # ldr w9, [sp] (high) ; orr x0, x0, x9, lsl #32
+    WORD_PAIR 0x2A0003E0, 0xB94003E9  # mov w0, w0 (zero-ext low32) ; ldr w9, [sp] (high)
+    mov edi, 0xAA098000; call a64_emit32  # orr x0, x0, x9, lsl #32
     WORD_PAIR 0xAA0003F3, 0xAA1603E0  # x19 = size64
     mov edi, WIN_IAT_CLOSE_HANDLE; call a64_emit_win_call
     WORD_PAIR 0xF900029F, 0xF9000693
@@ -625,8 +626,8 @@ a64_win_emit_ext_fs_os:
     WORD_PAIR 0xF900B7E0, 0xAA1303E1  # str x0, [sp, #360] (saved copy)
     mov edi, 0xAA1603E2; call a64_emit32
     call a64_emit_memcpy_x0_x1_x2
-    WORD_PAIR 0x3900001F, 0xAA1403E0  # x0 = out_vec
-    mov edi, 0xF940B7E1; call a64_emit32  # ldr x1, [sp, #360]
+    WORD_PAIR 0x3900001F, 0xAA1403E0  # strb wzr, [x0] ; x0 = out_vec
+    WORD_PAIR 0xF940B7E1, 0xD2800102  # ldr x1, [sp, #360] ; mov x2, #8 (sizeof(str))
     mov edi, HELPER_VEC_PUSH; xor esi, esi; call a64_emit_bl_helper
     # next:
     mov rsi, qword ptr [rip + g_code_len]
@@ -634,6 +635,7 @@ a64_win_emit_ext_fs_os:
     pop rdi; call a64_patch_b19             # [1]
     WORD_PAIR 0xAA1503E0, 0x910003E1  # x0 = hFind ; x1 = sp
     mov edi, WIN_IAT_FIND_NEXT_A; call a64_emit_win_call
+    mov edi, 0x2A0003E0; call a64_emit32    # mov w0, w0 (zero-ext BOOL)
     mov edi, 0; call a64_emit_cbnz_ph
     mov edi, eax; mov esi, r13d; call a64_patch_b19
     mov edi, 0xAA1503E0; call a64_emit32
