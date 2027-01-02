@@ -4,10 +4,13 @@ and Phase 4 (9-version builtin SSL/TLS/DTLS + OpenSSL interop)."""
 
 import gzip
 import os
+import select
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 
@@ -298,6 +301,197 @@ function main(): i64 {{
         print("[PASS] Phase 4: OpenSSL CLI interop (TLS 1.3, TLS 1.2, DTLS 1.2)")
 
 
+def test_phase4_dtls_replay_window(td: str):
+    srv_lm = os.path.join(td, "dtls_replay_srv.lm")
+    cli_lm = os.path.join(td, "dtls_replay_cli.lm")
+    srv_bin = os.path.join(td, "dtls_replay_srv")
+    cli_bin = os.path.join(td, "dtls_replay_cli")
+    open(srv_lm, "w").write("""
+import * as tls from "tls";
+import * as os from "os";
+
+function parsePort(s: str): i64 {
+    let v: i64 = 0;
+    for (let i = 0; i < s.len(); i += 1) {
+        v = v * 10 + ((s[i] as i64) - 48);
+    }
+    return v;
+}
+
+function main(): i64 {
+    const ver = os.argStr(1);
+    const port = parsePort(os.argStr(2));
+    const mode = os.argStr(3);
+    let v: i64 = 0xFEFD;
+    if (ver == "d1.0") { v = 0xFEFF; }
+    else if (ver == "d1.3") { v = 0xFEFC; }
+    const l = tls.dtlsListen("127.0.0.1", port, "", "", v, v);
+    if (l < 0) { println("ERR"); return 1; }
+    println("ready");
+    const c = tls.dtlsAccept(l);
+    if (c < 0) { println("ERR"); tls.close(l); return 1; }
+    if (mode == "forged") {
+        let buf: u8[64] = [0; 64];
+        for (let i = 0; i < 16; i += 1) {
+            const n = tls.recvBytes(c, buf);
+            if (n < 0) { println("got:ERR"); }
+            else if (n == 0) { println("got:"); tls.close(c); tls.close(l); return 0; }
+            else { println("got:OK:" + n.toString()); }
+        }
+    } else {
+        for (let i = 0; i < 80; i += 1) {
+            const m = tls.recv(c, 128);
+            println("got:" + m);
+            if (m.len() == 0) { tls.close(c); tls.close(l); return 0; }
+        }
+    }
+    tls.close(c);
+    tls.close(l);
+    return 0;
+}
+""")
+    open(cli_lm, "w").write("""
+import * as tls from "tls";
+import * as os from "os";
+import * as time from "time";
+
+function parsePort(s: str): i64 {
+    let v: i64 = 0;
+    for (let i = 0; i < s.len(); i += 1) {
+        v = v * 10 + ((s[i] as i64) - 48);
+    }
+    return v;
+}
+
+function main(): i64 {
+    const ver = os.argStr(1);
+    const mode = os.argStr(2);
+    const port = parsePort(os.argStr(3));
+    let v: i64 = 0xFEFD;
+    if (ver == "d1.0") { v = 0xFEFF; }
+    else if (ver == "d1.3") { v = 0xFEFC; }
+    const c = tls.dtlsConnect("127.0.0.1", port, v, v);
+    if (c < 0) { println("ERR"); return 1; }
+    time.sleepUs(20000);
+    if (mode == "dup" || mode == "forged") {
+        tls.send(c, "pay 10");
+        time.sleepUs(10000);
+        tls.send(c, "pay 20");
+    } else {
+        for (let i = 0; i < 66; i += 1) {
+            tls.send(c, "m" + i.toString());
+            time.sleepUs(1000);
+        }
+    }
+    time.sleepUs(50000);
+    tls.close(c);
+    return 0;
+}
+""")
+    subprocess.check_call([LUMA, "build", srv_lm, "-o", srv_bin], stdout=subprocess.DEVNULL)
+    subprocess.check_call([LUMA, "build", cli_lm, "-o", cli_bin], stdout=subprocess.DEVNULL)
+
+    def run_relay_case(ver: str, mode: str) -> list[str]:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe.bind(("127.0.0.1", 0))
+        srv_port = probe.getsockname()[1]
+        probe.close()
+
+        stop = threading.Event()
+        front = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        front.bind(("127.0.0.1", 0))
+        relay_port = front.getsockname()[1]
+        back = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        back.bind(("127.0.0.1", 0))
+
+        def relay():
+            client = None
+            held = []
+            seen_app = []
+            flushed = False
+            try:
+                while not stop.is_set():
+                    ready_socks, _, _ = select.select([front, back], [], [], 0.02)
+                    for s in ready_socks:
+                        data, addr = s.recvfrom(65535)
+                        if s is front:
+                            client = addr
+                            epoch = int.from_bytes(data[3:5], "big") if len(data) >= 13 else 0
+                            is_app = (len(data) >= 13 and data[0] == 23 and (ver != "d1.3" or epoch == 3))
+                            if mode == "dup":
+                                back.sendto(data, ("127.0.0.1", srv_port))
+                                if is_app:
+                                    seen_app.append(data)
+                                    # Replay both current and earlier app datagrams after window advances.
+                                    for prev in seen_app:
+                                        back.sendto(prev, ("127.0.0.1", srv_port))
+                            elif mode == "forged":
+                                if is_app and not flushed:
+                                    held.append(data)
+                                    if len(held) == 2:
+                                        flushed = True
+                                        # Deliver first valid packet, then forged high-seq bad-MAC packets
+                                        # (must not poison replay window), then valid second packet + dup.
+                                        forged_hi = bytearray(held[1])
+                                        forged_hi[5:11] = (10000).to_bytes(6, "big")
+                                        forged_max = bytearray(held[1])
+                                        forged_max[5:11] = (0xFFFFFFFFFFFF).to_bytes(6, "big")
+                                        bad_epoch = bytearray(held[0])
+                                        bad_epoch[3:5] = (64).to_bytes(2, "big")
+                                        for pkt in (held[0], bytes(bad_epoch), bytes(forged_hi), bytes(forged_max), held[1], held[1]):
+                                            back.sendto(pkt, ("127.0.0.1", srv_port))
+                                            time.sleep(0.002)
+                                else:
+                                    back.sendto(data, ("127.0.0.1", srv_port))
+                            else:
+                                if is_app and not flushed:
+                                    held.append(data)
+                                    if len(held) == 66:
+                                        flushed = True
+                                        # m0, m1 populate window=0b11; m65 jumps by exact diff=64 (resets window,
+                                        # guarding against mod-64 shift wrap); m1 (diff=64) & m0 (diff=65) drop;
+                                        # multi-record [m65(dup), m64(fresh)] delivers m64; m63..m2 (diff=2..63)
+                                        # deliver; replayed m2 (diff=63) and m65 (diff=0) drop.
+                                        back.sendto(held[0], ("127.0.0.1", srv_port)); time.sleep(0.001)
+                                        back.sendto(held[1], ("127.0.0.1", srv_port)); time.sleep(0.001)
+                                        back.sendto(held[65], ("127.0.0.1", srv_port)); time.sleep(0.001)
+                                        back.sendto(held[1], ("127.0.0.1", srv_port)); time.sleep(0.001)
+                                        back.sendto(held[0], ("127.0.0.1", srv_port)); time.sleep(0.001)
+                                        back.sendto(held[65] + held[64], ("127.0.0.1", srv_port)); time.sleep(0.001)
+                                        for idx in list(range(63, 1, -1)) + [2, 65]:
+                                            back.sendto(held[idx], ("127.0.0.1", srv_port))
+                                            time.sleep(0.001)
+                                else:
+                                    back.sendto(data, ("127.0.0.1", srv_port))
+                        elif client:
+                            front.sendto(data, client)
+            finally:
+                front.close()
+                back.close()
+
+        th = threading.Thread(target=relay, daemon=True)
+        th.start()
+        ps = subprocess.Popen([srv_bin, ver, str(srv_port), mode], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert ps.stdout.readline().strip() == "ready", (ver, mode)
+        pc = subprocess.Popen([cli_bin, ver, mode, str(relay_port)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        co, ce = pc.communicate(timeout=20)
+        so, se = ps.communicate(timeout=20)
+        stop.set()
+        th.join(timeout=1)
+        assert ps.returncode == 0 and pc.returncode == 0, (ver, mode, so, se, co, ce)
+        return [line[4:] for line in so.splitlines() if line.startswith("got:")]
+
+    for ver in ("d1.0", "d1.2", "d1.3"):
+        got_dup = run_relay_case(ver, "dup")
+        assert got_dup == ["pay 10", "pay 20", ""], (ver, "dup", got_dup)
+        got_ooo = run_relay_case(ver, "ooo")
+        exp_ooo = ["m0", "m1", "m65"] + [f"m{i}" for i in range(64, 1, -1)] + [""]
+        assert got_ooo == exp_ooo, (ver, "ooo", got_ooo)
+        got_forged = run_relay_case(ver, "forged")
+        assert got_forged == ["OK:6", "ERR", "ERR", "OK:6", ""], (ver, "forged", got_forged)
+    print("[PASS] Phase 4: DTLS 1.0/1.2/1.3 anti-replay & 64-record out-of-order window")
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         test_core_language(td)
@@ -305,6 +499,7 @@ def main():
         test_chacha_blocks(td)
         test_crc32_lengths(td)
         test_phase4_tls_9versions(td)
+        test_phase4_dtls_replay_window(td)
 
 
 if __name__ == "__main__":
