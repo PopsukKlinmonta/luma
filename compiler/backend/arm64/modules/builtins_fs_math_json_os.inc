@@ -354,6 +354,12 @@
 
 .Lac_os_str_alloc:
     call a64_expr_a
+    # The helper rounds up to 16 bytes. Check the size before rounding (#742).
+    mov rdi, r12; call a64_set_loc
+    mov edi, 2; movabs rsi, 0x7FFFFFFFFFFFFFF1; call a64_mov_imm64
+    WORD_PAIR 0xAA0003E1, 0xEB02003F        # mov x1, x0 ; cmp x1, x2
+    mov edi, 2; mov esi, TRAP_INDEX; call a64_emit_bcond_trap  # b.hs (also rejects negative sizes)
+    WORD_PAIR 0xF100001F, 0x9A801400        # cmp x0, #0 ; cinc x0, x0, eq
     mov edi, HELPER_STR_ALLOC
     call a64_helper_direct
     jmp .Lae_ret
