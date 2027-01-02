@@ -89,6 +89,30 @@ def variants(compiler, work, full=False):
                 actual = actual[0]
             assert actual == code, (mode, source, code, actual)
 
+    for invalid in (
+        "function f(n: Typo) {}",
+        "function f(): Typo { return 0; }",
+        "function main() { let n: Typo = 1; }",
+        "struct Point { x: Typo }",
+        "function main() { println(7 as Typo); }",
+        "function main() { let values = Vec<Typo>.new(); }",
+    ):
+        check(invalid, "E0002", site=(src, 1, invalid.index("Typo") + 1))
+    check("function id(p: ptr): ptr { return p; } function main() { let p: ptr = 0; id(p); }")
+    for header in ("if (true)", "if (false) {} else", "while (false)", "for (const i of 0..2)"):
+        check("function main() {\n" + header + "\nprintln(1);\n}", "E0002")
+    for expression in ("five()", "text", "flag"):
+        check('function five(): i64 { return 5; } function main() { '
+              'const text = "x"; const flag = true; const bad = ' + expression + '?; }', "E0401")
+    check("function none(): i64 { return 0; } function main() { "
+          "try { none()?; } catch (e) { println(1); } }", "E0401")
+    if not full:
+        abi = 'export "C" function f(): i64 { return 7; }'
+        for program in (abi, abi + " function main() {}", "function main() {} " + abi):
+            check(program, "E0501")
+        check("export function f(): i64 { return 7; } function main() { println(f()); }",
+              output=b"7\n")
+
     # Do not add a newline. Exercise EOF on both sides of the final '*'.
     for tail in ("/*", "/* text\nnext", "/* text\nnext *"):
         src.write_text("println(1);\n  " + tail)

@@ -1986,6 +1986,7 @@ function scalarOrRecord(ir: i64[], mem: u8[]): i64 {
             if (peekK(ir) == TK_QUESTION()) { adv(ir); return TY_OPT_STR(); }
             return TY_STR();
         }
+        if (srcEqStr(mem, p, l, "ptr")) { return TY_INT(); }
         if (srcEqStr(mem, p, l, "bool")) { return TY_BOOL(); }
         if (srcEqStr(mem, p, l, "void")) { return TY_VOID(); }
         const integer = integerName(mem, p, l);
@@ -2008,6 +2009,7 @@ function scalarOrRecord(ir: i64[], mem: u8[]): i64 {
         if (stid >= 112 && recordTarget(ir)) { compilerLimit(ir, "struct type index"); return TY_INT(); }
         if (stid >= 0) { return TY_STRUCT_BASE() + stid; }
     }
+    reportAt(ir, mem, p, "error[E0002]: expected a valid type name");
     return TY_INT();
 }
 
@@ -5286,10 +5288,13 @@ function parseCast(ir: i64[], mem: u8[]): i64 {
         t = parseCase(ir, mem, name, size);
     }
     if (peekK(ir) == TK_QUESTION()) {
-        adv(ir);
-        if (ir[ST_CATCH_LBL()] >= 0) {
-            emitIR(ir, OP_TRY_UNWRAP(), ir[ST_CATCH_LBL()], 0);
+        if (!isResult(t)) {
+            reportAt(ir, mem, peekPos(ir), "error[E0401]: '?' requires a Result value");
+            adv(ir);
+            return t;
         }
+        adv(ir);
+        t = unwrapResult(ir, t);
     }
     return castSuffix(ir, mem, t);
 }
@@ -5814,12 +5819,16 @@ function parseExpr(ir: i64[], mem: u8[]): i64 {
 }
 
 function parseBlock(ir: i64[], mem: u8[]): bool {
+    if (peekK(ir) != TK_LBRACE()) {
+        if (ir[ST_ERR_CNT()] == 0) { reportAt(ir, mem, peekPos(ir), "error[E0002]: expected '{'"); }
+        return false;
+    }
     const guards = LBL_BASE(ir);
     const saved = ir[guards];
     let last = -1;
     const savedSymCnt = ir[ST_SYM_CNT()];
     const savedVecCnt = ir[ST_VEC_CNT()];
-    if (peekK(ir) == TK_LBRACE()) { adv(ir); }
+    adv(ir);
     while (peekK(ir) != TK_RBRACE() && peekK(ir) != TK_EOF() && ir[ST_ERR_CNT()] == 0) {
         const before = ir[ST_TOK_POS()];
         last = before;
@@ -5827,6 +5836,7 @@ function parseBlock(ir: i64[], mem: u8[]): bool {
         if (before == ir[ST_TOK_POS()] && ir[ST_ERR_CNT()] == 0) { compilerLimit(ir, "invalid statement"); break; }
     }
     if (peekK(ir) == TK_RBRACE()) { adv(ir); }
+    else if (ir[ST_ERR_CNT()] == 0) { reportAt(ir, mem, peekPos(ir), "error[E0002]: expected '}'"); }
     const curVecCnt = ir[ST_VEC_CNT()];
     for (let vi: i64 = savedVecCnt; vi < curVecCnt; vi = vi + 1) {
         const vd = ir[ST_VEC_SLOT0() + vi];
@@ -7595,7 +7605,13 @@ export function compileFrontend(ir: i64[], mem: u8[]): i64 {
             seekToken(ir, templateAt(ir, ir[ST_TOK_POS()]));
             continue;
         }
-        if (peekK(ir) == TK_EXPORT()) { adv(ir); continue; }
+        if (peekK(ir) == TK_EXPORT()) {
+            adv(ir);
+            if (peekK(ir) == TK_STR()) {
+                reportAt(ir, mem, peekPos(ir) - 1, "error[E0501]: exporting a foreign ABI requires the full compiler");
+            }
+            continue;
+        }
         if (peekK(ir) == TK_LUMA()) {
             adv(ir);
             if (peekK(ir) == TK_LPAREN()) {

@@ -85,7 +85,13 @@ checked in so normal bootstraps from Luma do not need an assembler.
 
 ## Current language coverage
 
-Linux x86-64 and ARM64 pass all 101 paired programs in `tests/run`
+The self-hosted parser requires declared types and braced blocks (E0002).
+Ordinary `export function` declarations work. Use the full compiler for
+foreign ABI exports such as `export "C"` (E0501). Postfix `?` requires a
+`Result` (E0401), including inside `try`. Check a plain status code
+explicitly when a target's runtime returns one.
+
+Linux x86-64 and ARM64 pass all 119 paired programs in `tests/run`
 in both debug and release. The default suite discovers every `.out`
 fixture. Use `make selfhost-parity` to run those checks separately.
 
