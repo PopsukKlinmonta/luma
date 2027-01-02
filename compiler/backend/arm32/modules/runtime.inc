@@ -1138,18 +1138,34 @@ a32_emit_runtime_helpers:
     # parent:
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call a32_patch_b # [2]
     WORDS
+    .long 0xE1A04000         # mov r4, r0 (pid)
     .long 0xE24DD008         # sub sp, sp, #8
+    WORDS_END
+    mov r13, qword ptr [rip + g_code_len]
+    WORDS
+    .long 0xE1A00004         # mov r0, r4 (pid)
     .long 0xE1A0100D         # r1 = sp (&status)
-    .long 0xE3A02000
-    .long 0xE3A03000
+    .long 0xE3A02000         # r2 = 0
+    .long 0xE3A03000         # r3 = 0
     .long 0xE3A07072         # SYS_wait4 = 114
-    .long 0xEF000000
-    .long 0xE59D0000         # r0 = status
-    .long 0xE28DD008
-    .long 0xE1A00420         # lsr r0, r0, #8
-    .long 0xE20000FF         # and r0, r0, #0xFF
+    .long 0xEF000000         # svc #0
+    .long 0xE3700004         # cmn r0, #4 (-EINTR)
+    WORDS_END
+    call a32_b_eq; call a32_patch_b_r13
+    WORDS
+    .long 0xE59D1000         # ldr r1, [sp] (status)
+    .long 0xE28DD008         # add sp, sp, #8
+    .long 0xE3500000         # cmp r0, #0
+    WORDS_END
+    mov edi, CC_LT; call a32_emit_b_ph; push rax    # [3] wait err
+    WORDS
+    .long 0xE211007F         # ands r0, r1, #0x7F
+    .long 0x12800080         # addne r0, r0, #128
+    .long 0x01A00421         # moveq r0, r1, lsr #8
+    .long 0x020000FF         # andeq r0, r0, #0xFF
     WORDS_END
     call a32_b_al; mov r15, rax
+    pop rdi; mov rsi, qword ptr [rip + g_code_len]; call a32_patch_b # [3]
     pop rdi; mov rsi, qword ptr [rip + g_code_len]; call a32_patch_b # [1]
     mov edi, 0xE3E00000; call a32_emit32            # mov r0, #-1
     mov edi, r15d; mov rsi, qword ptr [rip + g_code_len]; call a32_patch_b
