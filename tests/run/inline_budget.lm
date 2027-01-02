@@ -1,0 +1,208 @@
+function twice(v: i64): i64 {
+    return v + v;
+}
+
+function pack(hi: i64, lo: i64): i64 {
+    const d = twice(lo);
+    return hi * 1000 + d + lo;
+}
+
+function step2(hi: i64, lo: i64): i64 {
+    return hi * 1000 + twice(lo) + lo;
+}
+
+function step3(hi: i64, lo: i64): i64 {
+    return step2(hi, lo) + hi * 10 + lo;
+}
+
+struct Pair { x: i64, y: i64 }
+
+function mk_pair(a: i64, b: i64): Pair {
+    return Pair { x: a + 1, y: b + 2 };
+}
+
+function wrap_pair(a: i64, b: i64): Pair {
+    return mk_pair(twice(a), twice(b));
+}
+
+function ftwice(v: f64): f64 {
+    return v + v;
+}
+
+function fpack(hi: f64, lo: f64): f64 {
+    const d = ftwice(lo);
+    return hi * 1000.0 + d + lo;
+}
+
+function pack_unroll(hi: i64, lo: i64): i64 {
+    let acc = 0;
+    for (const i of 0..8) {
+        acc = acc + twice(lo);
+    }
+    return hi * 1000 + acc + lo;
+}
+
+function odd_budget() {
+    let s = 0;
+    s = s + twice(1);
+    s = s + pack(1, 7);
+    s = s + pack(2, 7);
+    s = s + pack(3, 7);
+    s = s + pack(4, 7);
+    s = s + pack(5, 7);
+    s = s + pack(6, 7);
+    s = s + pack(7, 7);
+    s = s + pack(8, 7);
+    s = s + pack(9, 7);
+    s = s + pack(10, 7);
+    s = s + pack(11, 7);
+    s = s + pack(12, 7);
+    s = s + pack(13, 7);
+    s = s + pack(14, 7);
+    s = s + pack(15, 7);
+    s = s + pack(16, 7);
+    s = s + pack(17, 7);
+    s = s + pack(18, 7);
+    s = s + pack(19, 7);
+    s = s + pack(20, 7);
+    s = s + pack(21, 7);
+    s = s + pack(22, 7);
+    s = s + pack(23, 7);
+    s = s + pack(24, 7);
+    s = s + pack(25, 7);
+    s = s + pack(26, 7);
+    s = s + pack(27, 7);
+    s = s + pack(28, 7);
+    s = s + pack(29, 7);
+    s = s + pack(30, 7);
+    s = s + pack(31, 7);
+    s = s + pack(32, 7);
+    s = s + pack(33, 7);
+    s = s + pack(34, 7);
+    println(s);
+}
+
+function depth3_budget() {
+    let s = 0;
+    s = s + twice(1);
+    s = s + twice(1);
+    s = s + step3(1, 7);
+    s = s + step3(2, 7);
+    s = s + step3(3, 7);
+    s = s + step3(4, 7);
+    s = s + step3(5, 7);
+    s = s + step3(6, 7);
+    s = s + step3(7, 7);
+    s = s + step3(8, 7);
+    s = s + step3(9, 7);
+    s = s + step3(10, 7);
+    s = s + step3(11, 7);
+    s = s + step3(12, 7);
+    s = s + step3(13, 7);
+    s = s + step3(14, 7);
+    s = s + step3(15, 7);
+    s = s + step3(16, 7);
+    s = s + step3(17, 7);
+    s = s + step3(18, 7);
+    s = s + step3(19, 7);
+    s = s + step3(20, 7);
+    s = s + step3(21, 7);
+    s = s + step3(22, 7);
+    s = s + step3(23, 7);
+    s = s + step3(24, 7);
+    s = s + step3(25, 7);
+    println(s);
+}
+
+function float_budget() {
+    let s: f64 = 0.0;
+    s = s + ftwice(1.0);
+    s = s + fpack(1.0, 7.0);
+    s = s + fpack(2.0, 7.0);
+    s = s + fpack(3.0, 7.0);
+    s = s + fpack(4.0, 7.0);
+    s = s + fpack(5.0, 7.0);
+    s = s + fpack(6.0, 7.0);
+    s = s + fpack(7.0, 7.0);
+    s = s + fpack(8.0, 7.0);
+    s = s + fpack(9.0, 7.0);
+    s = s + fpack(10.0, 7.0);
+    s = s + fpack(11.0, 7.0);
+    s = s + fpack(12.0, 7.0);
+    s = s + fpack(13.0, 7.0);
+    s = s + fpack(14.0, 7.0);
+    s = s + fpack(15.0, 7.0);
+    s = s + fpack(16.0, 7.0);
+    s = s + fpack(17.0, 7.0);
+    s = s + fpack(18.0, 7.0);
+    s = s + fpack(19.0, 7.0);
+    s = s + fpack(20.0, 7.0);
+    s = s + fpack(21.0, 7.0);
+    s = s + fpack(22.0, 7.0);
+    s = s + fpack(23.0, 7.0);
+    s = s + fpack(24.0, 7.0);
+    s = s + fpack(25.0, 7.0);
+    s = s + fpack(26.0, 7.0);
+    s = s + fpack(27.0, 7.0);
+    s = s + fpack(28.0, 7.0);
+    s = s + fpack(29.0, 7.0);
+    s = s + fpack(30.0, 7.0);
+    s = s + fpack(31.0, 7.0);
+    s = s + fpack(32.0, 7.0);
+    s = s + fpack(33.0, 7.0);
+    s = s + fpack(34.0, 7.0);
+    println(s as i64);
+}
+
+function unroll_budget() {
+    let s = 0;
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + pack_unroll(11, 7);
+    println(s);
+}
+
+function sret_budget() {
+    let s = 0;
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    s = s + twice(1); s = s + twice(1); s = s + twice(1);
+    const p = wrap_pair(10, 20);
+    s = s + p.x * 100 + p.y;
+    println(s);
+}
+
+function main() {
+    odd_budget();
+    depth3_budget();
+    float_budget();
+    unroll_budget();
+    sret_budget();
+}
