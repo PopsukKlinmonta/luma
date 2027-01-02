@@ -231,12 +231,37 @@ def build_x86_prod() -> bytes:
     return raw
 
 
+def build_arm64_prod() -> bytes:
+    """Assemble one relocation-free ARM64 runtime for the self-hosted emitter."""
+    src = ROOT / "compiler/backend/arm64/prod_ext/entry.s"
+    with tempfile.TemporaryDirectory() as tmp:
+        obj = Path(tmp) / "prod.o"
+        sys.path.insert(0, str(ROOT / "tools"))
+        from asm_to_blob import extract_elf64_text
+        if shutil.which("clang"):
+            cmd = ["clang", "-target", "aarch64-unknown-linux-gnu",
+                   "-x", "assembler", "-c", "-I", str(ROOT),
+                   "-march=armv8.2-a+crypto+crc+sha3", str(src), "-o", str(obj)]
+        elif shutil.which("aarch64-linux-gnu-as"):
+            cmd = ["aarch64-linux-gnu-as", "-I", str(ROOT),
+                   "-march=armv8.2-a+crypto+crc+sha3", str(src), "-o", str(obj)]
+        else:
+            raise SystemExit("clang or aarch64-linux-gnu-as is required")
+        subprocess.run(cmd, cwd=ROOT, check=True)
+        raw = extract_elf64_text(str(obj))
+    return raw
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--x86-prod", action="store_true",
                         help="rebuild only the x86-64 production blobs using GNU binutils")
+    parser.add_argument("--arm64-prod", action="store_true",
+                        help="rebuild only the ARM64 self-hosted production blob")
     args = parser.parse_args()
-    prod = build_x86_prod() if args.x86_prod else None
+    prod_x86 = build_x86_prod() if args.x86_prod else None
+    prod_arm64 = build_arm64_prod() if args.arm64_prod else None
+    only_prod = args.x86_prod or args.arm64_prod
     # stdlib_ext and prod_ext are linked by section: see tools/build_ext_blobs.py.
     asm_blobs = [
         "compiler/backend/arm64/json_blob.inc",
@@ -249,7 +274,7 @@ def main():
     tot_raw = 0
     tot_lz = 0
     for rel in asm_blobs:
-        if args.x86_prod:
+        if only_prod:
             continue
         src = ROOT / rel
         raw = parse_inc_bytes(src)
@@ -268,12 +293,16 @@ def main():
         ("compiler_selfhost/src/backend/x86_64/prod_ext_blob.lm", "emitProdExtX64"),
     ]
     for rel, fn_name in lm_blobs:
-        if args.x86_prod and fn_name != "emitProdExtX64":
+        if args.x86_prod and not args.arm64_prod and fn_name != "emitProdExtX64":
+            continue
+        if args.arm64_prod and not args.x86_prod and fn_name != "emitProdExtA64":
             continue
         src = ROOT / rel
         txt = src.read_text()
-        if prod is not None:
-            raw = prod
+        if fn_name == "emitProdExtX64" and prod_x86 is not None:
+            raw = prod_x86
+        elif fn_name == "emitProdExtA64" and prod_arm64 is not None:
+            raw = prod_arm64
         else:
             chunks = re.findall(r'emitB64Chunk\([^,]+,\s*[^,]+,\s*"([^"]+)"\)', txt)
             if not chunks:

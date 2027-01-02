@@ -130,6 +130,17 @@ def main():
             passed += 1
             print("PASS fork parent and child results")
 
+        if (args.target in (None, "x86_64", "linux-arm64", "macos-x86_64", "macos-arm64") and
+                not (not args.target and SUFFIX == ".exe")):
+            cmd = [sys.executable, "-B", ROOT / "tests/regressions/prod_ext_fp_regs.py", build[0]]
+            if args.target:
+                cmd.extend(["--target", args.target])
+            if runner:
+                cmd.extend(["--runner", *runner])
+            subprocess.run(cmd, check=True, timeout=180)
+            passed += 1
+            print("PASS production runtime floating-point register preservation")
+
         if args.target == "macos-x86_64":
             subprocess.run([sys.executable, ROOT / "tests/net/readable.py", build[0],
                             "--target", args.target], check=True, timeout=60)

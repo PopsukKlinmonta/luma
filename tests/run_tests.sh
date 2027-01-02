@@ -183,6 +183,11 @@ if python3 "$ROOT/tests/regressions/saved_registers.py" "$LUMA"; then
 else
     fail "Register values lost across a call"
 fi
+if python3 "$ROOT/tests/regressions/prod_ext_fp_regs.py" "$LUMA"; then
+    ok "Production runtime operations keep caller floating-point registers"
+else
+    fail "Production runtime operation clobbered a floating-point register"
+fi
 if python3 "$ROOT/tests/regressions/boot_sector.py" "$LUMA"; then
     ok "A boot sector prints every line"
 else
