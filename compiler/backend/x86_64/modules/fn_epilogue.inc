@@ -1141,7 +1141,7 @@ cg_emit_fn:
     mov rax, qword ptr [rip + g_code_len]
     mov qword ptr [rip + cg_fn_tre_top], rax
 
-    # Detect void self-tail-call at end of drop-free void non-TRE functions (e.g. quickSort/partition)
+    # Detect void self-tail-calls and backend direct self-tail-calls (e.g. f64 return, #622)
     cmp qword ptr [rip + cg_str_active], 0
     jne 10f
     cmp qword ptr [rip + cg_cur_fn_has_drop], 0
@@ -1150,6 +1150,8 @@ cg_emit_fn:
     jne 10f
     cmp qword ptr [rip + cg_sw_done], 0
     jne 10f
+    cmp dword ptr [rbp - 48], 6
+    ja 10f
     cmp qword ptr [rip + cg_void_sw_done], 0
     je 9f
     mov edi, dword ptr [rip + cg_void_sw_a]; call cg_get_var_loc
@@ -1159,6 +1161,15 @@ cg_emit_fn:
 9:  mov rdi, r12
     call cg_find_void_tail_stmt
     mov qword ptr [rip + cg_tail_void_stmt], rax
+    cmp qword ptr [rip + cg_void_sw_done], 0
+    jne 10f
+    cmp qword ptr [rip + cg_cur_seq_off], -1
+    jne 10f
+    cmp dword ptr [r12 + FN_OFF_RET_TYPE], TY_VOID
+    je 10f
+    test dword ptr [r12 + FN_OFF_FLAGS], FLAG_FN_SRET
+    jnz 10f
+    mov qword ptr [rip + cg_tail_direct_ok], 1
 10:
 
     # Emit function body. A tail-recursive body that starts with `if (c) { return ...; }`

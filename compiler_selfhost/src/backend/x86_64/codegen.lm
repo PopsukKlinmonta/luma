@@ -1722,6 +1722,204 @@ function x64EmitReleaseBinary(ir: i64[], mem: u8[], p: i64, end: i64, fnStart: i
     return -1;
 }
 
+function x64LoadSlotRaw(ir: i64[], mem: u8[], slot: i64, dst: i64) {
+    emit8(ir, mem, 0x48); emit8(ir, mem, 0x8B);
+    if (slot < 16) {
+        emit8(ir, mem, 0x45 | (dst << 3)); emit8(ir, mem, -(slot + 1) * 8);
+    } else {
+        emit8(ir, mem, 0x85 | (dst << 3)); emit32(ir, mem, -(slot + 1) * 8);
+    }
+}
+
+function x64StoreSlotRaw(ir: i64[], mem: u8[], slot: i64, src: i64) {
+    emit8(ir, mem, 0x48); emit8(ir, mem, 0x89);
+    if (slot < 16) {
+        emit8(ir, mem, 0x45 | (src << 3)); emit8(ir, mem, -(slot + 1) * 8);
+    } else {
+        emit8(ir, mem, 0x85 | (src << 3)); emit32(ir, mem, -(slot + 1) * 8);
+    }
+}
+
+function x64ZeroSlotRaw(ir: i64[], mem: u8[], slot: i64) {
+    emit8(ir, mem, 0x48); emit8(ir, mem, 0xC7);
+    if (slot < 16) {
+        emit8(ir, mem, 0x45); emit8(ir, mem, -(slot + 1) * 8);
+    } else {
+        emit8(ir, mem, 0x85); emit32(ir, mem, -(slot + 1) * 8);
+    }
+    emit32(ir, mem, 0);
+}
+
+function x64CanTailSelf(ir: i64[], qStart: i64, fnEnd: i64): bool {
+    for (let q = qStart; q < fnEnd; q += 3) {
+        const op = ir[q];
+        if (op == OP_LEA_SLOT() || op == OP_MEMZERO() || op == OP_VEC_NEW() ||
+            op == OP_VEC_ZEROED() || op == OP_VEC_FREE() || op == OP_RECORD_COPY()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function x64FindLabelInFn(ir: i64[], qStart: i64, fnEnd: i64, lbl: i64): i64 {
+    for (let q = qStart; q < fnEnd; q += 3) {
+        if (ir[q] == OP_LABEL() && ir[q + 1] == lbl) { return q; }
+    }
+    return -1;
+}
+
+function x64IsTailCall(ir: i64[], callP: i64, fnStart: i64, fnEnd: i64, isVoid: bool): bool {
+    let q = callP + 3;
+    for (let step: i64 = 0; step < 32 && q < fnEnd; step = step + 1) {
+        const op = ir[q];
+        if (op == OP_LABEL()) {
+            q += 3;
+            continue;
+        }
+        if (op == OP_JMP()) {
+            const target = x64FindLabelInFn(ir, fnStart + 3, fnEnd, ir[q + 1]);
+            if (target < 0) { return false; }
+            q = target + 3;
+            continue;
+        }
+        if (op == OP_RET()) { return (ir[q + 1] == 0) == isVoid; }
+        return false;
+    }
+    return false;
+}
+
+// Scan function body for additive self-tail-recursion (`expr + self(args)` or `self(args) + (local|imm)`).
+// Writes out[0] = addBits (-1 if ineligible), out[1] = IR word offset of OP_ADD.
+function x64ScanAddTre(ir: i64[], fnStart: i64, fnEnd: i64, curFn: i64, np: i64, out: i64[]) {
+    out[0] = -1;
+    out[1] = 0;
+    if (ir[FN_BASE(ir) + curFn * 6 + 2] == 0) { return; }
+    let foundBits: i64 = -1;
+    let foundP: i64 = 0;
+    for (let q = fnStart + 3; q < fnEnd; q += 3) {
+        if (ir[q] != OP_CALL() || ir[q + 1] != curFn || ir[q + 2] != np) { continue; }
+        let bits: i64 = -1;
+        let addP: i64 = 0;
+        if (q + 8 < fnEnd && ir[q + 3] == OP_ADD() && ir[q + 4] == 0 &&
+            ir[q + 6] == OP_RET() && ir[q + 7] != 0) {
+            bits = ir[q + 5];
+            addP = q + 3;
+        } else if (q + 11 < fnEnd && (ir[q + 3] == OP_LOAD() || ir[q + 3] == OP_PUSH_INT()) &&
+                   ir[q + 6] == OP_ADD() && ir[q + 7] == 0 &&
+                   ir[q + 9] == OP_RET() && ir[q + 10] != 0) {
+            bits = ir[q + 8];
+            addP = q + 6;
+        }
+        if (bits == 64 || bits == 1 || bits == 0) {
+            if (foundBits < 0) {
+                foundBits = bits;
+                foundP = addP;
+            } else if (foundBits != bits) {
+                return;
+            }
+        }
+    }
+    out[0] = foundBits;
+    out[1] = foundP;
+}
+
+function x64EmitTailArgsAndJump(ir: i64[], mem: u8[], b: i64, initUseReg: i64, tailEntry: i64, dropExtra: bool) {
+    for (let k = b - 1; k >= 0; k -= 1) {
+        if (k < initUseReg) {
+            emit8(ir, mem, 0x41); emit8(ir, mem, 0x58 + k); // pop r8+k
+        } else {
+            emit8(ir, mem, 0x58);                           // pop rax
+            x64StoreSlotRaw(ir, mem, k, 0);                 // mov [rbp - (k+1)*8], rax
+        }
+    }
+    if (dropExtra) {
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x83); emit8(ir, mem, 0xC4); emit8(ir, mem, 8);
+    }
+    emit8(ir, mem, 0xE9);
+    emit32(ir, mem, tailEntry - ir[ST_CODE_LEN()] - 4);
+}
+
+// Emit additive self-tail-recursion (`lhs + self(args)` when rhsKind == 0, or `self(args) + (LOAD|PUSH_INT)` when rhsKind == 1).
+// Preserves checked signed addition order (#205): accumulates in O(1) stack while all nonzero terms keep one sign and fit in i64,
+// falling back to a real recursive call on opposite sign or partial-sum overflow.
+function x64EmitAddTreCall(ir: i64[], mem: u8[], p: i64, fnState: i64[], rhsKind: i64): i64 {
+    const a = ir[p + 1];
+    const b = ir[p + 2];
+    const tailEntry = fnState[1];
+    const initUseReg = fnState[4];
+    const accSlot = fnState[5];
+    const addBits = fnState[6];
+    const tmpSlot = accSlot + 1;
+    // Load the additive term into RCX without popping the stacked call arguments yet.
+    if (rhsKind == 0) {
+        const disp = b * 8;
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x8B);
+        if (disp == 0) {
+            emit8(ir, mem, 0x0C); emit8(ir, mem, 0x24);                         // mov rcx, [rsp]
+        } else if (disp <= 127) {
+            emit8(ir, mem, 0x4C); emit8(ir, mem, 0x24); emit8(ir, mem, disp);   // mov rcx, [rsp + disp8]
+        } else {
+            emit8(ir, mem, 0x8C); emit8(ir, mem, 0x24); emit32(ir, mem, disp);  // mov rcx, [rsp + disp32]
+        }
+    } else if (ir[p + 3] == OP_LOAD()) {
+        loadLocal(ir, mem, ir[p + 4], 1);
+    } else {
+        x64LoadInt(ir, mem, ir[p + 4], 1);
+    }
+    if (addBits != 64) {
+        x64LoadSlotRaw(ir, mem, accSlot, 0);
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x01); emit8(ir, mem, 0xC8);       // add rax, rcx
+        x64StoreSlotRaw(ir, mem, accSlot, 0);
+        x64EmitTailArgsAndJump(ir, mem, b, initUseReg, tailEntry, rhsKind == 0);
+        if (rhsKind == 0) { return 2; }
+        return 3;
+    }
+    // Checked signed i64 addition with cold exact-order fallback:
+    x64LoadSlotRaw(ir, mem, accSlot, 2);                                        // mov rdx, acc
+    emit8(ir, mem, 0x48); emit8(ir, mem, 0x85); emit8(ir, mem, 0xC9);           // test rcx, rcx
+    emit8(ir, mem, 0x0F); emit8(ir, mem, 0x84);
+    const jZeroTerm = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);                    // jz fastDone
+    emit8(ir, mem, 0x48); emit8(ir, mem, 0x85); emit8(ir, mem, 0xD2);           // test rdx, rdx
+    emit8(ir, mem, 0x0F); emit8(ir, mem, 0x84);
+    const jZeroAcc = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);                     // jz tryAdd
+    emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xD0);           // mov rax, rdx
+    emit8(ir, mem, 0x48); emit8(ir, mem, 0x31); emit8(ir, mem, 0xC8);           // xor rax, rcx
+    emit8(ir, mem, 0x0F); emit8(ir, mem, 0x88);
+    const jOppSign = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);                     // js fallback
+    patchCode32(mem, jZeroAcc, ir[ST_CODE_LEN()] - (jZeroAcc + 4));
+    emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xD0);           // mov rax, rdx
+    emit8(ir, mem, 0x48); emit8(ir, mem, 0x01); emit8(ir, mem, 0xC8);           // add rax, rcx
+    emit8(ir, mem, 0x0F); emit8(ir, mem, 0x80);
+    const jOvf = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);                         // jo fallback
+    x64StoreSlotRaw(ir, mem, accSlot, 0);                                       // acc = rax
+    patchCode32(mem, jZeroTerm, ir[ST_CODE_LEN()] - (jZeroTerm + 4));
+    x64EmitTailArgsAndJump(ir, mem, b, initUseReg, tailEntry, rhsKind == 0);
+    // Cold fallback: call curFn with the arguments already on the stack, then compute acc + (term + res).
+    const fallbackOff = ir[ST_CODE_LEN()];
+    patchCode32(mem, jOppSign, fallbackOff - (jOppSign + 4));
+    patchCode32(mem, jOvf, fallbackOff - (jOvf + 4));
+    if (rhsKind != 0) { x64StoreSlotRaw(ir, mem, tmpSlot, 1); }
+    emit8(ir, mem, 0xE8);
+    const po = ir[ST_CODE_LEN()]; emit32(ir, mem, 0);
+    addPatch(ir, po, PAT_FN(), a, 0);
+    if (b > 0) {
+        emit8(ir, mem, 0x48); emit8(ir, mem, 0x81); emit8(ir, mem, 0xC4); emit32(ir, mem, b * 8);
+    }
+    if (rhsKind == 0) { emit8(ir, mem, 0x59); }                                 // pop rcx (lhs)
+    else { x64LoadSlotRaw(ir, mem, tmpSlot, 1); }
+    let addP = p + 3;
+    if (rhsKind != 0) { addP = p + 6; }
+    trapSite(ir, addP);
+    emit8(ir, mem, 0x48); emit8(ir, mem, 0x01); emit8(ir, mem, 0xC8);           // add rax, rcx
+    checkResult(ir, mem, 64);
+    x64LoadSlotRaw(ir, mem, accSlot, 1);
+    emit8(ir, mem, 0x48); emit8(ir, mem, 0x01); emit8(ir, mem, 0xC8);           // add rax, acc
+    checkResult(ir, mem, 64);
+    emit8(ir, mem, 0xC9); emit8(ir, mem, 0xC3);                                 // leave; ret
+    if (rhsKind == 0) { return 2; }
+    return 3;
+}
+
 function x64EmitFuncPrologue(ir: i64[], mem: u8[], i: i64, n: i64, tgt: i64, release: bool, slots: i64[], fnState: i64[]): i64 {
     const start = IR_BASE(ir);
     const end = start + n * 3;
@@ -1741,8 +1939,18 @@ function x64EmitFuncPrologue(ir: i64[], mem: u8[], i: i64, n: i64, tgt: i64, rel
         while (endIdx + 1 < n && ir[IR_BASE(ir) + endIdx * 3] != OP_ENDFUNC()) { endIdx += 1; }
         return endIdx;
     }
+    let fnEnd = p + 3;
+    while (fnEnd < end && ir[fnEnd] != OP_ENDFUNC() && ir[fnEnd] != OP_FUNC()) { fnEnd += 3; }
     ir[ST_USE_REG()] = 0;
     fnState[0] = p;
+    fnState[1] = -1;
+    fnState[2] = -1;
+    fnState[3] = fnEnd;
+    fnState[4] = 0;
+    fnState[5] = -1;
+    fnState[6] = 0;
+    fnState[7] = 0;
+    fnState[8] = a;
     if (release) {
         ir[ST_USE_REG()] = registerCount(ir, p, end);
         if (ir[ST_USE_REG()] > 0) { markPositiveLoop(ir, p, end); }
@@ -1762,10 +1970,22 @@ function x64EmitFuncPrologue(ir: i64[], mem: u8[], i: i64, n: i64, tgt: i64, rel
         // Signature parsing is complete. Keep the private entry
         // beside the public stack entry in the function table.
         ir[FN_BASE(ir) + a * 6 + 4] = ir[ST_CODE_LEN()];
-        fnState[1] = 0;
+        fnState[1] = -1;
         return i;
     }
-    const frame = alignUp((nl + 2) * 8, 16);
+    const canTail = x64CanTailSelf(ir, p + 3, fnEnd);
+    if (canTail) {
+        let treInfo: i64[2] = [0; 2];
+        x64ScanAddTre(ir, p, fnEnd, a, np, treInfo);
+        if (treInfo[0] >= 0) {
+            fnState[5] = nl + 1;
+            fnState[6] = treInfo[0];
+            fnState[7] = treInfo[1];
+        }
+    }
+    let frameSlots = nl + 2;
+    if (fnState[5] >= 0) { frameSlots = nl + 4; }
+    const frame = alignUp(frameSlots * 8, 16);
     emit8(ir, mem, 0x55);
     emit8(ir, mem, 0x48); emit8(ir, mem, 0x89); emit8(ir, mem, 0xE5);
     if (tgt == TGT_WIN_X64() && frame >= 4096) {
@@ -1805,8 +2025,11 @@ function x64EmitFuncPrologue(ir: i64[], mem: u8[], i: i64, n: i64, tgt: i64, rel
             storeLocal(ir, mem, k);
         }
     }
-    fnState[1] = 0;
-    if (np > 0 && np <= ir[ST_USE_REG()]) { fnState[1] = ir[ST_CODE_LEN()]; }
+    if (fnState[5] >= 0) {
+        x64ZeroSlotRaw(ir, mem, fnState[5]);
+    }
+    fnState[4] = ir[ST_USE_REG()];
+    if (canTail) { fnState[1] = ir[ST_CODE_LEN()]; }
     return i;
 }
 
@@ -2127,7 +2350,7 @@ export function codegenX64(ir: i64[], mem: u8[], release: bool) {
     // Loop registers, count, dirty mask, highest address-taken slot
     // and half-open range of remapped IR operands.
     let slots: i64[13] = [0; 13];
-    let fnState: i64[3] = [start, 0, -1]; // 0=fnStart, 1=tailEntry, 2=recursive
+    let fnState: i64[9] = [start, -1, -1, end, 0, -1, 0, 0, 0]; // 0=fnStart, 1=tailEntry, 2=recursive, 3=fnEnd, 4=initUseReg, 5=treAccSlot, 6=treAddBits, 7=treAddP, 8=curFn
     let relOut: i64[3] = [0; 3];          // 0=acc, 1=pair, 2=flags
     let loopEnd = 0;
     let textBody = -1;
@@ -2429,19 +2652,31 @@ export function codegenX64(ir: i64[], mem: u8[], release: bool) {
         } else if (op == OP_BOX() || op == OP_CLOSURE() || op == OP_INDIRECT()) {
             x64EmitClosureOrBox(ir, mem, op, a, b);
         } else if (op == OP_CALL()) {
-            // A direct tail recursion can reuse the frame when parameters
-            // fit in registers and no local address or cleanup can escape.
-            // All arguments are evaluated before overwriting any parameter.
-            if (fnState[1] != 0 && a == ir[fnState[0] + 1] && b == ((ir[fnState[0] + 2] >> 24) & 127) &&
-                p + 5 < end && ir[p + 3] == OP_RET() &&
-                ((ir[p + 4] != 0) == (ir[FN_BASE(ir) + a * 6 + 2] != 0))) {
-                for (let k = b; k > 0; k -= 1) {
-                    emit8(ir, mem, 0x41); emit8(ir, mem, 0x58 + k - 1); // pop r8+k-1
+            // Additive self-tail-recursion (TRMC): `return lhs + self(args)` or `return self(args) + (local|imm)` (#205).
+            if (fnState[5] >= 0 && fnState[1] >= 0 && a == fnState[8] && b == ((ir[fnState[0] + 2] >> 24) & 127)) {
+                const fnEnd = fnState[3];
+                if (p + 8 < fnEnd && ir[p + 3] == OP_ADD() && ir[p + 4] == 0 &&
+                    ir[p + 5] == fnState[6] && ir[p + 6] == OP_RET() && ir[p + 7] != 0) {
+                    i += x64EmitAddTreCall(ir, mem, p, fnState, 0);
+                    continue;
                 }
-                emit8(ir, mem, 0xE9);
-                emit32(ir, mem, fnState[1] - ir[ST_CODE_LEN()] - 4);
-                i += 1;
-                continue;
+                if (p + 11 < fnEnd && (ir[p + 3] == OP_LOAD() || ir[p + 3] == OP_PUSH_INT()) &&
+                    ir[p + 6] == OP_ADD() && ir[p + 7] == 0 && ir[p + 8] == fnState[6] &&
+                    ir[p + 9] == OP_RET() && ir[p + 10] != 0) {
+                    i += x64EmitAddTreCall(ir, mem, p, fnState, 1);
+                    continue;
+                }
+            }
+            // Direct self-tail-call optimization (TCO): reuse the current frame for void and value self-tail-calls (#562, #622).
+            if (fnState[1] >= 0 && a == fnState[8] && b == ((ir[fnState[0] + 2] >> 24) & 127)) {
+                const isVoid = ir[FN_BASE(ir) + a * 6 + 2] == 0;
+                if (x64IsTailCall(ir, p, fnState[0], fnState[3], isVoid)) {
+                    x64EmitTailArgsAndJump(ir, mem, b, fnState[4], fnState[1], false);
+                    if (p + 3 < fnState[3] && (ir[p + 3] == OP_RET() || ir[p + 3] == OP_JMP())) {
+                        i += 1;
+                    }
+                    continue;
+                }
             }
             if (ir[ST_USE_REG()] > 0) { spillLocals(ir, mem, p, end); }
             emit8(ir, mem, 0xE8);
@@ -2455,8 +2690,15 @@ export function codegenX64(ir: i64[], mem: u8[], release: bool) {
                 if (release) { acc = true; } else { emit8(ir, mem, 0x50); }
             }
         } else if (op == OP_RET()) {
-            if (a != 0) { if (!cached) { emit8(ir, mem, 0x58); } }
-            else { emit8(ir, mem, 0x31); emit8(ir, mem, 0xC0); }
+            if (a != 0) {
+                if (!cached) { emit8(ir, mem, 0x58); }
+                if (fnState[5] >= 0) {
+                    trapSite(ir, fnState[7]);
+                    x64LoadSlotRaw(ir, mem, fnState[5], 1);
+                    emit8(ir, mem, 0x48); emit8(ir, mem, 0x01); emit8(ir, mem, 0xC8);
+                    checkResult(ir, mem, fnState[6]);
+                }
+            } else { emit8(ir, mem, 0x31); emit8(ir, mem, 0xC0); }
             if (fnState[2] < 0) { emit8(ir, mem, 0xC9); }
             emit8(ir, mem, 0xC3);
         } else if (x64EmitIoAndSystem(ir, mem, tgt, release, p, end, entries[7])) {

@@ -301,6 +301,7 @@
     lea rdi, [rip + g_prod_ops]; mov esi, r14d; call ext_use
     mov r14d, eax
     call emit_mov_edi_r14
+    or  qword ptr [rip + g_used_helpers], HBIT_STR_ALLOC
     bts qword ptr [rip + g_used_helpers2], PROD_EXT_BIT
     mov edi, 0xE8; call emit_u8
     mov r8, qword ptr [rip + g_code_len]

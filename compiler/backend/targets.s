@@ -382,6 +382,7 @@ SEC_RODATA
 # The targets by number. The first name of a target is the one shown in messages.
 target_names:
     .byte TARGET_X86_64; .asciz "x86_64"
+    .byte TARGET_X86_64; .asciz "linux-x86_64"
     .byte TARGET_MBR; .asciz "mbr"
     .byte TARGET_UEFI; .asciz "uefi"
     .byte TARGET_UEFI_ARM64; .asciz "uefi-arm64"

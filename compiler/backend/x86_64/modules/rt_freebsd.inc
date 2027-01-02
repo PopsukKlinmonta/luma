@@ -1095,6 +1095,7 @@
     cmp edi, 14; je .Lfso_crecv
     cmp edi, 15; je .Lfso_cclose
     cmp edi, 16; je .Lfso_cfree
+    cmp edi, 17; je .Lfso_spawn
     xor eax, eax
     ret
 

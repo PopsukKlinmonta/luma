@@ -400,14 +400,21 @@ opt_fold_prop:
     jmp .Lofp_ret
 
 .Lofp_call:
-    # Never fold a direct identifier argument of addrOf(v) into NODE_INT (issue #518)
+    # Never fold a direct identifier argument of addrOf(v) into NODE_INT (issue #518),
+    # and invalidate constant propagation for v since writes through addrOf(v) mutate it (#761).
     cmp dword ptr [r12 + NODE_OFF_SYM], BUILTIN_ADDR_OF
     jne .Lofp_list_a
     mov rbx, qword ptr [r12 + NODE_OFF_A]
     cmp rbx, -1; je .Lofp_ret
     mov rax, rbx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     cmp dword ptr [rax + NODE_OFF_KIND], NODE_IDENT
-    je .Lofp_ret
+    jne .Lofp_list_a
+    mov ecx, dword ptr [rax + NODE_OFF_SYM]
+    cmp ecx, dword ptr [rip + opt_var_limit]
+    jae .Lofp_ret
+    mov r8, qword ptr [rip + opt_vconst_flag]
+    mov byte ptr [r8 + rcx], 0
+    jmp .Lofp_ret
 .Lofp_list_a:
     mov rbx, qword ptr [r12 + NODE_OFF_A]
 .Lofp_la_loop:
@@ -3152,12 +3159,14 @@ opt_verify_node:
     push r13
     push r14
     push r15
-
+.Lovn_visit:
     cmp rdi, -1
     je .Lovn_ret
     cmp rdi, qword ptr [rip + g_node_count]
     jae .Lov_fail
-    cmp rsi, 8192
+    # A path longer than the arena is cyclic. Valid left spines can span
+    # millions of nodes, so visit them iteratively below.
+    cmp rsi, qword ptr [rip + g_node_count]
     jae .Lov_fail
 
     mov r12, rdi
@@ -3192,7 +3201,7 @@ opt_verify_node:
     cmp eax, NODE_TRY_OP;       je .Lovn_a
     cmp eax, NODE_AWAIT;        je .Lovn_a
     cmp eax, NODE_SLICE_EXPR;   je .Lovn_abc
-    cmp eax, NODE_BINARY;       je .Lovn_ab
+    cmp eax, NODE_BINARY;       je .Lovn_binary
     cmp eax, NODE_WHILE;        je .Lovn_ab
     cmp eax, NODE_INDEX_ASSIGN; je .Lovn_ab
     cmp eax, NODE_COALESCE;     je .Lovn_ab
@@ -3295,12 +3304,15 @@ opt_verify_node:
     mov rax, rbx; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     movsxd rbx, dword ptr [rax + NODE_OFF_NEXT]
     jmp 1b
+.Lovn_binary:
+    mov rdi, qword ptr [r12 + NODE_OFF_B]; mov rsi, r13; mov rdx, r14; mov rcx, r15
+    call opt_verify_node
 .Lovn_a:
     mov rdi, qword ptr [r12 + NODE_OFF_A]; mov rsi, r13; mov rdx, r14; mov rcx, r15
-    call opt_verify_node; jmp .Lovn_ret
+    jmp .Lovn_visit
 .Lovn_c:
     mov rdi, qword ptr [r12 + NODE_OFF_C]; mov rsi, r13; mov rdx, r14; mov rcx, r15
-    call opt_verify_node; jmp .Lovn_ret
+    jmp .Lovn_visit
 .Lovn_ab:
     mov rdi, qword ptr [r12 + NODE_OFF_A]; mov rsi, r13; mov rdx, r14; mov rcx, r15; call opt_verify_node
     mov rdi, qword ptr [r12 + NODE_OFF_B]; mov rsi, r13; mov rdx, r14; mov rcx, r15; call opt_verify_node

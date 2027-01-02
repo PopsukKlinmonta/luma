@@ -676,6 +676,8 @@ cg_emit_par_binrec_wrapper:
 # Shared per-function state reset used by cg_emit_par_slice_dc_wrapper (and cg_emit_fn, #847).
 cg_reset_fn_state:
     mov qword ptr [rip + cg_tail_void_stmt], -1
+    mov qword ptr [rip + cg_tail_void_cnt], 0
+    mov qword ptr [rip + cg_tail_direct_ok], 0
     mov qword ptr [rip + cg_par_acc_id], -1
     mov qword ptr [rip + cg_void_sw_done], 0
     mov qword ptr [rip + cg_sw_done], 0

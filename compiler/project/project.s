@@ -1227,11 +1227,16 @@ project_read_manifest_target:
     pop r14
     ret
 
-# project_prepare_outpath(edi=build shared library) -> ensures build/debug or build/release exists,
+# project_prepare_outpath(edi=build shared library, rsi=cli target override or -1) -> ensures build/debug or build/release exists,
 # writes output binary path into g_proj_outpath, returns ptr in rax.
 .global project_prepare_outpath
 project_prepare_outpath:
-    push rdi
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    mov ebx, edi
+    mov r12, rsi
     lea rdi, [rip + g_proj_root_prefix]
     lea rsi, [rip + .Ldir_build]
     call make_subpath_dir
@@ -1265,10 +1270,13 @@ project_prepare_outpath:
     call cstr_concat
 
 .Lppo_target_suffix:
-    # Append the project_targets suffix for cross-target builds so different targets
-    # do not overwrite each other (#602); --all-targets already extends g_proj_name.
-    cmp qword ptr [rsp], 0
-    jne .Lppo_ext
+    # Append the project_targets suffix for CLI cross-target builds (--target) so different
+    # targets do not overwrite each other (#602); --all-targets already extends g_proj_name.
+    # Source-level @target(...) without CLI --target keeps the default project output name.
+    test ebx, ebx
+    jnz .Lppo_ext
+    cmp r12, -1
+    je .Lppo_ext
     cmp qword ptr [rip + p_has_default_target], 0
     je .Lppo_ext
     mov rax, qword ptr [rip + p_default_target]
@@ -1297,8 +1305,7 @@ project_prepare_outpath:
     call cstr_concat
 
 .Lppo_ext:
-    pop rax
-    test eax, eax
+    test ebx, ebx
     jnz .Lppo_so
     cmp qword ptr [rip + g_target], TARGET_MBR
     je .Lppo_bin
@@ -1352,6 +1359,9 @@ project_prepare_outpath:
 
 .Lppo_ret:
     lea rax, [rip + g_proj_outpath]
+    pop r12
+    pop rbx
+    leave
     ret
 
 # project_host_target_str() -> rax (cstr target name for current host)

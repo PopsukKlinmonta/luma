@@ -118,7 +118,9 @@ export function recursiveCall(ir: i64[], mem: u8[], first: i64, changes: i64) {
     const call = ir[first + 2];
     const fnInfo = FN_BASE(ir) + ir[call + 1] * 6;
     let entry = ir[fnInfo + 4];
-    const tail = ir[call + 3] == OP_RET() && ir[call + 4] == 0;
+    let tq = call + 3;
+    while (tq < end && ir[tq] == OP_LABEL()) { tq += 3; }
+    const tail = tq < end && ir[tq] == OP_RET() && ir[tq + 1] == 0;
     let skip = 0;
     const guard = ir[fnInfo];
     if (!tail && guard != 0 && call - first == ir[call + 2] * 3) {

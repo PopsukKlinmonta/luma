@@ -3243,7 +3243,7 @@ X64_VEC_PUSH 1, byte, sil
     mov r13, qword ptr [rip + g_code_len]
     call emit_zero32
     mov edi, r13d; mov esi, PATCH_CALL_FN; mov edx, ebx; call patch_add_plain
-    mov edi, 0xFF31; call emit_u16  # xor edi, edi (op=0: spawn)
+    mov edi, 0xBF; call emit_u8; mov edi, 17; call emit_u32  # mov edi, 17 (op=17: async spawn with sync fallback)
     mov edi, HELPER_SYNC_OP; mov esi, HBIT2_SYNC_OP; call emit_call_helper2
     cmp r14d, 2; jb 1f
     mov edi, 0x30C48348; call emit_u32

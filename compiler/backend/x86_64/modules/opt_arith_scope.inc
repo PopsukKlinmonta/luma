@@ -3869,45 +3869,66 @@ cg_try_emit_void_sw:
     pop rbx
     ret
 
-# cg_find_void_tail_stmt(rdi=FnSym ptr) -> rax (stmt_idx of final self-call stmt, or -1)
-# #562: descend into a trailing `if (...) { ... }` without `else` even when other statements precede it,
-# and repeat for nested trailing `if` statements (matching ARM64 `a64_find_tail_stmt`).
+# cg_collect_void_tail_stmts(rdi=block_or_if_node_idx): appends every void tail self-call
+# NODE_EXPR_STMT to cg_tail_void_set (descends through trailing blocks and if/else/else-if, #622).
+cg_collect_void_tail_stmts:
+    cmp rdi, -1; je .Lcvts_ret
+    mov rax, rdi; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    mov ecx, dword ptr [rax + NODE_OFF_KIND]
+    cmp ecx, NODE_IF; je .Lcvts_if
+    cmp ecx, NODE_BLOCK; jne .Lcvts_ret
+    test dword ptr [rax + NODE_OFF_FLAGS], FLAG_DEFER_SCOPE
+    jnz .Lcvts_ret
+    mov rdi, qword ptr [rax + NODE_OFF_A]   # first stmt
+    cmp rdi, -1; je .Lcvts_ret
+1:  mov rax, rdi; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    movsxd rcx, dword ptr [rax + NODE_OFF_NEXT]
+    cmp rcx, -1; je 2f
+    mov rdi, rcx
+    jmp 1b
+2:  mov ecx, dword ptr [rax + NODE_OFF_KIND]
+    cmp ecx, NODE_EXPR_STMT; je 3f
+    cmp ecx, NODE_BLOCK; je cg_collect_void_tail_stmts
+    cmp ecx, NODE_IF; jne .Lcvts_ret
+.Lcvts_if:
+    push rbx
+    mov rbx, rax
+    mov rdi, qword ptr [rbx + NODE_OFF_B]
+    call cg_collect_void_tail_stmts
+    mov rdi, qword ptr [rbx + NODE_OFF_C]
+    call cg_collect_void_tail_stmts
+    pop rbx
+    ret
+3:  mov rcx, qword ptr [rax + NODE_OFF_A]
+    cmp rcx, -1; je .Lcvts_ret
+    shl rcx, NODE_SHIFT; add rcx, qword ptr [rip + g_nodes]
+    cmp dword ptr [rcx + NODE_OFF_KIND], NODE_CALL; jne .Lcvts_ret
+    mov ecx, dword ptr [rcx + NODE_OFF_SYM]
+    cmp rcx, qword ptr [rip + cg_cur_fn_idx]; jne .Lcvts_ret
+    mov rcx, qword ptr [rip + cg_tail_void_cnt]
+    cmp rcx, 32; jae .Lcvts_ret
+    lea rdx, [rip + cg_tail_void_set]
+    mov dword ptr [rdx + rcx * 4], edi
+    inc rcx
+    mov qword ptr [rip + cg_tail_void_cnt], rcx
+.Lcvts_ret:
+    ret
+
+# cg_find_void_tail_stmt(rdi=FnSym ptr) -> rax (first void tail self-call stmt_idx, or -1)
+# Collects all trailing void self-calls across if/else/else-if branches (#562, #622).
 cg_find_void_tail_stmt:
+    mov qword ptr [rip + cg_tail_void_cnt], 0
     mov rax, -1
     cmp dword ptr [rdi + FN_OFF_RET_TYPE], TY_VOID
     jne 9f
     mov ecx, dword ptr [rdi + FN_OFF_NODE]
     shl rcx, NODE_SHIFT; add rcx, qword ptr [rip + g_nodes]
-    mov rcx, qword ptr [rcx + NODE_OFF_B]   # body block
-    cmp rcx, -1; je 9f
-0:  shl rcx, NODE_SHIFT; add rcx, qword ptr [rip + g_nodes]
-    mov rdx, qword ptr [rcx + NODE_OFF_A]   # first stmt
-    cmp rdx, -1; je 9f
-1:  mov r8, rdx
-    shl r8, NODE_SHIFT; add r8, qword ptr [rip + g_nodes]
-    movsxd r9, dword ptr [r8 + NODE_OFF_NEXT]
-    cmp r9, -1
-    je 2f
-    mov rdx, r9
-    jmp 1b
-2:  cmp dword ptr [r8 + NODE_OFF_KIND], NODE_IF
-    jne 3f
-    cmp qword ptr [r8 + NODE_OFF_C], -1     # no else
-    jne 9f
-    mov rcx, qword ptr [r8 + NODE_OFF_B]
-    cmp rcx, -1; je 9f
-    jmp 0b
-3:  cmp dword ptr [r8 + NODE_OFF_KIND], NODE_EXPR_STMT
-    jne 9f
-    mov rcx, qword ptr [r8 + NODE_OFF_A]
-    cmp rcx, -1; je 9f
-    shl rcx, NODE_SHIFT; add rcx, qword ptr [rip + g_nodes]
-    cmp dword ptr [rcx + NODE_OFF_KIND], NODE_CALL
-    jne 9f
-    mov r9d, dword ptr [rcx + NODE_OFF_SYM]
-    cmp r9, qword ptr [rip + cg_cur_fn_idx]
-    jne 9f
-    mov rax, rdx
+    mov rdi, qword ptr [rcx + NODE_OFF_B]   # body block
+    call cg_collect_void_tail_stmts
+    mov rax, -1
+    cmp qword ptr [rip + cg_tail_void_cnt], 0
+    je 9f
+    mov eax, dword ptr [rip + cg_tail_void_set]
 9:  ret
 
 # #205: cg_tre2_same_sign(rdi=FnSym ptr) -> eax (1 if additive TRE is guaranteed same-sign, else 0)
@@ -4086,7 +4107,7 @@ cg_emit_void_tail_call:
     xor ebx, ebx                            # changed_count
 
 .Lvtc_scan:
-    cmp r13, -1; je .Lvtc_apply
+    cmp r13, -1; je .Lvtc_scan_done
     cmp r14, -1; je .Lvtc_fail
     mov rax, r13; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
     mov rdx, r14; shl rdx, NODE_SHIFT; add rdx, qword ptr [rip + g_nodes]
@@ -4097,6 +4118,11 @@ cg_emit_void_tail_call:
     cmp dword ptr [rax + NODE_OFF_SYM], ecx
     je .Lvtc_next
 1:  # Changed slice or aggregate parameter (struct/optional/Result/enum) -> fall back to normal call (issue #161)
+    cmp ecx, CG_MAX_VARS; jae .Lvtc_fail
+    mov r8, qword ptr [rip + cg_var_addr]
+    cmp byte ptr [r8 + rcx], 0; jne .Lvtc_fail
+    mov r8, qword ptr [rip + cg_local_len]
+    cmp dword ptr [r8 + rcx * 4], 0; jne .Lvtc_fail
     movzx r8d, byte ptr [rdx + NODE_OFF_TYPE]
     cmp r8d, TY_SLICE_BASE
     jb 11f
@@ -4117,6 +4143,8 @@ cg_emit_void_tail_call:
     movsxd r14, dword ptr [rdx + NODE_OFF_NEXT]
     jmp .Lvtc_scan
 
+.Lvtc_scan_done:
+    cmp r14, -1; jne .Lvtc_fail
 .Lvtc_apply:
     test ebx, ebx
     jz .Lvtc_jmp
@@ -4126,7 +4154,12 @@ cg_emit_void_tail_call:
     mov rdi, qword ptr [rsp + 64]
     call cg_emit_expr
     mov edi, dword ptr [rsp + 0]
+    call cg_get_var_loc
+    cmp eax, -0x1000000; je .Lvtc_jmp
+    mov edi, dword ptr [rsp + 0]
     call cg_store_var_rax
+    mov edi, dword ptr [rsp + 0]
+    call cg_fact_kill
     jmp .Lvtc_jmp
 
 .Lvtc_multi:
@@ -4142,10 +4175,17 @@ cg_emit_void_tail_call:
     js .Lvtc_jmp
     mov edi, 0x58; call emit_u8             # pop rax
     mov edi, dword ptr [rsp + rbx * 4]
+    call cg_get_var_loc
+    cmp eax, -0x1000000; je .Lvtc_mpop
+    mov edi, dword ptr [rsp + rbx * 4]
     call cg_store_var_rax
+    mov edi, dword ptr [rsp + rbx * 4]
+    call cg_fact_kill
     jmp .Lvtc_mpop
 
 .Lvtc_jmp:
+    mov qword ptr [rip + cg_rax_end], -1
+    mov qword ptr [rip + cg_rax_copy_end], -1
     cmp qword ptr [rip + cg_void_sw_done], 0
     je .Lvtc_uncond
     # Loop-rotated tail recursion: check inverted early-return cond and jump past base-case test

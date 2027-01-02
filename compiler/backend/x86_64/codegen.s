@@ -150,6 +150,9 @@ cg_has_addr:         .quad 0        # at least one tracked variable has its addr
 cg_body_calls:       .quad 0                # possible clobbering calls in the variable walk
 cg_bchk_n:           .quad 0
 cg_tail_void_stmt:   .quad 0
+cg_tail_void_cnt:    .quad 0        # count of void tail self-call NODE_EXPR_STMTs (0..32)
+cg_tail_void_set:    .space 32 * 4  # u32 node_idx list of all void tail self-calls (#622)
+cg_tail_direct_ok:   .quad 0        # 1 if function allows backend direct self tail calls (#622)
 cg_cur_fn_node:      .quad 0
 cg_par_acc_id:   .quad 0
 cg_par_snap_off: .quad 0

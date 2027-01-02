@@ -24,6 +24,7 @@
     cmp edi, 14; je .L\pfx\()_crecv
     cmp edi, 15; je .L\pfx\()_cclose
     cmp edi, 16; je .L\pfx\()_cfree
+    cmp edi, 17; je .L\pfx\()_aspawn
     xor eax, eax
     ret
 .endm
@@ -373,8 +374,13 @@ X64_SYNC_ATOMICS \pfx
     X64_SYNC_DISPATCH so, free4k, free4k
 
 # Thread spawn(rsi=fn_ptr, rdx=arg, rcx=extra_args_ptr_or_0) -> rax=handle (1 MiB mmap TCB + stack)
-# On clone or 1 MiB stack mmap failure, executes synchronously into a completed TCB (#248).
+# op=0 (sync.spawn) returns 0 on mmap/clone failure; op=17 (async call) falls back to synchronous completion (#248).
+.Lso_aspawn:
+    push 1                                  # async call: synchronous fallback allowed (#248)
+    jmp .Lso_spawn_common
 .Lso_spawn:
+    push 0                                  # sync.spawn: return 0 on allocation/clone failure
+.Lso_spawn_common:
     push rbx
     push r12
     push r13
@@ -407,9 +413,9 @@ X64_SYNC_ATOMICS \pfx
     mov eax, 56; syscall                    # SYS_clone
     test rax, rax
     jz .Lso_child
-    js .Lso_sp_sync                         # clone failed -> execute synchronously (#248)
+    js .Lso_sp_clone_fail
     mov rax, rbx                            # parent returns handle
-    pop r14; pop r13; pop r12; pop rbx; ret
+    pop r14; pop r13; pop r12; pop rbx; add rsp, 8; ret
 .Lso_child:
     mov r12, qword ptr [rsp]
     add rsp, 16                             # rsp % 16 == 0 before call!
@@ -419,8 +425,15 @@ X64_SYNC_ATOMICS \pfx
     mfence
     xor edi, edi
     mov eax, 60; syscall                    # SYS_exit (thread only!)
+.Lso_sp_clone_fail:
+    cmp qword ptr [rsp + 32], 0
+    jne .Lso_sp_sync                        # async call -> execute synchronously (#248)
+    mov rdi, rbx; mov esi, 0x100000; mov eax, 11; syscall # SYS_munmap
+    jmp .Lso_sp_fail
 .Lso_sp_mmap_fb:
-    # 1 MiB stack mmap failed -> allocate 4 KiB TCB and execute synchronously (#248)
+    cmp qword ptr [rsp + 32], 0
+    je .Lso_sp_fail                         # sync.spawn -> return 0 on allocation failure
+    # 1 MiB stack mmap failed for async call -> allocate 4 KiB TCB and execute synchronously (#248)
     xor edi, edi
     mov esi, 4096
     mov edx, 3
@@ -434,17 +447,16 @@ X64_SYNC_ATOMICS \pfx
     mov qword ptr [rbx + 32], 4096
     X64_SYNC_COPY_EXTRA rbx, r14
 .Lso_sp_sync:
-    sub rsp, 8                              # 4 pushes (32B) + 8B -> rsp % 16 == 0 before call!
+    # 5 pushes (40B) + ret addr (8B) = 48B -> rsp % 16 == 0 before call!
     X64_SYNC_LOAD_ARGS rbx, 16
     call qword ptr [rbx + 8]
-    add rsp, 8
     mov qword ptr [rbx + 24], rax           # ret_val
     mov dword ptr [rbx + 0], 0              # cleartid = 0 (completed; join skips futex)
     mov rax, rbx
-    pop r14; pop r13; pop r12; pop rbx; ret
+    pop r14; pop r13; pop r12; pop rbx; add rsp, 8; ret
 .Lso_sp_fail:
     xor eax, eax
-    pop r14; pop r13; pop r12; pop rbx; ret
+    pop r14; pop r13; pop r12; pop rbx; add rsp, 8; ret
 
 # Thread join(rsi=handle) -> rax=ret_val
 .Lso_join:
@@ -472,6 +484,7 @@ X64_SYNC_ATOMICS \pfx
 
 # spawn(rsi=fn_ptr, rdx=arg, rcx=extra_args_ptr_or_0) -> rax=tcb handle (TCB[0]=fn, [8]=arg, [16]=ret, [24]=pthread_t)
 # On pthread_create failure, executes synchronously with pthread_t=0 (#248).
+.Lms_aspawn:
 .Lms_spawn:
     push rbx; push r12; push r13; push r14
     sub rsp, 8                              # SysV 16-byte stack alignment before calls
@@ -546,6 +559,7 @@ X64_SYNC_ATOMICS \pfx
 
 # spawn(rsi=fn_ptr, rdx=arg, rcx=extra_args_ptr_or_0) -> rax=tcb ([0]=fn, [8]=arg, [16]=ret, [24]=hThread)
 # On CreateThread failure, executes synchronously with hThread=0 (#248).
+.Lws_aspawn:
 .Lws_spawn:
     push rbx; push r12; push r13; push r14
     sub rsp, 56                             # 32B shadow + 16B stack args + 8B align (rsp % 16 == 0)

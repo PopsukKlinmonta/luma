@@ -940,7 +940,27 @@ cg_emit_stmt:
     mov rdi, qword ptr [r12 + NODE_OFF_A]
     cmp rdi, -1
     je .Lcs_ret_zero
-    call cg_emit_expr
+    # Backend direct self tail call for non-i64/non-TRE returns (e.g. f64, #622)
+    cmp qword ptr [rip + cg_tail_direct_ok], 0
+    je 90f
+    cmp qword ptr [rip + backend_defer_frame], 0
+    jne 90f
+    cmp qword ptr [rip + cg_try_frame], 0
+    jne 90f
+    cmp qword ptr [rip + cg_inl_active], 0
+    jne 90f
+    mov rax, rdi; shl rax, NODE_SHIFT; add rax, qword ptr [rip + g_nodes]
+    cmp dword ptr [rax + NODE_OFF_KIND], NODE_CALL
+    jne 90f
+    mov ecx, dword ptr [rax + NODE_OFF_SYM]
+    cmp rcx, qword ptr [rip + cg_cur_fn_idx]
+    jne 90f
+    push rdi
+    call cg_emit_void_tail_call
+    pop rdi
+    test eax, eax
+    jnz .Lcs_ret
+90: call cg_emit_expr
     cmp qword ptr [rip + cg_cur_tre_kind], 2
     jne .Lcs_ret_epil
     # add rax, acc (base_val + acc): it finishes the + of a tail return
@@ -3222,12 +3242,26 @@ cg_range_is_unsigned:
     jmp .Lcs_ret
 
 .Lcs_expr:
+    cmp qword ptr [rip + cg_tail_void_cnt], 0
+    je 1f
+    cmp qword ptr [rip + backend_defer_frame], 0
+    jne 1f
+    cmp qword ptr [rip + cg_try_frame], 0
+    jne 1f
+    cmp qword ptr [rip + cg_inl_active], 0
+    jne 1f
     mov rax, r12
     sub rax, qword ptr [rip + g_nodes]
     shr rax, NODE_SHIFT
-    cmp rax, qword ptr [rip + cg_tail_void_stmt]
-    jne 1f
-    mov rdi, qword ptr [r12 + NODE_OFF_A]
+    lea rcx, [rip + cg_tail_void_set]
+    mov rdx, qword ptr [rip + cg_tail_void_cnt]
+    xor esi, esi
+2:  cmp rsi, rdx; jae 1f
+    cmp dword ptr [rcx + rsi * 4], eax
+    je 3f
+    inc rsi
+    jmp 2b
+3:  mov rdi, qword ptr [r12 + NODE_OFF_A]
     call cg_emit_void_tail_call
     test eax, eax
     jnz .Lcs_ret

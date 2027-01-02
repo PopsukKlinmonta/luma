@@ -3578,6 +3578,12 @@ function linuxSocket(target: i64, mem: u8[], id: i64, p: i64, l: i64): bool {
     return target == TGT_LINUX_A64() && id != 8 && id != 9 && !srcEqStr(mem, p, l, "udpRecv");
 }
 
+function peekDiagPos(ir: i64[]): i64 {
+    const p = peekPos(ir);
+    if ((peekK(ir) == TK_STR() || peekK(ir) == TK_TEMPLATE()) && p > 0) { return p - 1; }
+    return p;
+}
+
 function parseSocket(ir: i64[], mem: u8[], id: i64, pos: i64): i64 {
     if (id == 10 || id == 11) {
         if (id == 10) { parseByteCall(ir, mem, OP_NET_RECV_B(), 0); }
@@ -3586,30 +3592,70 @@ function parseSocket(ir: i64[], mem: u8[], id: i64, pos: i64): i64 {
     }
     let first = TY_VOID();
     let second = TY_VOID();
+    let firstPos = pos;
+    let secondPos = pos;
+    let errPos = pos;
     let argc = 1;
-    if (peekK(ir) != TK_RPAREN()) { first = parseExpr(ir, mem); }
+    if (peekK(ir) != TK_RPAREN()) {
+        firstPos = peekDiagPos(ir);
+        first = parseExpr(ir, mem);
+    }
     if (peekK(ir) == TK_COMMA()) {
         argc = 2;
         adv(ir);
-        if (peekK(ir) != TK_RPAREN()) { second = parseExpr(ir, mem); }
+        if (peekK(ir) != TK_RPAREN()) {
+            secondPos = peekDiagPos(ir);
+            second = parseExpr(ir, mem);
+        }
     }
     let valid = isIntTy(first) && isIntTy(second);
+    if (!valid) {
+        if (!isIntTy(first)) { errPos = firstPos; }
+        else { errPos = secondPos; }
+    }
     if (id <= 1 || id == 8) {
         valid = (id != 1 && argc == 1 && isIntTy(first)) || (first == TY_STR() && isIntTy(second));
-    } else if (id == 2 || id == 5) { valid = isIntTy(first) && argc == 1; }
-    else if (id == 3) { valid = isIntTy(first) && second == TY_STR(); }
-    else if (id == 9) {
+        if (!valid) {
+            if (argc == 1 && id != 1) { errPos = firstPos; }
+            else if (first != TY_STR()) { errPos = firstPos; }
+            else { errPos = secondPos; }
+        }
+    } else if (id == 2 || id == 5) {
+        valid = isIntTy(first) && argc == 1;
+        if (!valid) {
+            if (!isIntTy(first)) { errPos = firstPos; }
+            else { errPos = pos; }
+        }
+    } else if (id == 3) {
         valid = isIntTy(first) && second == TY_STR();
+        if (!valid) {
+            if (!isIntTy(first)) { errPos = firstPos; }
+            else { errPos = secondPos; }
+        }
+    } else if (id == 9) {
+        valid = isIntTy(first) && second == TY_STR();
+        if (!valid) {
+            if (!isIntTy(first)) { errPos = firstPos; }
+            else { errPos = secondPos; }
+        }
         while (argc < 4 && peekK(ir) == TK_COMMA() && peekNextK(ir) != TK_RPAREN()) {
             adv(ir);
+            const nextPos = peekDiagPos(ir);
             const next = parseExpr(ir, mem);
             argc += 1;
-            if ((argc == 3 && !isIntTy(next)) || (argc == 4 && next != TY_STR())) { valid = false; }
+            if ((argc == 3 && !isIntTy(next)) || (argc == 4 && next != TY_STR())) {
+                if (valid) { errPos = nextPos; }
+                valid = false;
+            }
         }
-        if (argc != 4) { valid = false; }
+        if (argc != 4) {
+            if (valid) { errPos = pos; }
+            valid = false;
+        }
     }
     if (!valid || peekK(ir) != TK_RPAREN()) {
-        reportAtHelp(ir, mem, pos, "error[E0401]: argument type mismatch in function call",
+        if (valid) { errPos = pos; }
+        reportAtHelp(ir, mem, errPos, "error[E0401]: argument type mismatch in function call",
             "check the number and types of arguments");
     }
     if (peekK(ir) == TK_RPAREN()) { adv(ir); }
@@ -4933,7 +4979,7 @@ function parseModCall(ir: i64[], mem: u8[], mp: i64, ml: i64): i64 {
 function recordBorrow(ir: i64[], sb: i64, spec: i64, first: i64, pos: i64): i64 {
     const count = genericState(ir) + 12;
     const base = LBL_BASE(ir) + 65;
-    const mutable = (spec & 2048) != 0 || (spec & 4096) != 0 || ((spec & 256) != 0 && (spec & 512) == 0);
+    const mutable = (spec & 2048) != 0 || (spec & 4096) != 0;
     for (let i = 0; i < ir[count]; i += 1) {
         const p = base + 2 * i;
         if (mutable) {
@@ -4979,6 +5025,31 @@ function parseSliceArg(ir: i64[], mem: u8[], spec: i64): i64 {
     return parseSliceBinding(ir, mem, spec, false);
 }
 
+function hasTopLevelDotDot(ir: i64[]): bool {
+    let idx = ir[ST_TOK_POS()] + 1;
+    const total = ir[ST_TOK_CNT()];
+    let br = 0;
+    let pr = 0;
+    while (idx < total) {
+        const k = ir[TOK_BASE() + idx * 4];
+        if (k == TK_LBRACK()) { br += 1; }
+        else if (k == TK_RBRACK()) {
+            if (br == 0) { return false; }
+            br -= 1;
+        } else if (k == TK_LPAREN()) { pr += 1; }
+        else if (k == TK_RPAREN()) {
+            if (pr == 0) { return false; }
+            pr -= 1;
+        } else if (k == TK_DOTDOT() && br == 0 && pr == 0) {
+            return true;
+        } else if (k == TK_SEMI() || k == TK_EOF()) {
+            return false;
+        }
+        idx += 1;
+    }
+    return false;
+}
+
 function parseSliceBinding(ir: i64[], mem: u8[], spec: i64, deferred: bool): i64 {
     const start = ir[ST_TOK_POS()];
     const line = peekLine(ir);
@@ -4990,7 +5061,7 @@ function parseSliceBinding(ir: i64[], mem: u8[], spec: i64, deferred: bool): i64
         const sid = findSym(ir, mem, idPos, peekLen(ir));
         adv(ir);
         // Zero-copy subslice argument: x[a..b]
-        if (!deferred && peekK(ir) == TK_LBRACK()) {
+        if (!deferred && peekK(ir) == TK_LBRACK() && hasTopLevelDotDot(ir)) {
             adv(ir);
             if (sid < 0) {
                 reportErr(ir, "E0301", "undeclared array/slice argument", "declare the array variable first", line);
@@ -5776,7 +5847,7 @@ function callArguments(ir: i64[], mem: u8[], fid: i64, receiver: i64): i64 {
             if (vector != 0 && ir[ST_ERR_CNT()] == 0) {
                 const conflict = recordBorrow(ir, vector, spec, first, argPos);
                 if (conflict >= 0) {
-                    reportAtHelp(ir, mem, conflict, "error[E0205]: cannot borrow a slice and pass the same vector as a mutable parameter",
+                    reportAtHelp(ir, mem, conflict, "error[E0205]: overlapping mutable borrow or active async borrow",
                         "finish using the slice before growing or replacing the vector");
                 }
             }
@@ -8259,8 +8330,8 @@ function parseArrayInit(ir: i64[], mem: u8[], sb: i64, reuse: bool) {
             return;
         }
         adv(ir);
-        if (cnt < 1 || cnt > 16777215) {
-            reportErr(ir, "E0401", "array length must be between 1 and 16777215", "use a positive integer length (or Vec<T> for very large buffers)", line);
+        if (cnt < 1 || cnt > 16777215 || (cnt > 65535 && declLen != cnt)) {
+            reportErr(ir, "E0002", "expected an array length between 1 and 65535", "use a positive integer length (or Vec<T> for very large buffers)", line);
             return;
         }
         if (declLen != 0 && declLen != cnt) {

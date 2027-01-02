@@ -45,6 +45,34 @@ function main() {
 }
 '''
 
+CALLS_LM_RESULT = '''import * as fs from "fs";
+import * as os from "os";
+import * as files from "std/fs";
+import { argc as count, argStr } from "std/os";
+function main() {
+    println(count());
+    println(files.exists(argStr(0)));
+    println(os.argc());
+    println(os.argStr(1));
+    println(os.argStr(2));
+    println(os.argStr(3));
+    println(os.argStr(4).len());
+    try {
+        println(fs.mkdir("scratch")?);
+        println(fs.exists("scratch"));
+        println(os.chdir("scratch")?);
+        let buf: u8[4] = [42; 4];
+        println(fs.writeBytes("tmp", buf, 4));
+        println(fs.readBytes("tmp", buf));
+        println(fs.remove("tmp")?);
+        println(fs.exists("tmp"));
+    } catch (e) {
+        panic("io");
+    }
+    println(os.exec("exit 42"));
+}
+'''
+
 CALLS_EXPECTED = [
     b"4", b"true", b"4", b"two words", b"", b'escaped"quote', b"0",
     b"0", b"true", b"0", b"4", b"4", b"0", b"false", b"42",
@@ -147,7 +175,7 @@ def exercise(dist, name, prefix):
         (work / "bad.lm").write_text("function main() { const x = 1; x = 2; }")
         (work / "answer.lm").write_text("function answer(): i64 { return 42; }")
         (work / "hello world.lm").write_text("function main() { println(answer()); }")
-        (work / "calls.lm").write_text(CALLS_LM)
+        (work / "calls.lm").write_text(CALLS_LM_RESULT if name == "linux-x86_64" else CALLS_LM)
         error = run(work, prefix, compiler, "check", "bad.lm", status=1)
         assert b"E0201" in b" ".join(error), (name, error)
         batch = run(work, prefix, compiler, "check", "--batch", stdin=b"calls.lm\r\nbad.lm\ncalls.lm")

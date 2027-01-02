@@ -1889,24 +1889,44 @@
     mov qword ptr [rbp - 80], rax           # dlen
     test rax, rax
     jnz .Lspl_nonempty
-    # Empty delimiter: split into 1-byte strings
+    # Empty delimiter: split by UTF-8 codepoint length (#644)
     xor r12d, r12d
 .Lspl_el:
     cmp r12, qword ptr [rbp - 72]
     jae .Lspl_done
-    mov edi, 2
+    mov rcx, qword ptr [rbp - 48]
+    movzx edx, byte ptr [rcx + r12]
+    mov r13d, 1
+    cmp edx, 0xC0
+    jb .Lspl_el_clamp
+    mov r13d, 2
+    cmp edx, 0xE0
+    jb .Lspl_el_clamp
+    mov r13d, 3
+    cmp edx, 0xF0
+    jb .Lspl_el_clamp
+    mov r13d, 4
+.Lspl_el_clamp:
+    mov rax, qword ptr [rbp - 72]
+    sub rax, r12
+    cmp r13, rax
+    cmova r13, rax
+    lea rdi, [r13 + 1]
     .byte 0xE8; .long 0
 .Lspl_p_sa1:
-    mov rcx, qword ptr [rbp - 48]
-    mov dl, byte ptr [rcx + r12]
-    mov byte ptr [rax], dl
-    mov byte ptr [rax + 1], 0
+    mov rbx, rax
+    mov rdi, rbx
+    mov rsi, qword ptr [rbp - 48]
+    add rsi, r12
+    mov rcx, r13
+    rep movsb
+    mov byte ptr [rbx + r13], 0
     mov rdi, qword ptr [rbp - 64]
-    mov rsi, rax
+    mov rsi, rbx
     mov edx, 8
     .byte 0xE8; .long 0
 .Lspl_p_vp1:
-    inc r12
+    add r12, r13
     jmp .Lspl_el
 .Lspl_nonempty:
     xor r12d, r12d                          # start = 0

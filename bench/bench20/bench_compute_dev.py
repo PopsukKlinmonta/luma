@@ -1049,6 +1049,7 @@ def compute_cases():
             return src + "\nSYNTAX_ERR(\n"
 
         # 20 distinct languages (safety flags and sort-array element widths vary by language)
+        cpu_flag = "-march=native" if platform.machine().lower() in ("x86_64", "amd64") else "-mcpu=native"
         langs = [
             {
                 "name": "Luma", "ext": "lm", "kind": "lm", "compiled": True,
@@ -1069,7 +1070,7 @@ def compute_cases():
             {
                 "name": "C", "ext": "c", "kind": "c", "compiled": True,
                 "src": rb.source("c"), "tiny": rb.source("c", tiny=True),
-                "build": lambda d, s, o: ["clang", "-O3", "-mcpu=native", "-flto", str(s), "-o", str(o), "-lm"],
+                "build": lambda d, s, o: ["clang", "-O3", cpu_flag, "-flto", str(s), "-o", str(o), "-lm"],
                 "run":   lambda d, s, o: [str(o)],
                 "check": lambda d, s: ["clang", "-fsyntax-only", str(s)],
                 "warm": 5, "samples": 9,
@@ -1077,7 +1078,7 @@ def compute_cases():
             {
                 "name": "C++", "ext": "cpp", "kind": "cpp", "compiled": True,
                 "src": b17.CPP_SRC, "tiny": '#include <cstdio>\nint main(){ std::printf("42\\n"); return 0; }\n',
-                "build": lambda d, s, o: ["clang++", "-O3", "-mcpu=native", "-flto", "-std=c++20", str(s), "-o", str(o)],
+                "build": lambda d, s, o: ["clang++", "-O3", cpu_flag, "-flto", "-std=c++20", str(s), "-o", str(o)],
                 "run":   lambda d, s, o: [str(o)],
                 "check": lambda d, s: ["clang++", "-std=c++20", "-fsyntax-only", str(s)],
                 "warm": 5, "samples": 9,
@@ -1101,7 +1102,7 @@ def compute_cases():
             {
                 "name": "Nim", "ext": "nim", "kind": "nim", "compiled": True,
                 "src": NIM_SRC, "tiny": "echo 42\n",
-                "build": lambda d, s, o: [NIM, "c", "-d:release", "--opt:speed", "--hints:off", "--warnings:off", "--passC:-O3 -mcpu=native -flto", "--passL:-flto", f"--nimcache:{d/'nc'}", f"-o:{o}", str(s)],
+                "build": lambda d, s, o: [NIM, "c", "-d:release", "--opt:speed", "--hints:off", "--warnings:off", f"--passC:-O3 {cpu_flag} -flto", "--passL:-flto", f"--nimcache:{d/'nc'}", f"-o:{o}", str(s)],
                 "run":   lambda d, s, o: [str(o)],
                 "check": lambda d, s: [NIM, "check", "--hints:off", "--warnings:off", str(s)],
                 "warm": 5, "samples": 9,

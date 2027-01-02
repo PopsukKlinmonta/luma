@@ -864,8 +864,8 @@ X64_POLL fbsd, 2
 
 .L\pfx\()_rv_start:
     mov rdx, rsi
-    cmp rdx, 65500; jle 1f; mov edx, 65500
-1:  test rdx, rdx; jg 2f; xor edx, edx
+    cmp rdx, 1; jge 1f; mov edx, 1
+1:  cmp rdx, 65500; jle 2f; mov edx, 65500
 2:
 .L\pfx\()_rv_bss:
     .byte 0x4C, 0x8D, 0x05; .long 0         # lea r8, [rip + bss]
@@ -874,7 +874,6 @@ X64_POLL fbsd, 2
     lock xadd qword ptr [r8], rax
     and eax, 0x3FFFF
     lea rsi, [r8 + rax + 16]                # 256 KiB ring + 64 KiB tail
-    test rdx, rdx; jz 3f                    # maxBytes <= 0 -> empty string without syscall (#735)
     cmp rdi, 0x7fffffff; ja 3f
 .L\pfx\()_rv_read:
     .if \is_mac

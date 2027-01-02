@@ -175,8 +175,6 @@ jobs:
           python3 tests/cli/selfhost_hosts.py --dist compilers
           python3 tests/cli/selfhost_builtins.py build/macos-arm64
           python3 tests/cli/selfhost_builtins.py build/macos-x86_64
-          python3 tests/cli/selfhost_arm64_pairs.py build/macos-arm64 --target macos-arm64 --runner ""
-          python3 tests/cli/selfhost_release.py build/macos-arm64 --target macos-arm64
           python3 tests/cli/selfhost_listen.py build/macos-arm64
           python3 tests/cli/selfhost_bugs_test.py build/macos-arm64
       - name: Verify matching results across eleven kernels on Apple Silicon

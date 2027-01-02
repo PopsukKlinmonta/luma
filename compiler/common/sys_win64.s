@@ -38,6 +38,7 @@ w64_wide:       .space W64_WCHARS * 2       # path scratch, used synchronously
 w64_full:       .space (W64_WCHARS + 8) * 2 # GetFullPathNameW + \\?\UNC\ prefix (#572)
 w64_con_wide:   .space 8192                 # WriteConsoleW UTF-16 scratch (#571)
 w64_temp:       .space W64_UTF8_BYTES
+w64_runpath:    .space W64_UTF8_BYTES  # retained UTF-8 name across sys_rename scratch use
 w64_quoted:     .space W64_UTF8_BYTES + 2
 w64_null_env:   .quad 0
 w64_cmdbuf:     .space W64_UTF8_BYTES                 # scratch command line for CreateProcessW
@@ -323,6 +324,101 @@ sys_read:
     mov eax, dword ptr [rbp - 24]
     leave; ret
 9:  mov rax, -1; leave; ret
+
+# Directory discovery for luma test. Opening a directory as a regular
+# file is unsupported on Windows.
+.global win64_is_dir
+win64_is_dir:
+    push rbp; mov rbp, rsp
+    sub rsp, 32; and rsp, -16
+    call w64_path
+    test eax, eax; jz 1f
+    call GetFileAttributesW
+    cmp eax, -1; je 1f
+    shr eax, 4; and eax, 1
+    leave; ret
+1:  xor eax, eax
+    leave; ret
+
+# rdi = UTF-8 directory, rsi = 64 KiB output. Return a count of UTF-8
+# bytes in the path list, or -1 on error. Never run a truncated list.
+.global win64_list_lm_files
+win64_list_lm_files:
+    push rbp; mov rbp, rsp
+    push rbx; push r12; push r13; push r14; push r15
+    sub rsp, 640; and rsp, -16              # shadow space + WIN32_FIND_DATAW
+    mov r12, rdi
+    mov r13, rsi
+    xor r14d, r14d
+    call cstr_len
+    mov r15, rax
+    mov rdi, r12
+    call w64_path
+    test eax, eax; jz .Lwlf_error
+    cmp eax, W64_WCHARS - 6; ja .Lwlf_error
+    lea rdx, [rcx + rax * 2 - 2]
+    cmp word ptr [rdx - 2], 92; je 1f
+    cmp word ptr [rdx - 2], 47; je 1f
+    mov word ptr [rdx], 92
+    add rdx, 2
+1:  mov dword ptr [rdx], 0x002e002a         # *.
+    mov dword ptr [rdx + 4], 0x006d006c     # lm
+    mov word ptr [rdx + 8], 0
+    lea rdx, [rsp + 32]
+    call FindFirstFileW
+    cmp rax, -1; jne .Lwlf_first
+    call GetLastError
+    cmp eax, 2; jne .Lwlf_error             # ERROR_FILE_NOT_FOUND = no matches
+    jmp .Lwlf_return
+.Lwlf_first:
+    mov rbx, rax
+.Lwlf_item:
+    test dword ptr [rsp + 32], 0x10
+    jnz .Lwlf_next
+    lea rdi, [rsp + 32 + 44]                # cFileName
+    lea rsi, [rip + w64_temp]
+    call w64_to_utf8
+    test eax, eax; jz .Lwlf_close_error
+    lea rsi, [rip + w64_temp]
+    cmp eax, 4; jb .Lwlf_next
+    cmp dword ptr [rsi + rax - 4], 0x006d6c2e
+    jne .Lwlf_next
+    lea rdx, [r14 + r15 + 1]
+    add rdx, rax                            # directory / filename newline
+    cmp rdx, 65535; ja .Lwlf_close_error
+    lea rdi, [r13 + r14]
+    mov r14, rdx
+    mov rsi, r12
+    mov rcx, r15
+    rep movsb
+    mov byte ptr [rdi], 47
+    inc rdi
+    lea rsi, [rip + w64_temp]
+    lea ecx, [rax - 1]
+    rep movsb
+    mov byte ptr [rdi], 10
+.Lwlf_next:
+    mov rcx, rbx
+    lea rdx, [rsp + 32]
+    call FindNextFileW
+    test eax, eax; jnz .Lwlf_item
+    call GetLastError
+    cmp eax, 18; jne .Lwlf_close_error      # ERROR_NO_MORE_FILES
+    mov rcx, rbx
+    call FindClose
+.Lwlf_return:
+    mov byte ptr [r13 + r14], 0
+    mov rax, r14
+    jmp .Lwlf_done
+.Lwlf_close_error:
+    mov rcx, rbx
+    call FindClose
+.Lwlf_error:
+    mov rax, -1
+.Lwlf_done:
+    lea rsp, [rbp - 40]
+    pop r15; pop r14; pop r13; pop r12; pop rbx
+    leave; ret
 
 # sys_replace_mode(rdi=path) -> 0 if this is a writable, unaliased file without reparse points (#790).
 .global sys_replace_mode
@@ -709,30 +805,30 @@ run_elf_in_memory:
     test eax, eax; jz .Lwrun_temp_err
     cmp eax, W64_WCHARS - 26; ja .Lwrun_temp_err # reserve suffix, quotes and NUL
     lea rdi, [rip + w64_wide]
-    lea rsi, [rip + w64_temp]
+    lea rsi, [rip + w64_runpath]
     call w64_to_utf8
     test eax, eax; jz .Lwrun_temp_err
     lea ebx, [rax - 1]
     call GetCurrentProcessId
     mov r14d, eax
-    lea rdi, [rip + w64_temp]; add rdi, rbx
+    lea rdi, [rip + w64_runpath]; add rdi, rbx
     lea rsi, [rip + .Lw64_pref]; mov edx, 9; call mem_copy
     add rbx, 9
     lea r8, [rbp - 48]; mov eax, r14d; xor r9d, r9d
 1:  xor edx, edx; mov r10d, 10; div r10d
     add dl, 48; dec r8; mov byte ptr [r8], dl; inc r9d
     test eax, eax; jnz 1b
-    lea rdi, [rip + w64_temp]; add rdi, rbx
+    lea rdi, [rip + w64_runpath]; add rdi, rbx
 2:  mov al, byte ptr [r8]; mov byte ptr [rdi], al
     inc r8; inc rdi; dec r9d; jnz 2b
     lea rsi, [rip + .Lw64_exe]; mov edx, 5; call mem_copy # ".exe\0"
 
-    lea rdi, [rip + w64_temp]; mov rsi, r12; mov rdx, r13; mov ecx, 0755
+    lea rdi, [rip + w64_runpath]; mov rsi, r12; mov rdx, r13; mov ecx, 0755
     call write_entire_file
     test rax, rax; js .Lwrun_write_err
     # Give CreateProcessW the actual executable independently of argv[0].
     # Reuse the caller's raw tail to preserve quotes, spaces and empty args.
-    lea rdi, [rip + w64_temp]
+    lea rdi, [rip + w64_runpath]
     call w64_path
     test eax, eax; jz .Lwrun_start_err
     mov rsi, rcx
@@ -740,7 +836,7 @@ run_elf_in_memory:
     lea rdi, [rip + w64_app]
     rep movsw
     mov rbx, qword ptr [rip + g_run_argv]
-    lea rsi, [rip + w64_temp]
+    lea rsi, [rip + w64_runpath]
     test rbx, rbx; jz 3f
     mov rsi, qword ptr [rbx]
 3:  lea rdi, [rip + w64_quoted]
@@ -771,18 +867,18 @@ run_elf_in_memory:
     cmp rax, -1; jne .Lwrun_clean
 .Lwrun_start_err:
     mov edi, STDERR_FD; lea rsi, [rip + .Lw64_err_start]; call write_cstr
-    mov edi, STDERR_FD; lea rsi, [rip + w64_temp]; call write_cstr
+    mov edi, STDERR_FD; lea rsi, [rip + w64_runpath]; call write_cstr
     mov edi, STDERR_FD; lea rsi, [rip + .Lw64_nl]; call write_cstr
     mov rax, -1
     jmp .Lwrun_clean
 .Lwrun_write_err:
     mov edi, STDERR_FD; lea rsi, [rip + .Lw64_err_write]; call write_cstr
-    mov edi, STDERR_FD; lea rsi, [rip + w64_temp]; call write_cstr
+    mov edi, STDERR_FD; lea rsi, [rip + w64_runpath]; call write_cstr
     mov edi, STDERR_FD; lea rsi, [rip + .Lw64_nl]; call write_cstr
     mov rax, -1
 .Lwrun_clean:
     mov rbx, rax
-    lea rdi, [rip + w64_temp]; call sys_unlink
+    lea rdi, [rip + w64_runpath]; call sys_unlink
     mov rax, rbx; jmp 8f
 .Lwrun_temp_err:
     mov edi, STDERR_FD; lea rsi, [rip + .Lw64_err_temp]; call write_cstr

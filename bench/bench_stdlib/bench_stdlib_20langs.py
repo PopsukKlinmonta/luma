@@ -21,6 +21,7 @@ import hashlib
 import hmac as py_hmac
 import json
 import os
+import platform
 import statistics
 import subprocess
 import sys
@@ -201,8 +202,8 @@ function main(): i32 {
     let t_hex: i64 = time.nowNs() - t0;
     print("hex_ed "); print(t_hex); print(" "); print(hex_sum); print(" "); print(chkStr(last_h1)); print(":"); println(chkStr(last_d1));
 
-    // 6. rand.u64() x 5,000,000
-    rand.seed(123456789);
+    // 6. rand.u64() x 5,000,000 (compensate for #530 golden-ratio seed mix so initial state == 123456789)
+    rand.seed(-7046029254507515648);
     t0 = time.nowNs();
     let rxor: u64 = 0;
     i = 0;
@@ -3597,16 +3598,17 @@ def main(argv=None):
 
         # Plain language names (no hardcoded version numbers); uniform odd sample count
         SAMPLE_RUNS = 3
+        cpu_flag = "-march=native" if platform.machine().lower() in ("x86_64", "amd64") else "-mcpu=native"
         specs = [
             ("Luma",    LUMA,     [LUMA, "build", "--release", str(tmp / "bench.lm"), "-o", str(tmp / "bench_luma")], None, [str(tmp / "bench_luma")], SAMPLE_RUNS),
-            ("C",       "clang",  ["clang", "-O3", "-mcpu=native", "-flto", str(tmp / "bench.c"), "-o", str(tmp / "bench_c")], None, [str(tmp / "bench_c")], SAMPLE_RUNS),
-            ("C++",     "clang++",["clang++", "-O3", "-mcpu=native", "-flto", "-std=c++20", str(tmp / "bench.cpp"), "-o", str(tmp / "bench_cpp")], None, [str(tmp / "bench_cpp")], SAMPLE_RUNS),
+            ("C",       "clang",  ["clang", "-O3", cpu_flag, "-flto", str(tmp / "bench.c"), "-o", str(tmp / "bench_c")], None, [str(tmp / "bench_c")], SAMPLE_RUNS),
+            ("C++",     "clang++",["clang++", "-O3", cpu_flag, "-flto", "-std=c++20", str(tmp / "bench.cpp"), "-o", str(tmp / "bench_cpp")], None, [str(tmp / "bench_cpp")], SAMPLE_RUNS),
             ("Rust",    RUSTC,    [RUSTC, "-C", "opt-level=3", "-C", "target-cpu=native", "-C", "lto=fat", "-C", "codegen-units=1", str(tmp / "bench.rs"), "-o", str(tmp / "bench_rust")], None, [str(tmp / "bench_rust")], SAMPLE_RUNS),
             ("Zig",     ZIG,      [ZIG, "build-exe", "-OReleaseFast", "-mcpu=native", "-lc", str(tmp / "bench.zig"), f"-femit-bin={tmp / 'bench_zig'}"], None, [str(tmp / "bench_zig")], SAMPLE_RUNS),
             ("Go",      GO,       [GO, "build", "-ldflags=-s -w", "-o", str(tmp / "bench_go"), str(tmp / "bench.go")], None, [str(tmp / "bench_go")], SAMPLE_RUNS),
             ("Swift",   SWIFTC,   [SWIFTC, "-Ounchecked", "-whole-module-optimization", str(tmp / "bench.swift"), "-o", str(tmp / "bench_swift")], None, [str(tmp / "bench_swift")], SAMPLE_RUNS),
             ("Java",    JAVAC,    [JAVAC, str(tmp / "BenchStdlib.java")], None, [JAVA, "-cp", str(tmp), "BenchStdlib"], SAMPLE_RUNS),
-            ("Nim",     NIM,      [NIM, "c", "-d:release", "-d:danger", "--opt:speed", "--passC:-mcpu=native", "--passC:-flto", "--passL:-flto", "--hints:off", "--warnings:off", f"--nimcache:{tmp / 'nc'}", f"-o:{tmp / 'bench_nim'}", str(tmp / "bench.nim")], None, [str(tmp / "bench_nim")], SAMPLE_RUNS),
+            ("Nim",     NIM,      [NIM, "c", "-d:release", "-d:danger", "--opt:speed", f"--passC:{cpu_flag}", "--passC:-flto", "--passL:-flto", "--hints:off", "--warnings:off", f"--nimcache:{tmp / 'nc'}", f"-o:{tmp / 'bench_nim'}", str(tmp / "bench.nim")], None, [str(tmp / "bench_nim")], SAMPLE_RUNS),
             ("OCaml",   OCAMLOPT, [OCAMLOPT, "-O3", str(tmp / "ocaml_clock.c"), str(tmp / "bench.ml"), "-o", str(tmp / "bench_ocaml")], None, [str(tmp / "bench_ocaml")], SAMPLE_RUNS),
             ("Blood",   BLOOD,    [BLOOD, "build", "--release", "--opt", "3", "--lto", "full", "-o", str(tmp / "bench_blood")], str(bdir), [str(tmp / "bench_blood")], SAMPLE_RUNS),
             ("Bun",     BUN,      None, None, [BUN, str(tmp / "bench.mjs")], SAMPLE_RUNS),
